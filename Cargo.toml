@@ -44,6 +44,19 @@ use_self = "warn"
 redundant_clone = "warn"
 or_fun_call = "warn"
 
+[profile.dev]
+debug = "line-tables-only"
+# Cargo's macOS default, unpacked, leaves debug info in the object files and
+# has the binary point at them, so every incremental rebuild adds a full set
+# of new object files to the unit's directory and none is ever removed.
+# Packed collects it into one .dSYM (.dwp on Linux) next to the binary.
+split-debuginfo = "packed"
+
+# `--profile debugging`: full debug info, for a debugger.
+[profile.debugging]
+inherits = "dev"
+debug = true
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

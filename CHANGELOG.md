@@ -2,6 +2,12 @@
 
 The big changes in each release. Plugins and features marked experimental can still change between releases.
 
+## 0.5.1 (2026-12-01)
+
+### Fixed
+
+- When a refresh leaves no files, as when you commit every change during a review, the viewer moves to the review's conversation or the last commit instead of staying on a file that's gone.
+
 ## 0.5.0 (2026-11-25)
 
 ### Added

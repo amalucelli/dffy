@@ -2375,6 +2375,59 @@ fn enter_opens_a_threads_file_the_diff_doesnt_list() {
     assert!(!files[1].is_unchanged(), "the list's own entry");
 }
 
+/// Every change committed under a review with a conversation, while a
+/// file shows, leaves only the conversation: the viewer lands on it and
+/// asks for no file the list lost.
+#[test]
+fn committing_every_change_in_a_review_lands_on_the_conversation() {
+    let (repo_dir, dir) = (
+        tempfile::tempdir().expect("tempdir"),
+        tempfile::tempdir().expect("tempdir"),
+    );
+    let d = repo_dir.path();
+    git_in(d, &["init", "-q", "-b", "main"]);
+    std::fs::write(d.join("a.txt"), "one\n").expect("write");
+    std::fs::write(d.join("b.txt"), "one\n").expect("write");
+    git_in(d, &["add", "-A"]);
+    git_in(d, &["commit", "-q", "-m", "x"]);
+    std::fs::write(d.join("a.txt"), "two\n").expect("write");
+    std::fs::write(d.join("b.txt"), "two\n").expect("write");
+    let comments = dir.path().join("comments.json");
+    std::fs::write(&comments, with_conversation(&review_json("a.txt"))).expect("write");
+    let repo = Repo::discover(d).expect("repo");
+    let spec = repo.resolve(&[], false, false).expect("spec");
+    let mut set = ChangeSet::new(repo, spec, Revisions::default(), &[], false);
+    let mut app = App::new(
+        &Config::default(),
+        Theme::default_theme(),
+        "working tree".to_owned(),
+        None,
+        (100, 20),
+        Indicators::Classic,
+    );
+    set.enumerate(|change| {
+        app.event(Event::Enumerated(change));
+        ControlFlow::Continue(())
+    })
+    .expect("enumerate");
+    app.event(Event::EnumerationDone(None));
+    app.set_comments(comments);
+    let prepare = app.start_review("test".to_owned(), session(&dir, HEAD, None));
+    said(&mut app, prepare, Said::Done(Ok(())));
+    app.doc.goto_file(2);
+    screen(&mut app);
+    assert_eq!(app.doc.document.files()[2].change().path, "b.txt");
+
+    git_in(d, &["commit", "-q", "-a", "-m", "y"]);
+    let update = set.rescan().expect("rescan").expect("an update");
+    app.event(Event::Refreshed(update));
+    screen(&mut app);
+    let files = app.doc.document.files();
+    assert_eq!(files.len(), 1);
+    assert!(files[app.doc.document.pos.file].is_page());
+    assert!(!app.jobs().iter().any(|j| matches!(j, Job::Diff { .. })));
+}
+
 /// `m` past the last thread goes on to the next file with threads that
 /// the diff doesn't list, past one that isn't on disk, which `enter` in
 /// the panel opens nothing for.

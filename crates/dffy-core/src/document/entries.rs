@@ -923,7 +923,8 @@ impl<P> Document<P> {
     /// redoing when the refresh may have touched them, but for one the list
     /// now has, which becomes its entry. The
     /// position stays on the same file, or moves to the one in its place
-    /// when it's gone. Returns that file when it has a diff it never showed:
+    /// when it's gone, or to the last commit or page before the files when
+    /// no file is left. Returns that file when it has a diff it never showed:
     /// the host opens it ([`Settle::Open`]). Positions held in files are
     /// dropped ([`Document::forget_positions`]).
     pub fn replace(&mut self, update: &Update) -> Option<usize> {
@@ -937,6 +938,7 @@ impl<P> Document<P> {
         let kept = self.pos;
         self.pos.file = self.pos.file.saturating_sub(n);
         let open = self.replace_files(update);
+        let emptied = self.files.is_empty();
         self.files.splice(0..0, head);
         self.counts_version = next_version();
         if on_head {
@@ -945,6 +947,18 @@ impl<P> Document<P> {
             if let Some(file) = open {
                 self.files[file + n].placed = true;
             }
+            return None;
+        }
+        if emptied {
+            let file = n.saturating_sub(1);
+            self.pos = Pos {
+                file,
+                ..self
+                    .files
+                    .get(file)
+                    .and_then(|e| e.saved)
+                    .unwrap_or_default()
+            };
             return None;
         }
         self.pos.file += n;

@@ -372,7 +372,7 @@ pub(crate) enum ReviewStart {
 pub(crate) struct Opening {
     /// `--focus`: the first file under this path.
     pub focus: Option<BString>,
-    /// `--open` or `--thread`: the control API's request that shows it,
+    /// `--goto` or `--thread`: the control API's request that shows it,
     /// asked of the view once the first frame is out and the diff's files
     /// are listed, as a path the list hasn't reached yet can't be told
     /// from one outside the diff. A failure goes to the status bar.

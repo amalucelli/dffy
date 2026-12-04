@@ -4596,12 +4596,12 @@ fn started(dir: &Path, args: &[&str]) -> Term {
     Term::spawn_command(cmd, dir, 120, 24, &[])
 }
 
-/// `--open` starts the viewer where `dffy ctl open` would take it: a line
+/// `--goto` starts the viewer where `dffy ctl open` would take it: a line
 /// of a file the diff changes, or of one it doesn't, opened whole, even
 /// when the diff is empty. A path with no file, or a line the side doesn't
 /// have, leaves the viewer up, saying what ctl would.
 #[test]
-fn open_starts_the_viewer_on_a_file_at_a_line() {
+fn goto_starts_the_viewer_on_a_file_at_a_line() {
     let repo = repo();
     let d = repo.path();
     let notes = (1..=60).map(|i| format!("note {i}\n")).collect::<Vec<_>>();
@@ -4613,17 +4613,17 @@ fn open_starts_the_viewer_on_a_file_at_a_line() {
         assert!(term.wait_exit().success());
     };
 
-    let mut term = started(d, &["--open", "src/lib.rs:100"]);
+    let mut term = started(d, &["--goto", "src/lib.rs:100"]);
     term.wait_for("line 100", |t| {
         t.contains("line one hundred") && t.status().contains(" 2/2")
     });
     quit(term);
 
-    let mut term = started(d, &["--watch", "--open", "notes.txt:50"]);
+    let mut term = started(d, &["--watch", "--goto", "notes.txt:50"]);
     term.wait_for("line 50, whole", |t| t.contains("note 50"));
     quit(term);
 
-    let mut term = started(d, &["--open", "nope.rs"]);
+    let mut term = started(d, &["--goto", "nope.rs"]);
     term.wait_for("ctl's error", |t| {
         t.status()
             .contains("nope.rs isn't in this diff, nor at its new side")
@@ -4632,7 +4632,7 @@ fn open_starts_the_viewer_on_a_file_at_a_line() {
     quit(term);
 
     // The file found stays shown, as with ctl.
-    let mut term = started(d, &["--open", "src/lib.rs:999:old"]);
+    let mut term = started(d, &["--goto", "src/lib.rs:999:old"]);
     term.wait_for("ctl's error", |t| {
         t.status().contains(" 2/2")
             && t.status()
@@ -4641,7 +4641,7 @@ fn open_starts_the_viewer_on_a_file_at_a_line() {
     quit(term);
 
     git(d, &["commit", "-q", "-am", "everything"]);
-    let mut term = started(d, &["--open", "notes.txt:50"]);
+    let mut term = started(d, &["--goto", "notes.txt:50"]);
     term.wait_for("line 50 of an empty diff", |t| t.contains("note 50"));
     quit(term);
 }

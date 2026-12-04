@@ -314,9 +314,11 @@ pub(crate) enum Command {
         long_about = "Put dffy's actions in the Rex terminal's command palette.\n\n\
         install writes the actions to plugins/dffy/init.lua beside Rex's config file \
         (REX_CONFIG, else rex/init.lua in the config directory) and a marked block in \
-        that file that loads them with this dffy, then checks the file with rex config \
-        check and reloads Rex. A failed check puts both files back as they were. status \
-        says whether each is current, and remove takes both out. See docs/viewer.md."
+        that file that loads them with this dffy and the review plugin's command, then \
+        checks the file with rex config check and reloads Rex. A failed check puts both \
+        files back as they were. Run install again after changing the review plugin. \
+        status says whether each is current, and remove takes both out. See \
+        docs/viewer.md."
     )]
     Rex {
         #[command(subcommand)]
@@ -654,7 +656,7 @@ pub(crate) struct DiffArgs {
     pub watch: bool,
     /// Start the viewer on this file, at a line of its new side or, with :old, of its old side, as dffy ctl open shows it
     #[arg(long, value_name = "path[:line[:old]]", conflicts_with = "thread")]
-    pub open: Option<String>,
+    pub goto: Option<String>,
     /// Start the viewer on the review thread holding this comment, as dffy ctl focus shows it
     #[arg(long, value_name = "id")]
     pub thread: Option<String>,
@@ -662,14 +664,14 @@ pub(crate) struct DiffArgs {
     #[arg(
         long,
         conflicts_with_all = [
-            "staged", "unstaged", "merge_base", "exit_code", "watch", "open", "thread", "stat",
+            "staged", "unstaged", "merge_base", "exit_code", "watch", "goto", "thread", "stat",
             "name_only", "name_status",
             "focus", "paths", "show_comments",
         ]
     )]
     pub color_only: bool,
     /// Print the diff as JSON Lines for scripts and agents (docs/json.md): a header, an object per file, an end object; with --stat, --name-only or --name-status, files without hunks. Never colored or paged; named like doctor --json
-    #[arg(long, conflicts_with_all = ["color_only", "watch", "open", "thread"])]
+    #[arg(long, conflicts_with_all = ["color_only", "watch", "goto", "thread"])]
     pub json: bool,
     /// With --json, add each line's syntax highlighting as role names
     #[arg(long, requires = "json", conflicts_with = "summary")]
@@ -1039,21 +1041,46 @@ mod tests {
     }
 
     #[test]
-    fn open_and_thread_are_the_viewers_and_exclusive() {
-        let args = diff_args(parse(&["--watch", "--open", "src/lib.rs:4"]));
-        assert_eq!(args.open.as_deref(), Some("src/lib.rs:4"));
+    fn goto_and_thread_are_the_viewers_and_exclusive() {
+        let args = diff_args(parse(&["--watch", "--goto", "src/lib.rs:4"]));
+        assert_eq!(args.goto.as_deref(), Some("src/lib.rs:4"));
         assert_eq!(
             diff_args(parse(&["--thread", "c1"])).thread.as_deref(),
             Some("c1")
         );
+        // As Rex's Go to Thread starts it.
+        let args = diff_args(parse(&[
+            "diff",
+            "--watch",
+            "--thread",
+            "c1",
+            "--merge-base",
+            "main",
+        ]));
+        assert_eq!(args.thread.as_deref(), Some("c1"));
+        assert!(args.merge_base);
+        assert_eq!(args.revs, ["main"]);
         for args in [
-            &["--open", "a", "--thread", "c1"][..],
-            &["--open", "a", "--json"],
+            &["--goto", "a", "--thread", "c1"][..],
+            &["--goto", "a", "--json"],
             &["--thread", "c1", "--json"],
-            &["--open", "a", "--color-only"],
+            &["--goto", "a", "--color-only"],
         ] {
             assert!(parse_with(None, args).is_err(), "{args:?}");
         }
+    }
+
+    /// As Rex's actions pass a path, which may start with `-`.
+    #[test]
+    fn a_path_starting_with_a_dash_is_a_place() {
+        assert_eq!(
+            diff_args(parse(&["--goto=-x.rs:4"])).goto.as_deref(),
+            Some("-x.rs:4")
+        );
+        let Some(Command::Ctl(ctl)) = parse(&["ctl", "open", "--", "-x.rs"]).command else {
+            panic!("expected ctl");
+        };
+        assert!(matches!(ctl.action, CtlAction::Open { at } if at == "-x.rs"));
     }
 
     #[test]

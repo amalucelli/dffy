@@ -1234,22 +1234,22 @@ fn remembered_viewer_modes_leave_printed_output_alone() {
     }
 }
 
-/// `--open` and `--thread` need the viewer: printed output says so, and is
+/// `--goto` and `--thread` need the viewer: printed output says so, and is
 /// what it would be without them. A diff read from stdin has no place for
 /// them.
 #[test]
-fn open_and_thread_warn_in_printed_output() {
+fn goto_and_thread_warn_in_printed_output() {
     let repo = repo();
     let d = repo.path();
     let plain = dffy(d, &["--color=never", "main~1..main"]);
-    for flag in [["--open", "README.md:3"], ["--thread", "c1"]] {
+    for flag in [["--goto", "README.md:3"], ["--thread", "c1"]] {
         let out = dffy(d, &[&["--color=never", "main~1..main"][..], &flag].concat());
         assert!(out.status.success(), "{}", stderr(&out));
         assert_eq!(stdout(&out), stdout(&plain));
         let warned = format!("{} needs the viewer on a terminal", flag[0]);
         assert!(stderr(&out).contains(&warned), "{}", stderr(&out));
     }
-    let piped = dffy(d, &["-", "--open", "README.md"]);
+    let piped = dffy(d, &["-", "--goto", "README.md"]);
     assert_eq!(piped.status.code(), Some(128));
     assert!(
         stderr(&piped).contains("a diff read from stdin isn't one"),
@@ -2837,13 +2837,18 @@ fn rex_stub() -> tempfile::TempDir {
 /// at `~/.config/rex/init.lua`, and the `rex` in `rex_bin`. `REX_BIN_DIR` is
 /// always set, so the user's own `rex` never reloads their Rex.
 fn dffy_rex(dir: &Path, home: &Path, rex_bin: &Path, args: &[&str]) -> Output {
-    dffy_cmd(dir, &[&["rex"], args].concat())
-        .env("HOME", home)
-        .env("REX_CONFIG", home.join(".config/rex/init.lua"))
-        .env("REX_BIN_DIR", rex_bin)
-        .env("STUB", rex_bin)
+    dffy_rex_cmd(dir, home, rex_bin, args)
         .output()
         .expect("spawn dffy")
+}
+
+fn dffy_rex_cmd(dir: &Path, home: &Path, rex_bin: &Path, args: &[&str]) -> Command {
+    let mut cmd = dffy_cmd(dir, &[&["rex"], args].concat());
+    cmd.env("HOME", home)
+        .env("REX_CONFIG", home.join(".config/rex/init.lua"))
+        .env("REX_BIN_DIR", rex_bin)
+        .env("STUB", rex_bin);
+    cmd
 }
 
 fn read(path: &Path) -> String {
@@ -2999,4 +3004,99 @@ fn rex_install_without_rex_says_to_reload() {
     rex wasn't found: run rex config reload to load the change
     ");
     assert!(read(&h.join(".config/rex/init.lua")).starts_with("-- >>> dffy >>>\n"));
+}
+
+/// A relative `REX_CONFIG` is taken from where dffy runs, and the block
+/// names the actions by their whole path: Rex reads `dofile`'s path from
+/// its own directory.
+#[test]
+fn rex_install_makes_a_relative_rex_config_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("home");
+    let bin = rex_stub();
+    let (d, h, b) = (dir.path(), home.path(), bin.path());
+    let installed = dffy_rex_cmd(d, h, b, &["install"])
+        .env("REX_CONFIG", "rex/init.lua")
+        .output()
+        .expect("spawn dffy");
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    let plugin = d
+        .canonicalize()
+        .expect("canonical")
+        .join("rex/plugins/dffy/init.lua");
+    let init = read(&d.join("rex/init.lua"));
+    assert!(
+        init.contains(&format!("dofile(\"{}\")", plugin.display())),
+        "{init}"
+    );
+    assert!(plugin.is_file());
+}
+
+/// With a review plugin, the block hands its command and nouns to the
+/// actions, which list its reviews; `status` sees the block as outdated
+/// until `install` runs again. A plugin that can't describe itself adds
+/// no action, and `remove` never asks it.
+#[test]
+fn rex_install_passes_the_review_plugins_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("home");
+    let bin = rex_stub();
+    let (d, h, b) = (dir.path(), home.path(), bin.path());
+    let plugin = describing_plugin(MERGE_REQUEST);
+    let broken = describing_plugin(MERGE_REQUEST);
+    std::fs::write(
+        broken.path().join("initialize.out"),
+        "{\"jsonrpc\":\"2.0\",\"id\":@ID@,\"error\":{\"code\":-32603,\"message\":\"broken\"}}\n",
+    )
+    .expect("write");
+    let with = |plugin: &Path, args: &[&str]| {
+        let out = dffy_rex_cmd(d, h, b, args)
+            .env("PATH", format!("{}:/usr/bin:/bin", plugin.display()))
+            .output()
+            .expect("spawn dffy");
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let init = h.join(".config/rex/init.lua");
+    let installed = dffy_rex(d, h, b, &["install"]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    assert!(!read(&init).contains("review ="), "{}", read(&init));
+
+    let status = with(plugin.path(), &["status"]);
+    assert!(
+        status.contains("outdated  ~/.config/rex/init.lua"),
+        "{status}"
+    );
+    with(plugin.path(), &["install"]);
+    assert_eq!(
+        read(&init),
+        format!(
+            "-- >>> dffy >>>\n\
+             -- Managed by `dffy rex install`; `dffy rex remove` takes it out.\n\
+             dofile(\"{}\").setup({{ bin = \"{}\", review = {{ command = \"mr\", \
+             title = \"Merge Requests\" }} }})\n\
+             -- <<< dffy <<<\n",
+            h.join(".config/rex/plugins/dffy/init.lua").display(),
+            env!("CARGO_BIN_EXE_dffy")
+        )
+    );
+
+    let updated = with(broken.path(), &["install"]);
+    assert!(
+        updated.contains("updated   ~/.config/rex/init.lua"),
+        "{updated}"
+    );
+    assert!(!read(&init).contains("review ="), "{}", read(&init));
+    // Another, as a failed describe is cached.
+    let unasked = describing_plugin(MERGE_REQUEST);
+    std::fs::copy(
+        broken.path().join("initialize.out"),
+        unasked.path().join("initialize.out"),
+    )
+    .expect("copy");
+    with(unasked.path(), &["remove"]);
+    assert!(!unasked.path().join("described").exists());
+    assert!(!read(&init).contains("dffy"), "{}", read(&init));
+    with(unasked.path(), &["status"]);
+    assert!(unasked.path().join("described").exists());
 }

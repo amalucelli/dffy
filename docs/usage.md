@@ -162,7 +162,7 @@ dffy opens the viewer when stdout is a terminal. It prints instead when:
 
 - `--stat`, `--name-only`, `--name-status`, `--exit-code` or `--json` is given.
 - `--paging=never` is given, or `paging = never` is set.
-- There's nothing to show and the viewer wouldn't be watching. dffy prints `no changes` and exits. For `--staged` and `--unstaged` it says what the other side holds: `no staged changes (2 unstaged, 1 untracked; run dffy to see them)`. With `--watch` the viewer opens and waits. With `--open` or `--thread` it opens too.
+- There's nothing to show and the viewer wouldn't be watching. dffy prints `no changes` and exits. For `--staged` and `--unstaged` it says what the other side holds: `no staged changes (2 unstaged, 1 untracked; run dffy to see them)`. With `--watch` the viewer opens and waits. With `--goto` or `--thread` it opens too.
 
 Printed output on a terminal goes through a pager: `$DFFY_PAGER`, then the `pager` setting, then `$PAGER`, then `less -RFX`. A pager of `cat`, or an empty one, means no pager. To a pipe or a file dffy writes the plain diff, so `dffy main.. | head` and `dffy > out.diff` work.
 
@@ -181,8 +181,8 @@ These work with `diff` and `show`, in the viewer and in printed output. Each has
 | `--highlight`, `--no-highlight` | Syntax highlighting on or off. Files over 512KB are never highlighted. |
 | `--wrap`, `--no-wrap` | Wrap long lines, or cut them at the edge. |
 | `--watch` | `diff` only. The viewer refreshes as files, the index or refs change ([watch.md](watch.md)). Printed output warns and prints once. |
-| `--open <path>[:<line>[:old]]` | `diff` only. The viewer starts on that file, at a line of its new side, or of its old side with `:old`, as [`dffy ctl open`](control.md#dffy-ctl) shows it. A file the diff doesn't change opens whole. It goes there once the diff's files are listed. When the file or line isn't there, the viewer stays on the diff and the status bar says why. Printed output warns and ignores it. |
-| `--thread <id>` | `diff` only. The viewer starts on the review thread holding comment `<id>`, as [`dffy ctl focus`](control.md#dffy-ctl) shows it. `dffy comments --json` lists ids. Otherwise as `--open`. |
+| `--goto <path>[:<line>[:old]]` | `diff` only. The viewer starts on that file, at a line of its new side, or of its old side with `:old`, as [`dffy ctl open`](control.md#dffy-ctl) shows it. A file the diff doesn't change opens whole. It goes there once the diff's files are listed. A file that isn't there leaves the viewer where it starts, and a line that isn't there leaves it on the file. Either way the status bar says why. Printed output warns and ignores it. |
+| `--thread <id>` | `diff` only. The viewer starts on the review thread holding comment `<id>`, as [`dffy ctl focus`](control.md#dffy-ctl) shows it. `dffy comments --json` lists ids. Otherwise as `--goto`. |
 
 Binary files, and files of 64MB or more, get a one-line summary instead of a diff. Content that isn't UTF-8 is shown lossily.
 

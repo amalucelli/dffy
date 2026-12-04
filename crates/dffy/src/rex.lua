@@ -1,7 +1,9 @@
 -- dffy's actions in Rex's command palette, each on the repository of the
 -- focused pane. `dffy rex install` writes this file and loads it from
--- init.lua with setup{ bin = <the dffy that wrote it> }: Rex runs commands
--- with its server's PATH, which may not have dffy.
+-- init.lua with setup{ bin = <the dffy that wrote it> }, as Rex runs
+-- commands with its server's PATH, which may not have dffy. With a review
+-- plugin, setup also gets review = { command = <its command>, title = <its
+-- nouns> }.
 
 local M = {}
 
@@ -68,7 +70,7 @@ local function dffy(dir, args)
   if r == nil then error("dffy: " .. err, 0) end
   if not r.ok then
     local said = trim(r.stderr)
-    error(said ~= "" and said or ("dffy " .. args[1] .. " failed"), 0)
+    error(said ~= "" and said or ("dffy " .. table.concat(args, " ") .. " failed"), 0)
   end
   return r.stdout
 end
@@ -95,6 +97,16 @@ local function beside(ctx, dir, args)
   if err ~= nil then error(err, 0) end
 end
 
+-- The default branch to compare with: the branch origin/HEAD names, else
+-- main; nil when neither is there.
+local function default_base(root)
+  local base = git(root, { "symbolic-ref", "--short", "refs/remotes/origin/HEAD" })
+    or "main"
+  if git(root, { "rev-parse", "--verify", "--quiet", base .. "^{commit}" }) then
+    return base
+  end
+end
+
 function M.setup(opts)
   M.bin = opts.bin
 
@@ -117,9 +129,8 @@ function M.setup(opts)
       .. "the default branch, uncommitted changes included.",
     run = function(ctx)
       local root = repository(ctx)
-      local base = git(root, { "symbolic-ref", "--short", "refs/remotes/origin/HEAD" })
-        or "main"
-      if not git(root, { "rev-parse", "--verify", "--quiet", base .. "^{commit}" }) then
+      local base = default_base(root)
+      if not base then
         error("dffy: no default branch to compare with: origin/HEAD isn't set "
           .. "and there's no main", 0)
       end
@@ -133,20 +144,26 @@ function M.setup(opts)
     title = "Dffy: Since Checkpoint",
     description = "Open dffy in a split on what changed since the latest checkpoint.",
     run = function(ctx)
-      beside(ctx, repository(ctx), { "diff", "--watch", "--since-checkpoint" })
+      local root = repository(ctx)
+      -- Fails without a checkpoint, before the split that would close on
+      -- the same error.
+      dffy(root, { "diff", "--since-checkpoint", "--name-only" })
+      beside(ctx, root, { "diff", "--watch", "--since-checkpoint" })
     end,
   }
 
-  rex.action{
-    category = "Dffy",
-    name = "dffy_pr",
-    title = "Dffy: Pull Requests…",
-    description = "Open dffy in a split on its list of pull requests, "
-      .. "through its review plugin.",
-    run = function(ctx)
-      beside(ctx, repository(ctx), { "pr" })
-    end,
-  }
+  if opts.review then
+    rex.action{
+      category = "Dffy",
+      name = "dffy_reviews",
+      title = "Dffy: " .. opts.review.title .. "…",
+      description = "Open dffy " .. opts.review.command .. " in a split, which lists "
+        .. "them through the review plugin.",
+      run = function(ctx)
+        beside(ctx, repository(ctx), { opts.review.command })
+      end,
+    }
+  end
 
   rex.action{
     category = "Dffy",
@@ -183,9 +200,9 @@ function M.setup(opts)
       }
       if path == nil then return end
       if viewer_runs(root) then
-        dffy(root, { "ctl", "open", path })
+        dffy(root, { "ctl", "open", "--", path })
       else
-        beside(ctx, root, { "--watch", "--open", path })
+        beside(ctx, root, { "--watch", "--goto=" .. path })
       end
     end,
   }
@@ -224,7 +241,14 @@ function M.setup(opts)
       if viewer_runs(root) then
         dffy(root, { "ctl", "focus", id })
       else
-        beside(ctx, root, { "--watch", "--thread", id })
+        -- The viewer finds only threads on the diff's files, so the
+        -- branch's diff when there's a base to compare with.
+        local base = default_base(root)
+        if base then
+          beside(ctx, root, { "diff", "--watch", "--thread", id, "--merge-base", base })
+        else
+          beside(ctx, root, { "--watch", "--thread", id })
+        end
       end
     end,
   }

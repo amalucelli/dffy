@@ -43,7 +43,7 @@ view 3  kernel/sched/core.c  line 1204  main...HEAD
 - `open` and `comment` on a file whose diff isn't loaded yet show the file and answer once the diff is in.
 - A command fails after 5 seconds without an answer. The viewer can't answer while an editor opened with `e` is running.
 - Errors exit with status 128 and say what's wrong: no viewer running, no file at that path and side, a line the file doesn't have.
-- `dffy --open <path>[:<line>[:old]]` and `dffy --thread <id>` start a viewer where `open` and `focus` would take one, and its status bar says these errors ([usage.md](usage.md#output-options)).
+- `dffy --goto <path>[:<line>[:old]]` and `dffy --thread <id>` start a viewer where `open` and `focus` would take one, and its status bar says these errors ([usage.md](usage.md#output-options)).
 
 ## How it works
 

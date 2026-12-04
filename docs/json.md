@@ -44,7 +44,7 @@ Options that change the objects:
 - The config file's `context`, `ignore-all-space`, `ignore-space-change`, `renames` and `syntax-diff` apply as in printed output. The header records the values in effect.
 - Colors, themes, paging, layout and width settings never apply. Output always goes straight to stdout.
 - Exit status is 0, or 1 with `--exit-code` when any file differs. A file that `-w` or `-b` found unchanged gets an object but doesn't count as a difference. On an error, dffy writes it to stderr, exits with 128, and writes no end object.
-- Not supported: a diff read from stdin (`dffy --json -`), `show` (use `dffy --json <rev>^!`), `--color-only`, `--watch`, `--open`, `--thread`, and `--highlight-spans` or `--show-comments` with a summary.
+- Not supported: a diff read from stdin (`dffy --json -`), `show` (use `dffy --json <rev>^!`), `--color-only`, `--watch`, `--goto`, `--thread`, and `--highlight-spans` or `--show-comments` with a summary.
 
 ## Conventions
 

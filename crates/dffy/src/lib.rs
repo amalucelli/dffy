@@ -998,7 +998,7 @@ fn run(cli: Cli, ctx: &Ctx) -> Result<ExitCode, Error> {
         }
         Some(Command::Ctl(args)) => control::client::ctl(dir, &args),
         Some(Command::Agents { action }) => agents::run(dir, &action),
-        Some(Command::Rex { action }) => rex::run(action),
+        Some(Command::Rex { action }) => rex::run(action, ctx),
         Some(Command::Completions { shell }) => {
             let mut buf = Vec::new();
             let mut command = cli::command(ctx.described().map(|d| &d.naming));
@@ -1076,9 +1076,9 @@ fn diff(dir: Option<&Path>, args: &DiffArgs, ctx: &Ctx) -> Result<ExitCode, Erro
             hint: Some("name the revisions instead, as in: dffy --show-comments main..HEAD".into()),
         });
     }
-    if reads_stdin && (args.open.is_some() || args.thread.is_some()) {
+    if reads_stdin && (args.goto.is_some() || args.thread.is_some()) {
         return Err(Error::fatal(
-            "--open and --thread start the viewer in the repository's diff; a diff read from \
+            "--goto and --thread start the viewer in the repository's diff; a diff read from \
              stdin isn't one",
         ));
     }
@@ -1700,7 +1700,7 @@ fn selects_from_repo(args: &DiffArgs) -> bool {
         || c.show_comments
         || c.focus.is_some()
         || !c.paths.is_empty()
-        || args.open.is_some()
+        || args.goto.is_some()
         || args.thread.is_some()
 }
 
@@ -1730,8 +1730,8 @@ fn warn_viewer_only(args: &DiffArgs, ctx: &Ctx) {
     if ctx.config.watch {
         warn(ctx, "--watch needs the viewer on a terminal; printing once");
     }
-    let start = match (&args.open, &args.thread) {
-        (Some(_), _) => "--open",
+    let start = match (&args.goto, &args.thread) {
+        (Some(_), _) => "--goto",
         (None, Some(_)) => "--thread",
         (None, None) => return,
     };
@@ -1741,17 +1741,17 @@ fn warn_viewer_only(args: &DiffArgs, ctx: &Ctx) {
     );
 }
 
-/// Where `args` start the viewer: `--focus`, and `--open` or `--thread` as
-/// the control API's request, `--open`'s path resolved as `--focus`'s is.
+/// Where `args` start the viewer: `--focus`, and `--goto` or `--thread` as
+/// the control API's request, `--goto`'s path resolved as `--focus`'s is.
 fn opening(args: &DiffArgs, plan: &print::Plan) -> Result<tui::Opening, Error> {
     let focus = (args.common.focus.as_deref())
         .map(|f| plan.relative(f))
         .transpose()?;
-    let at = match (&args.open, &args.thread) {
+    let at = match (&args.goto, &args.thread) {
         (Some(at), _) => {
             let (path, line, side) = control::client::place(at);
             if line == Some(0) {
-                return Err(Error::fatal("--open's line must be a whole number from 1"));
+                return Err(Error::fatal("--goto's line must be a whole number from 1"));
             }
             Some(control::viewer::Command::Open {
                 path: plan.relative(Path::new(path))?.to_string(),

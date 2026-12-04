@@ -1049,13 +1049,13 @@ dffy rex remove    # take them out
 |---|---|
 | `Dffy: Review Changes` | Opens dffy with `--watch` in a split beside the pane. |
 | `Dffy: Review This Branch` | Opens `dffy diff --watch --merge-base <base>` in a split. The base is the branch `origin/HEAD` names, else `main`. |
-| `Dffy: Since Checkpoint` | Opens `dffy diff --watch --since-checkpoint` in a split. |
-| `Dffy: Pull Requests…` | Opens `dffy pr` in a split, which lists pull requests through the [review plugin](review-github.md). |
+| `Dffy: Since Checkpoint` | Opens `dffy diff --watch --since-checkpoint` in a split. Without a checkpoint the action fails, saying so, and opens nothing. |
+| `Dffy: <Reviews>…` | With a [review plugin](plugins.md), opens its command in a split, which lists its reviews. The title is the plugin's nouns, as in `Dffy: Pull Requests…` for `dffy pr`. |
 | `Dffy: Take Checkpoint` | Runs `dffy checkpoint`. The checkpoint's number is the action's result. |
-| `Dffy: Go to File…` | Lists the changed files, and shows the one you pick in the viewer running in the repository (`dffy ctl open`). With no viewer running there, it opens `dffy --watch --open <path>` in a split. |
-| `Dffy: Go to Thread…` | Lists the current branch's review threads, and focuses the one you pick in the running viewer (`dffy ctl focus`). With no viewer running there, it opens `dffy --watch --thread <id>` in a split. |
+| `Dffy: Go to File…` | Lists the changed files, and shows the one you pick in the viewer running in the repository (`dffy ctl open`). With no viewer running there, it opens `dffy --watch --goto <path>` in a split. |
+| `Dffy: Go to Thread…` | Lists the current branch's review threads, and focuses the one you pick in the running viewer (`dffy ctl focus`). With no viewer running there, it opens `dffy diff --watch --thread <id> --merge-base <base>` in a split, with the base Review This Branch uses, or `dffy --watch --thread <id>` when there's none. |
 
-The actions have no keys. Bind one in Rex's config file with `rex.bind` and its name: `dffy_review`, `dffy_review_branch`, `dffy_since_checkpoint`, `dffy_pr`, `dffy_checkpoint`, `dffy_goto_file` or `dffy_goto_thread`.
+The actions have no keys. Bind one in Rex's config file with `rex.bind` and its name: `dffy_review`, `dffy_review_branch`, `dffy_since_checkpoint`, `dffy_reviews`, `dffy_checkpoint`, `dffy_goto_file` or `dffy_goto_thread`.
 
 `install` writes the actions to `plugins/dffy/init.lua` beside Rex's config file: `REX_CONFIG`, else `rex/init.lua` in `XDG_CONFIG_HOME` or `~/.config`. It adds a block to the end of the config file that loads them:
 
@@ -1066,7 +1066,9 @@ dofile("/Users/you/.config/rex/plugins/dffy/init.lua").setup({ bin = "/opt/homeb
 -- <<< dffy <<<
 ```
 
-`bin` is the dffy that ran `install`, as Rex runs commands with its server's `PATH`. Run `install` again after moving dffy. It replaces the block where it is, so the actions are listed once.
+With a review plugin, `setup` also gets `review = { command = "pr", title = "Pull Requests" }`, from what the plugin describes. A plugin that can't describe itself adds no action.
+
+`bin` is the dffy that ran `install`, as Rex runs commands with its server's `PATH`. Run `install` again after moving dffy or changing the review plugin, which `status` shows as an outdated block. It replaces the block where it is, so the actions are listed once.
 
 Then `rex config check` reads the config file. If it finds an error, both files are put back as they were, and `install` fails with the errors. Otherwise `rex config reload` has Rex read its config file again, which is the one `REX_CONFIG` names in the Rex server's environment. Without `rex` in `REX_BIN_DIR` or on `PATH`, `install` writes the files and says to run `rex config reload`.
 
@@ -1075,10 +1077,10 @@ Then `rex config check` reads the config file. If it finds an error, both files 
 | Status | Meaning |
 |---|---|
 | `current` | What this dffy writes. |
-| `outdated` | From another dffy, or edited since. `install` rewrites it. |
+| `outdated` | From another dffy or another review plugin, or edited since. `install` rewrites it. |
 | `missing` | Not there. |
 
-`remove` takes the block and `plugins/dffy/` out and reloads Rex. A config file that is a symlink, such as one into your dotfiles, is written through and stays a link.
+`remove` takes out the block and `plugins/dffy/init.lua`, along with `plugins/dffy/` and `plugins/` when that leaves them empty, and reloads Rex. It doesn't ask the review plugin, so it works when the plugin is broken or gone. A config file that is a symlink, such as one into your dotfiles, is written through and stays a link.
 
 ## Phones and small screens
 

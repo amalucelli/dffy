@@ -2,6 +2,13 @@
 
 The big changes in each release. Plugins and features marked experimental can still change between releases.
 
+## 0.6.0 (2026-12-04)
+
+### Added
+
+- **Rex's command palette**: `dffy rex install` puts dffy's actions in the command palette of the [Rex](https://www.superlogical.com/rex) terminal, under `Dffy`: review the changes, the branch or what changed since a checkpoint, take a checkpoint, list the review plugin's reviews, and go to a changed file or a review thread, each on the repository of the focused pane. `status` checks them and `remove` takes them out. See [docs/viewer.md](docs/viewer.md#rexs-command-palette).
+- **`--goto <path>[:<line>[:old]]`** starts the viewer on a file, at a line of its new or old side, and **`--thread <id>`** on a review thread, as `dffy ctl open` and `focus` would show them. See [docs/usage.md](docs/usage.md#output-options).
+
 ## 0.5.1 (2026-12-01)
 
 ### Fixed

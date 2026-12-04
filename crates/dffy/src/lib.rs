@@ -22,6 +22,7 @@ mod plugin;
 mod print;
 mod render;
 mod review;
+mod rex;
 mod state;
 mod term;
 mod terminal;
@@ -907,6 +908,7 @@ fn without_review_command(e: Error, args: &DiffArgs, ctx: &Ctx) -> Error {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "a dispatch: an arm per command")]
 fn run(cli: Cli, ctx: &Ctx) -> Result<ExitCode, Error> {
     let dir = cli.global.dir.as_deref();
     match cli.command {
@@ -996,6 +998,7 @@ fn run(cli: Cli, ctx: &Ctx) -> Result<ExitCode, Error> {
         }
         Some(Command::Ctl(args)) => control::client::ctl(dir, &args),
         Some(Command::Agents { action }) => agents::run(dir, &action),
+        Some(Command::Rex { action }) => rex::run(action),
         Some(Command::Completions { shell }) => {
             let mut buf = Vec::new();
             let mut command = cli::command(ctx.described().map(|d| &d.naming));
@@ -1073,6 +1076,12 @@ fn diff(dir: Option<&Path>, args: &DiffArgs, ctx: &Ctx) -> Result<ExitCode, Erro
             hint: Some("name the revisions instead, as in: dffy --show-comments main..HEAD".into()),
         });
     }
+    if reads_stdin && (args.open.is_some() || args.thread.is_some()) {
+        return Err(Error::fatal(
+            "--open and --thread start the viewer in the repository's diff; a diff read from \
+             stdin isn't one",
+        ));
+    }
     if reads_stdin {
         if ctx.term.stdout_tty {
             return piped(ctx);
@@ -1109,22 +1118,20 @@ fn diff(dir: Option<&Path>, args: &DiffArgs, ctx: &Ctx) -> Result<ExitCode, Erro
         && !(args.exit_code || c.stat || c.name_only || c.name_status);
     if viewer && let Ok(tty) = term::Tty::open() {
         let plan = print::prepare(dir, &target, &c.paths, print::Summary::Diff, c.view.reverse)?;
-        let focus = c.focus.as_deref().map(|f| plan.relative(f)).transpose()?;
+        let opening = opening(args, &plan)?;
         let description = describe(&revisions, c.view.reverse);
         let detect = detect_review(args, &plan, ctx);
         return tui::run(
             &tty,
             plan,
             revisions,
-            focus,
+            opening,
             description,
             detect,
             &ctx.viewer(),
         );
     }
-    if ctx.config.watch {
-        warn(ctx, "--watch needs the viewer on a terminal; printing once");
-    }
+    warn_viewer_only(args, ctx);
     run_print(dir, &target, &args.common, args.exit_code, ctx)
 }
 
@@ -1225,7 +1232,7 @@ fn open_review(
             &tty,
             plan,
             revisions,
-            None,
+            tui::Opening::default(),
             description,
             Some(start),
             viewer,
@@ -1353,21 +1360,19 @@ fn compare(
     if viewer && let Ok(tty) = term::Tty::open() {
         let mut plan = print::Plan::compare(repo, base, print::Summary::Diff, c.view.reverse);
         plan.versions = Some(versions);
-        let focus = c.focus.as_deref().map(|f| plan.relative(f)).transpose()?;
+        let opening = opening(args, &plan)?;
         let revisions = git::Revisions::default();
         return tui::run(
             &tty,
             plan,
             revisions,
-            focus,
+            opening,
             description,
             None,
             &ctx.viewer(),
         );
     }
-    if ctx.config.watch {
-        warn(ctx, "--watch needs the viewer on a terminal; printing once");
-    }
+    warn_viewer_only(args, ctx);
     let mut plan = print::Plan::compare(repo, base, summary(c), c.view.reverse);
     if let Some(focus) = &c.focus {
         plan.paths = vec![plan.relative(focus)?];
@@ -1535,7 +1540,7 @@ fn show(dir: Option<&Path>, args: &ShowArgs, ctx: &Ctx) -> Result<ExitCode, Erro
             &tty,
             plan,
             revisions,
-            focus,
+            tui::Opening { focus, at: None },
             description,
             None,
             &ctx.viewer(),
@@ -1695,6 +1700,8 @@ fn selects_from_repo(args: &DiffArgs) -> bool {
         || c.show_comments
         || c.focus.is_some()
         || !c.paths.is_empty()
+        || args.open.is_some()
+        || args.thread.is_some()
 }
 
 /// Whether stdin is a pipe or a file. A terminal, `/dev/null` or a socket
@@ -1716,6 +1723,50 @@ fn warn(ctx: &Ctx, message: &str) {
     c.push(Role::Plain, " ");
     c.line(Role::Plain, &render::escape_lines(message));
     print_err(ctx, &c);
+}
+
+/// Says which of `args`' viewer-only flags printed output goes without.
+fn warn_viewer_only(args: &DiffArgs, ctx: &Ctx) {
+    if ctx.config.watch {
+        warn(ctx, "--watch needs the viewer on a terminal; printing once");
+    }
+    let start = match (&args.open, &args.thread) {
+        (Some(_), _) => "--open",
+        (None, Some(_)) => "--thread",
+        (None, None) => return,
+    };
+    warn(
+        ctx,
+        &format!("{start} needs the viewer on a terminal; printing without it"),
+    );
+}
+
+/// Where `args` start the viewer: `--focus`, and `--open` or `--thread` as
+/// the control API's request, `--open`'s path resolved as `--focus`'s is.
+fn opening(args: &DiffArgs, plan: &print::Plan) -> Result<tui::Opening, Error> {
+    let focus = (args.common.focus.as_deref())
+        .map(|f| plan.relative(f))
+        .transpose()?;
+    let at = match (&args.open, &args.thread) {
+        (Some(at), _) => {
+            let (path, line, side) = control::client::place(at);
+            if line == Some(0) {
+                return Err(Error::fatal("--open's line must be a whole number from 1"));
+            }
+            Some(control::viewer::Command::Open {
+                path: plan.relative(Path::new(path))?.to_string(),
+                line: line.map(|l| usize::try_from(l - 1).unwrap_or(usize::MAX)),
+                side: if side == Some("old") {
+                    dffy_core::document::Side::Old
+                } else {
+                    dffy_core::document::Side::New
+                },
+            })
+        }
+        (None, Some(id)) => Some(control::viewer::Command::Focus { id: id.clone() }),
+        (None, None) => None,
+    };
+    Ok(tui::Opening { focus, at })
 }
 
 #[cfg(test)]

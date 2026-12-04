@@ -309,6 +309,19 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: AgentsAction,
     },
+    /// Put dffy's actions in the Rex terminal's command palette, check them or take them out
+    #[command(
+        long_about = "Put dffy's actions in the Rex terminal's command palette.\n\n\
+        install writes the actions to plugins/dffy/init.lua beside Rex's config file \
+        (REX_CONFIG, else rex/init.lua in the config directory) and a marked block in \
+        that file that loads them with this dffy, then checks the file with rex config \
+        check and reloads Rex. A failed check puts both files back as they were. status \
+        says whether each is current, and remove takes both out. See docs/viewer.md."
+    )]
+    Rex {
+        #[command(subcommand)]
+        action: RexAction,
+    },
     /// Print a shell completion script
     Completions {
         #[arg(value_enum)]
@@ -560,6 +573,16 @@ pub(crate) struct SkillArgs {
     pub project: bool,
 }
 
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub(crate) enum RexAction {
+    /// Write dffy's actions and the block in Rex's config file that loads them, then reload Rex
+    Install,
+    /// Say whether the actions and the block are current, outdated or missing
+    Status,
+    /// Remove the actions and the block, then reload Rex
+    Remove,
+}
+
 #[derive(Debug, Clone, Subcommand)]
 pub(crate) enum DaemonAction {
     /// Show whether dffyd is running and what it watches
@@ -629,18 +652,24 @@ pub(crate) struct DiffArgs {
     /// Refresh as files change; `w` toggles it in the viewer
     #[arg(long)]
     pub watch: bool,
+    /// Start the viewer on this file, at a line of its new side or, with :old, of its old side, as dffy ctl open shows it
+    #[arg(long, value_name = "path[:line[:old]]", conflicts_with = "thread")]
+    pub open: Option<String>,
+    /// Start the viewer on the review thread holding this comment, as dffy ctl focus shows it
+    #[arg(long, value_name = "id")]
+    pub thread: Option<String>,
     /// Color a diff read from stdin and change nothing else: one output line per input line, for git's interactive.diffFilter
     #[arg(
         long,
         conflicts_with_all = [
-            "staged", "unstaged", "merge_base", "exit_code", "watch", "stat", "name_only",
-            "name_status",
+            "staged", "unstaged", "merge_base", "exit_code", "watch", "open", "thread", "stat",
+            "name_only", "name_status",
             "focus", "paths", "show_comments",
         ]
     )]
     pub color_only: bool,
     /// Print the diff as JSON Lines for scripts and agents (docs/json.md): a header, an object per file, an end object; with --stat, --name-only or --name-status, files without hunks. Never colored or paged; named like doctor --json
-    #[arg(long, conflicts_with_all = ["color_only", "watch"])]
+    #[arg(long, conflicts_with_all = ["color_only", "watch", "open", "thread"])]
     pub json: bool,
     /// With --json, add each line's syntax highlighting as role names
     #[arg(long, requires = "json", conflicts_with = "summary")]
@@ -1007,6 +1036,24 @@ mod tests {
     #[test]
     fn stdin_dash_is_a_revision_argument() {
         assert_eq!(diff_args(parse(&["-"])).revs, ["-"]);
+    }
+
+    #[test]
+    fn open_and_thread_are_the_viewers_and_exclusive() {
+        let args = diff_args(parse(&["--watch", "--open", "src/lib.rs:4"]));
+        assert_eq!(args.open.as_deref(), Some("src/lib.rs:4"));
+        assert_eq!(
+            diff_args(parse(&["--thread", "c1"])).thread.as_deref(),
+            Some("c1")
+        );
+        for args in [
+            &["--open", "a", "--thread", "c1"][..],
+            &["--open", "a", "--json"],
+            &["--thread", "c1", "--json"],
+            &["--open", "a", "--color-only"],
+        ] {
+            assert!(parse_with(None, args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@
 - [agents.md](agents.md): coding agents and dffy: the skill `dffy agents setup` installs, the guide it points to, the Claude Code plugin that takes threads in a running session, what an agent can do and the rules it follows, and when to use MCP instead.
 - [mcp.md](mcp.md): `dffy mcp`, the Model Context Protocol server for coding agents: registering it, its tools, paging and truncation.
 - [control.md](control.md): driving a running viewer with `dffy ctl` and the control API: the protocol, the commands and the security model.
-- [viewer.md](viewer.md): the full-screen viewer: layout, panels, search, selection and copy, comments, asking an agent, applying a suggestion, fixing with an agent, phones.
+- [viewer.md](viewer.md): the full-screen viewer: layout, panels, search, selection and copy, comments, asking an agent, applying a suggestion, fixing with an agent, opening a terminal, dffy's actions in Rex's command palette, phones.
 - [keys.md](keys.md): every action with its default keys, and how to rebind them (generated).
 - [config.md](config.md): the config file, every setting (generated), remembered settings.
 - [themes.md](themes.md): built-in themes and writing your own.

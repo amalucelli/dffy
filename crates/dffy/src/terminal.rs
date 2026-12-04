@@ -123,15 +123,9 @@ pub(crate) fn opener(
                 "REX_SESSION",
                 "Rex's session isn't known: REX_SESSION isn't set",
             )?;
-            // Rex puts its directory first on PATH in its terminals, which a
-            // startup file can undo; REX_BIN_DIR stays.
-            let rex = (env("REX_BIN_DIR").filter(|d| !d.is_empty())).map_or_else(
-                || "rex".into(),
-                |d| Path::new(&d).join("rex").into_os_string(),
-            );
             let args = ["--autostart=false", "window", "new", "-s"].map(s);
             let args = [&args[..], &[&*session, s("-c"), dir], &ended].concat();
-            run(rex, &args, "a Rex window")
+            run(rex(&env), &args, "a Rex window")
         }
         // A tab of herdr's starts a shell; a program would have to be typed
         // into it.
@@ -220,6 +214,16 @@ pub(crate) fn opener(
             "an Alacritty window",
         ),
     })
+}
+
+/// Rex's CLI: the `rex` in `REX_BIN_DIR`, else on PATH. Rex puts its
+/// directory first on PATH in its terminals, which a startup file can undo;
+/// `REX_BIN_DIR` stays.
+pub(crate) fn rex(env: impl Fn(&str) -> Option<OsString>) -> OsString {
+    (env("REX_BIN_DIR").filter(|d| !d.is_empty())).map_or_else(
+        || "rex".into(),
+        |d| Path::new(&d).join("rex").into_os_string(),
+    )
 }
 
 fn run(program: impl Into<OsString>, args: &[&OsStr], opens: &str) -> Opener {

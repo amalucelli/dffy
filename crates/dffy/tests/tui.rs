@@ -4589,6 +4589,94 @@ fn ctl_opens_a_file_the_diff_does_not_touch() {
     assert!(term.wait_exit().success());
 }
 
+/// The viewer in `dir` started with `args`.
+fn started(dir: &Path, args: &[&str]) -> Term {
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_dffy"));
+    cmd.args(args);
+    Term::spawn_command(cmd, dir, 120, 24, &[])
+}
+
+/// `--open` starts the viewer where `dffy ctl open` would take it: a line
+/// of a file the diff changes, or of one it doesn't, opened whole, even
+/// when the diff is empty. A path with no file, or a line the side doesn't
+/// have, leaves the viewer up, saying what ctl would.
+#[test]
+fn open_starts_the_viewer_on_a_file_at_a_line() {
+    let repo = repo();
+    let d = repo.path();
+    let notes = (1..=60).map(|i| format!("note {i}\n")).collect::<Vec<_>>();
+    std::fs::write(d.join("notes.txt"), notes.concat()).expect("write");
+    git(d, &["add", "notes.txt"]);
+    git(d, &["commit", "-q", "-m", "notes"]);
+    let quit = |mut term: Term| {
+        term.send("q");
+        assert!(term.wait_exit().success());
+    };
+
+    let mut term = started(d, &["--open", "src/lib.rs:100"]);
+    term.wait_for("line 100", |t| {
+        t.contains("line one hundred") && t.status().contains(" 2/2")
+    });
+    quit(term);
+
+    let mut term = started(d, &["--watch", "--open", "notes.txt:50"]);
+    term.wait_for("line 50, whole", |t| t.contains("note 50"));
+    quit(term);
+
+    let mut term = started(d, &["--open", "nope.rs"]);
+    term.wait_for("ctl's error", |t| {
+        t.status()
+            .contains("nope.rs isn't in this diff, nor at its new side")
+    });
+    assert!(term.contains("More."), "{}", term.vt.screen().contents());
+    quit(term);
+
+    // The file found stays shown, as with ctl.
+    let mut term = started(d, &["--open", "src/lib.rs:999:old"]);
+    term.wait_for("ctl's error", |t| {
+        t.status().contains(" 2/2")
+            && t.status()
+                .contains("src/lib.rs has no line 999 on its old side")
+    });
+    quit(term);
+
+    git(d, &["commit", "-q", "-am", "everything"]);
+    let mut term = started(d, &["--open", "notes.txt:50"]);
+    term.wait_for("line 50 of an empty diff", |t| t.contains("note 50"));
+    quit(term);
+}
+
+/// `--thread` starts the viewer on the thread holding a comment, named by
+/// any of its comments' ids, as `dffy ctl focus` would. An id no comment
+/// has leaves the viewer on the diff, saying what ctl would.
+#[test]
+fn thread_starts_the_viewer_on_a_thread() {
+    let repo = repo();
+    let d = repo.path();
+    std::fs::create_dir_all(d.join(".git/dffy")).expect("mkdir");
+    std::fs::write(
+        d.join(".git/dffy/comments.json"),
+        r#"{"version":1,"comments":[{"id":"t1","path":"src/lib.rs","side":"new","start":{"old":null,"new":180},"end":{"old":null,"new":180},"text":"Why eighty?","author":"","created":"2026-11-17T10:00:00Z","anchor":{"before":["line 179"],"lines":["line one hundred eighty"],"after":["line 181"]}},{"id":"t2","path":"src/lib.rs","in_reply_to":"t1","text":"Asked twice.","author":"","created":"2026-11-17T10:05:00Z"}]}"#,
+    )
+    .expect("write");
+
+    let mut term = started(d, &["--watch", "--thread", "t2"]);
+    term.wait_for("the thread", |t| {
+        t.contains("Why eighty?") && t.contains("Asked twice.") && t.status().contains(" 2/2")
+    });
+    term.send("q");
+    assert!(term.wait_exit().success());
+
+    let mut term = started(d, &["--thread", "nope"]);
+    term.wait_for("ctl's error", |t| {
+        t.status()
+            .contains("no comment nope in the comments this view shows")
+    });
+    assert!(term.contains("More."), "{}", term.vt.screen().contents());
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
 /// A request whose asker gave up waiting, the viewer held by its editor,
 /// isn't done once the viewer is back: dffyd calls it off as the asker
 /// leaves.

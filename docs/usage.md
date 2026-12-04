@@ -27,6 +27,7 @@ dffy <review-command> [<number>]    # e.g. dffy pr, with a review plugin set
 dffy mcp
 dffy ctl views | open <path>[:<line>[:old]] | focus <id> | selection | state | comment <path>:<line> <text> | apply-suggestion <id> | schema
 dffy agents setup [--agent <agent>] [--project] [--dry-run] [--force] | agents status|remove [--agent <agent>] [--project] | agents show
+dffy rex install|status|remove
 dffy checkpoint
 dffy themes | doctor [--json | --verbose] | daemon status|stop | completions <shell>
 ```
@@ -161,7 +162,7 @@ dffy opens the viewer when stdout is a terminal. It prints instead when:
 
 - `--stat`, `--name-only`, `--name-status`, `--exit-code` or `--json` is given.
 - `--paging=never` is given, or `paging = never` is set.
-- There's nothing to show and the viewer wouldn't be watching. dffy prints `no changes` and exits. For `--staged` and `--unstaged` it says what the other side holds: `no staged changes (2 unstaged, 1 untracked; run dffy to see them)`. With `--watch` the viewer opens and waits.
+- There's nothing to show and the viewer wouldn't be watching. dffy prints `no changes` and exits. For `--staged` and `--unstaged` it says what the other side holds: `no staged changes (2 unstaged, 1 untracked; run dffy to see them)`. With `--watch` the viewer opens and waits. With `--open` or `--thread` it opens too.
 
 Printed output on a terminal goes through a pager: `$DFFY_PAGER`, then the `pager` setting, then `$PAGER`, then `less -RFX`. A pager of `cat`, or an empty one, means no pager. To a pipe or a file dffy writes the plain diff, so `dffy main.. | head` and `dffy > out.diff` work.
 
@@ -180,6 +181,8 @@ These work with `diff` and `show`, in the viewer and in printed output. Each has
 | `--highlight`, `--no-highlight` | Syntax highlighting on or off. Files over 512KB are never highlighted. |
 | `--wrap`, `--no-wrap` | Wrap long lines, or cut them at the edge. |
 | `--watch` | `diff` only. The viewer refreshes as files, the index or refs change ([watch.md](watch.md)). Printed output warns and prints once. |
+| `--open <path>[:<line>[:old]]` | `diff` only. The viewer starts on that file, at a line of its new side, or of its old side with `:old`, as [`dffy ctl open`](control.md#dffy-ctl) shows it. A file the diff doesn't change opens whole. It goes there once the diff's files are listed. When the file or line isn't there, the viewer stays on the diff and the status bar says why. Printed output warns and ignores it. |
+| `--thread <id>` | `diff` only. The viewer starts on the review thread holding comment `<id>`, as [`dffy ctl focus`](control.md#dffy-ctl) shows it. `dffy comments --json` lists ids. Otherwise as `--open`. |
 
 Binary files, and files of 64MB or more, get a one-line summary instead of a diff. Content that isn't UTF-8 is shown lossily.
 
@@ -265,6 +268,7 @@ Colors a diff read from stdin and changes nothing else: one output line per inpu
 | `mcp` | A Model Context Protocol server on stdin and stdout, for coding agents. Register it with `claude mcp add dffy -- dffy mcp`. See [mcp.md](mcp.md). |
 | `ctl` | Drives a running viewer: `ctl open src/lib.rs:42` shows a line, `ctl focus <id>` shows a thread, `ctl selection` prints what's selected. It talks to the viewer in this working tree, or the one `--view <id>` names. See [control.md](control.md). |
 | `agents` | `setup` installs a skill that teaches Claude Code, Codex, Pi and Amp to use dffy. `status` checks it, `remove` deletes it, and `show` prints the guide it points to. See [agents.md](agents.md). |
+| `rex` | `install` puts dffy's actions in the command palette of the Rex terminal, `status` checks them, and `remove` takes them out. See [viewer.md](viewer.md#rexs-command-palette). |
 | `daemon status`, `daemon stop` | Inspect or stop the watch broker. See [watch.md](watch.md#dffyd). |
 | `completions <shell>` | A completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`. See [install.md](install.md#shell-completions). |
 

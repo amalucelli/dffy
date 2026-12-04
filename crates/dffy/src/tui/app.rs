@@ -944,6 +944,11 @@ impl App {
         app
     }
 
+    /// The diff's files are still being listed.
+    pub(crate) fn listing(&self) -> bool {
+        self.enumerating
+    }
+
     /// Starts at the first file under `path` once it arrives.
     pub(crate) fn focus(&mut self, path: BString) {
         self.focus = Some(path);
@@ -1604,6 +1609,7 @@ impl App {
                 self.review_effects(effects);
             }
             Event::Control(inbound) => return self.control(inbound),
+            Event::OpeningFailed(why) => self.failed(why),
             Event::Applied(result) => self.applied(result),
             Event::AgentStarting => {
                 self.message(format!("starting {}…", plugin::agent::PROGRAM));

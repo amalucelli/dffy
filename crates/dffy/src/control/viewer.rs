@@ -314,15 +314,35 @@ impl Command {
 
 /// Answers one request.
 pub(crate) struct Reply {
-    id: Value,
-    tx: Sender<String>,
+    to: To,
     /// Set from the connection's thread when dffyd says the asker left.
     cancelled: Arc<AtomicBool>,
 }
 
+enum To {
+    /// dffyd, as the answer's line to its request `id`.
+    Dffyd(Value, Sender<String>),
+    /// The viewer itself, for a request its command line made.
+    Viewer(Box<dyn FnOnce(Result<Value, Fault>) + Send>),
+}
+
 impl Reply {
+    /// A reply to a request the viewer makes of itself, handing the result
+    /// to `answer`. Its asker never leaves.
+    pub(crate) fn own(answer: impl FnOnce(Result<Value, Fault>) + Send + 'static) -> Self {
+        Self {
+            to: To::Viewer(Box::new(answer)),
+            cancelled: Arc::default(),
+        }
+    }
+
     pub(crate) fn send(self, result: Result<Value, Fault>) {
-        self.tx.send(answer(&self.id, result)).ok();
+        match self.to {
+            To::Dffyd(id, tx) => {
+                tx.send(answer(&id, result)).ok();
+            }
+            To::Viewer(answer) => answer(result),
+        }
     }
 
     /// Whoever asked left before it was answered, as after giving up
@@ -342,8 +362,7 @@ impl Reply {
     pub(crate) fn channel() -> (Self, mpsc::Receiver<String>) {
         let (tx, rx) = mpsc::channel();
         let reply = Self {
-            id: Value::Number(1.0),
-            tx,
+            to: To::Dffyd(Value::Number(1.0), tx),
             cancelled: Arc::default(),
         };
         (reply, rx)
@@ -509,8 +528,7 @@ fn requested(
     let client = message.get("client").and_then(Value::as_str);
     let params = message.get("params");
     let reply = Reply {
-        id: id.clone(),
-        tx: tx.clone(),
+        to: To::Dffyd(id.clone(), tx.clone()),
         cancelled: Arc::default(),
     };
     let cancelled = reply.watch();

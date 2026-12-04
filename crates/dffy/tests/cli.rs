@@ -1234,6 +1234,30 @@ fn remembered_viewer_modes_leave_printed_output_alone() {
     }
 }
 
+/// `--open` and `--thread` need the viewer: printed output says so, and is
+/// what it would be without them. A diff read from stdin has no place for
+/// them.
+#[test]
+fn open_and_thread_warn_in_printed_output() {
+    let repo = repo();
+    let d = repo.path();
+    let plain = dffy(d, &["--color=never", "main~1..main"]);
+    for flag in [["--open", "README.md:3"], ["--thread", "c1"]] {
+        let out = dffy(d, &[&["--color=never", "main~1..main"][..], &flag].concat());
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(stdout(&out), stdout(&plain));
+        let warned = format!("{} needs the viewer on a terminal", flag[0]);
+        assert!(stderr(&out).contains(&warned), "{}", stderr(&out));
+    }
+    let piped = dffy(d, &["-", "--open", "README.md"]);
+    assert_eq!(piped.status.code(), Some(128));
+    assert!(
+        stderr(&piped).contains("a diff read from stdin isn't one"),
+        "{}",
+        stderr(&piped)
+    );
+}
+
 #[test]
 fn themes_lists_builtins_and_user_files() {
     let repo = repo();
@@ -2797,4 +2821,182 @@ fn agents_show_guides_a_reply_that_comments_apply_takes() {
         let refused = comments_apply(d, &["comments", "apply", "--as", name], "[]");
         assert_eq!(refused.status.code(), Some(128), "{name:?}");
     }
+}
+
+/// A directory holding the stub `rex`, which records its calls in `calls`.
+fn rex_stub() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = tempfile::tempdir().expect("tempdir");
+    let rex = bin.path().join("rex");
+    std::fs::write(&rex, include_str!("fixtures/stubs/rex.sh")).expect("write");
+    std::fs::set_permissions(&rex, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    bin
+}
+
+/// `dffy rex` in `dir` with `home` as the home directory, Rex's config file
+/// at `~/.config/rex/init.lua`, and the `rex` in `rex_bin`. `REX_BIN_DIR` is
+/// always set, so the user's own `rex` never reloads their Rex.
+fn dffy_rex(dir: &Path, home: &Path, rex_bin: &Path, args: &[&str]) -> Output {
+    dffy_cmd(dir, &[&["rex"], args].concat())
+        .env("HOME", home)
+        .env("REX_CONFIG", home.join(".config/rex/init.lua"))
+        .env("REX_BIN_DIR", rex_bin)
+        .env("STUB", rex_bin)
+        .output()
+        .expect("spawn dffy")
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).expect("read")
+}
+
+const REX_BINDING: &str = "rex.bind(\"cmd+d\", \"pane.split\", { direction = \"right\" })\n";
+
+/// `install` writes the actions beside init.lua and a block in init.lua
+/// that loads them with this dffy, checks the file and reloads Rex. Again
+/// it changes nothing, and it updates a block naming another dffy.
+/// `remove` leaves init.lua as it was before.
+#[test]
+fn rex_install_status_and_remove() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("home");
+    let bin = rex_stub();
+    let (d, h, b) = (dir.path(), home.path(), bin.path());
+    write(h, ".config/rex/init.lua", REX_BINDING);
+    let init = h.join(".config/rex/init.lua");
+    let plugin = h.join(".config/rex/plugins/dffy/init.lua");
+    let rex = |args: &[&str]| {
+        let out = dffy_rex(d, h, b, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    insta::assert_snapshot!(rex(&["status"]), @r"
+    missing   ~/.config/rex/plugins/dffy/init.lua  the actions
+    missing   ~/.config/rex/init.lua  the block that loads them
+    ");
+
+    insta::assert_snapshot!(rex(&["install"]), @r#"
+    created   ~/.config/rex/plugins/dffy/init.lua  the actions
+    added     ~/.config/rex/init.lua  the block that loads them
+    reloaded  Rex's config: search "Dffy" in its command palette
+    "#);
+    let exe = env!("CARGO_BIN_EXE_dffy");
+    assert_eq!(
+        read(&init),
+        format!(
+            "{REX_BINDING}-- >>> dffy >>>\n\
+             -- Managed by `dffy rex install`; `dffy rex remove` takes it out.\n\
+             dofile(\"{}\").setup({{ bin = \"{exe}\" }})\n\
+             -- <<< dffy <<<\n",
+            plugin.display()
+        )
+    );
+    assert!(read(&plugin).contains("rex.action"));
+    assert_eq!(
+        std::fs::read_to_string(b.join("calls")).expect("rex ran"),
+        format!("config check --json {}\nconfig reload\n", init.display())
+    );
+
+    insta::assert_snapshot!(rex(&["install"]), @r#"
+    current   ~/.config/rex/plugins/dffy/init.lua  the actions
+    current   ~/.config/rex/init.lua  the block that loads them
+    reloaded  Rex's config: search "Dffy" in its command palette
+    "#);
+    assert_eq!(read(&init).matches("-- >>> dffy >>>").count(), 1);
+
+    std::fs::write(&init, read(&init).replace(exe, "/old/bin/dffy")).expect("edit");
+    insta::assert_snapshot!(rex(&["status"]), @r"
+    current   ~/.config/rex/plugins/dffy/init.lua  the actions
+    outdated  ~/.config/rex/init.lua  the block that loads them
+    ");
+    let updated = rex(&["install"]);
+    assert!(
+        updated.contains("updated   ~/.config/rex/init.lua"),
+        "{updated}"
+    );
+    assert!(read(&init).contains(exe) && !read(&init).contains("/old/bin/dffy"));
+
+    insta::assert_snapshot!(rex(&["remove"]), @r#"
+    removed   ~/.config/rex/plugins/dffy/init.lua  the actions
+    removed   ~/.config/rex/init.lua  the block that loads them
+    reloaded  Rex's config
+    "#);
+    assert_eq!(read(&init), REX_BINDING);
+    assert!(!h.join(".config/rex/plugins/dffy").exists());
+    let calls = std::fs::read_to_string(b.join("calls")).expect("rex ran");
+    assert!(calls.ends_with("config reload\n"), "{calls}");
+}
+
+/// An init.lua kept elsewhere and linked in, as dotfiles are, is written
+/// through and stays a link.
+#[test]
+fn rex_install_writes_through_a_linked_init_lua() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("home");
+    let bin = rex_stub();
+    let (d, h, b) = (dir.path(), home.path(), bin.path());
+    write(h, "dotfiles/rex/init.lua", REX_BINDING);
+    std::fs::create_dir_all(h.join(".config/rex")).expect("mkdir");
+    let init = h.join(".config/rex/init.lua");
+    std::os::unix::fs::symlink(h.join("dotfiles/rex/init.lua"), &init).expect("link");
+    let installed = dffy_rex(d, h, b, &["install"]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    assert!(init.is_symlink());
+    assert!(read(&h.join("dotfiles/rex/init.lua")).contains("-- >>> dffy >>>"));
+    let removed = dffy_rex(d, h, b, &["remove"]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert!(init.is_symlink());
+    assert_eq!(read(&h.join("dotfiles/rex/init.lua")), REX_BINDING);
+}
+
+/// When `rex config check` finds an error, init.lua and the actions are
+/// put back as they were and Rex isn't reloaded.
+#[test]
+fn rex_install_puts_everything_back_when_the_check_fails() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("home");
+    let bin = rex_stub();
+    let (d, h, b) = (dir.path(), home.path(), bin.path());
+    write(h, ".config/rex/init.lua", REX_BINDING);
+    write(
+        h,
+        ".config/rex/plugins/dffy/init.lua",
+        "-- an older dffy's\n",
+    );
+    std::fs::write(
+        b.join("check-fails"),
+        r#"{"actions":[],"diagnostics":[{"severity":"warning","source":"init.lua:1","message":"a warning"},{"severity":"error","source":"init.lua:2","message":"rex.bind: expected a string, got table"}]}"#,
+    )
+    .expect("write");
+    let refused = dffy_rex(d, h, b, &["install"]);
+    assert_eq!(refused.status.code(), Some(128));
+    insta::assert_snapshot!(stderr(&refused), @r"
+    error: rex config check failed, so ~/.config/rex/init.lua and ~/.config/rex/plugins/dffy/init.lua are as they were:
+    init.lua:2: rex.bind: expected a string, got table
+    ");
+    assert_eq!(read(&h.join(".config/rex/init.lua")), REX_BINDING);
+    assert_eq!(
+        read(&h.join(".config/rex/plugins/dffy/init.lua")),
+        "-- an older dffy's\n"
+    );
+    let calls = std::fs::read_to_string(b.join("calls")).expect("rex ran");
+    assert!(!calls.contains("reload"), "{calls}");
+}
+
+/// Without `rex`, `install` still writes, creating init.lua, and says how
+/// to load the actions.
+#[test]
+fn rex_install_without_rex_says_to_reload() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = tempfile::tempdir().expect("home");
+    let empty = tempfile::tempdir().expect("no rex");
+    let (d, h) = (dir.path(), home.path());
+    let installed = dffy_rex(d, h, empty.path(), &["install"]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    insta::assert_snapshot!(stdout(&installed), @r"
+    created   ~/.config/rex/plugins/dffy/init.lua  the actions
+    added     ~/.config/rex/init.lua  the block that loads them
+    rex wasn't found: run rex config reload to load the change
+    ");
+    assert!(read(&h.join(".config/rex/init.lua")).starts_with("-- >>> dffy >>>\n"));
 }

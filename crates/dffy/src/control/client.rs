@@ -267,7 +267,7 @@ fn in_worktree(cwd: &Path, worktree: &Path, path: &str) -> Result<String, String
 }
 
 /// `path[:line[:old|:new]]`, the line 1-based.
-fn place(at: &str) -> (&str, Option<u64>, Option<&'static str>) {
+pub(crate) fn place(at: &str) -> (&str, Option<u64>, Option<&'static str>) {
     let (rest, side) = match at.rsplit_once(':') {
         Some((rest, "old")) => (rest, Some("old")),
         Some((rest, "new")) => (rest, Some("new")),

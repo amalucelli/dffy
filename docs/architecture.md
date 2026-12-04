@@ -169,6 +169,7 @@ The `dffy` binary: CLI, printed output, pager mode, the viewer, the MCP server a
 | `navigator` | `dffy __navigate`, the helper process that holds a repository's navigators and their index for one host, its protocol's values (`wire`, written and read by both sides) and a host's handle on it (`client`). The index lives there so that its exit gives the memory back ([navigate.md](navigate.md)). |
 | `doctor` | `dffy doctor`: facts gathered side by side and judged into checks. `--json` and `--verbose` list the checks one by one, and the text report folds them into a row per thing. |
 | `agents` | `dffy agents`: the skill it installs where coding agents read skills, and the guide `dffy agents show` prints, naming only what this build has ([agents.md](agents.md)). |
+| `rex` | `dffy rex`: dffy's actions in the Rex terminal's command palette. The actions are Lua, `rex.lua`, written beside Rex's config file with a block in that file that loads them. They run dffy and drive a running viewer through `dffy ctl`, or start one at the same place with `--open` or `--thread` ([viewer.md](viewer.md#rexs-command-palette)). |
 | `bench` | Entry points for the benchmarks. |
 
 The `plugin` submodules:

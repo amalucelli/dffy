@@ -361,7 +361,7 @@ fn remove(judged: &[(Place, State)], dry_run: bool) -> Result<Vec<Option<Action>
 }
 
 /// `path` with the home directory as `~`.
-fn short(path: &Path, home: Option<&Path>) -> String {
+pub(crate) fn short(path: &Path, home: Option<&Path>) -> String {
     let shown = match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rel) => format!("~/{}", rel.display()),
         None => path.display().to_string(),

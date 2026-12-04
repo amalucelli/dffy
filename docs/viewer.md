@@ -1035,6 +1035,51 @@ tmux in zellij and zellij in tmux look the same, and get a tmux window.
 
 Otherwise `cd <the working tree>` goes on the clipboard, and the status bar says why: a terminal dffy doesn't know, one it can't drive from outside (kitty without remote control), or a command that failed.
 
+## Rex's command palette
+
+`dffy rex install` puts dffy's actions in the command palette (`cmd+shift+p`) of the [Rex](https://www.superlogical.com/rex) terminal, under `Dffy`. Each works on the repository of the focused pane: where its foreground program is, else the directory its shell last reported.
+
+```sh
+dffy rex install   # write the actions and load them in Rex
+dffy rex status    # are they there, and current?
+dffy rex remove    # take them out
+```
+
+| Action | What it does |
+|---|---|
+| `Dffy: Review Changes` | Opens dffy with `--watch` in a split beside the pane. |
+| `Dffy: Review This Branch` | Opens `dffy diff --watch --merge-base <base>` in a split. The base is the branch `origin/HEAD` names, else `main`. |
+| `Dffy: Since Checkpoint` | Opens `dffy diff --watch --since-checkpoint` in a split. |
+| `Dffy: Pull Requests…` | Opens `dffy pr` in a split, which lists pull requests through the [review plugin](review-github.md). |
+| `Dffy: Take Checkpoint` | Runs `dffy checkpoint`. The checkpoint's number is the action's result. |
+| `Dffy: Go to File…` | Lists the changed files, and shows the one you pick in the viewer running in the repository (`dffy ctl open`). With no viewer running there, it opens `dffy --watch --open <path>` in a split. |
+| `Dffy: Go to Thread…` | Lists the current branch's review threads, and focuses the one you pick in the running viewer (`dffy ctl focus`). With no viewer running there, it opens `dffy --watch --thread <id>` in a split. |
+
+The actions have no keys. Bind one in Rex's config file with `rex.bind` and its name: `dffy_review`, `dffy_review_branch`, `dffy_since_checkpoint`, `dffy_pr`, `dffy_checkpoint`, `dffy_goto_file` or `dffy_goto_thread`.
+
+`install` writes the actions to `plugins/dffy/init.lua` beside Rex's config file: `REX_CONFIG`, else `rex/init.lua` in `XDG_CONFIG_HOME` or `~/.config`. It adds a block to the end of the config file that loads them:
+
+```lua
+-- >>> dffy >>>
+-- Managed by `dffy rex install`; `dffy rex remove` takes it out.
+dofile("/Users/you/.config/rex/plugins/dffy/init.lua").setup({ bin = "/opt/homebrew/bin/dffy" })
+-- <<< dffy <<<
+```
+
+`bin` is the dffy that ran `install`, as Rex runs commands with its server's `PATH`. Run `install` again after moving dffy. It replaces the block where it is, so the actions are listed once.
+
+Then `rex config check` reads the config file. If it finds an error, both files are put back as they were, and `install` fails with the errors. Otherwise `rex config reload` has Rex read its config file again, which is the one `REX_CONFIG` names in the Rex server's environment. Without `rex` in `REX_BIN_DIR` or on `PATH`, `install` writes the files and says to run `rex config reload`.
+
+`status` reports each file:
+
+| Status | Meaning |
+|---|---|
+| `current` | What this dffy writes. |
+| `outdated` | From another dffy, or edited since. `install` rewrites it. |
+| `missing` | Not there. |
+
+`remove` takes the block and `plugins/dffy/` out and reloads Rex. A config file that is a symlink, such as one into your dotfiles, is written through and stays a link.
+
 ## Phones and small screens
 
 Under 16 rows or 100 columns, as on a phone, there's no frame. A title row and a status row are the only chrome, and every other row shows code. Under 100 columns the title becomes a file switcher, `‹ 3/12 name.rs ›`, with tap targets. A tap on an arrow moves between files, and a tap on the name opens the picker.

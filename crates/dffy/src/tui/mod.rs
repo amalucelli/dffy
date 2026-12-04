@@ -52,7 +52,7 @@ pub(crate) use app::{
 pub(crate) use tree::bench_all_files;
 pub(crate) use worker::Done;
 
-use crate::control::viewer::Reply;
+use crate::control::viewer::{Inbound, Reply};
 use crate::control::{object, text};
 use crate::daemon::client::{self, Subscription};
 use crate::pager::stdin::Stdin;
@@ -153,7 +153,10 @@ pub(crate) enum Event {
     /// The agent plugin initialized, listing these agents, or couldn't.
     Agents(Result<Vec<agent::Agent>, String>),
     /// A request from the control API, or what's subscribed to now.
-    Control(crate::control::viewer::Inbound),
+    Control(Inbound),
+    /// What [`Opening::at`] asked of the view failed, as the control API
+    /// would have answered.
+    OpeningFailed(String),
     /// A tab opened in the user's terminal at `dir`, as the note says, or
     /// why not.
     Terminal {
@@ -364,10 +367,23 @@ pub(crate) enum ReviewStart {
     Detect,
 }
 
+/// Where the viewer starts, as its command line says.
+#[derive(Default)]
+pub(crate) struct Opening {
+    /// `--focus`: the first file under this path.
+    pub focus: Option<BString>,
+    /// `--open` or `--thread`: the control API's request that shows it,
+    /// asked of the view once the first frame is out and the diff's files
+    /// are listed, as a path the list hasn't reached yet can't be told
+    /// from one outside the diff. A failure goes to the status bar.
+    pub at: Option<crate::control::viewer::Command>,
+}
+
 /// Runs the viewer on `tty` for `plan` until the user quits. An empty diff
 /// prints [`print::empty_message`] instead, without taking over the screen,
-/// unless watching or opening a review: then the viewer waits for changes.
-/// Looking for the branch's review doesn't hold an empty diff open.
+/// unless watching, opening a review or starting at a place: then the viewer
+/// waits for changes. Looking for the branch's review doesn't hold an empty
+/// diff open.
 #[expect(
     clippy::too_many_lines,
     reason = "the viewer's startup in order: workers, change set, first file, session"
@@ -376,7 +392,7 @@ pub(crate) fn run(
     tty: &Tty,
     plan: Plan,
     revisions: Revisions,
-    focus: Option<BString>,
+    Opening { focus, at }: Opening,
     description: String,
     start: Option<ReviewStart>,
     ctx: &Ctx,
@@ -453,7 +469,7 @@ pub(crate) fn run(
                 let opened = start
                     .as_ref()
                     .is_some_and(|p| !matches!(p, ReviewStart::Detect));
-                if watch || commit.is_some() || opened {
+                if watch || commit.is_some() || opened || at.is_some() {
                     break None;
                 }
                 let mut c = Canvas::default();
@@ -598,6 +614,7 @@ pub(crate) fn run(
         gate: None,
         register,
         control: None,
+        at,
         agent: None,
         agent_config: ctx.config.agent.clone(),
         asks: HashMap::new(),
@@ -714,6 +731,7 @@ pub(crate) fn run_piped(tty: &Tty, stdin: Stdin, ctx: &Ctx) -> Result<ExitCode, 
         gate: Some(gate),
         register: None,
         control: None,
+        at: None,
         agent: None,
         agent_config: None,
         asks: HashMap::new(),
@@ -970,6 +988,8 @@ struct Session<'a> {
     register: Option<crate::control::viewer::Info>,
     /// The registration, for the viewer's life.
     control: Option<crate::control::viewer::Registration>,
+    /// [`Opening::at`], until it's asked of the view.
+    at: Option<crate::control::viewer::Command>,
     /// The agent plugin's process, started on the first ask, for the
     /// viewer's life, and the config's `agent` it's given.
     agent: Option<agent::Plugin>,
@@ -1220,6 +1240,19 @@ impl Session<'_> {
                 // The threads they placed and the jobs they want go out
                 // before the loop waits.
                 continue;
+            }
+            if !app.listing()
+                && let Some(command) = self.at.take()
+            {
+                let events = self.events.clone();
+                let reply = Reply::own(move |result| {
+                    if let Err(fault) = result {
+                        events.send(Event::OpeningFailed(fault.message)).ok();
+                    }
+                });
+                (self.events)
+                    .send(Event::Control(Inbound::Command(command, reply)))
+                    .ok();
             }
             self.hand_off(app);
             let first = match app.deadline() {

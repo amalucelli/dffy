@@ -1047,6 +1047,7 @@ dffy rex remove    # take them out
 
 | Action | What it does |
 |---|---|
+| `Dffy: Toggle` | Opens `dffy --watch` in a floating pane over the window's others. Again, it minimizes the pane when that has focus, else shows and focuses it. The session has one for each repository, found by its label, `dffy`: from another window, it moves there as it is. |
 | `Dffy: Review Changes` | Opens dffy with `--watch` in a split beside the pane. |
 | `Dffy: Review This Branch` | Opens `dffy diff --watch --merge-base <base>` in a split. The base is the branch `origin/HEAD` names, else `main`. |
 | `Dffy: Since Checkpoint` | Opens `dffy diff --watch --since-checkpoint` in a split. Without a checkpoint the action fails, saying so, and opens nothing. |
@@ -1054,8 +1055,11 @@ dffy rex remove    # take them out
 | `Dffy: Take Checkpoint` | Runs `dffy checkpoint`. The checkpoint's number is the action's result. |
 | `Dffy: Go to File…` | Lists the changed files, and shows the one you pick in the viewer running in the repository (`dffy ctl open`). With no viewer running there, it opens `dffy --watch --goto <path>` in a split. |
 | `Dffy: Go to Thread…` | Lists the current branch's review threads, and focuses the one you pick in the running viewer (`dffy ctl focus`). With no viewer running there, it opens `dffy diff --watch --thread <id> --merge-base <base>` in a split, with the base Review This Branch uses, or `dffy --watch --thread <id>` when there's none. |
+| `Dffy: Open Threads…` | Lists the current branch's open review threads. For the one you pick, `Go to` shows it as `Go to Thread` does, `Reply…` asks for a reply, yours, and `Resolve` resolves it. After those two the list comes back, until you close it or no thread is open. |
 
-The actions have no keys. Bind one in Rex's config file with `rex.bind` and its name: `dffy_review`, `dffy_review_branch`, `dffy_since_checkpoint`, `dffy_reviews`, `dffy_checkpoint`, `dffy_goto_file` or `dffy_goto_thread`.
+`Go to File`, `Go to Thread` and `Open Threads` use a viewer in the window, else one elsewhere in the session, and show its pane: `Toggle`'s moves to the window, and any other is focused where it is.
+
+The actions have no keys. Bind one in Rex's config file with `rex.bind` and its name: `dffy_toggle`, `dffy_review`, `dffy_review_branch`, `dffy_since_checkpoint`, `dffy_reviews`, `dffy_checkpoint`, `dffy_goto_file`, `dffy_goto_thread` or `dffy_threads`. For example, `rex.bind("cmd+j", "dffy_toggle")`.
 
 `install` writes the actions to `plugins/dffy/init.lua` beside Rex's config file: `REX_CONFIG`, else `rex/init.lua` in `XDG_CONFIG_HOME` or `~/.config`. It adds a block to the end of the config file that loads them:
 

@@ -2,6 +2,19 @@
 
 The big changes in each release. Plugins and features marked experimental can still change between releases.
 
+## 0.7.0 (2026-12-09)
+
+After upgrading, run `dffy rex install` again for Rex's new actions. If they aren't in its command palette, quit and reopen Rex.
+
+### Added
+
+- **dffy in a floating pane in Rex**: `Dffy: Toggle` in the command palette floats dffy over the window's panes, and minimizes it when it has focus. One viewer for each repository follows you between tabs and keeps its place. To put it on a key, add `rex.bind("cmd+j", "dffy_toggle")` to Rex's config file. See [docs/viewer.md](docs/viewer.md#rexs-command-palette).
+- **Review threads from Rex's palette**: `Dffy: Open Threads…` lists the branch's open threads, to show one, reply to it or resolve it without opening the viewer.
+
+### Changed
+
+- Rex's `Go to File` and `Go to Thread` show the pane of the viewer they move, even minimized or in another tab. With several viewers in a repository they use one in the window, else one elsewhere in the session, instead of opening another.
+
 ## 0.6.0 (2026-12-04)
 
 ### Added

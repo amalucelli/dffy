@@ -23,8 +23,8 @@ use super::model::reload::{Check, Written};
 use super::model::{self, Comments, Hint, Part, Posting};
 use crate::plugin::agent;
 use crate::plugin::review::{
-    self, Listed, Naming, Plan, Push, Reason, Request, ReviewEvent, ReviewLabel, Said, Session,
-    State,
+    self, CheckState, HostCheck, HostChecks, Listed, Naming, Plan, Push, Reason, Request,
+    ReviewEvent, ReviewLabel, Said, Session, State,
 };
 
 /// No input for this long makes you idle until the next key, which the
@@ -165,6 +165,8 @@ pub(crate) struct Mode {
     /// since are this review's, and the dialog sends them unasked.
     pub started: u64,
     pub plans: Plans,
+    /// How its checks on the host last went, and why asking failed since.
+    checks: (Option<HostChecks>, Option<String>),
 }
 
 impl Mode {
@@ -181,6 +183,7 @@ impl Mode {
             comments_moved: false,
             started: model::text::now(),
             plans: Plans::default(),
+            checks: (None, None),
         }
     }
 
@@ -221,6 +224,99 @@ impl Mode {
         self.session.state.filter(|s| *s != State::Open)
     }
 }
+
+/// Where a review's checks on its host stand, taken together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// The host hasn't said yet.
+    Asking,
+    /// It has none, or they all were skipped.
+    None,
+    /// All of them passed but those skipped.
+    Passed,
+    /// Some failed, whatever the others do.
+    Failed,
+    /// Some haven't ended, and none failed.
+    Running,
+    /// Some were cancelled, and none failed or still runs.
+    Cancelled,
+    /// Not all could be read, and none that could failed.
+    Unread,
+    /// They're of another commit than what's shown, whatever they say.
+    OtherCommit,
+}
+
+/// What a review's host says of its checks, and of merging it. The host's
+/// own words are in it, for a frontend to escape as it draws them.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct HostSays<'a> {
+    pub standing: Standing,
+    /// `2 of 14 failed: build, lint`.
+    pub words: String,
+    pub checks: &'a [HostCheck],
+    /// Whether it can be merged, once the host says.
+    pub merge: Option<Merge>,
+}
+
+/// Whether a review can be merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Merge {
+    pub can: bool,
+    /// All it waits for is a review that the user can give.
+    pub waits: bool,
+    /// `can't be merged: it conflicts with main`.
+    pub words: String,
+}
+
+/// `checks` in words, as one thing: where they stand, and what to say.
+fn in_words(checks: &HostChecks, unread: Option<&str>) -> (Standing, String) {
+    let of = |state| checks.checks.iter().filter(move |c| c.state == state);
+    let all = checks.checks.len();
+    let unread = unread.map(|why| match all {
+        0 => format!("can't be read: {why}"),
+        _ => format!("can't all be read: {why}"),
+    });
+    let some = |state, did: &str| {
+        let required = of(state).filter(|c| c.required);
+        let others = of(state).filter(|c| !c.required);
+        let names: Vec<&str> = required.chain(others).map(|c| c.name.as_str()).collect();
+        let shown = names.len().min(NAMED);
+        let mut words = format!(
+            "{} of {all} {did}: {}",
+            names.len(),
+            names[..shown].join(", ")
+        );
+        if names.len() > shown {
+            let _ = write!(words, " and {} more", names.len() - shown);
+        }
+        words
+    };
+    if of(CheckState::Failed).next().is_some() {
+        let mut words = some(CheckState::Failed, "failed");
+        if let Some(unread) = unread {
+            let _ = write!(words, " · {unread}");
+        }
+        (Standing::Failed, words)
+    } else if let Some(unread) = unread {
+        (Standing::Unread, unread)
+    } else if of(CheckState::Running).next().is_some() {
+        (Standing::Running, "still running".to_owned())
+    } else if of(CheckState::Cancelled).next().is_some() {
+        (
+            Standing::Cancelled,
+            some(CheckState::Cancelled, "cancelled"),
+        )
+    } else if of(CheckState::Passed).next().is_some() {
+        (Standing::Passed, "passed".to_owned())
+    } else if all > 0 {
+        (Standing::None, "all skipped".to_owned())
+    } else {
+        (Standing::None, "none".to_owned())
+    }
+}
+
+/// How many of the checks that failed are named.
+const NAMED: usize = 3;
 
 /// What `post --dry-run` last said posting would do with each draft. It
 /// runs in the background after the drafts change, never while a post
@@ -511,6 +607,8 @@ pub(crate) struct Reviewing {
     idle: bool,
     /// Whether you're idle, when that changed and the plugin isn't told yet.
     idle_changed: Option<bool>,
+    /// A frontend shows the checks of the review's host.
+    checks_shown: bool,
     /// When the comments were last read again for a run's writes.
     reloaded: Option<Instant>,
     /// A read held back by [`RELOAD_EVERY`], when it's due and how it
@@ -1252,9 +1350,110 @@ impl Reviewing {
                     return vec![Effect::Redraw];
                 }
             }
+            Push::Checks { id, said } => {
+                if let Some(mode) = mode.filter(|m| m.session.id == id) {
+                    let next = match said {
+                        Ok(checks) => (Some(checks), None),
+                        Err(why) => (mode.checks.0.clone(), Some(why)),
+                    };
+                    if next != mode.checks {
+                        mode.checks = next;
+                        return vec![Effect::Redraw];
+                    }
+                }
+            }
             Push::Log(said) => return vec![Effect::Say(said)],
         }
         Vec::new()
+    }
+
+    /// A frontend shows the checks of the review's host, or no longer does:
+    /// the plugin asks the host about them only while one does. What it said
+    /// before that isn't known to be so any more.
+    pub(crate) fn watch_checks(&mut self, shown: bool) {
+        if shown
+            && !self.checks_shown
+            && let Some(mode) = &mut self.mode
+        {
+            mode.checks = (None, None);
+        }
+        self.checks_shown = shown;
+    }
+
+    /// The review whose checks the plugin is to watch now, if any, for
+    /// [`review::Plugin::watch_checks`].
+    pub(crate) fn checks_watched(&self) -> Option<&str> {
+        let mode = self.mode.as_ref().filter(|_| self.checks_shown)?;
+        Some(&mode.session.id)
+    }
+
+    /// What the host of the review shown says of its checks; `None` off a
+    /// review, and when the plugin doesn't say.
+    pub(crate) fn host_says(&self) -> Option<HostSays<'_>> {
+        self.naming.as_ref().filter(|naming| naming.checks)?;
+        let mode = self.mode.as_ref()?;
+        let (checks, failed) = &mode.checks;
+        let Some(checks) = checks else {
+            let (standing, words) = match failed {
+                Some(why) => (Standing::Unread, format!("can't be read: {why}")),
+                None => (Standing::Asking, "asking…".to_owned()),
+            };
+            return Some(HostSays {
+                standing,
+                words,
+                checks: &[],
+                merge: None,
+            });
+        };
+        let unread = failed.as_ref().or(checks.unread.as_ref());
+        let (mut standing, mut words) = in_words(checks, unread.map(String::as_str));
+        // The working tree may hold what no commit does.
+        let worktree = mode.plain.is_some() && !mode.since_last;
+        if worktree || checks.head != mode.session.head {
+            standing = Standing::OtherCommit;
+            let _ = write!(words, ", on {}", short(&checks.head));
+        }
+        Some(HostSays {
+            standing,
+            words,
+            checks: &checks.checks,
+            merge: (checks.merge.as_ref()).map(|merge| {
+                let waits = !merge.why.is_empty() && merge.why.iter().all(|why| why.review);
+                let why = merge.why.iter().filter(|why| waits || !why.review);
+                let why: Vec<&str> = why.map(|why| why.words.as_str()).collect();
+                Merge {
+                    can: merge.can,
+                    waits: waits && !merge.can,
+                    words: match (merge.can, &why[..]) {
+                        (true, _) => "can be merged".to_owned(),
+                        (false, []) => "can't be merged".to_owned(),
+                        (false, why) => format!("can't be merged: {}", why.join(", ")),
+                    },
+                }
+            }),
+        })
+    }
+
+    /// Whether a review that the user can give is all that the host of the
+    /// one shown waits for to merge it.
+    pub(crate) fn waits_for_review(&self) -> bool {
+        let merge = self.host_says().and_then(|host| host.merge);
+        merge.is_some_and(|merge| merge.waits)
+    }
+
+    /// What the host of the review shown says that keeps it from going in,
+    /// besides its checks and the user's own review, a few words each.
+    pub(crate) fn held_back(&self) -> Vec<String> {
+        let Some(mode) = &self.mode else {
+            return Vec::new();
+        };
+        let merge = self.host_says().and_then(|host| host.merge);
+        let merge = merge.filter(|merge| !merge.can && !merge.waits);
+        let merge = merge.map(|merge| merge.words);
+        let checked = mode.checks.0.as_ref().map(|checks| &checks.head);
+        let newer = mode.moved.is_some() || checked.is_some_and(|head| *head != mode.session.head);
+        let newer = newer.then(|| format!("{} has newer commits than these", mode.label));
+        merge.into_iter().chain(newer).collect()
     }
 
     /// Before a `prepare`'s or `pull`'s word is read: the threads the
@@ -1650,6 +1849,24 @@ impl Reviewing {
         let mode = self.mode.as_ref()?;
         let (_, drafts) = comments?.counts();
         (drafts > 0).then(|| format!("{}: {} not posted", mode.label, plural(drafts, "draft")))
+    }
+
+    /// What names the review the diff shown is of, by its plugin and its id
+    /// there, and whether it's only what changed since your last one;
+    /// `None` while the diff is the working tree's changes, though a review
+    /// was found for the branch.
+    pub(crate) fn reviewed(&self) -> Option<String> {
+        let mode = self.mode.as_ref().filter(|_| !self.shows_plain())?;
+        let since = if mode.since_last {
+            " --since-last-review"
+        } else {
+            ""
+        };
+        Some(format!(
+            "{} {}{since}",
+            self.plugin.as_deref()?,
+            mode.session.id
+        ))
     }
 
     /// The review session the session pointer names: its comments file,

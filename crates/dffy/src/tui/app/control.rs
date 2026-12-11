@@ -232,7 +232,7 @@ impl App {
     /// runs: an agent asked to only read may reach this through dffy's own
     /// MCP server, which its harness can load, and applying writes files.
     fn control_apply(&mut self, id: &str, reply: Reply) -> Option<Action> {
-        if self.asking.busy() {
+        if self.asking.busy() || self.grouping.busy() {
             let key = (self.thread_key_name(crate::keys::Action::ApplySuggestion))
                 .unwrap_or_else(|| "apply_suggestion".to_owned());
             reply.send(Err(Fault::new(
@@ -298,7 +298,7 @@ impl App {
         } else {
             self.leave_for(file);
         }
-        if self.pane == Pane::Tree {
+        if self.pane == Pane::Tree || self.overview_shown() {
             self.leave_panel();
         }
         self.doc.selection = None;
@@ -510,7 +510,7 @@ impl App {
                 "{path} isn't in this diff, so thread {root} isn't shown"
             ))
         })?;
-        if self.pane == Pane::Tree {
+        if self.pane == Pane::Tree || self.overview_shown() {
             self.leave_panel();
         }
         self.doc.selection = None;

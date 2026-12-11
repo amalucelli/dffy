@@ -1,0 +1,241 @@
+//! What's so of the decisions on a diff now: where the code that proves each
+//! is, whether it's as it was, and which went with it.
+
+use std::collections::HashMap;
+
+use dffy_core::annotation::Anchor;
+use dffy_core::bstr::{BStr, BString, ByteSlice as _};
+use dffy_core::diff::Text;
+use dffy_core::document::Side;
+use dffy_core::git::{MAX_DIFF_BYTES, Repo, Snapshot};
+
+use super::raised::{Pinned, Raised, digest};
+use super::{Decision, Proof, State};
+use crate::review::groups::summary::{Now, Summary};
+
+/// The diff as it is now, for [`Settled::read`].
+pub(crate) struct Basis<'a> {
+    pub repo: &'a Repo,
+    /// Its old and its new side; `None` outside git, where no code is read.
+    pub snapshots: Option<[Snapshot; 2]>,
+    /// Every change of it.
+    pub now: &'a [Now<'a>],
+}
+
+/// What's so of the decisions on a diff.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Settled {
+    /// Which they are; `None` before an agent raised any.
+    of: Option<Which>,
+    /// Those whose code is still there, none of them decided yet.
+    pub(super) decisions: Vec<Decision>,
+    /// How many went with their code.
+    pub(super) gone: usize,
+    /// How many files changed since the agent answered.
+    pub(super) files: usize,
+}
+
+/// Some decisions: when their agent said so, and digests of each, of its
+/// code as it was and of what it says.
+type Which = (String, Vec<(String, [u64; 2])>);
+
+fn which(summary: &Summary) -> Option<Which> {
+    summary.raised()?;
+    let all = (summary.all()).map(|(of, _)| (of.id.clone(), [of.digest(), of.words()]));
+    Some((summary.at.clone(), all.collect()))
+}
+
+impl Settled {
+    /// Those that the agent of `summary` raised. It reads the code of each,
+    /// so it's work for another thread than one that draws.
+    pub(crate) fn read(basis: &Basis, summary: Option<&Summary>) -> Self {
+        let Some((summary, of)) = summary.and_then(|summary| Some((summary, which(summary)?)))
+        else {
+            return Self::default();
+        };
+        let load = loader(basis.repo, basis.snapshots);
+        let changes = basis.now.iter().map(|now| {
+            let path = now.entry.path.to_str_lossy().into_owned();
+            (path, now.entry.id.as_str(), now.start)
+        });
+        let mut code = Code::new(&load, changes);
+        let decisions: Vec<Decision> = (summary.all())
+            .filter_map(|(raised, unsaid)| {
+                let settled = code.settle(raised)?;
+                Some(Decision { unsaid, ..settled })
+            })
+            .collect();
+        Self {
+            gone: of.1.len() - decisions.len(),
+            of: Some(of),
+            files: summary.changed_since(basis.now),
+            decisions,
+        }
+    }
+
+    /// Whether it's of what the agent of `summary` raised.
+    pub(super) fn is_of(&self, summary: Option<&Summary>) -> bool {
+        self.of == summary.and_then(which)
+    }
+}
+
+/// `raised`, its code as it was then.
+pub(super) fn as_raised((raised, unsaid): (&Raised, bool)) -> Decision {
+    let proof = raised.proof.iter().map(|pinned| {
+        let lines = pinned.start..pinned.start + pinned.anchor.lines.len();
+        proof(pinned, lines, pinned.anchor.clone())
+    });
+    Decision {
+        unsaid,
+        ..decision(raised, proof.collect(), raised.digest())
+    }
+}
+
+fn proof(pinned: &Pinned, lines: std::ops::Range<usize>, code: Anchor) -> Proof {
+    Proof {
+        path: pinned.path.as_str().into(),
+        side: pinned.side,
+        lines,
+        note: pinned.note.clone(),
+        code,
+    }
+}
+
+fn decision(raised: &Raised, proof: Vec<Proof>, digest: u64) -> Decision {
+    Decision {
+        id: raised.id.clone(),
+        stake: raised.stake.clone(),
+        says: raised.says.clone(),
+        wrong: raised.wrong.clone(),
+        question: raised.question.clone(),
+        proof,
+        needs: raised.needs,
+        undo: raised.undo,
+        agent: raised.agent.clone(),
+        mark: raised.mark.clone(),
+        changed: digest != raised.digest(),
+        state: State::Open,
+        before: None,
+        unsaid: false,
+        digest,
+        words: raised.words(),
+    }
+}
+
+/// What reads a file of a diff's side.
+pub(in crate::review::groups) type Load<'a> = &'a dyn Fn(&BStr, Side) -> Option<Text>;
+
+/// Reads the files of `repo` that `snapshots` have.
+pub(in crate::review::groups) fn loader(
+    repo: &Repo,
+    snapshots: Option<[Snapshot; 2]>,
+) -> impl Fn(&BStr, Side) -> Option<Text> {
+    move |path, side| {
+        let inside = path
+            .split(|&b| b == b'/')
+            .all(|of| !of.is_empty() && of != b"." && of != b"..");
+        let at = snapshots.filter(|_| inside)?[side.index()];
+        let side = repo.side_at(at, path).ok()??;
+        let bytes = repo.load(path, &side).ok()?;
+        let read = u64::try_from(bytes.len()).is_ok_and(|len| len < MAX_DIFF_BYTES);
+        (read && !bytes.contains(&0)).then(|| Text::new(bytes))
+    }
+}
+
+/// The code of a diff, to find in it what proves a decision.
+pub(in crate::review::groups) struct Code<'a> {
+    load: Load<'a>,
+    read: HashMap<(BString, usize), Option<Text>>,
+    /// By path, the definitions that change, by [`super::super::Entry::id`],
+    /// each with the line it starts on.
+    changes: HashMap<String, HashMap<&'a str, Option<usize>>>,
+}
+
+impl<'a> Code<'a> {
+    /// Of what `load` reads, with the `changes` of the diff: each one's path,
+    /// id and the line it starts on.
+    pub(in crate::review::groups) fn new(
+        load: Load<'a>,
+        changes: impl IntoIterator<Item = (String, &'a str, Option<usize>)>,
+    ) -> Self {
+        let mut by_path: HashMap<String, HashMap<&str, Option<usize>>> = HashMap::new();
+        for (path, id, start) in changes {
+            by_path.entry(path).or_default().insert(id, start);
+        }
+        Self {
+            load,
+            read: HashMap::new(),
+            changes: by_path,
+        }
+    }
+
+    /// The text of the file at `path` on `side`.
+    pub(super) fn text(&mut self, path: &BStr, side: Side) -> Option<&Text> {
+        let load = self.load;
+        let key = (path.to_owned(), side.index());
+        let read = self.read.entry(key).or_insert_with(|| load(path, side));
+        read.as_ref()
+    }
+
+    /// `raised` with its code as it's now; `None` when what it's of in the
+    /// change is gone.
+    pub(in crate::review::groups) fn settle(&mut self, raised: &Raised) -> Option<Decision> {
+        let mut there = false;
+        let mut found = Vec::new();
+        let mut of = Vec::new();
+        for pinned in &raised.proof {
+            let Some((lines, code)) = self.place(pinned) else {
+                continue;
+            };
+            there |= pinned.within.is_some();
+            let path = pinned.path.as_bytes().as_bstr();
+            of.push((path, pinned.side, code.lines.clone()));
+            found.push(proof(pinned, lines, code));
+        }
+        there.then(|| decision(raised, found, digest(of.into_iter())))
+    }
+
+    /// `raised` with its lines where they are now, but for those that are
+    /// gone.
+    pub(super) fn moved(&mut self, raised: &Raised) -> Raised {
+        let proof = raised.proof.iter().filter_map(|pinned| {
+            let (lines, _) = self.place(pinned)?;
+            Some(Pinned {
+                start: lines.start,
+                ..pinned.clone()
+            })
+        });
+        Raised {
+            proof: proof.collect(),
+            ..raised.clone()
+        }
+    }
+
+    /// Where the lines of `pinned` are now, and what they say: what has
+    /// taken their place, if they changed.
+    fn place(&mut self, pinned: &Pinned) -> Option<(std::ops::Range<usize>, Anchor)> {
+        // Of its definition, the line it started on and what it changes now.
+        let mut home = None;
+        if let Some(within) = &pinned.within {
+            let changes = self.changes.get(&within.path)?;
+            let definition = within.definition.as_ref();
+            home = definition.map(|(id, was)| (*was, changes.get(id.as_str()).copied()));
+        }
+        let text = self.text(pinned.path.as_bytes().as_bstr(), pinned.side)?;
+        let lines = match (pinned.anchor.place(text, pinned.start), home) {
+            (Some(lines), _) => lines,
+            // Its definition doesn't change any more, or isn't there.
+            (None, Some((_, None))) => return None,
+            (None, home) => {
+                let start = match home {
+                    Some((was, Some(Some(now)))) => (pinned.start + now).saturating_sub(was),
+                    _ => pinned.start,
+                };
+                let start = start.min(text.len().checked_sub(1)?);
+                start..(start + pinned.anchor.lines.len()).min(text.len())
+            }
+        };
+        let said = Anchor::new(text, lines.clone());
+        Some((lines, said))
+    }
+}

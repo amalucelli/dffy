@@ -2,6 +2,28 @@
 
 The big changes in each release. Plugins and features marked experimental can still change between releases.
 
+## Unreleased
+
+### Added
+
+- **The overview**: `:` shows a change as a whole, for you to decide whether it can go in without reading all of it: what dffy is sure of, such as tests removed, what the code can do now, such as talk to a host that no other code does, what may be worth a look, and a map of its parts. `tab` turns to what you asked for, the few places to read yourself and what could break. See [docs/viewer.md](docs/viewer.md#the-overview).
+- **Decisions by an agent** (experimental): `R` on the overview has your coding agent read the whole change, several side by side when it's large, and list what a person must decide before it goes in, each with its code beside it. A key on each accepts it (`a`), has it fixed (`f`) or asks the author (`c`), and with none left `enter` does what's next. The page says `READY` only when all of the code was read, nothing is left to decide and the checks pass. It asks before it starts, with what the last run took. It needs `dffy-agent`. See [docs/viewer.md](docs/viewer.md#decisions-by-an-agent).
+- **Checks**: name a repository's own commands with `git config --add dffy.check 'test: …'`, and `r` on the overview runs them and says whether the change passes. It asks the first time. On a pull request the overview says what GitHub's checks say too, with `dffy-review-github`. See [docs/checks.md](docs/checks.md).
+- **What you asked for**: with the Claude Code plugin, dffy now keeps each prompt you type, to show beside the change. They stay on this machine, in the git directory, for 30 days, and go to an agent only when you have it read the change. `dffy asked rm --all` deletes them, and `keep-prompts = false` in the config turns it off. See [docs/asked.md](docs/asked.md).
+- **The outline**: `:` again turns the file tree into an outline of the change. Each code file opens to the functions and types it adds, removes or changes, with the changed code that uses them, and tests, docs and other files fold away. `K` on one lists its uses in the whole repository. It works in the 18 languages go to definition does. See [docs/viewer.md](docs/viewer.md#the-outline).
+- **Groups by an agent** (experimental): `` ` `` in the outline has your coding agent sort the outline into groups by what they do, the riskiest first, explain each, and leave the problems it found as threads only you see. It asks before sending your code. It needs `dffy-agent`. See [docs/viewer.md](docs/viewer.md#groups-by-an-agent).
+- **`agent-model` and `agent-effort`** in the config pick the model your agent answers with, and how hard it thinks, such as a faster one to read a change. See [docs/config.md](docs/config.md).
+- The MCP tool `outline` and `dffy --json --outline` give agents the same outline. See [docs/mcp.md](docs/mcp.md) and [docs/json.md](docs/json.md).
+
+### Changed
+
+- Go to definition ranks definitions in `tests.rs` files and in `fixtures/` and `benches/` folders as tests.
+- The MCP server stops answering a request its client cancels.
+
+### Fixed
+
+- Searching for a name's uses no longer crashes on a multi-line string with a line ending in a backslash, as shell scripts have.
+
 ## 0.7.0 (2026-12-09)
 
 After upgrading, run `dffy rex install` again for Rex's new actions. If they aren't in its command palette, quit and reopen Rex.

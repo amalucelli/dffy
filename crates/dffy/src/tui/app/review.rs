@@ -11,7 +11,7 @@ use dffy_core::view::Attributes;
 use super::{Action, App, escape};
 use crate::columns::Columns as _;
 use crate::keys::{Action as Act, Keys, Table};
-use crate::plugin::agent::Request as AgentRequest;
+use crate::plugin::agent::{Cwd, Request as AgentRequest};
 use crate::plugin::review::{Listed, ReviewEvent, ReviewLabel, Said, Session};
 use crate::review::model;
 use crate::review::session::{
@@ -49,6 +49,16 @@ impl Dialog {
             labels: form.labels,
             writing: false,
             local: form.local,
+        }
+    }
+
+    /// Picks the event that approves, if the plugin has one by that name:
+    /// the protocol has no other word for it.
+    pub(super) fn approve(&mut self) {
+        let approves = self.events.iter().position(|e| e.id == "approve");
+        if let Some(event) = approves {
+            self.event = event;
+            self.go_to(event);
         }
     }
 }
@@ -108,7 +118,9 @@ impl App {
                     });
                 }
                 Effect::Ask { id, request } => action = Some(Action::Review { id, request }),
-                Effect::Agent { id, request } => self.agent_asks.push((id, request)),
+                Effect::Agent { id, request } => {
+                    self.agent_asks.push((id, request, Cwd::Worktree));
+                }
                 Effect::StopAgents(ids) => self.agent_stops.extend(ids),
                 Effect::Show {
                     range,
@@ -159,6 +171,7 @@ impl App {
         if let Some((selected, _)) = &mut self.selected {
             selected.clone_from(&range.revisions);
         }
+        self.check_groups();
         range.revisions
     }
 
@@ -334,7 +347,7 @@ impl App {
         let Some(work) = self.reviewing.work() else {
             return Some(term::Status {
                 state: term::State::Working,
-                message: Some(self.asking.work()?),
+                message: Some(self.asking.work().or_else(|| self.grouping.work())?),
                 progress: None,
             });
         };
@@ -348,10 +361,10 @@ impl App {
     /// What the agent plugin is to be asked, and which asks it's to stop,
     /// since the last call: for the loop, which runs the plugin. An ask
     /// stopped before it went isn't asked.
-    pub(crate) fn take_agent_work(&mut self) -> (Vec<(u64, AgentRequest)>, Vec<u64>) {
+    pub(crate) fn take_agent_work(&mut self) -> (Vec<(u64, AgentRequest, Cwd)>, Vec<u64>) {
         let stops = std::mem::take(&mut self.agent_stops);
         let mut asks = std::mem::take(&mut self.agent_asks);
-        asks.retain(|(id, _)| !stops.contains(id));
+        asks.retain(|(id, ..)| !stops.contains(id));
         (asks, stops)
     }
 

@@ -1,0 +1,62 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄▄▄▄▄▄
+  YOUR CALL    Nothing left to decide: approve the review
+▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+▸ Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+  Customer data   ✓ accepted · Cancelling one order deletes all of … │   dffy can't say that it's ready: nothing was checked.
+  Existing users  ✓ accepted · Everyone with a saved address has to… │
+  Database        ✓ accepted · Nobody can order while the migration… │    enter  approve the review
+  Cost            ✓ accepted · Every look at the basket asks the pa… │
+                                                                     │ MAP                                                                       A ──▶ B: A imports B    + new  ~ changed  - removed
+                                                                     │   ┌───────────────────────┐  ┌────────────────────────┐
+                                                                     │   │      ~ tui/tree       │  │       ~ plugins        │
+                                                                     │   │ +3,154 -68 · 27 edits │  │ +59 -1,869 · 117 edits │
+                                                                     │   └─────┬───────────┬─────┘  └────────────┬───────────┘
+                                                                     │         │           │                     │
+                                                                     │         └───────┐   └─────┐           ┌───┘
+                                                                     │                 │         │          new
+                                                                     │                 │         ▼           ▼
+                                                                     │                 │  ┌────────────────────────┐
+                                                                     │                 │  │      ~ dffy-core       │
+                                                                     │                 │  │ +2,760 -114 · 35 edits │
+                                                                     │                 │  └────────────┬───────────┘
+                                                                     │                 │               │
+                                                                     │                 └───┐       ┌───┘
+                                                                     │                     ▼       ▼
+                                                                     │                ┌────────────────┐
+                                                                     │                │ + core/outline │
+                                                                     │                │  +2,378 · new  │
+                                                                     │                └────────────────┘
+                                                                     │   Select a part to see what it imports and what imports it.
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │

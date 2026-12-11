@@ -16,7 +16,7 @@ expression: "shown(&mut help, &keys, 100, 20)"
        │ enter             open file or folder   Move                                     ┃│
        │ enter l           open file or folder   Files                                    ┃│
        │ a                 toggle all files      Files                                    ┃│
-       │ X                 toggle whole file     View                                     ┃│
+       │ X                 toggle whole file     View                                     ││
        │ l                 toggle file view      View                                     ││
        │ more settings: space · all keys: docs/keys.md                                     │
        │ /file▏ · esc clear                                                                │

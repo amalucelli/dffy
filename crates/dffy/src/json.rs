@@ -18,6 +18,7 @@ pub(crate) fn write(
     plan: &Plan,
     compared: &Compared,
     detail: Detail,
+    outline: bool,
     ctx: &Ctx,
     out: &mut Output,
 ) -> Result<bool, Error> {
@@ -27,6 +28,7 @@ pub(crate) fn write(
     };
     let mut files = Files::new(options, ctx.config.syntax_diff, detail, ctx.cache.as_ref());
     files.comments = plan.comments.as_ref().map(|c| (c, plan.reverse));
+    files.outline = outline;
     let mut s = header(
         plan,
         compared,
@@ -107,7 +109,7 @@ mod tests {
             operands: None,
         };
         let detail = Detail::Highlights;
-        assert!(write(&plan, &compared, detail, &ctx(), &mut out).expect("written"));
+        assert!(write(&plan, &compared, detail, false, &ctx(), &mut out).expect("written"));
         out.finish().expect("flushed");
         let bytes = buffer.0.borrow();
         let objects: Vec<Value> = bytes

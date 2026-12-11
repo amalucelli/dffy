@@ -1,0 +1,62 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄
+  HOLD    4 decisions before this can go in                                                                                                                      CI ✓ passed · claude read all of it
+▀▀▀▀▀▀▀▀
+
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+▸ Customer data   Cancelling one order deletes all of that           │   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, id string) error {
+                  customer's parcels                                 │    9  9  │         return err
+                                                                     │   10 10  │     }
+  Existing users  Everyone with a saved address has to enter it      │   11 11  │     if order.Shipped {
+                  again                                              │   12 12  │         return ErrShipped
+                                                                     │   13 13  │     }
+  Database        Nobody can order while the migration runs          │ ▌    14 +│     if err := s.parcels.DeleteAll(ctx, order.Customer); err != nil {
+                                                                     │ ▌    15 +│         return err
+  Cost            Every look at the basket asks the parcel company   │ ▌    16 +│     }
+                  for a price, which costs a cent each time          │   14 17  │     return s.db.Update(ctx, order.ID, Cancelled)
+                                                                     │   15 18  │ }
+                                                                     │
+                                                                     │   It deletes by customer, and only the order that's cancelled should lose its parcel.
+                                                                     │
+                                                                     │   If it's wrong: customers lose the tracking of orders they didn't cancel.
+                                                                     │
+                                                                     │    a  accept     f  fix it     c  ask the author
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │

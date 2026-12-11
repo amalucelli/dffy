@@ -153,16 +153,12 @@ impl Navigator {
         // Each candidate's file is read: fine for a handful, not for the
         // thousands a common kernel name has.
         const READ: usize = 16;
-        const MARKERS: &[&[u8]] = &[b"Code generated", b"@generated", b"DO NOT EDIT"];
         if candidates.len() > READ {
             return;
         }
         let generated = |c: &Candidate| {
             let text = self.find(&c.path).and_then(|l| self.text(repo, l));
-            let top = text.as_deref().map_or(&[][..], |t| &t[..t.len().min(1024)]);
-            MARKERS
-                .iter()
-                .any(|m| memchr::memmem::find(top, m).is_some())
+            text.is_some_and(|text| says_generated(&text))
         };
         let mut keyed: Vec<(bool, Candidate)> = (candidates.drain(..))
             .map(|c| (kept_out(c.path.as_ref()) || generated(&c), c))
@@ -719,30 +715,135 @@ impl Navigator {
     }
 }
 
-/// Whether `path` is vendored or generated code, by its folders (a
-/// `vendor/`, a `third_party/`, a `node_modules/`) or its name (Protocol
-/// Buffers' and other generators').
-pub(super) fn kept_out(path: &BStr) -> bool {
-    const FOLDERS: &[&[u8]] = &[b"vendor/", b"third_party/", b"node_modules/"];
-    const NAMES: &[&[u8]] = &[
-        b"_pb2.py",
-        b"_pb2_grpc.py",
-        b".pb.go",
-        b".pb.cc",
-        b".pb.h",
-        b"_generated.go",
-        b".generated.ts",
-        b".g.dart",
-    ];
-    let dir = super::folder(path);
-    let name = &path[dir.len()..];
-    (dir.split_inclusive(|&b| b == b'/')).any(|c| FOLDERS.contains(&c))
-        || NAMES.iter().any(|n| name.ends_with(n))
-        || name.starts_with(b"zz_generated")
+/// Whether `path` is vendored or generated, by its folders or its name.
+pub(crate) fn kept_out(path: &BStr) -> bool {
+    let name = &path[super::folder(path).len()..];
+    // What's between the dots of `api.gen.ts`.
+    let mut parts = name.split(|&b| b == b'.');
+    let stem = parts.next().unwrap_or(name);
+    parts.any(|part| matches!(part, b"gen" | b"generated" | b"pb"))
+        || stem.ends_with(b"_generated")
+        || stem.starts_with(b"zz_generated")
+        || is_generated_kind(name)
+        || is_lock_name(name)
+        || is_vendored(path)
 }
 
-/// Whether `path` is a test's: in a test folder, or named as one.
-pub(super) fn is_test(path: &BStr) -> bool {
+/// Whether the file `name` ends as what generators write.
+fn is_generated_kind(name: &[u8]) -> bool {
+    // By the extension first: a lookup asks of thousands of paths.
+    let Some((base, extension)) = split_extension(name) else {
+        return false;
+    };
+    match extension {
+        b"snap" | b"ambr" => true,
+        b"py" => base.ends_with(b"_pb2") || base.ends_with(b"_pb2_grpc"),
+        b"pyi" => base.ends_with(b"_pb2"),
+        b"go" => base.ends_with(b"_gen"),
+        b"dart" => base.ends_with(b".g"),
+        b"cs" => base.ends_with(b".g") || base.ends_with(b".designer"),
+        b"js" | b"css" => base.ends_with(b".min"),
+        b"yml" => base.ends_with(b".lock"),
+        _ => false,
+    }
+}
+
+/// `name` around its last dot.
+fn split_extension(name: &[u8]) -> Option<(&[u8], &[u8])> {
+    let dot = name.rfind_byte(b'.')?;
+    Some((&name[..dot], &name[dot + 1..]))
+}
+
+/// Whether `path` is in a folder of other projects' code, or of snapshots.
+pub(crate) fn is_vendored(path: &BStr) -> bool {
+    let mut segments = super::folder(path).split(|&b| b == b'/');
+    segments.any(|segment| {
+        matches!(
+            segment,
+            b"vendor" | b"third_party" | b"node_modules" | b"__snapshots__"
+        )
+    })
+}
+
+/// Whether `path` is a package manager's lock file.
+pub(crate) fn is_lock(path: &BStr) -> bool {
+    is_lock_name(&path[super::folder(path).len()..])
+}
+
+/// [`is_lock`] of a file's `name`.
+fn is_lock_name(name: &[u8]) -> bool {
+    split_extension(name).is_some_and(|(base, extension)| match extension {
+        b"lock" | b"lockb" | b"lockfile" => true,
+        b"hcl" => base.ends_with(b".lock"),
+        b"sum" => matches!(base, b"go" | b"go.work"),
+        b"json" => matches!(base, b"package-lock" | b"npm-shrinkwrap" | b"packages.lock"),
+        b"yaml" => base == b"pnpm-lock",
+        b"resolved" => base == b"Package",
+        _ => false,
+    })
+}
+
+/// Whether the file `text` says that a program wrote it, as generators have
+/// theirs say in a comment at the top.
+pub(crate) fn says_generated(text: &[u8]) -> bool {
+    const OPENS: &[&[u8]] = &[
+        b"//", b"/*", b"*", b"#", b"--", b"<!--", b";", b"%", b"\"\"\"",
+    ];
+    const LINES: usize = 20;
+    // Go's generators say it in these words, below a license too.
+    const GO: &[u8] = b"// Code generated ";
+    let go = |line: &[u8]| line.starts_with(GO) && line.trim_ascii_end().ends_with(b"DO NOT EDIT.");
+    let head = &text[..text.len().min(4096)];
+    if memchr::memmem::find(head, GO).is_some() && head.lines().take(3 * LINES).any(go) {
+        return true;
+    }
+    let top = &text[..text.len().min(2048)];
+    let end = memchr::memchr_iter(b'\n', top).nth(LINES - 1);
+    let top = &top[..end.unwrap_or(top.len())];
+    // The rest has the word too, as few files do.
+    if !has_word(top, b"generated") {
+        return false;
+    }
+    let (mut generated, mut untouched) = (false, false);
+    for line in top.lines() {
+        let line = line.trim_ascii();
+        if !OPENS.iter().any(|opens| line.starts_with(opens)) {
+            continue;
+        }
+        // One that tells of the marker quotes it.
+        if line.contains(&b'`') {
+            continue;
+        }
+        if let Some(at) = line.find(b"@generated") {
+            let before = at.checked_sub(1).map(|before| line[before]);
+            let after = line.get(at + b"@generated".len());
+            let part = |b: Option<&u8>| b.is_some_and(|b| !b.is_ascii_whitespace());
+            if before.is_none_or(|b| b.is_ascii_whitespace() || b == b'*' || b == b'/')
+                && (!part(after) || after == Some(&b'*'))
+            {
+                return true;
+            }
+        }
+        generated |= has_word(line, b"generated");
+        untouched |= has_word(line, b"do not edit") || has_word(line, b"do not modify");
+        if generated && untouched {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `text` has `word`, whatever the case of either.
+fn has_word(text: &[u8], word: &[u8]) -> bool {
+    let first = word[0];
+    memchr::memchr2_iter(first.to_ascii_lowercase(), first.to_ascii_uppercase(), text).any(|at| {
+        (text.get(at..at + word.len())).is_some_and(|found| found.eq_ignore_ascii_case(word))
+    })
+}
+
+/// Whether `path` is a test's, a fixture's or a benchmark's: in a folder of
+/// them, or named as a test.
+pub(crate) fn is_test(path: &BStr) -> bool {
     const FOLDERS: &[&[u8]] = &[
         b"test",
         b"tests",
@@ -751,6 +852,8 @@ pub(super) fn is_test(path: &BStr) -> bool {
         b"__tests__",
         b"spec",
         b"selftests",
+        b"fixtures",
+        b"benches",
     ];
     let dir = super::folder(path);
     let name = &path[dir.len()..];
@@ -758,11 +861,12 @@ pub(super) fn is_test(path: &BStr) -> bool {
     let named = name
         .split(|&b| b == b'.')
         .skip(1)
-        .any(|part| part == b"test" || part == b"spec")
+        .any(|part| matches!(part, b"test" | b"spec" | b"test-d"))
         || [&b"_test"[..], b"_spec", b"Test", b"Tests"]
             .iter()
             .any(|s| stem.ends_with(s))
-        || stem.starts_with(b"test_");
+        || stem.starts_with(b"test_")
+        || name == b"tests.rs";
     named || dir.split(|&b| b == b'/').any(|c| FOLDERS.contains(&c))
 }
 

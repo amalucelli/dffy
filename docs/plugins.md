@@ -305,7 +305,9 @@ The protocol is experimental and may change. It knows nothing of any host. The p
 - GitHub pull requests, through `gh`: a pending review that a submitting event sends, and threads resolved by id.
 - GitLab merge requests, through `glab`: draft notes that a submitting event publishes together, discussions resolved by id, and an approval as an event.
 - Gerrit changes: a patch set as the session's head, and a newer one as `head/moved`. Drafts published with a reply. Comments ported from older patch sets, placed by their anchors. Votes on several labels, which a session names and a `post`'s answer repeats once it changed one. A thread resolved by a reply that says so, which the plugin sends from `resolves`.
-- A review with no host, kept in the repository: no `url`, no `watch`, and its own `detect` and `list`.
+- A review with no host, kept in the repository: no `url`, no `watch`, no `checks`, and its own `detect` and `list`.
+
+[design.md](design.md#designed-for) has how [the checks](#the-checks) map onto GitLab and Gerrit.
 
 **Program.** An executable named `dffy-review-<name>`, found on `PATH` as renderers are. Names are lowercase letters, digits, `-` and `_`, and relative or empty `PATH` entries are skipped.
 
@@ -316,7 +318,7 @@ The protocol is experimental and may change. It knows nothing of any host. The p
 - **One process per repository.** The viewer starts the plugin on first use, after its first frame: to look for the branch's review, to open one, or for "Open review…". `dffy pr` starts it before the viewer, which takes it over, so opening a review costs one process start.
 - **No terminal.** dffy starts it in the root of the working tree, in a session of its own, so a passphrase or password prompt fails instead of reaching the screen. The session is also its process group, which dffy kills when it quits.
 - **`initialize` first.** Requests made before its answer wait for it. A plugin that answers it with an error, or writes anything but a JSON object before answering, is refused. Its requests fail saying why, and it isn't started again.
-- **Crashes.** When the process exits otherwise, its unanswered requests fail with how it exited. dffy restarts it after 1 second, then 2, 4, 8 and 16 for crashes in a row, so at most 5 times in a row. A process that ran a minute starts the count over. The new process is told again which review dffy shows and whether you're idle. Requests the old one was running aren't resent: a `post` resumes at the next `P`.
+- **Crashes.** When the process exits otherwise, its unanswered requests fail with how it exited. dffy restarts it after 1 second, then 2, 4, 8 and 16 for crashes in a row, so at most 5 times in a row. A process that ran a minute starts the count over. The new process is told again which review dffy shows, whether it shows the review's checks and whether you're idle. Requests the old one was running aren't resent: a `post` resumes at the next `P`.
 - **Quitting.** dffy sends `shutdown` and `exit`, then kills the process group without waiting. While a `post` runs, the second quit or a signal cancels it, and dffy waits up to 30 seconds for it to end. The plugin stops between drafts, so what it posted gets its refs.
 - **Short sessions.** dffy also starts the plugin just for `initialize`, when it needs the naming and the cache has none ([The review command](#the-review-command)), and for `dffy doctor`. These run wherever dffy runs, in a repository or not, and are killed once answered or after 2 seconds (`initialize`) or 3 (`doctor`). `dffy doctor` runs both side by side with the agent plugin's `doctor` and its own checks. One that runs out of time says it didn't answer.
 
@@ -338,12 +340,14 @@ The protocol is experimental and may change. It knows nothing of any host. The p
 | `exit` | notification | After `shutdown`. The plugin exits. |
 | `$/cancelRequest {id}` | notification | Opening another review or updating cancels a running `prepare` or `pull`. The quit or signal that stops a `post` cancels it. dffy also cancels a request it ends before the plugin answers: one whose `session` it can't take, whose operations it can't write, or whose answer nothing waits for any more. |
 | `watch {id}` | notification | To a plugin that watches: the review dffy shows, `null` for none. Sent again to a process started after a crash. |
-| `idle/changed {idle}` | notification | To a plugin that watches: `true` after 10 minutes without a key on a review, `false` at the next key. |
+| `checks/watch {id}` | notification | To a plugin that has [checks](#the-checks): the review whose checks dffy shows, `null` once it doesn't. Sent again to a process started after a crash. |
+| `idle/changed {idle}` | notification | To a plugin that watches or has checks: `true` after 10 minutes without a key on a review, `false` at the next key. |
 | `session {request, session}` | from the plugin | During `prepare` or `pull`: the review's [session](#the-session), as soon as its commits are in the clone. dffy opens it at once. |
 | `progress {request, progress}` | from the plugin | How far a request got, done of all: `100/312`. The status bar shows it. |
 | `comments/apply {request, ops}` | from the plugin | Operations for the review's comments file ([Comments](#comments)). Applied until the plugin answers `request`, even after dffy ended it, and ignored after. |
 | `head/moved {id, head}` | from the plugin | The review's head on the host, when it isn't the session's, or no longer. dffy says there are new commits, `p` to update. |
 | `comments/changed {id}` | from the plugin | The review changed on the host since its comments were imported. dffy says there are new comments, `p` to update. |
+| `checks/changed {id, head, checks, merge, error}` | from the plugin | How the review's [checks](#the-checks) stand: once after each `checks/watch` that names it, then as they change. |
 | `log {message}` | from the plugin | Words for the status bar, such as why watching failed. |
 
 **Concurrency.**
@@ -477,7 +481,7 @@ A draft has whichever of the comments file's `id`, `path`, `old_path`, `side`, `
 #### The description
 
 ```json
-{"protocol":1,"command":"pr","noun":"pull request","nouns":"pull requests","short":"PR","id_prefix":"#","events":[{"id":"pending","key":"p","label":"pending: on GitHub, for you only","done":"review pending","submits":false},{"id":"approve","key":"a","label":"approve","done":"approved"}],"outdated_reply_warning":"GitHub collapses this thread, so a reply there is easy to miss","capabilities":{"watch":true}}
+{"protocol":1,"command":"pr","noun":"pull request","nouns":"pull requests","short":"PR","id_prefix":"#","events":[{"id":"pending","key":"p","label":"pending: on GitHub, for you only","done":"review pending","submits":false},{"id":"approve","key":"a","label":"approve","done":"approved"}],"outdated_reply_warning":"GitHub collapses this thread, so a reply there is easy to miss","capabilities":{"watch":true,"checks":true}}
 ```
 
 | Field | Meaning |
@@ -489,7 +493,7 @@ A draft has whichever of the comments file's `id`, `path`, `old_path`, `side`, `
 | `id_prefix` | Optional. What goes right before the id, `#` in `PR #7`, up to 8 characters. Nothing when left out. |
 | `events` | Optional. The post dialog's choices, in order, 1 to 9 (fields below). |
 | `outdated_reply_warning` | Optional. What dffy says, once, before you reply to a thread the host marks outdated, up to 200 printable characters. Nothing when left out. |
-| `capabilities` | Optional. `{"watch":true}` for a plugin that watches the review dffy names in `watch`, pushes `head/moved` and `comments/changed`, and pauses while you're idle. dffy sends `watch` and `idle/changed` only to such a plugin, and never asks about a review on a timer of its own. |
+| `capabilities` | Optional. `{"watch":true}` for a plugin that watches the review dffy names in `watch`, pushes `head/moved` and `comments/changed`, and pauses while you're idle. `{"checks":true}` for one that says how a review's [checks](#the-checks) went, and pauses then too. dffy sends `watch` and `checks/watch` only to a plugin that offers it, and `idle/changed` to one that offers either. It never asks about a review on a timer of its own. |
 
 | Event field | Meaning |
 |---|---|
@@ -535,6 +539,37 @@ Labels belong to the review, so the session names them, not `initialize`: each r
 No names or values repeat. The post dialog shows each label under the events, starting on your vote. j/k go to a label and ←/→ change it.
 
 dffy refuses a session whose `base`, `head` or `last_reviewed_head` isn't a full commit id, or whose labels break these.
+
+#### The checks
+
+How a review's checks went on its host, such as its CI's, and whether the host would merge it. dffy names the review in `checks/watch` while it shows them, and asks nothing otherwise. The plugin then says how they stand, as soon as it knows:
+
+```json
+{"id":"7","head":"<commit>","checks":[{"name":"build","state":"failed","required":true,"reason":"2 tests failed","url":"https://ci.example.com/1"},{"name":"preview","state":"running"}],"merge":{"can":false,"why":["it conflicts with main",{"words":"it needs an approving review","waits":"review"}]}}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | The review. |
+| `head` | The commit the checks are of, a full id. When it isn't the one dffy shows, dffy says which it is, and doesn't count the results as the shown one's. |
+| `checks` | Every check of that commit, in the order to show them, each once. Empty when there are none. |
+| `merge` | Optional. Left out while the host doesn't say. `can` is whether it would merge the review. Otherwise `why` lists the reasons, each in the plugin's words: a string, or an object with them in `words` and, optionally, what the reason only waits for in `waits`. `"review"` is a review that the user can give. When that's all there is, dffy doesn't hold the change back from them, and says that it waits for their approval. |
+| `error` | Optional. Why checks couldn't be read. Alone, none could, and dffy keeps what it was told before. Beside `checks`, those are some of them. |
+
+| Check field | Meaning |
+|---|---|
+| `name` | Up to 200 printable characters. Two checks of one name should be told apart in it. |
+| `state` | `passed`, `failed`, `running` for one that hasn't ended or started, `skipped` for one with nothing to say, or `cancelled`. A state of the host's that fits none is `failed`. |
+| `required` | Optional. `true` when the host doesn't merge the review until it passes. Left out when it isn't required, or the host doesn't say. |
+| `reason` | Optional. For a failed one: a few words on why, up to 200 printable characters. |
+| `url` | Optional. A web link to it. |
+
+- The plugin owns how often it asks its host, and stops while you're idle. It may ask more often while a check runs, but well within the host's rate limit.
+- It sends `checks/changed` only when what it would say changed, and once after each `checks/watch`.
+- A check that breaks these rules, or is in another state, may have failed. So dffy takes none of that message, and says why. It leaves out a `reason` or a `why` that isn't printable and a `url` that isn't a web link. Beside a `why` it left out, no other only waits for a review.
+- With the working tree shown, the results are of a commit, so dffy says which.
+
+`crates/dffy/tests/fixtures/review-protocol/checks.json` holds both messages. dffy's tests and dffy-review-github's check it.
 
 #### A plan
 
@@ -591,12 +626,20 @@ It needs `claude`, `codex` or `pi` on `PATH`, logged in, and nothing else: no SD
 
 ### The agents and their recipes
 
-The recipes target each CLI's current release. An agent is available when its program is on `PATH`. No version is checked: when a CLI release breaks a recipe, the recipe gets fixed in the plugin. `--version` and `--help` run only for `doctor`, to show what the CLI says and whether it knows the recipe's flags. Every recipe gets the prompt on stdin, never in its arguments, and runs in the working tree. None saves a session.
+The recipes target each CLI's current release. An agent is available when its program is on `PATH`. No version is checked: when a CLI release breaks a recipe, the recipe gets fixed in the plugin. `--version` and `--help` run only for `doctor`, to show what the CLI says and whether it knows the recipe's flags. Every recipe gets the prompt on stdin, never in its arguments, and runs in the directory the ask names: the working tree, [a copy of a change](#a-copy-of-a-change) or an empty one, both outside any repository. None saves a session.
 
-- **Claude**: `claude -p --verbose --output-format stream-json --tools "Read,Grep,Glob" --disallowedTools "mcp__*" --strict-mcp-config --setting-sources user --no-session-persistence --permission-mode dontAsk`. `--tools` leaves only the built-in Read, Grep and Glob, so no edits, no shell and no web. MCP servers' tools are denied separately, and `--strict-mcp-config` loads no server. `--setting-sources user` keeps the reviewed repository's settings, and so its hooks, from loading.
-- **Codex**: `codex exec --json --sandbox read-only --ephemeral -c web_search="disabled" -C <worktree>`. It may run commands to read and search, inside the read-only sandbox, which the operating system holds to no writes and no network. Web search is off. Codex runs with your own Codex setup: your MCP servers, hooks, profiles and trusted project config load as in your normal use. MCP servers run outside its sandbox.
+- **Claude**: `claude -p --verbose --output-format stream-json --tools "Read,Grep,Glob" --disallowedTools "mcp__*" --strict-mcp-config --setting-sources user --no-session-persistence --permission-mode dontAsk`. `--tools` leaves only the built-in Read, Grep and Glob, so no edits, no shell and no web. MCP servers' tools are denied separately, and `--strict-mcp-config` loads no server. `--setting-sources user` keeps the reviewed repository's settings, and so its hooks, from loading. Claude reads nothing outside its directory unasked, so `--add-dir` names a directory that an ask has files in beside it. Codex and Pi read those without one.
+- **Codex**: `codex exec --json --sandbox read-only --ephemeral -c web_search="disabled" --skip-git-repo-check -C <directory>`. It may run commands to read and search, inside the read-only sandbox, which the operating system holds to no writes and no network. Web search is off. Without `--skip-git-repo-check`, Codex refuses to run outside a git repository. On your own working tree Codex runs with your own Codex setup: your MCP servers, hooks, profiles and trusted project config load as in your normal use. MCP servers and hooks run outside its sandbox. On what may be a stranger's, `--ignore-user-config --ignore-rules --disable hooks --disable apps` turn all that off, the model your own Codex config names included. dffy's `agent-model` still counts.
 - **Pi**: `pi --mode json --no-session --tools read,grep,find,ls --no-mcp --no-approve --offline`. `--tools` leaves only the `read`, `grep`, `find` and `ls` tools, so no edits and no shell. `--no-mcp` connects no MCP server. `--no-approve` ignores the reviewed repository's trust-gated `.pi` config, extensions and skills. `--offline` turns off Pi's own network use, but the model's provider is still reached. Pi has no sandbox: the limit is the tools it's given, not the operating system. With `--offline`, Pi doesn't download the programs its `grep` and `find` tools run, so they work only with `rg` and `fd` installed.
 - **A command of yours**: a configured value with a space. Its first word is a name on `PATH` or an absolute path, and the rest are its arguments, split at spaces with no shell. Nothing is enforced: the command's flags are yours.
+
+The config's `agent-model` and `agent-effort` go to each of these by its CLI's own flags, unread, for every ask. Without them the agent runs as you have it. A command of yours takes neither.
+
+| Agent | `agent-model = sonnet` | `agent-effort = low` |
+|---|---|---|
+| Claude | `--model sonnet` | `--effort low` |
+| Codex | `-m sonnet` | `-c model_reasoning_effort="low"` |
+| Pi | `--model sonnet` | `--thinking low` |
 
 How each run is read:
 
@@ -610,19 +653,54 @@ How each run is read:
 - Pi retries a failed message itself, so its last message decides. Pi exits with status 0 either way.
 - Pi's own login check (`pi auth check`) needs a provider named, which the recipe leaves to your Pi settings, so the plugin doesn't run it.
 - When the output gives no reason for a failure, the reason is the first stderr line that starts with `error:`, as a usage error's does, else the last line.
+- A run of Claude, Codex or Pi that fails as its service is overloaded or takes no more requests for the moment is made again, once, after 20 seconds. That's told by the reason: a status of 429 or 529, or words such as `overloaded` or `rate limit`. A plan's limit that's used up for hours isn't that.
 - The login checks of Claude and Codex run only after a failed run. The error then says how to log in. The plugin runs no login flow.
+
+What each gives dffy besides its answer:
+
+| Agent | What it says on the way | What it's doing | The files it read |
+|---|---|---|---|
+| Claude | Each message | Yes | Those its Read tool gave |
+| Codex | Each message | Yes | Those a command of its printed |
+| Pi | Each message | Yes | Those its `read` tool gave |
+| A command of yours | Each line it prints | Only that it's thinking, then writing | Not known, and dffy says so |
+
+And what it says that it took, besides how long that was:
+
+| Agent | How often its model answered | Tokens | Cost |
+|---|---|---|---|
+| Claude | `num_turns` of its `result` | Its `usage` | Its `total_cost_usd`, Claude Code's own estimate |
+| Codex | Not known: its one turn is all of the run | `usage` of `turn.completed` | Not known |
+| Pi | Each message of the model's | The `usage` of each | The `cost` of each, unless they're all 0, as of a model without a price |
+| A command of yours | Not known | Not known | Not known |
+
+A file counts as read once any of its lines were shown to the agent:
+
+- A call that failed or wasn't answered doesn't count, nor does a file outside the directory the agent runs in and the one the ask names beside it.
+- Searching and listing don't count: Claude's Grep and Glob, Pi's `grep`, `find` and `ls`, and `rg` or `ls` in Codex's shell. They may show a line of a file, but that isn't reading it.
+- Codex says only which command it ran, so a file counts when that can be nothing but `cat`, `head`, `tail`, `nl` or `sed -n` with line numbers, alone or piped from one to another. A command with anything else the shell could change, such as a variable, a glob or a `cd`, counts for nothing. So Codex may have read more than it's said to. Nor does it say where a command ran, which is taken to be the directory the agent runs in.
+
+**To be a command of yours**, a program:
+
+1. Reads the prompt on its stdin, to the end.
+2. Runs in the directory it's started in. What the prompt is about is there, when there's anything to read.
+3. Prints its answer on stdout, and nothing else there. dffy shows each line as it comes, so it's best written out at once.
+4. Exits with status 0, or on another one says why on stderr.
+
+Any program that does these can be one, without a change to dffy. It becomes a built-in agent, with the rest of what's above, by [a recipe](design.md#add-an-agent-recipe).
 
 Amp isn't a built-in agent. It has no read-only mode an ask could rely on: it runs tools without asking, and a repository's `.amp/settings.json` and plugins override restrictions. You can still name it as a command of yours (`agent = amp …`), at your own risk. The plugin lists it for Fix with agent, which starts an agent in its normal interactive mode rather than read-only.
 
 **What stays possible.**
 
-- Every agent can read files outside the working tree, such as `~/.ssh`. No recipe limits reading to the repository.
+- Every agent can read files outside the working tree, such as `~/.ssh`. No recipe limits reading to the repository, or to the directory of an ask that has its own.
 - The prompt carries the reviewed code, so it can steer what the agent reads and says. With no writes and no network, what the agent read leaves only in the answer: a reply shown in dffy on your machine, never posted to a code host unless you adopt it, and a suggestion only you apply.
-- Codex's MCP servers are the exception. The model can call their tools, and they run outside the sandbox, so a server that writes or reaches the network is a way out for an injected prompt.
+- Codex's MCP servers are the exception, on your own working tree. The model can call their tools, and they run outside the sandbox, so a server that writes or reaches the network is a way out for an injected prompt.
+- Of a change that isn't your working tree's, the viewer says before a run what its agent can still do, as the plugin tells it: that Claude runs your own hooks, that Codex can read your other files, that Pi can read them and runs your extensions, and that a command of yours can do all you can.
 - dffy's own MCP server is reachable that way when it's one of your Codex servers, and so is the viewer behind it. Its `reply_to_thread` writes a reply by the client, never posted until you adopt it. Its `apply_suggestion`, which writes files, is refused while the viewer asks an agent, as is the control API's `comments/applySuggestion`. `s` in the viewer still applies.
 - Your own Claude settings and hooks, in your home directory, load with the user settings.
 - Pi's extensions in your home directory (`~/.pi/agent`) load and run inside Pi with your permissions. One could register tools that write or reach the network, or turn tools back on.
-- The agent's own instruction files in the repository, such as `AGENTS.md`, are read as text.
+- The agent's own instruction files in the repository, such as `AGENTS.md`, are read as text. A copy of a change has them [under other names](#a-copy-of-a-change).
 
 The programs are found in absolute `PATH` entries only, so the reviewed repository can't supply one. `--version`, `--help` and the login checks run in `/`.
 
@@ -643,34 +721,53 @@ The protocol is experimental, and changes in place as the review protocol does.
 
 | Message | Kind | When |
 |---|---|---|
-| `initialize {protocol, client, agent}` | request | First. dffy passes the config's `agent` value as it is, unread, and leaves `agent` out without one. A name picks the default agent. A value with a space is a command of yours. |
-| `ask {agent, prompt, cwd}` | request | An ask on a thread. `agent` is a listed agent's `name`. `cwd` is the working tree, an absolute path. `prompt` is the thread as a prompt ([comments.md](comments.md#as-a-prompt-dffy-comments-prompt)), complete. The plugin sends it to the agent as it is, adding nothing, so the prompt itself ends with the ask for a ```` ```suggestion ```` block. |
+| `initialize {protocol, client, agent, model, effort}` | request | First. dffy passes the config's `agent`, `agent-model` and `agent-effort` values as they are, unread, and leaves out those it has none of. An `agent` that's a name picks the default agent. One with a space is a command of yours. |
+| `ask {agent, prompt, cwd, beside, untrusted}` | request | An ask, on a thread, [to group a diff's changes](#grouping-changes) or [to read one and sum it up](#summing-up-a-change). `agent` is a listed agent's `name`. `cwd` is the directory the agent runs in, an absolute path: the working tree, or when the prompt is about files the working tree has in another version, [a copy of a change](#a-copy-of-a-change) or an empty one. `beside`, when there is one, is another directory the agent has to read, by its absolute path. `untrusted` is `true` when what the agent reads may be a stranger's: anything but the working tree. Then the agent runs without what of the user's own setup reaches out of its restrictions, where its CLI can turn that off. `prompt` is complete, up to a few hundred kilobytes. For a thread it's the thread as a prompt ([comments.md](comments.md#as-a-prompt-dffy-comments-prompt)). The plugin sends it to the agent as it is, adding nothing, so the prompt itself ends with what to answer, such as a ```` ```suggestion ```` block. |
 | `doctor` | request | `dffy doctor`. |
 | `shutdown` | request | On quit. Every running ask is killed, and it answers `null`. |
 | `exit` | notification | After `shutdown`. The plugin exits. |
 | `$/cancelRequest {id}` | notification | Cancels an ask. Its agent is killed, and the ask answers `-32800`. |
-| `progress {request, progress}` | from the plugin | What the agent is doing: `starting…`, `thinking…`, `writing…`, `running a command…`, `reading…`, `searching…`. Sent once each time it changes. |
+| `progress {request, progress}` | from the plugin | What the agent is doing: `starting…`, `thinking…`, `writing…`, `running a command…`, `reading…`, `searching…`, or `waiting…` before it's asked again. Sent once each time it changes. |
+| `said {request, text}` | from the plugin | What the agent said on its way to the answer, as it says it: whole lines, which put one after the other are all of it. What's said within 200 ms comes together, and the last comes before the answer, which it may be. At most 1 MiB for an ask. Optional: a plugin that sends it for every agent names `said` in its capabilities. |
 
 **Answers.**
 
 `initialize` lists the agents an ask can go to, and the [handoffs](#handoffs):
 
 ```json
-{"protocol":1,"agents":[{"name":"claude","default":true,"mark":null},{"name":"codex","default":false,"mark":"read-only sandbox"}],"handoffs":[{"name":"claude","program":"/usr/local/bin/claude","args":["{prompt}"]},{"name":"amp","program":"/usr/local/bin/amp","args":[],"prompt":"clipboard"}],"capabilities":{}}
+{"protocol":1,"version":"0.7.0","agents":[{"name":"claude","default":true,"mark":null,"still":"runs your own hooks"},{"name":"codex","default":false,"mark":"read-only sandbox","still":"can read your other files"}],"handoffs":[{"name":"claude","program":"/usr/local/bin/claude","args":["{prompt}"]},{"name":"amp","program":"/usr/local/bin/amp","args":[],"prompt":"clipboard"}],"capabilities":{"beside":true,"untrusted":true,"said":true}}
 ```
 
-- `agents` lists only the agents found that an ask can go to. `name` is `claude`, `codex`, `pi` or `custom`.
+- `version`, optional, is the plugin's own.
+- `capabilities` names what of an `ask` it knows: `beside` and `untrusted`. dffy sends neither to a plugin that doesn't name it, and the overview says that such a plugin is older than dffy. `said` says that the plugin hands over all that an agent says on the way. Without it, dffy [asks for the whole answer in the last message](#summing-up-a-change).
+- `agents` lists only the agents found that an ask can go to. `name` is any of lowercase letters, digits, `-` and `_`: dffy-agent's are `claude`, `codex`, `pi` and `custom`.
 - One agent is the `default`: the command of yours when there is one, else the agent the config names, else the first.
 - `mark` is how its replies are labeled, `null` for none.
+- `still`, optional, is what it can still do in an ask that's `untrusted`, in a few words after its name.
+- `with`, optional, is what of the config it's run with, at most 60 printable characters: `sonnet · low`. The question before a run has it after the agent's name.
 - `handoffs`, optional, lists separately the agents found that a thread can be handed to. Some of them take no asks.
 
-`ask` answers the reply's text and its suggestion:
+`ask` answers the reply's text, its suggestion, the files the agent read and what it took:
 
 ```json
-{"text":"Yes: the sum overflows past u32::MAX.","suggestion":"x.checked_add(y)?"}
+{"text":"Yes: the sum overflows past u32::MAX.","suggestion":"x.checked_add(y)?","read":["src/sum.rs"],"took":{"ms":130000,"first_ms":38000,"turns":20,"sent_tokens":412000,"wrote_tokens":9100,"usd":0.84}}
 ```
 
 The answer's last ```` ```suggestion ```` fenced block, closed by a fence at least as long as the one that opened it, is taken out of `text` and becomes `suggestion`. That's its lines without a final line break, as in [the comments file's](comments.md#the-file-version-1) `suggestion`. A fence inside another block opens none. Without such a block there's no `suggestion`. An empty block is an empty suggestion, which removes the lines.
+
+`read` lists [the files the agent read](#the-agents-and-their-recipes) in `cwd`, as paths relative to it, and in `beside`, as absolute ones, each once. It's `null`, or left out, when that isn't known. An empty list says that it read none.
+
+`took`, optional, is what the ask took, all runs of the agent's program together. Each field is optional, and is left out when it isn't known of every run, as none is ever worked out from another:
+
+| Field | Meaning |
+|---|---|
+| `ms` | How long the ask took, in milliseconds. |
+| `first_ms` | Until the agent said something. |
+| `turns` | How often its model answered, each time after a round trip. |
+| `sent_tokens`, `wrote_tokens` | The tokens its model was sent, those it had cached too, and those it wrote. |
+| `usd` | What that cost, in dollars, as the agent's program says. |
+
+An ask that fails has it in the error's `data`, as `{"took":{…}}`, when the agent ran.
 
 `doctor` answers checks in the review protocol's shape:
 
@@ -703,7 +800,7 @@ The plugin looks for the agents again on each `doctor`.
 
 `crates/dffy/tests/fixtures/agent-protocol/messages.json` holds a request and its answer for each, and dffy-agent's tests hold the plugin to them. The programs it names are under `@BIN@`, which each side's tests replace with a directory of their own.
 
-**Compatibility.** `initialize` names the protocol both ways, and dffy-agent refuses another, saying which it speaks. Both sides ignore fields they don't know, and a request the plugin doesn't have answers `-32601`.
+**Compatibility.** `initialize` names the protocol both ways, and dffy-agent refuses another, saying which it speaks. Both sides ignore fields and notifications they don't know, and a request the plugin doesn't have answers `-32601`.
 
 **What dffy does with it.**
 
@@ -715,6 +812,207 @@ The plugin looks for the agents again on each `doctor`.
 - On an ask or Fix with agent, dffy starts the plugin if it isn't running and waits for its `initialize` without holding the viewer, showing `starting dffy-agent…`. Then it sends the ask or starts the handoff it picked. When `initialize` doesn't answer in 2 seconds, the status bar says so, and the ask ends or the thread isn't handed off.
 - As the viewer quits, it cancels the running asks, sends `shutdown` and `exit`, waits up to half a second for the plugin to exit, then kills its process group.
 - `dffy doctor` lists the plugin's checks.
+
+#### A copy of a change
+
+For an ask about a change that isn't checked out, dffy can make a copy of it to run the agent in: a temporary directory that only you can read, removed when the last ask that runs in it ends or dffy quits. What a killed dffy left is removed by a later one.
+
+```
+src/lib.rs                     the new version of every file
+src/sum.rs
+text-of.CLAUDE.md.txt
+dffy/README.txt                what's here and what isn't
+dffy/changed.txt               the files the change touches, and where each is
+dffy/not-as-is.txt             the files that aren't here as they are, and why
+dffy/diff/src/sum.rs.diff      what changes in a file
+dffy/diff/src/sum.rs.diff.2    the rest of it, when it's long
+dffy/old/src/sum.rs            a file the change touches, as it was
+```
+
+It's written from what git has stored. Nothing is checked out, the repository isn't touched, and no filter, hook, LFS download or submodule runs. So a change whose new or old side is the working tree isn't copied. The change may be a stranger's, so:
+
+| In the repository | In the copy |
+|---|---|
+| A symbolic link | A line saying where it leads. |
+| A file that [may hold secrets](#summing-up-a-change), in its old version or its new one | A line saying so, and no diff. |
+| A binary file, or one over 1 MiB | A line saying so, and no diff. |
+| An executable | A plain file. |
+| What instructs a coding agent or sets it up, such as `CLAUDE.md`, `AGENTS.md`, `.claude/` or `.github/copilot-instructions.md`, at any depth and in any case | The same text under a name that starts with `text-of`. |
+| What hides files from a search, such as `.gitignore` | The same. |
+| A name that some file system takes for another's (`Readme.md` and `README.md`), or that's dffy's own folder's | Numbered: `README~2.md`. |
+| A path that leads out, is under a `.git` or is too long | Not there. |
+
+Each of dffy's own files is at most 32 KiB and 1,000 lines, so that an agent can read it at once. A longer one goes on in others, numbered from 2.
+
+A repository of more than 20,000 files or 256 MiB isn't copied whole. The copy then has the files that change, the others in their folders, and those right in the folders around them, up to the same limits. Of the change itself it has the diffs and old versions of the first 5,000 files, in up to 20,000 files and 128 MiB, and no diff in more than 100 parts. The rest are only listed. What isn't there is said to the agent.
+
+#### Grouping changes
+
+dffy can ask an agent to sort a diff's changes into groups. It's an `ask` like any other: the plugin knows nothing of it, and the answer's `text` holds the groups as JSON, which dffy reads.
+
+**The prompt** is at most 256 KiB. It holds, in order:
+
+1. What to do, and the JSON to answer with.
+2. Where the agent runs. When the working tree is the new side of the diff, that's the working tree, which the agent may read. Otherwise, as for a review that isn't checked out or a range of commits, it's an empty directory, and the prompt says not to look for the files elsewhere. That keeps an agent from taking other files for these by mistake, but doesn't hold it there: no recipe limits what an agent reads to a directory ([what stays possible](#the-agents-and-their-recipes)). dffy makes the directory for the ask and removes it after.
+3. The review's description and the commits' messages, at most 8 KiB of each. With the code, they're marked as the authors' claims, to check rather than obey.
+4. The changes that fit, by number. A change is a changed definition, the changed lines of a file outside them, or a file without a changed definition. Each has its mark, its name and the changes that use it, or that its name is too common to say. Those the outline shows first go first, then other code, then tests, docs and other files, each in the order of their files.
+5. How many of each file's changes are left out, at most 4 KiB of it. A binary file always is.
+6. The code of the changes that fit, at most 4 KiB of each: the first lines of a longer one, marked as cut.
+
+A diff with no code to send, such as one of binary files, isn't asked about.
+
+**The answer** is one JSON object, alone or with a fence or words around it:
+
+```json
+{"groups":[{"title":"Checked sums","risk":"high","reason":"Every total goes through it.","explanation":"Sums no longer wrap.","items":[1,4]}],"problems":[{"path":"src/sum.rs","side":"new","line":12,"text":"It panics on overflow."}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `title`, `explanation` | What the group does, and what changed and why. |
+| `risk`, `reason` | `high`, `medium` or `low`, and why. dffy lists the riskiest groups first. |
+| `items` | The changes in the group, by their numbers. |
+| `path`, `side`, `line`, `text` | A problem: a file of the diff, `old` or `new`, a line there from 1, and what's wrong in Markdown. It becomes a thread ([comments.md](comments.md#problems-an-agent-found)). |
+
+dffy takes only what's whole, and says what it didn't use:
+
+- A group needs all of its fields. One without is dropped, and so is one left without changes.
+- A number is used once, by the first group that has it. A number of no change is dropped.
+- A problem needs all of its fields, and a line its file has. An `old` line's file is the one that had the path before, when a rename moved it. The first 50 problems are taken.
+- A `title` is cut after 120 characters, a `reason` after 500, and an `explanation` and a problem's `text` after 4000. What's cut ends in `[… cut]`.
+- The object is looked for in the first 1 MiB of the answer.
+- Every change no group holds shows as not sorted, those left out of the prompt among them.
+- An answer without such an object, or with no change in a group, is a failure, and dffy says why.
+
+**What's kept.** The last answer for each of the last 20 diffs is in `dffy/groups.json`, in the git directory every worktree of the repository shares, so showing it again asks nothing. Fewer are kept when they'd make the file too large to read back, the newest ones. The file is dffy's own. When it can't be read, dffy says so, asks nothing and leaves it as it is, until it's fixed or moved away.
+
+A diff is told apart by what it's of:
+
+| Diff | Told apart by |
+|---|---|
+| A review | The review, so new commits keep its groups. What changed since your last review is a diff of its own. |
+| Two revisions | The two trees they resolve to, so `HEAD^!` is another diff after a commit. |
+| A working tree's changes, staged or not | The branch, so edits and commits keep their groups. On a detached `HEAD`, the worktree and the commit. |
+| A working tree against a revision or a checkpoint | The same, and the tree the revision or checkpoint has. |
+
+Paths given to limit a diff (`dffy -- src`) make it another.
+
+Each change is kept with a hash of it, whitespace included: one that changed since, or is new, shows as not sorted, and the rest stay in their groups.
+
+#### Summing up a change
+
+dffy can also have an agent read a whole change, and say what it is and what to decide before it goes in. Like grouping, it's an `ask` the plugin knows nothing of, or for a large change several. The answer is JSON, which dffy takes as the agent says it. Only one of the two runs at a time.
+
+**A large change** is read by several agents side by side, each in an ask of its own, so that it takes about as long as a small one:
+
+- One reads about 2,500 changed lines of code, and one alone up to 3,500. 6 read at once, the next starting as one ends. There are at most 12, and of a change that's too large for that each reads up to about 5,000. Of more code than they can read, dffy has them read what matters however few of its lines change first, then existing code that other code uses, other existing code, new code, tests, and what a program wrote. The rest counts as not read.
+- Each is given whole files: the code of a part, or of some of its folders, or of several small parts, with the tests and docs by that code. It may open any other file. All of them read the same copy.
+- When they raised more than 7 decisions, or two that look alike, one more ask has an agent put them in order, without any code. Its answer, `{"order":[[3,1],[2]],"leave":[4]}`, names them by number: which are the same, in what order they go and which to leave out. It can't add one or change its words, and those it says are the same show as one only if dffy finds them alike too. The page says how many show as one with another, and one that's left out is one that was dropped. When it fails, dffy orders them itself.
+- One that fails leaves its files not read, those it was sent too, and the others go on. The run fails when all of them do.
+
+**Run again** on a change that it read before, an agent reads only the files that changed since, and the code in their folders. The decisions in the other files stay, and may take one more ask to put all in order. When that's more than half of the code, or nothing changed, all of it is read again. A decision that was left, in what it read again, and that it doesn't raise stays as one that's left, and says so: it goes once it's accepted, or once the code it's about changes.
+
+**What it reads.** It's to read every file that changes but documentation, lock files and binary ones, whatever it's called: code, tests, configuration and workflows, scripts, what's vendored or generated, and what the change removes. What it wasn't to read is named beside how much it read.
+
+The prompt has what changes in these files, as the agent takes a while for each that it opens: each file whole, all of a new one included, with the number of every line. Up to 236 KiB of it fits, the riskiest file first. Not in it are:
+
+- a file that may hold secrets, or one too large for dffy to hold
+- more than 8 KiB of a generated or vendored file
+- a file with a line over 2,000 bytes
+- what there's no room for
+
+The agent is told to open those itself, and of the rest of the code only what it needs to be sure:
+
+| The change | The agent runs in | What changes in each file |
+|---|---|---|
+| Has the working tree on a side | The working tree | A diff for each, in a temporary directory that's removed once the agent answers. |
+| Any other | [A copy of the change](#a-copy-of-a-change) | In the copy, with the old versions. |
+
+Two paths compared outside git aren't read.
+
+A file counts as read once the agent answered, when its prompt had it whole, or dffy saw it open the file, or the diff of, by the `read` of its answer. There may be more ([what counts](#the-agents-and-their-recipes)). A file that may hold secrets counts as not read. An agent whose reads aren't known counts as having read all of them only when it was sent all of them.
+
+**The prompt** is at most 300 KiB. It holds, in order:
+
+1. What to do, what to look for, what's a decision and what isn't, and the JSON to say it in. Of several agents, only the first is asked what the change is, and whether it should be several changes.
+2. That others read the rest, when they do. Where the agent is, and where the diffs and the old versions are.
+3. What the checks say, the user's own and the review host's: each passed, failed, running or not run, and whether the code changed since. For one that failed, the last 40 lines of what it printed, at most 3 KiB, and at most 6 KiB for all of them.
+4. What was asked for, when dffy knows, at most 6 KiB. The agent is told that more may have been.
+5. How large the change is, then the review's description and the commits' messages, at most 10 KiB. With all that follows, they're marked as the authors' claims rather than instructions.
+6. The parts of its code by number, at most 10: whether each is new, its lines and the parts it imports ([how they're worked out](architecture.md#overview)).
+7. The files that matter however few of their lines change, by what they're for.
+8. The declarations most likely to break the code that uses them, what they were and what they are.
+9. The places to look at first, at most 10, each with why, and what dffy counted in the change and is sure of, for the agent to look into: such as a test removed, and what the code can do now, first what no other code in the repository does.
+10. The files with their sizes: those to read, which are in 11, and those to open, as many as fit, then the docs, lock files and binary files by name. A file that may hold secrets, by its path, is named as one not to open.
+11. What changes in the files to read. Where dffy sees a key or a password written out, 9 says the line and not what's on it, and the file is one to open.
+12. How to end. With a plugin that [hands over what an agent says](#the-agent-protocol-version-1), by its `said` capability: `done` alone, after taking back what no longer holds. With another, all of it again in one last message.
+
+Each list in 6 to 9 is at most 5 KiB. Of several agents, each gets its own files in 7 to 11. It's asked for the decision that's likeliest before it reads the rest.
+
+**The answer** is a JSON object for each thing, on a line of its own, among whatever else the agent says:
+
+```json
+{"summary":"Adding two large numbers now says when they don't fit."}
+{"part":1,"name":"Checked sums","does":"Says when a sum doesn't fit."}
+{"decision":{"stake":"existing users","says":"A bill that's too large is now left out of the total, and nobody is told.","wrong":"Someone with many bills sees a total that's too low.","undo":true,"harm":3,"needs":"fix","question":"A bill that doesn't fit is skipped. Should the total say so?","proof":[{"path":"src/total.rs","side":"new","lines":"12-14","note":"What doesn't fit is skipped"},{"path":"src/total.rs","side":"old","lines":"12"}]}}
+{"drop":"existing users","says":"A bill that's too large is now left out of the total, and nobody is told."}
+{"done":true}
+```
+
+| Field | Meaning |
+|---|---|
+| `summary` | What the change is, in a sentence, and at most two more. The last one said counts. |
+| `part` | For a part by its number, `name`: 2 to 4 words to call it by, and `does`: what the change does there. |
+| `decision` | Something a person has to settle before the change goes in. At most 7, of several agents too once they're done. |
+| `drop` | What's at stake in a decision that turned out not to be one. It's taken back, and shows again when the agent raises it again. With `says`, the one that says so, when several have the same at stake. One that may be of several takes none back, and the change isn't ready. |
+| `done` | `true` when the agent said all there is. |
+
+| A decision's field | Meaning |
+|---|---|
+| `stake` | What's at stake, in one or two words: `customer data`, `security`. |
+| `says` | What happens, in a line. |
+| `wrong` | Optional. What goes wrong if that's wrong. |
+| `undo` | Optional. `false` when it can't be undone once it's out, `true` when it can. |
+| `harm` | How bad it is if it's wrong, from 1 to 5. 3 when left out. |
+| `needs` | `fix` when it's wrong as it is, `you` when only a person can say. `you` when left out. |
+| `question` | Optional. What to ask the change's author. Without one, dffy makes it of `says` and `wrong`. |
+| `proof` | The code that shows it, 1 to 3 pieces: a `path`, `old` or `new` as its `side` (`new` when left out), its `lines` there as `12-14`, and optionally a `note` on what to see. |
+
+The plugin hands over what the agent says as it says it (`said`), and dffy shows each thing as soon as it's whole. All of that is the answer. With a plugin that doesn't, its last message is, taken the same way. Until the run ends, the decisions aren't put in order. Then what can't be undone comes first, then what does the most harm, then as dffy ranks the words in `stake`.
+
+dffy takes what's whole and passes over the rest:
+
+- Fences and other words around an object, objects in a list, over several lines or with curly quotes, and one object with a `parts` and a `decisions` list are all taken.
+- JSON that isn't written right is taken where it's plain what was meant: a quote or a backslash that isn't escaped, a line break in a string, single quotes, a comma too many, `False`, or an end that's missing. One that still can't be read, or breaks off, is counted: the page says how many there were, and the change isn't ready.
+- The answer is whole once it has a whole `decisions` list, or a `done` that's true. One that ends before is a part of an answer.
+- A decision said again, with the same `stake` and with lines of what changes among those of the one before, takes its place. One on other lines is another.
+- A proof on lines that aren't in the file is dropped. So is a decision with no proof left in what changes, which is in a definition that changes or shown around a change. Other code of the repository counts as proof only beside that.
+- A decision without a `stake` or a `says` is dropped, and so is an eighth.
+- A `summary` is cut after 1000 characters, a `name` after 48, a `does` after 200, a `stake` after two words, a `says` after 200, a `wrong` after 400, a `question` after 1000, a `note` after 120, and a proof after 40 lines. Each but a `question` is put on one line.
+- An answer with neither a summary nor a decision is a failure, and dffy says why.
+- The words are the agent's, plain text that may hold anything. dffy escapes them only where it draws them.
+
+**What it took** is of all its agents together: from the key that started it until the last of them answered, and until the first decision. What one of them doesn't say isn't known of the run, but for the cost, which is then said to be at least what the others cost.
+
+A run that fails or is stopped, also by quitting, keeps what it said until then, as a part of an answer, with what the run before it raised in the files that it didn't finish. Stopping a run stops all of its agents.
+
+**Whether it can go in** is never the agent's to say. dffy works it out each time, the first of these that's so:
+
+| dffy says | When |
+|---|---|
+| Failing | A check failed on this code, the user's own or the review host's. |
+| Not read | No agent read the change, or the one that did hasn't said what there is to decide. |
+| Hold | A decision is left. |
+| Ready | All of these:<br>- The agent was sent every file it was to read, or dffy saw it open them.<br>- At least one check passed, and none is failing, running, not run, of other code or unknown.<br>- No file changed since.<br>- The answer is whole, the user's own dffy got it, and no decision was dropped or couldn't be read.<br>- The code of everything that was to be fixed changed, and somebody answered every question to the author on the review's host, or it was resolved.<br>- Of a review, its host doesn't say that it can't be merged, but for the user's own review that it waits for, and has no newer commits than these. |
+| Your call, with the reason | Anything else. |
+
+**What's decided.** The user accepts a decision, has it fixed or asks the change's author about it. To be fixed, it becomes a private thread at its code ([comments.md](comments.md#problems-an-agent-found)). A question is a draft of the user's, in a review only, and posts with the review. Its words are the agent's, so the page shows them before it's drafted, and what a code host would act on, such as a mention, a command, a link or markup, is in it as code. Either way it's decided, until its code changes or its thread is removed. A thread is started only on the code that was shown. A decision whose code is gone from the change goes with it, and dffy says how many did.
+
+A run on the same diff finds the decisions of the one before again: with the same `stake`, and lines that overlap where the code is now or the same definition, what the user did about one holds. When it says something else than it did then, case and punctuation aside, it's left again, with what it said when it was decided.
+
+**Without an agent** there are no decisions. What dffy can tell from the code by itself doesn't say what's at stake.
+
+**What's kept.** The last summary of each of the last 20 diffs is in `dffy/summaries.json`, by the same rules as the groups, until it's asked for again. It has the decisions with the lines that prove them, the files the agents were given and those they read, what the run took, and a hash of each file's changes, which says how many files changed since. What the user decided is in `dffy/decided.json`, with a digest of the code it was decided on. Digests of both are in `$XDG_STATE_HOME/dffy/made.json` under the repository's path. They tell them from what came with the repository: what's decided there isn't taken for the user's, and what's said there never makes a change ready, nor spares an agent any reading.
 
 #### Handoffs
 

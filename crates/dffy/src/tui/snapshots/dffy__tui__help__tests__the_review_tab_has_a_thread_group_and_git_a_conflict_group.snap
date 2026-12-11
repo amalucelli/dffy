@@ -18,13 +18,13 @@ expression: "shown(&mut help, &keys, 100, 30)"
        │ Agents                                    s                 apply suggestion      │
        │ a                 ask agent               f                 fix with agent        │
        │ h                 send open threads…      o                 open thread on host   │
+       │ `                 sort outline with AI                                            │
        │                                                                                   │
        │ Review                                                                            │
        │ p                 update the review                                               │
        │ P                 post the review                                                 │
        │ O                 open a review…                                                  │
        │ R                 since last review                                               │
-       │                                                                                   │
        │                                                                                   │
        │ more settings: space · all keys: docs/keys.md                                     │
        │ tab section · / search · esc close                                                │

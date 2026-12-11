@@ -1,0 +1,10 @@
+{
+"checks/watch": {"id":"7"},
+"checks/changed": {"id":"7","head":"@HEAD@","checks":[
+  {"name":"build","state":"failed","required":true,"reason":"2 tests failed","url":"https://ci.example.com/1"},
+  {"name":"docs","state":"skipped","url":"https://ci.example.com/2"},
+  {"name":"lint","state":"passed","required":true,"url":"https://ci.example.com/3"},
+  {"name":"nightly","state":"cancelled","url":"https://ci.example.com/4"},
+  {"name":"preview","state":"running"}
+],"merge":{"can":false,"why":["it conflicts with main",{"words":"it needs an approving review","waits":"review"}]}}
+}

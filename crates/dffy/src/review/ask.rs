@@ -14,7 +14,7 @@
 use super::model::Comments;
 use super::session::{Effect, plural, read_back};
 use super::{Change, Comment, Op, Target};
-use crate::plugin::agent::{self, Agent, Answer, Request, Said};
+use crate::plugin::agent::{self, Agent, Answer, Ready, Request, Said};
 
 /// The asks going on, and the agents the plugin listed.
 #[derive(Default)]
@@ -22,6 +22,8 @@ pub(crate) struct Asking {
     /// The agents that can answer, as the plugin listed them when it
     /// initialized; `None` until then, or when it couldn't.
     agents: Option<Vec<Agent>>,
+    /// [`Ready::outdated`].
+    outdated: Option<String>,
     /// In the order they were asked; one per thread.
     asks: Vec<Ask>,
     /// The last ask's id.
@@ -66,10 +68,28 @@ impl Ask {
 impl Asking {
     /// The agent an ask without a name goes to, once the plugin said.
     pub(crate) fn default_agent(&self) -> Option<&str> {
+        self.unnamed().map(|a| a.name.as_str())
+    }
+
+    /// What of the config that one's run with: `sonnet · low`.
+    pub(crate) fn default_with(&self) -> Option<&str> {
+        self.unnamed()?.with.as_deref()
+    }
+
+    /// What that one may still do as it reads what a stranger may have
+    /// written.
+    pub(crate) fn default_still(&self) -> Option<&str> {
+        self.unnamed()?.still.as_deref()
+    }
+
+    fn unnamed(&self) -> Option<&Agent> {
         let agents = self.agents.as_ref()?;
-        (agents.iter().find(|a| a.default))
-            .or_else(|| agents.first())
-            .map(|a| a.name.as_str())
+        (agents.iter().find(|a| a.default)).or_else(|| agents.first())
+    }
+
+    /// That the plugin is older than this dffy, if it is.
+    pub(crate) fn outdated(&self) -> Option<&str> {
+        self.outdated.as_deref()
     }
 
     /// The agent `text`, a comment the user just wrote, names with its
@@ -103,6 +123,14 @@ impl Asking {
         self.asks.iter().any(|a| a.root == root)
     }
 
+    /// An id for an ask of the agent plugin that isn't about a thread, as
+    /// [`super::groups`]': what the plugin says of it isn't taken for
+    /// another's.
+    pub(crate) fn next_id(&mut self) -> u64 {
+        self.run_id += 1;
+        self.run_id
+    }
+
     /// Asks `agent`, or the default one, about the thread with first
     /// comment `root`, `prompt` being the thread as a prompt. `mention` is
     /// the comment whose `@<name>` asks, written kept local.
@@ -118,8 +146,7 @@ impl Asking {
                 ask.name()
             ))];
         }
-        self.run_id += 1;
-        let id = self.run_id;
+        let id = self.next_id();
         self.asks.push(Ask {
             id,
             root,
@@ -130,15 +157,22 @@ impl Asking {
         vec![
             Effect::Agent {
                 id,
-                request: Request::Ask { agent, prompt },
+                request: Request::Ask {
+                    agent,
+                    prompt,
+                    ends: agent::Ends::default(),
+                },
             },
             Effect::Redraw,
         ]
     }
 
-    /// The plugin initialized, listing these agents, or couldn't.
-    pub(crate) fn listed(&mut self, agents: Result<Vec<Agent>, String>) -> Vec<Effect> {
-        self.agents = agents.ok();
+    /// The plugin initialized, listing its agents, or couldn't.
+    pub(crate) fn listed(&mut self, ready: Result<Ready, String>) -> Vec<Effect> {
+        let (agents, outdated) = ready
+            .map(|of| (Some(of.agents), of.outdated))
+            .unwrap_or_default();
+        (self.agents, self.outdated) = (agents, outdated);
         vec![Effect::Redraw]
     }
 

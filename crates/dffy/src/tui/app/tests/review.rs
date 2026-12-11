@@ -17,7 +17,7 @@ fn the_diffs_review_keys_are_the_panels() {
 }
 
 /// The request asked for, with its id.
-fn plugin_run(action: Option<Action>) -> (u64, Request) {
+pub(super) fn plugin_run(action: Option<Action>) -> (u64, Request) {
     match action {
         Some(Action::Review { id, request }) => (id, request),
         other => panic!("not a request: {other:?}"),
@@ -632,6 +632,28 @@ fn pending_comments_show_and_p_submits_them() {
     key(&mut app, 'a');
     let (_, request) = plugin_run(press(&mut app, Key::Enter));
     assert_eq!(request, post("approve", None));
+}
+
+/// On the overview of a review that's ready, what's next is to post it, on
+/// approving it.
+#[test]
+fn a_review_that_is_ready_is_approved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = reviewed(&dir, r#"{"version":1,"comments":[]}"#, (160, 40));
+    described(&mut app, DESCRIBED);
+    app.reviewing.job = None;
+    key(&mut app, ':');
+    app.draw();
+    let overview = app.overview.as_mut().expect("open");
+    let sheet = overview.sheet.as_mut().expect("drawn");
+    sheet.next = review::groups::decisions::Next::PostReview;
+    sheet.headline = review::groups::decisions::Headline::Ready;
+    let action = app.next_step();
+    let (plan, request) = plugin_run(action);
+    assert_eq!(request, dry_run(None));
+    said(&mut app, plan, Said::Done(Ok(())));
+    let shown = screen(&mut app);
+    assert!(shown.contains("(•) a  approve"), "{shown}");
 }
 
 /// The local review's file: a draft thread on new line 2 with a reply,
@@ -1586,6 +1608,9 @@ fn a_prompt_off_the_reviews_head_says_the_files_differ() {
     let note = "The files on disk aren't this review's version";
     app.set_head(Some(HEAD.to_owned()));
     assert!(!copy(&mut app).contains(note));
-    app.event(Event::Head(Some(BASE.to_owned())));
+    app.event(Event::Head {
+        commit: Some(BASE.to_owned()),
+        tree: None,
+    });
     assert!(copy(&mut app).contains(note));
 }

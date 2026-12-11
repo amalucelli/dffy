@@ -4,7 +4,8 @@
 //! answers while a `prepare` imports; a `post` waits for the imports still
 //! running and holds the next ones back. While dffy shows a review and you
 //! aren't idle, a watcher asks GitHub about it on its own cadence and
-//! pushes what changed.
+//! pushes what changed. Another does for the review's checks, while dffy
+//! shows those.
 
 use std::collections::HashMap;
 use std::io::{BufRead as _, Write as _};
@@ -13,6 +14,8 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+use crate::github::Checks;
 
 /// The protocol this speaks, which `initialize` must name.
 pub(crate) const PROTOCOL: u64 = 1;
@@ -25,6 +28,19 @@ const CANCELLED: i64 = -32800;
 
 /// How often the review dffy shows is asked about while you're there.
 const CHECK_EVERY: Duration = Duration::from_secs(60);
+
+/// How often a review's checks are asked about for each request that takes:
+/// while some run, and once none does.
+const RUNNING_EVERY: Duration = Duration::from_secs(20);
+const SETTLED_EVERY: Duration = Duration::from_secs(60);
+
+/// How often they're asked about at the least, and when little is left of
+/// the rate limit.
+const SELDOM: Duration = Duration::from_secs(10 * 60);
+
+/// How soon a review's checks are asked about again when dffy shows them
+/// again.
+const SHOWN_AGAIN: Duration = Duration::from_secs(10);
 
 /// Why a request failed: what to say, with what was done before it, and
 /// the JSON-RPC code.
@@ -159,6 +175,20 @@ struct Watch {
     changed: bool,
     /// Why it last failed, said once until that changes.
     failed: Option<String>,
+    checks: WatchChecks,
+}
+
+/// What the checks' watcher knows.
+#[derive(Default)]
+struct WatchChecks {
+    /// The review whose checks dffy shows.
+    review: Option<u64>,
+    /// When it next asks GitHub.
+    due: Option<Instant>,
+    /// What it last said of them since dffy asked.
+    said: Option<Value>,
+    /// The review it last asked about, and when.
+    asked: Option<(u64, Instant)>,
 }
 
 static WATCH: LazyLock<(Mutex<Watch>, Condvar)> = LazyLock::new(Default::default);
@@ -190,24 +220,9 @@ pub(crate) struct Looked {
 /// waits while you're idle, while nothing is shown, and while an import
 /// runs.
 fn watcher(look: fn(u64) -> Result<Looked, String>) {
-    let (state, wake) = &*WATCH;
+    let state = &WATCH.0;
     loop {
-        let mut watch = lock(state);
-        let pr = loop {
-            match (watch.review, watch.due) {
-                (Some(pr), Some(due)) if !watch.idle => {
-                    let now = Instant::now();
-                    if now >= due {
-                        break pr;
-                    }
-                    watch = wake
-                        .wait_timeout(watch, due - now)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0;
-                }
-                _ => watch = wake.wait(watch).unwrap_or_else(PoisonError::into_inner),
-            }
-        };
+        let (mut watch, pr) = wait_until_due(|watch| watch.review.zip(watch.due));
         watch.due = Some(Instant::now() + CHECK_EVERY);
         if IMPORTS.load(Ordering::Relaxed) > 0 {
             continue;
@@ -246,6 +261,71 @@ fn watcher(look: fn(u64) -> Result<Looked, String>) {
     }
 }
 
+/// Waits until what `next` names is due: a review, and when to ask about
+/// it. Never while you're idle.
+fn wait_until_due(next: fn(&Watch) -> Option<(u64, Instant)>) -> (MutexGuard<'static, Watch>, u64) {
+    let (state, wake) = &*WATCH;
+    let mut watch = lock(state);
+    loop {
+        match next(&watch) {
+            Some((pr, due)) if !watch.idle => {
+                let now = Instant::now();
+                if now >= due {
+                    return (watch, pr);
+                }
+                watch = wake
+                    .wait_timeout(watch, due - now)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            _ => watch = wake.wait(watch).unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+}
+
+/// Asks about the checks of the review whose checks dffy shows, at
+/// [`checks_every`]'s pace and as soon as you're back from idle, pushing
+/// what it last said once that's another.
+fn checks_watcher(ask: fn(u64) -> Checks) {
+    let state = &WATCH.0;
+    loop {
+        let (mut watch, pr) = wait_until_due(|watch| watch.checks.review.zip(watch.checks.due));
+        let now = Instant::now();
+        watch.checks.asked = Some((pr, now));
+        watch.checks.due = Some(now + SELDOM);
+        drop(watch);
+        let checks = ask(pr);
+        let mut watch = lock(state);
+        let watch = &mut watch.checks;
+        if watch.review != Some(pr) {
+            continue;
+        }
+        let next = Instant::now() + checks_every(&checks);
+        // One due meanwhile stays, as when you came back from idle.
+        watch.due = watch.due.map(|due| due.min(next));
+        let mut said = checks.said;
+        said["id"] = json!(pr.to_string());
+        if watch.said.as_ref() != Some(&said) {
+            notify("checks/changed", &said);
+            watch.said = Some(said);
+        }
+    }
+}
+
+/// How long after `checks` they're asked about again.
+fn checks_every(checks: &Checks) -> Duration {
+    let every = if checks.running {
+        RUNNING_EVERY
+    } else {
+        SETTLED_EVERY
+    };
+    if checks.low {
+        SELDOM
+    } else {
+        every.saturating_mul(checks.requests).min(SELDOM)
+    }
+}
+
 /// A notification from dffy; `false` for `exit`.
 fn heard(method: &str, params: &Value, cancels: &Mutex<HashMap<String, Arc<AtomicBool>>>) -> bool {
     let (state, wake) = &*WATCH;
@@ -263,7 +343,24 @@ fn heard(method: &str, params: &Value, cancels: &Mutex<HashMap<String, Arc<Atomi
                     review,
                     idle: watch.idle,
                     due: Some(Instant::now() + CHECK_EVERY),
+                    checks: std::mem::take(&mut watch.checks),
                     ..Watch::default()
+                };
+                wake.notify_all();
+            }
+        }
+        "checks/watch" => {
+            let review = params["id"].as_str().and_then(|id| id.parse().ok());
+            let checks = &mut lock(state).checks;
+            if checks.review != review {
+                let now = Instant::now();
+                let again = (checks.asked.filter(|(pr, _)| Some(*pr) == review))
+                    .map_or(now, |(_, at)| now.max(at + SHOWN_AGAIN));
+                *checks = WatchChecks {
+                    review,
+                    due: Some(again),
+                    said: None,
+                    asked: checks.asked,
                 };
                 wake.notify_all();
             }
@@ -273,6 +370,7 @@ fn heard(method: &str, params: &Value, cancels: &Mutex<HashMap<String, Arc<Atomi
             let mut watch = lock(state);
             if watch.idle && !idle {
                 watch.due = Some(Instant::now());
+                watch.checks.due = Some(Instant::now());
             }
             watch.idle = idle;
             wake.notify_all();
@@ -290,16 +388,16 @@ pub(crate) type Handler = fn(&str, &Value, &Out) -> Option<Result<Value, Failure
 /// Serves dffy on stdin and stdout until it says `exit` or closes stdin.
 /// `initialize` answers with `describe`'s fields; `handle` answers every
 /// other request, `None` for a method it doesn't have. `look` is the
-/// watcher's question.
+/// watcher's question, and `checks` the checks' watcher's.
 pub(crate) fn serve(
     describe: fn() -> Value,
     handle: Handler,
     look: fn(u64) -> Result<Looked, String>,
+    checks: fn(u64) -> Checks,
 ) {
-    std::thread::Builder::new()
-        .name("watch".into())
-        .spawn(move || watcher(look))
-        .ok();
+    let spawn = |name: &str| std::thread::Builder::new().name(name.to_owned());
+    spawn("watch").spawn(move || watcher(look)).ok();
+    spawn("checks").spawn(move || checks_watcher(checks)).ok();
     let cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::default();
     let running = Arc::new((Mutex::new(0_usize), Condvar::new()));
     for line in std::io::stdin().lock().lines() {
@@ -391,7 +489,7 @@ fn initialize(params: &Value, describe: fn() -> Value) -> Result<Value, Failure>
     }
     let mut answer = describe();
     answer["protocol"] = json!(PROTOCOL);
-    answer["capabilities"] = json!({"watch": true});
+    answer["capabilities"] = json!({"watch": true, "checks": true});
     Ok(answer)
 }
 
@@ -410,4 +508,32 @@ fn respond(id: &Value, answer: Result<Value, Failure>) {
             json!({"jsonrpc": "2.0", "id": id, "error": error})
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that run are asked about more often than those that ended,
+    /// less often the more requests that takes, and seldom once little is
+    /// left of the rate limit.
+    #[test]
+    fn checks_are_asked_about_at_a_pace_that_spares_the_rate_limit() {
+        let every = |running, requests, low| {
+            let checks = Checks {
+                said: Value::Null,
+                running,
+                requests,
+                low,
+            };
+            checks_every(&checks).as_secs()
+        };
+        assert_eq!(every(true, 1, false), 20);
+        assert_eq!(every(false, 1, false), 60);
+        assert_eq!(every(true, 3, false), 60);
+        assert_eq!(every(false, 100, false), 600);
+        assert_eq!(every(true, 1, true), 600);
+        let limited = Checks::failed("You have exceeded a secondary rate limit");
+        assert_eq!(checks_every(&limited).as_secs(), 600);
+    }
 }

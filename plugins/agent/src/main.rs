@@ -8,14 +8,16 @@
 //! how it's run, not because the prompt asks (see [`agent`]).
 
 mod agent;
+mod reads;
 mod server;
+mod took;
 
 use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::Value;
 
-use crate::agent::Agents;
+use crate::agent::{Agents, Ask};
 use crate::server::{Failure, Out};
 
 const USAGE: &str = "usage: dffy-agent [--version]; \
@@ -58,7 +60,9 @@ fn handle(
     })
 }
 
-/// `ask {agent, prompt, cwd}`: `cwd` is the worktree the agent reads.
+/// `ask {agent, prompt, cwd, beside?, untrusted?}`: `cwd` is the directory
+/// the agent runs in, the worktree, a private copy of a change or an empty
+/// one, and `beside` one for it to read too.
 fn ask(params: &Value, agents: &Agents, out: &Out) -> Result<Value, Failure> {
     let field = |key: &str| {
         params[key]
@@ -66,11 +70,20 @@ fn ask(params: &Value, agents: &Agents, out: &Out) -> Result<Value, Failure> {
             .ok_or_else(|| Failure::params(format!("ask needs {key}")))
     };
     let (name, prompt, cwd) = (field("agent")?, field("prompt")?, Path::new(field("cwd")?));
-    if !cwd.is_absolute() || !cwd.is_dir() {
-        return Err(Failure::params(format!(
-            "{} isn't a directory by its absolute path",
-            cwd.display()
-        )));
+    let beside = params["beside"].as_str().map(Path::new);
+    for dir in std::iter::once(cwd).chain(beside) {
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err(Failure::params(format!(
+                "{} isn't a directory by its absolute path",
+                dir.display()
+            )));
+        }
     }
-    agents.get(name)?.ask(prompt, cwd, out)
+    let ask = Ask {
+        prompt,
+        cwd,
+        beside,
+        untrusted: params["untrusted"] == true,
+    };
+    agents.get(name)?.ask(&ask, out)
 }

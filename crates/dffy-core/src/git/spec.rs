@@ -3,7 +3,7 @@
 use gix::bstr::{BStr, ByteSlice};
 use gix::revision::plumbing::Spec;
 
-use super::{Error, ObjectId, Repo, Result, Snapshot, WhichCheckpoint};
+use super::{Error, Head, ObjectId, Repo, Result, Snapshot, WhichCheckpoint};
 
 /// The two sides of a diff, with revisions resolved to trees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,7 +118,91 @@ pub struct Revisions {
     pub since_checkpoint: Option<WhichCheckpoint>,
 }
 
+/// The commits of a diff's two sides, as [`Repo::ends`] finds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ends {
+    /// The commit the new side's history has in common with the old one:
+    /// the old side's own, unless the two went apart since. `None` before
+    /// the first commit.
+    pub base: Option<ObjectId>,
+    /// The new side's; `None` when that's the index or the working tree.
+    pub head: Option<ObjectId>,
+}
+
 impl Repo {
+    /// The commits that `r` names, where [`Repo::resolve_revisions`] gives
+    /// their trees. Since a checkpoint, the base is the checkpoint's own
+    /// commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repo::resolve_revisions`]; also when a side is a tree that's no
+    /// commit's, and [`Error::NoMergeBase`] for sides with no commit in
+    /// common.
+    pub fn ends(&self, r: &Revisions) -> Result<Ends> {
+        if let Some(which) = r.since_checkpoint {
+            return Ok(Ends {
+                base: Some(self.checkpoint(which)?.commit),
+                head: None,
+            });
+        }
+        let unsupported = |rev: &str| {
+            Err(Error::UnsupportedRevision {
+                rev: rev.to_owned(),
+                reason: "not a single revision or range",
+            })
+        };
+        let commit = |id| -> Result<_> { Ok(self.git()?.find_object(id)?.peel_to_commit()?) };
+        let revs: Vec<&str> = r.revs.iter().map(String::as_str).collect();
+        let (old, new) = match revs[..] {
+            [] => (None, None),
+            [rev] => match self.rev(rev)? {
+                Spec::Include(id) => (Some(id), None),
+                Spec::Range { from, to } => (Some(from), Some(to)),
+                Spec::Merge { theirs, ours } => (Some(theirs), Some(ours)),
+                Spec::ExcludeParents(id) => {
+                    let head = commit(id)?;
+                    return Ok(Ends {
+                        base: head.parent_ids().next().map(gix::Id::detach),
+                        head: Some(head.id),
+                    });
+                }
+                Spec::Exclude(_) | Spec::IncludeOnlyParents(_) => return unsupported(rev),
+            },
+            [a, b] => match (self.rev(a)?, self.rev(b)?) {
+                (Spec::Include(a), Spec::Include(b)) => (Some(a), Some(b)),
+                _ => return unsupported(b),
+            },
+            [.., last] => return unsupported(last),
+        };
+        let tip = match (new, self.head()?) {
+            (Some(new), _) => Some(new),
+            (None, Head::Unborn(_)) => None,
+            (None, _) => Some(self.head_commit()?),
+        };
+        Ok(Ends {
+            base: match (old, tip) {
+                (Some(old), Some(tip)) => Some(self.merge_base(old, tip)?),
+                (Some(one), None) | (None, Some(one)) => Some(commit(one)?.id),
+                (None, None) => None,
+            },
+            head: new
+                .map(|id| commit(id).map(|commit| commit.id))
+                .transpose()?,
+        })
+    }
+
+    /// When commit `id` was made, in seconds since 1970: its committer's
+    /// time, which a rebase or an amend sets anew.
+    ///
+    /// # Errors
+    ///
+    /// When `id` is missing or not a commit; outside git.
+    pub fn commit_time(&self, id: ObjectId) -> Result<i64> {
+        let commit = self.git()?.find_object(id)?.peel_to_commit()?;
+        Ok(commit.time()?.seconds)
+    }
+
     /// [`Repo::resolve`] for arguments kept as [`Revisions`].
     ///
     /// # Errors

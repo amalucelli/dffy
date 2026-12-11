@@ -45,7 +45,10 @@ fn messages(bin: &Path) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/dffy/tests/fixtures/agent-protocol/messages.json");
     let text = fs::read_to_string(path).expect("the protocol's messages");
-    serde_json::from_str(&text.replace("@BIN@", bin.to_str().expect("utf-8"))).expect("JSON")
+    let text = text
+        .replace("@BIN@", bin.to_str().expect("utf-8"))
+        .replace("@VERSION@", env!("CARGO_PKG_VERSION"));
+    serde_json::from_str(&text).expect("JSON")
 }
 
 struct Fixture {
@@ -118,6 +121,11 @@ impl Fixture {
     }
 
     fn start(&self) -> Session {
+        self.start_waiting("0")
+    }
+
+    /// A session that waits this many seconds to ask a busy agent again.
+    fn start_waiting(&self, secs: &str) -> Session {
         let mut child = Command::new(env!("CARGO_BIN_EXE_dffy-agent"))
             .env_clear()
             .env(
@@ -126,6 +134,7 @@ impl Fixture {
             )
             .env("HOME", self.dir.path())
             .env("STUB", self.path("stub"))
+            .env("DFFY_AGENT_BUSY_SECS", secs)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -197,9 +206,20 @@ impl Session {
         id
     }
 
+    /// [`Session::whole`] without what it took, which is another each time.
+    fn answer(&self, id: u64) -> (Vec<Value>, Result<Value, Value>) {
+        let (notes, mut answer) = self.whole(id);
+        let (Ok(of) | Err(of)) = &mut answer;
+        if let Value::Object(of) = of {
+            of.remove("took");
+            of.remove("data");
+        }
+        (notes, answer)
+    }
+
     /// The notifications before request `id`'s answer, then the answer: its
     /// result, or its error.
-    fn answer(&self, id: u64) -> (Vec<Value>, Result<Value, Value>) {
+    fn whole(&self, id: u64) -> (Vec<Value>, Result<Value, Value>) {
         let mut notes = Vec::new();
         loop {
             let message = self.next();
@@ -248,6 +268,15 @@ fn progress(notes: &[Value], id: u64) -> Vec<String> {
         .collect()
 }
 
+/// The agent's words among `notes`, each for request `id`.
+fn said(notes: &[Value], id: u64) -> String {
+    let said = notes.iter().filter(|n| n["method"] == "said").map(|n| {
+        assert_eq!(n["params"]["request"], id, "{n}");
+        n["params"]["text"].as_str().expect("text")
+    });
+    said.collect()
+}
+
 fn lines(text: &str) -> Vec<&str> {
     text.lines().collect()
 }
@@ -273,8 +302,10 @@ fn initialize_lists_the_agents_and_the_handoffs_found() {
     session.close();
     assert_eq!(
         init,
-        json!({"protocol": 1, "capabilities": {},
-        "agents": [{"name": "claude", "default": true, "mark": null}],
+        json!({"protocol": 1, "version": env!("CARGO_PKG_VERSION"),
+        "capabilities": {"beside": true, "untrusted": true, "said": true},
+        "agents": [{"name": "claude", "default": true, "mark": null,
+            "still": "runs your own hooks"}],
         "handoffs": [
             {"name": "claude", "program": f.bin("claude"), "args": ["{prompt}"]},
             {"name": "amp", "program": f.bin("amp"), "args": [], "prompt": "clipboard"},
@@ -315,6 +346,7 @@ fn the_plugin_says_what_the_protocol_fixtures_say() {
     let (notes, answer) = session.answer(id);
     assert_eq!(answer, Ok(m["ask"]["result"].clone()));
     assert_eq!(json!(progress(&notes, id)), m["ask"]["progress"]);
+    assert_eq!(json!(said(&notes, id)), m["ask"]["said"]);
 
     let (_, doctor) = session.call("doctor", &m["doctor"]["params"]);
     assert_eq!(doctor, Ok(m["doctor"]["result"].clone()));
@@ -355,7 +387,7 @@ fn claude_answers_through_its_read_only_recipe_with_the_prompt_on_stdin() {
     let (notes, answer) = f.ask("claude", "Can this overflow?\n");
     assert_eq!(
         answer,
-        Ok(json!({"text": "It can overflow when both are near `u32::MAX`."}))
+        Ok(json!({"text": "It can overflow when both are near `u32::MAX`.", "read": []}))
     );
     assert_eq!(progress(&notes, 2), ["starting…", "thinking…", "writing…"]);
     assert_eq!(lines(&f.read("stub/claude/args")), CLAUDE_ARGS);
@@ -364,6 +396,20 @@ fn claude_answers_through_its_read_only_recipe_with_the_prompt_on_stdin() {
         f.read("stub/claude/cwd").trim_end(),
         f.work().to_str().expect("utf-8")
     );
+}
+
+/// The user's hooks run in an ask too, and dffy's must tell its prompt from
+/// one the user typed.
+#[test]
+fn an_ask_is_marked_as_dffys_own() {
+    let f = Fixture::new();
+    f.claude();
+    f.put(
+        "stub/claude/answer.jsonl",
+        include_str!("fixtures/claude-answer.jsonl"),
+    );
+    f.ask("claude", "Can this overflow?").1.expect("answered");
+    assert_eq!(f.read("stub/claude/ask"), "1\n");
 }
 
 #[test]
@@ -378,7 +424,7 @@ fn a_suggestion_block_becomes_the_suggestion_and_leaves_the_text() {
     assert_eq!(
         answer,
         Ok(json!({"text": "Yes: `x + y` overflows past `u32::MAX`.",
-            "suggestion": "let total = x\n    .checked_add(y)?;"}))
+            "suggestion": "let total = x\n    .checked_add(y)?;", "read": []}))
     );
 }
 
@@ -393,7 +439,7 @@ fn codex_answers_with_its_last_message_through_its_read_only_recipe() {
     let (notes, answer) = f.ask("codex", "Can this overflow?\n");
     assert_eq!(
         answer,
-        Ok(json!({"text": "It can overflow; `checked_add` says so."}))
+        Ok(json!({"text": "It can overflow; `checked_add` says so.", "read": []}))
     );
     assert_eq!(progress(&notes, 2), ["starting…", "thinking…", "writing…"]);
     let work = f.work();
@@ -408,6 +454,7 @@ fn codex_answers_with_its_last_message_through_its_read_only_recipe() {
             "--ephemeral",
             "-c",
             "web_search=\"disabled\"",
+            "--skip-git-repo-check",
             "-C",
             work,
         ]
@@ -427,7 +474,7 @@ fn pi_answers_with_its_last_message_through_its_read_only_recipe() {
     let (notes, answer) = f.ask("pi", "Can this overflow?\n");
     assert_eq!(
         answer,
-        Ok(json!({"text": "It can overflow when both are near `u32::MAX`."}))
+        Ok(json!({"text": "It can overflow when both are near `u32::MAX`.", "read": []}))
     );
     assert_eq!(
         progress(&notes, 2),
@@ -459,6 +506,452 @@ fn pi_answers_with_its_last_message_through_its_read_only_recipe() {
     );
 }
 
+/// What dffy asks to group a diff's changes: a prompt of hundreds of
+/// kilobytes, in an empty directory outside any repository. The JSON it's
+/// answered with comes back as it is, fence and words around it included,
+/// with nothing in it taken for a suggestion.
+#[test]
+fn a_long_ask_outside_a_repository_gives_back_fenced_json_whole() {
+    let f = Fixture::new();
+    f.codex();
+    f.put(
+        "stub/codex/answer.jsonl",
+        include_str!("fixtures/codex-groups.jsonl"),
+    );
+    let prompt = "x".repeat((256 << 10) - 1) + "\n";
+    let (_, answer) = f.ask("codex", &prompt);
+    let m = messages(&f.path("bin"));
+    assert_eq!(answer, Ok(m["groups"]["result"].clone()));
+    assert_eq!(f.read("stub/codex/stdin"), prompt);
+    let left = fs::read_dir(f.work()).expect("the directory");
+    assert_eq!(left.count(), 0, "nothing is written there");
+}
+
+/// What an agent says is handed over while it goes on, what it says at once
+/// together, and the last of it before the answer, however soon that is: a
+/// message of its own each, or for a command of the user's each line.
+#[test]
+fn an_agents_words_come_while_it_goes_on() {
+    for (agent, events, first, words) in [
+        (
+            "claude",
+            include_str!("fixtures/claude-reads.jsonl"),
+            6,
+            ["Let me look.\n\n", "It's fine.\n\n"],
+        ),
+        (
+            "codex",
+            include_str!("fixtures/codex-answer.jsonl"),
+            4,
+            [
+                "Looking at it.\n\n",
+                "It can overflow; `checked_add` says so.\n\n",
+            ],
+        ),
+        (
+            "pi",
+            include_str!("fixtures/pi-answer.jsonl"),
+            20,
+            [
+                "Let me read it.\n\n",
+                "It can overflow when both are near `u32::MAX`.\n\n",
+            ],
+        ),
+        (
+            "custom",
+            "Looking.\n\n- at it\nIt's fine.",
+            3,
+            ["Looking.\n\n- at it\n", "It's fine.\n"],
+        ),
+    ] {
+        let f = Fixture::new();
+        f.claude()
+            .codex()
+            .pi()
+            .install("my-agent", include_str!("fixtures/stubs/my-agent.sh"));
+        let (stub, ending) = match agent {
+            "custom" => ("my-agent", "txt"),
+            agent => (agent, "jsonl"),
+        };
+        let lines: Vec<&str> = events.split_inclusive('\n').collect();
+        let (now, later) = lines.split_at(first);
+        f.put(&format!("stub/{stub}/answer.{ending}"), &now.concat());
+        f.put(&format!("stub/{stub}/rest.{ending}"), &later.concat());
+        let gate = format!("stub/{stub}/gate");
+        f.put(&gate, "");
+        let (mut session, _) = f.session(Some("my-agent --fast"));
+        let id = session.request(
+            "ask",
+            &json!({"agent": agent, "prompt": "Why?", "cwd": f.work()}),
+        );
+        let mut notes = Vec::new();
+        while said(&notes, id).is_empty() {
+            notes.push(session.next());
+        }
+        assert_eq!(said(&notes, id), words[0], "{agent}");
+        fs::remove_file(f.path(&gate)).expect("open the gate");
+        let (notes, answer) = session.answer(id);
+        session.close();
+        assert_eq!(said(&notes, id), words[1], "{agent}");
+        // It ran in the directory it was given, which is in no repository.
+        assert_eq!(
+            f.read(&format!("stub/{stub}/cwd")).trim_end(),
+            f.work().to_str().expect("utf-8")
+        );
+        let read = answer.expect("answered")["read"].clone();
+        let unknown = if agent == "custom" {
+            Value::Null
+        } else {
+            json!([])
+        };
+        assert_eq!(read, unknown, "{agent}");
+    }
+}
+
+/// Words past the first MiB aren't handed over. The answer is whole.
+#[test]
+fn an_agents_words_end_after_a_while() {
+    let f = Fixture::new();
+    f.codex();
+    let long = "é".repeat(1 << 20);
+    let item = json!({"id": "item_0", "type": "agent_message", "text": long});
+    let event = json!({"type": "item.completed", "item": item}).to_string();
+    f.put("stub/codex/answer.jsonl", &format!("{event}\n{event}\n"));
+    let (notes, answer) = f.ask("codex", "Why?");
+    assert_eq!(said(&notes, 2).len(), 1 << 20);
+    assert_eq!(answer, Ok(json!({"text": long, "read": []})));
+}
+
+/// `agent` printing `events`, of a run in a directory laid out as dffy's
+/// copy of a change, with a link that leads out of it.
+fn reading(agent: &str, events: &str) -> Fixture {
+    let f = Fixture::new();
+    for dir in ["work/src", "work/dffy/diff/src"] {
+        fs::create_dir_all(f.path(dir)).expect("dir");
+    }
+    for file in ["lib", "sum", "searched", "refused", "unanswered"] {
+        f.put(&format!("work/src/{file}.rs"), "fn sum() {}\n");
+    }
+    f.put("work/dffy/diff/src/sum.rs.diff", "+fn sum() {}\n");
+    std::os::unix::fs::symlink("/bin/sh", f.path("work/link.rs")).expect("link");
+    let work = f.work();
+    let events = events.replace("@WORK@", work.to_str().expect("utf-8"));
+    f.put(&format!("stub/{agent}/answer.jsonl"), &events);
+    f
+}
+
+/// The files an agent opened come with its answer, each once, as paths in
+/// the directory it ran in: those its reading tool gave it, or for Codex a
+/// command that printed them. What it searched, what it couldn't read and
+/// what's elsewhere isn't among them.
+#[test]
+fn an_answer_says_which_files_the_agent_read() {
+    for (agent, events) in [
+        ("claude", include_str!("fixtures/claude-reads.jsonl")),
+        ("codex", include_str!("fixtures/codex-reads.jsonl")),
+        ("pi", include_str!("fixtures/pi-reads.jsonl")),
+    ] {
+        let f = reading(agent, events);
+        f.claude().codex().pi();
+        let (_, answer) = f.ask(agent, "Is it fine?");
+        let m = messages(&f.path("bin"));
+        assert_eq!(answer, Ok(m["reads"]["result"].clone()), "{agent}");
+    }
+}
+
+/// Asks `agent` in the worktree with the directory `beside` to read too,
+/// about what may be a stranger's.
+fn ask_beside(f: &Fixture, agent: &str, beside: &Path) -> Result<Value, Value> {
+    let (mut session, _) = f.session(None);
+    let params = json!({"agent": agent, "prompt": "Why?", "cwd": f.work(),
+        "beside": beside, "untrusted": true});
+    let (_, answer) = session.call("ask", &params);
+    session.close();
+    answer
+}
+
+/// A directory beside the one an agent runs in is one it may read, by its
+/// CLI's flag where it takes one, and what it read there is said by its
+/// whole path.
+#[test]
+fn an_agent_reads_a_directory_beside_its_own() {
+    let f = Fixture::new();
+    f.claude();
+    for dir in ["beside", "elsewhere"] {
+        fs::create_dir(f.path(dir)).expect("dir");
+        f.put(&format!("{dir}/1.diff"), "+fn sum() {}\n");
+    }
+    f.put("work/sum.rs", "fn sum() {}\n");
+    let beside = f.path("beside").canonicalize().expect("canonical");
+    let events = ["beside/1.diff", "elsewhere/1.diff", "work/sum.rs"].map(|file| {
+        let file = f.path(file).canonicalize().expect("there");
+        let call =
+            json!({"type": "tool_use", "id": file, "name": "Read", "input": {"file_path": file}});
+        let result = json!({"type": "tool_result", "tool_use_id": file});
+        let call = json!({"type": "assistant", "message": {"content": [call]}});
+        let result = json!({"type": "user", "message": {"content": [result]}});
+        format!("{call}\n{result}\n")
+    });
+    let done = json!({"type": "result", "is_error": false, "result": "Fine."});
+    f.put(
+        "stub/claude/answer.jsonl",
+        &format!("{}{done}\n", events.concat()),
+    );
+    let answer = ask_beside(&f, "claude", &beside);
+    let diff = beside.join("1.diff");
+    assert_eq!(
+        answer,
+        Ok(json!({"text": "Fine.", "read": [diff, "sum.rs"]}))
+    );
+    let args = f.read("stub/claude/args");
+    let mut expected = CLAUDE_ARGS.to_vec();
+    expected.extend(["--add-dir", beside.to_str().expect("utf-8")]);
+    assert_eq!(lines(&args), expected);
+
+    let gone = ask_beside(&f, "claude", &f.path("gone")).expect_err("refused");
+    assert_eq!(gone["code"], -32602);
+}
+
+/// For an ask about what may be a stranger's, Codex loads none of the
+/// user's MCP servers, hooks, connectors and rules, which would reach out of
+/// its sandbox.
+#[test]
+fn codex_runs_alone_on_what_may_be_a_strangers() {
+    let f = Fixture::new();
+    f.codex();
+    f.put(
+        "stub/codex/answer.jsonl",
+        include_str!("fixtures/codex-answer.jsonl"),
+    );
+    ask_beside(&f, "codex", &f.work()).expect("answered");
+    let args = f.read("stub/codex/args");
+    assert_eq!(
+        lines(&args)[8..],
+        [
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--disable",
+            "hooks",
+            "--disable",
+            "apps",
+            "-C",
+            f.work().to_str().expect("utf-8"),
+        ]
+    );
+}
+
+/// What dffy asks to sum a diff up and judge it, a prompt as long as they
+/// get, whose JSON comes back as it is.
+#[test]
+fn a_summary_comes_back_whole() {
+    let f = Fixture::new();
+    f.claude();
+    f.put(
+        "stub/claude/answer.jsonl",
+        include_str!("fixtures/claude-summary.jsonl"),
+    );
+    let prompt = "x".repeat((256 << 10) - 1) + "\n";
+    let (_, answer) = f.ask("claude", &prompt);
+    let m = messages(&f.path("bin"));
+    assert_eq!(answer, Ok(m["summary"]["result"].clone()));
+    assert_eq!(f.read("stub/claude/stdin"), prompt);
+}
+
+/// An ask of `agent` as [`Fixture::ask`] makes it, answered whole.
+fn ask_whole(f: &Fixture, agent: &str) -> (Vec<Value>, Result<Value, Value>) {
+    let (mut session, _) = f.session(Some("my-agent --fast"));
+    let params = json!({"agent": agent, "prompt": "Why?", "cwd": f.work()});
+    let id = session.request("ask", &params);
+    let answer = session.whole(id);
+    session.close();
+    answer
+}
+
+/// What an ask took comes with its answer: for how long and until its first
+/// word by the plugin's clock, the rest as the agent's program says, and
+/// nothing that it doesn't.
+#[test]
+fn an_answer_says_what_it_took() {
+    let f = Fixture::new();
+    f.claude()
+        .codex()
+        .pi()
+        .install("my-agent", include_str!("fixtures/stubs/my-agent.sh"));
+    f.put(
+        "stub/claude/answer.jsonl",
+        include_str!("fixtures/claude-took.jsonl"),
+    );
+    f.put(
+        "stub/codex/answer.jsonl",
+        include_str!("fixtures/codex-answer.jsonl"),
+    );
+    f.put(
+        "stub/pi/answer.jsonl",
+        include_str!("fixtures/pi-took.jsonl"),
+    );
+    f.put("stub/my-agent/answer.txt", "It's fine.\n");
+    let claude = messages(&f.path("bin"))["took"]["result"]["took"].clone();
+    for (agent, expected) in [
+        ("claude", claude),
+        ("codex", json!({"sent_tokens": 10, "wrote_tokens": 5})),
+        (
+            "pi",
+            json!({"turns": 2, "sent_tokens": 24500, "wrote_tokens": 300, "usd": 0.75}),
+        ),
+        ("custom", json!({})),
+    ] {
+        let mut expected = expected;
+        let mut took = ask_whole(&f, agent).1.expect("answered")["took"].clone();
+        let mut clock = |key: &str| {
+            let of = took.as_object_mut().expect("an object").remove(key);
+            of.and_then(|ms| ms.as_u64())
+        };
+        let (ms, first) = (clock("ms").expect("known"), clock("first_ms").expect("so"));
+        assert!(first <= ms && ms < 30_000, "{agent}: {first} {ms}");
+        for key in ["ms", "first_ms"] {
+            expected.as_object_mut().expect("an object").remove(key);
+        }
+        assert_eq!(took, expected, "{agent}");
+    }
+    // One that can't be run took nothing.
+    fs::remove_file(f.path("bin/claude")).expect("gone");
+    let error = ask_whole(&f, "claude").1.expect_err("not installed");
+    assert_eq!(error["data"], Value::Null);
+}
+
+/// An agent whose service is busy is asked again, once, and what both took
+/// is said, also of one that's busy still.
+#[test]
+fn a_busy_agent_is_asked_once_more() {
+    let busy = include_str!("fixtures/claude-busy.jsonl");
+    let fine = include_str!("fixtures/claude-took.jsonl");
+    for (then, runs) in [(fine, 2), (busy, 2)] {
+        let f = Fixture::new();
+        f.claude();
+        f.put("stub/claude/first.jsonl", busy);
+        f.put("stub/claude/answer.jsonl", then);
+        let (notes, answer) = ask_whole(&f, "claude");
+        assert_eq!(lines(&f.read("stub/claude/runs")).len(), runs);
+        let progress = progress(&notes, 2);
+        assert!(progress.contains(&"waiting…".to_owned()), "{progress:?}");
+        match answer {
+            Ok(said) => {
+                assert_eq!(said["text"], "It's fine.");
+                let took = &said["took"];
+                assert_eq!((&took["turns"], &took["usd"]), (&json!(21), &json!(0.84)));
+            }
+            Err(mut error) => {
+                error["data"]["took"]["ms"] = json!(21000);
+                assert_eq!(error, messages(&f.path("bin"))["took"]["error"]);
+            }
+        }
+    }
+    // What isn't about that isn't asked again, nor is a plan's limit.
+    for why in ["it broke", "You've hit your limit · resets 3pm"] {
+        let f = Fixture::new();
+        f.claude();
+        f.put(
+            "stub/claude/answer.jsonl",
+            &busy.replace("API Error: 529 Overloaded", why),
+        );
+        ask_whole(&f, "claude").1.expect_err("failed");
+        assert_eq!(lines(&f.read("stub/claude/runs")).len(), 1, "{why}");
+    }
+}
+
+/// One that's cancelled as it waits to ask again doesn't.
+#[test]
+fn an_ask_that_waits_is_cancelled() {
+    let f = Fixture::new();
+    f.claude();
+    f.put(
+        "stub/claude/answer.jsonl",
+        include_str!("fixtures/claude-busy.jsonl"),
+    );
+    let mut session = f.start_waiting("30");
+    session
+        .call("initialize", &json!({"protocol": 1}))
+        .1
+        .expect("initialized");
+    let params = json!({"agent": "claude", "prompt": "Why?", "cwd": f.work()});
+    let id = session.request("ask", &params);
+    while session.next()["params"]["progress"] != "waiting…" {}
+    let start = Instant::now();
+    session.notify("$/cancelRequest", &json!({"id": id}));
+    let (_, answer) = session.answer(id);
+    assert_eq!(answer, Err(json!({"code": -32800, "message": "cancelled"})));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(lines(&f.read("stub/claude/runs")).len(), 1);
+    session.close();
+}
+
+/// The model and the effort that dffy's config names go to each agent by its
+/// CLI's flags, and it's said to run with them, but for a command of the
+/// user's.
+#[test]
+fn an_agent_runs_with_the_configs_model_and_effort() {
+    let f = Fixture::new();
+    f.claude()
+        .codex()
+        .pi()
+        .install("my-agent", include_str!("fixtures/stubs/my-agent.sh"));
+    for (agent, events) in [
+        ("claude", include_str!("fixtures/claude-answer.jsonl")),
+        ("codex", include_str!("fixtures/codex-answer.jsonl")),
+        ("pi", include_str!("fixtures/pi-answer.jsonl")),
+    ] {
+        f.put(&format!("stub/{agent}/answer.jsonl"), events);
+    }
+    f.put("stub/my-agent/answer.txt", "It's fine.\n");
+    let both = json!({"agent": "my-agent --fast", "model": "sonnet", "effort": " low "});
+    let one = json!({"agent": "my-agent --fast", "effort": "low"});
+    for (config, with, args) in [
+        (
+            both,
+            "sonnet · low",
+            [
+                "--model sonnet --effort low",
+                "-m sonnet -c model_reasoning_effort=\"low\"",
+                "--model sonnet --thinking low",
+            ],
+        ),
+        (
+            one,
+            "low",
+            [
+                "--effort low",
+                "-c model_reasoning_effort=\"low\"",
+                "--thinking low",
+            ],
+        ),
+    ] {
+        let mut session = f.start();
+        let mut params = config;
+        params["protocol"] = json!(1);
+        let (_, init) = session.call("initialize", &params);
+        let init = init.expect("initialized");
+        let listed = init["agents"].as_array().expect("a list").iter();
+        let said: Vec<&Value> = listed.map(|agent| &agent["with"]).collect();
+        let with = json!(with);
+        assert_eq!(said, [&Value::Null, &with, &with, &with]);
+        for (agent, args) in ["claude", "codex", "pi"].into_iter().zip(args) {
+            let params = json!({"agent": agent, "prompt": "Why?", "cwd": f.work()});
+            session.call("ask", &params).1.expect("answered");
+            let ran = lines(&f.read(&format!("stub/{agent}/args"))).join(" ");
+            assert!(ran.contains(args), "{agent}: {ran}");
+        }
+        let params = json!({"agent": "custom", "prompt": "Why?", "cwd": f.work()});
+        session.call("ask", &params).1.expect("answered");
+        assert_eq!(lines(&f.read("stub/my-agent/args")), ["--fast"]);
+        // `doctor` says when a CLI hasn't the flag for that.
+        f.put("stub/claude/unknown", "--effort");
+        let doctor = session.call("doctor", &json!({})).1.expect("checks");
+        let detail = "doesn't know --effort: upgrade claude";
+        assert!(doctor.to_string().contains(detail), "{doctor}");
+        session.close();
+    }
+}
+
 /// Its text blocks join, and a suggestion in them is taken out.
 #[test]
 fn pis_text_blocks_make_the_answer_and_its_suggestion() {
@@ -471,7 +964,7 @@ fn pis_text_blocks_make_the_answer_and_its_suggestion() {
     assert_eq!(
         f.ask("pi", "Can this overflow?").1,
         Ok(json!({"text": "Yes: `x + y` overflows past `u32::MAX`.",
-            "suggestion": "let total = x\n    .checked_add(y)?;"}))
+            "suggestion": "let total = x\n    .checked_add(y)?;", "read": []}))
     );
 }
 
@@ -502,7 +995,7 @@ fn pi_answers_after_an_error_it_retried() {
     );
     assert_eq!(
         f.ask("pi", "Why?").1,
-        Ok(json!({"text": "It can overflow; `checked_add` says so."}))
+        Ok(json!({"text": "It can overflow; `checked_add` says so.", "read": []}))
     );
 }
 
@@ -542,7 +1035,8 @@ fn pi_on_path_is_listed_with_its_mark() {
     session.close();
     assert_eq!(
         init["agents"],
-        json!([{"name": "pi", "default": true, "mark": "read-only tools"}])
+        json!([{"name": "pi", "default": true, "mark": "read-only tools",
+            "still": "can read your files, runs your extensions"}])
     );
     assert_eq!(
         doctor.expect("checks")["checks"],
@@ -672,7 +1166,8 @@ fn an_agent_on_path_runs_whatever_its_version() {
     let (mut session, init) = f.session(None);
     assert_eq!(
         init["agents"],
-        json!([{"name": "codex", "default": true, "mark": "read-only sandbox"}])
+        json!([{"name": "codex", "default": true, "mark": "read-only sandbox",
+            "still": "can read your other files"}])
     );
     let (_, answer) = session.call(
         "ask",
@@ -682,7 +1177,7 @@ fn an_agent_on_path_runs_whatever_its_version() {
     session.close();
     assert_eq!(
         answer,
-        Ok(json!({"text": "It can overflow; `checked_add` says so."}))
+        Ok(json!({"text": "It can overflow; `checked_add` says so.", "read": []}))
     );
     assert_eq!(
         doctor.expect("checks")["checks"],
@@ -848,8 +1343,8 @@ fn a_custom_command_is_the_default_and_its_stdout_is_the_reply() {
     assert_eq!(
         init["agents"],
         json!([
-            {"name": "custom", "default": true, "mark": "custom"},
-            {"name": "claude", "default": false, "mark": null},
+            {"name": "custom", "default": true, "mark": "custom", "still": "can do all you can"},
+            {"name": "claude", "default": false, "mark": null, "still": "runs your own hooks"},
         ])
     );
     let (_, answer) = session.call(
@@ -858,7 +1353,7 @@ fn a_custom_command_is_the_default_and_its_stdout_is_the_reply() {
     );
     assert_eq!(
         answer,
-        Ok(json!({"text": "Fine as is.", "suggestion": "let a = b;"}))
+        Ok(json!({"text": "Fine as is.", "suggestion": "let a = b;", "read": null}))
     );
     assert_eq!(lines(&f.read("stub/my-agent/args")), ["--model", "fast"]);
     assert_eq!(f.read("stub/my-agent/stdin"), "Why?");
@@ -888,8 +1383,9 @@ fn a_configured_name_picks_the_default() {
     assert_eq!(
         init["agents"],
         json!([
-            {"name": "claude", "default": false, "mark": null},
-            {"name": "codex", "default": true, "mark": "read-only sandbox"},
+            {"name": "claude", "default": false, "mark": null, "still": "runs your own hooks"},
+            {"name": "codex", "default": true, "mark": "read-only sandbox",
+                "still": "can read your other files"},
         ])
     );
 }

@@ -64,7 +64,7 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let said = match args.as_slice() {
         [] => {
-            server::serve(description, handle, look);
+            server::serve(description, handle, look, checks);
             return ExitCode::SUCCESS;
         }
         ["--version"] => {
@@ -803,6 +803,14 @@ fn look(pr: u64) -> Result<Looked, String> {
             .as_str()
             .is_some_and(|u| now["updated_at"] != u),
     })
+}
+
+/// How `pr`'s checks went, which the checks' watcher asks, or why that
+/// couldn't be read.
+fn checks(pr: u64) -> github::Checks {
+    remote()
+        .and_then(|remote| github::checks(&remote, pr).map_err(String::from))
+        .unwrap_or_else(|e| github::Checks::failed(&e))
 }
 
 /// How long `detect` keeps having found no PR for a branch at a commit.

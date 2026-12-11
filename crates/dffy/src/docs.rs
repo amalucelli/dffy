@@ -33,6 +33,7 @@ pub(crate) fn keys() -> String {
                 (spans(keys.thread_chords(action)), " on a thread"),
                 (spans(keys.conflict_chords(action)), " in a conflicted file"),
                 (spans(keys.peek_chords(action)), " in a peek"),
+                (spans(keys.overview_chords(action)), " on the overview"),
             ]
             .into_iter()
             .filter(|(keys, _)| !keys.is_empty())
@@ -82,6 +83,13 @@ pub(crate) fn keys() -> String {
          every other table's; the rest do what they do without it. Clicking the code above it \
          gives the keys back to the diff, and clicking the peek takes them again.\n\n",
         |action| spans(keys.peek_chords(action)),
+    );
+    section(
+        &mut out,
+        "\n## On the overview\n\nOn the [overview](viewer.md#overview)'s page these keys come \
+         first. `f` on anything but something to fix does what it does elsewhere. Most other \
+         keys for the diff do nothing there, and say so.\n\n",
+        |action| spans(keys.overview_chords(action)),
     );
     out.push_str(
         "\n## Command panel\n\n`space` opens the panel as a quick popup of what applies to \
@@ -147,6 +155,8 @@ keybind = thread:R=reply
 keybind = conflict:O=keep_current
 # Only while a go-to-definition peek has the keys
 keybind = peek:o=open
+# Only on the overview's page
+keybind = overview:R=run_checks
 # A key in the command panel
 keybind = leader:z=toggle_wrap
 ```
@@ -156,11 +166,12 @@ keybind = leader:z=toggle_wrap
 `page_down`, `insert`, `delete`, `f1` to `f12`. `ctrl+` and `alt+` go before the key. \
 `shift+` works with letters (`shift+n` is `N`) and `tab`; for other characters, bind the \
 shifted character itself.
-- **Tables:** there are six. Keys pressed while the tree has focus look in the tree's \
+- **Tables:** there are seven. Keys pressed while the tree has focus look in the tree's \
 table (`tree:`) first, then in the main one. Keys pressed on a comment thread look in the \
 thread's table (`thread:`) first, then, in a file with conflicts to resolve, in the \
 conflict's (`conflict:`). Keys pressed while a go-to-definition peek has the keys look in \
-its table (`peek:`) before any other. The command panel has its own table (`leader:`); rebinding a key \
+its table (`peek:`) before any other, and keys pressed on the overview's page look in its \
+(`overview:`). The command panel has its own table (`leader:`); rebinding a key \
 there keeps the entry's place in the panel. By default a panel key the main table binds \
 too does the same thing there.
 - **Fallbacks:** a key pressed with `alt` or `shift` that has no binding of its own acts \
@@ -233,6 +244,7 @@ fn values(key: &str) -> String {
         | "highlight"
         | "syntax-diff"
         | "rendered"
+        | "keep-prompts"
         | "watch"
         | "line-numbers"
         | "hunk-headers"
@@ -246,6 +258,8 @@ fn values(key: &str) -> String {
         "render" => "`extension:name` pairs, space-separated".to_owned(),
         "review" => "a plugin name, `auto`, `none`, or empty".to_owned(),
         "agent" => "`claude`, `codex`, `pi`, a command, or empty".to_owned(),
+        "agent-model" => "a model's name, or empty".to_owned(),
+        "agent-effort" => "a word, or empty".to_owned(),
         "split-min-width" => "columns".to_owned(),
         "tab-width" => "columns, at least 1".to_owned(),
         "context" => "lines, or `full`".to_owned(),
@@ -260,7 +274,11 @@ fn spans(chords: impl Iterator<Item = Chord>) -> String {
 }
 
 fn span(chord: Chord) -> String {
-    format!("`{}`", cell(&chord.name()))
+    let name = chord.name();
+    if name.contains('`') {
+        return format!("`` {} ``", cell(&name));
+    }
+    format!("`{}`", cell(&name))
 }
 
 /// Text made safe for a table cell.

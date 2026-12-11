@@ -140,7 +140,7 @@ It waits out everything else, since an agent may act on its exit:
 
 What goes wrong is said on stderr, once each.
 
-`dffy comments listening --key <key>` says that the session listening with that key was just prompted, or with `--edited` that it just edited a file. An agent's hooks run it. It starts nothing, prints nothing, not even what's wrong with the config, waits at most a second for each answer from dffyd, and exits 0 whether or not a session listens.
+`dffy comments listening --key <key>` says that the session listening with that key was just prompted, or with `--edited` that it just edited a file. An agent's hooks run it. It starts nothing, prints nothing, not even what's wrong with the config, waits at most a second for each answer from dffyd, and exits 0 whether or not a session listens. What the prompt says is another command's, `dffy asked add` ([asked.md](asked.md#another-agent)).
 
 ## Writing: `dffy comments apply`
 
@@ -333,12 +333,24 @@ A **draft** is a comment `P` posts. Only a review session's file, the one a revi
 | Comment | Why |
 |---|---|
 | Anyone else's without a `ref` | Posting it would put it out under your name. This covers an agent's answer the viewer writes ([viewer.md](viewer.md#asking-an-agent)), comments added with `dffy comments apply --as <name>` ([agents.md](agents.md)), a reply MCP's `reply_to_thread` writes (by the client's name), and a comment added through the [control API](control.md) (by the client's hello name: `dffy ctl` for `dffy ctl` and for clients that give none, `dffy mcp` for the MCP server's tools). |
+| An agent's, starting a thread for [a problem it found](#problems-an-agent-found) | It's someone else's, and `local_only` too, so your replies in the thread are private until you make it yours. |
 | Yours with `local_only` | The viewer writes three kinds ([viewer.md](viewer.md#asking-an-agent)): a comment starting with `@<name>` that asks a local agent, which posted would mention that name on the host or trigger its bot; your question to an agent on selected lines, or your follow-up to its answer; and a note for Fix with agent ([viewer.md](viewer.md#fixing-with-an-agent)). |
 | Your reply in a thread whose first comment is private | The thread isn't on the host and won't be. |
 
 To make a private comment yours, `set` its `author` to `""` (`A` on its thread in the viewer). That clears `local_only` and makes it a draft.
 
 When the host deletes a thread of yours that holds a draft reply, the thread stays for the reply ([`gone`](#gone)). Its first comment is a draft again, with `deleted on the host` as its `post_error`. Posting it would start a new thread, so the post dialog warns about it before it goes, as it does for any draft the host refused.
+
+### Problems an agent found
+
+An agent asked to group a diff's changes ([plugins.md](plugins.md#grouping-changes)) also says what problems it found, and each becomes a private thread. So does a decision you have fixed, once you say so ([plugins.md](plugins.md#summing-up-a-change)): it has `verdict` too. Such a thread is on its line, by the agent, with the agent's mark as `label` and a `problem` that names the diff. It goes in the review's comments file when a review is open, else in the local one, on the current branch.
+
+When the same diff is grouped again, dffy deletes none of these threads:
+
+- An open one that nobody replied to is resolved when the agent was sent the code it's on again: every change of its file, none cut as too long, with its lines among them or gone from the file. One that's yours by then stays open, and so do all of them when the agent found more problems than the 50 dffy takes.
+- A problem that an open one has already, in the same words on the same line, isn't added again.
+
+No run resolves the thread of a decision you have fixed.
 
 ## The file, version 1
 
@@ -384,11 +396,13 @@ A comment:
 | `branch` | Optional, for a local comment: the [branch](#branches) it was written on. It belongs to the thread: read from the first comment, and taken by every reply. Left out for a thread that shows on every branch. |
 | `pending` | `true` when the comment is on the host but visible only to you, as in a review not yet submitted. Set by an integration. Left out when false. |
 | `post_error` | Optional: why the host refused the comment, set by an integration and cleared when a post succeeds. dffy sets `deleted on the host` on a thread of yours that [`gone`](#gone) keeps. `dffy comments` shows it under the comment. |
-| `local_only` | `true` on a comment of yours that is never posted until you make it yours again, such as an `@<name>` ask, a question or follow-up to an agent, or a note for Fix with agent. See [Drafts](#drafts). Left out when false. |
+| `local_only` | `true` on a comment of yours that is never posted until you make it yours again, such as an `@<name>` ask, a question or follow-up to an agent, or a note for Fix with agent. Also on the first comment of a thread for [a problem an agent found](#problems-an-agent-found). See [Drafts](#drafts). Left out when false. |
 | `host_resolved` | Optional, on a posted thread's first comment: whether the host has the thread resolved, as an integration last saw it. When `resolved` differs, it's a resolve or reopen not yet sent, which a review plugin's `post` sends. While they differ, an `upsert`'s `resolved` is ignored, so an import doesn't undo it. Left out for a thread the host can't resolve, or that no integration reported. |
 | `moved_from` | Optional: the comment's `id` in the file it came from, when moving the local review's drafts to a review's file, or importing over an id this file uses, gave it a new one. A move or import that runs again after being cut short finds the comment by it and doesn't copy it twice. |
 | `applied` | Optional: when the `suggestion` was applied to the working tree, RFC 3339. The viewer sets it ([viewer.md](viewer.md#applying-a-suggestion)), and then takes the suggestion back instead of applying it again. It's cleared when the `suggestion` changes, when the suggestion is taken back, and when the file no longer holds the suggested lines. It stays in this file: dffy never sends it to a review plugin, and the plugin's `post` leaves it alone. |
 | `replaced` | Optional, with `applied`: the lines applying the `suggestion` replaced, each without its line ending, joined by `\n`. Taking the suggestion back restores them. Cleared with `applied`, and kept in this file like `applied`. |
+| `problem` | Optional, on the first comment of a thread for [a problem an agent found](#problems-an-agent-found): the diff it was found in, such as `branch main`, `review github 7` or `range <tree>..<tree>` ([what tells diffs apart](plugins.md#grouping-changes)). dffy sets it, finds its own threads by it, and keeps it in this file. It stays when the thread becomes yours. |
+| `verdict` | `true`, with `problem`, when the thread is for a decision on the diff that you have fixed. Left out when false. |
 
 - `id`, `text`, `author`, `created` and `resolved` are always present, and so is `path` on every comment except a general one. dffy leaves other fields out when they don't apply. A reader treats a `null` field as left out.
 - A line comment has `start`, `end`, `side` and `anchor`. A file comment has none of them. A general comment has no `path` either. A reply has `in_reply_to` and its thread's `path` and `old_path`. Its place is its thread's, with no lines or anchor of its own.

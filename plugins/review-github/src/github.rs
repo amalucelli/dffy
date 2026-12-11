@@ -164,6 +164,55 @@ const DETECT: &str = "query Detect($owner: String!, $name: String!, $branch: Str
 }
 fragment Detected on PullRequest { number title url baseRefOid headRefOid isCrossRepository headRepositoryOwner { login } state }";
 
+/// What's read of a commit's check runs and commit statuses, a page of
+/// them.
+macro_rules! check_contexts {
+    () => {
+        "fragment Contexts on StatusCheckRollup {
+  contexts(first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      __typename
+      ... on CheckRun {
+        name status conclusion title detailsUrl startedAt isRequired(pullRequestNumber: $number)
+        checkSuite { app { name } workflowRun { event workflow { name resourcePath } } }
+      }
+      ... on StatusContext {
+        context state description targetUrl createdAt isRequired(pullRequestNumber: $number)
+      }
+    }
+  }
+}"
+    };
+}
+
+const CHECKS: &str = concat!(
+    "query Checks($owner: String!, $name: String!, $number: Int!, $after: String) {
+  rateLimit { limit remaining }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state isDraft mergeable mergeStateStatus reviewDecision baseRefName
+      viewerDidAuthor viewerLatestReview { state }
+      commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Contexts } } } }
+    }
+  }
+}
+",
+    check_contexts!()
+);
+
+/// A commit's checks past the first page of them. By the commit, as the
+/// PR may be on another by then.
+const MORE_CHECKS: &str = concat!(
+    "query MoreChecks($owner: String!, $name: String!, $number: Int!, $oid: GitObjectID!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) { ... on Commit { statusCheckRollup { ...Contexts } } }
+  }
+}
+",
+    check_contexts!()
+);
+
 pub(crate) const NO_GH: &str =
     "dffy-review-github needs the GitHub CLI (gh): https://cli.github.com";
 
@@ -257,6 +306,28 @@ impl From<Error> for String {
 /// Runs one named operation. GraphQL errors in the answer are a rejection
 /// unless they're a rate limit; no answer at all is a failure.
 fn graphql(operation: &str, query: &str, variables: &Value) -> Result<Value, Error> {
+    let (data, errors) = answered(operation, query, variables)?;
+    if errors.is_empty() {
+        Ok(data)
+    } else {
+        Err(Error::Rejected(messages(&errors)))
+    }
+}
+
+/// What GraphQL errors say, each thing once.
+fn messages<'a>(errors: impl IntoIterator<Item = &'a Value>) -> String {
+    let mut said: Vec<&str> = Vec::new();
+    for message in errors.into_iter().filter_map(|e| e["message"].as_str()) {
+        if !said.contains(&message) {
+            said.push(message);
+        }
+    }
+    said.join("; ")
+}
+
+/// [`graphql`], with the errors of an answer GitHub gave in part: what it
+/// refuses is `null` in the data.
+fn answered(operation: &str, query: &str, variables: &Value) -> Result<(Value, Vec<Value>), Error> {
     let body = json!({"query": query, "operationName": operation, "variables": variables});
     let mut child = Command::new("gh")
         .args(["api", "--hostname", &host(), "graphql", "--input", "-"])
@@ -277,29 +348,24 @@ fn graphql(operation: &str, query: &str, variables: &Value) -> Result<Value, Err
     let out = child
         .wait_with_output()
         .map_err(|e| Error::Failed(format!("gh: {e}")))?;
-    let answer: Option<Value> = serde_json::from_slice(&out.stdout).ok();
-    if let Some(errors) = answer
-        .as_ref()
-        .and_then(|a| a.get("errors"))
-        .and_then(Value::as_array)
-        .filter(|e| !e.is_empty())
+    let mut answer: Option<Value> = serde_json::from_slice(&out.stdout).ok();
+    if let Some(Value::Array(errors)) = answer
+        .as_mut()
+        .and_then(|a| a.get_mut("errors"))
+        .map(Value::take)
+        && !errors.is_empty()
     {
-        let message = errors
-            .iter()
-            .filter_map(|e| e["message"].as_str())
-            .collect::<Vec<_>>()
-            .join("; ");
+        let message = messages(&errors);
         let primary = errors.iter().any(|e| e["type"] == "RATE_LIMITED");
-        let limited = primary || message.to_lowercase().contains("rate limit");
-        return Err(if limited {
+        if primary || is_rate_limit(&message) {
             // A secondary limit's reset isn't the one `rate_limit` names.
-            match graphql_reset().filter(|_| primary) {
-                Some(reset) => Error::Failed(format!("{message}; {reset}")),
-                None => Error::Failed(message),
-            }
-        } else {
-            Error::Rejected(message)
-        });
+            return Err(Error::Failed(match graphql_reset().filter(|_| primary) {
+                Some(reset) => format!("{message}; {reset}"),
+                None => message,
+            }));
+        }
+        let data = answer.and_then(|mut a| a.get_mut("data").map(Value::take));
+        return Ok((data.unwrap_or(Value::Null), errors));
     }
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -316,7 +382,13 @@ fn graphql(operation: &str, query: &str, variables: &Value) -> Result<Value, Err
     }
     answer
         .and_then(|mut a| a.get_mut("data").map(Value::take))
+        .map(|data| (data, Vec::new()))
         .ok_or_else(|| Error::Failed("gh's answer has no data".to_owned()))
+}
+
+/// Whether a failure says a rate limit is used up.
+fn is_rate_limit(message: &str) -> bool {
+    message.to_lowercase().contains("rate limit")
 }
 
 fn pull_request(data: &Value, pr: u64) -> Result<&Value, Error> {
@@ -1110,6 +1182,280 @@ pub(crate) fn pull(remote: &Remote, pr: u64, etag: Option<&str>) -> Result<Optio
     }))
 }
 
+/// A PR's checks as GitHub has them now.
+pub(crate) struct Checks {
+    /// What `checks/changed` says of them.
+    pub said: Value,
+    /// Some haven't ended, or GitHub doesn't know yet whether the PR can be
+    /// merged.
+    pub running: bool,
+    /// The requests it took, or one for a failure.
+    pub requests: u32,
+    /// Little of the rate limit is left.
+    pub low: bool,
+}
+
+impl Checks {
+    /// None, as asking for them failed with `error`.
+    pub(crate) fn failed(error: &str) -> Self {
+        Self {
+            said: json!({"error": line(error)}),
+            running: false,
+            requests: 1,
+            low: is_rate_limit(error),
+        }
+    }
+}
+
+/// The checks of the PR's last commit, a request for each 100 of them, and
+/// whether the PR can be merged. Checks GitHub doesn't let gh's login read
+/// are said to be unread, beside what it does.
+pub(crate) fn checks(remote: &Remote, pr: u64) -> Result<Checks, Error> {
+    let mut vars = json!({"owner": remote.owner, "name": remote.name, "number": pr, "after": null});
+    let (mut data, errors) = answered("Checks", CHECKS, &vars)?;
+    // But those that are of something else, by their path.
+    let mut refused: Vec<Value> = (errors.iter())
+        .filter(|e| {
+            e["path"][0] != "rateLimit" && e["path"][2].as_str().is_none_or(|p| p == "commits")
+        })
+        .cloned()
+        .collect();
+    let low = match (
+        data["rateLimit"]["remaining"].as_u64(),
+        data["rateLimit"]["limit"].as_u64(),
+    ) {
+        (Some(left), Some(limit)) => left * 5 < limit,
+        _ => false,
+    };
+    // What GitHub refuses is null, which a pointer passes over.
+    let take =
+        |value: &mut Value, at: &str| value.pointer_mut(at).map(Value::take).unwrap_or_default();
+    let mut found = take(&mut data, "/repository/pullRequest");
+    let mut commit = take(&mut found, "/commits/nodes/0/commit");
+    let Some(head) = commit["oid"].as_str().map(str::to_owned) else {
+        let why = messages(&errors);
+        return Err(Error::Rejected(if why.is_empty() {
+            format!("no commits of pull request #{pr}")
+        } else {
+            why
+        }));
+    };
+    let mut contexts = take(&mut commit, "/statusCheckRollup/contexts");
+    let mut nodes = Vec::new();
+    let mut requests = 1;
+    loop {
+        if let Value::Array(page) = take(&mut contexts, "/nodes") {
+            nodes.extend(page);
+        }
+        let Some(after) = more(&contexts) else {
+            break;
+        };
+        vars["oid"] = json!(head);
+        vars["after"] = json!(after);
+        let (mut data, errors) = answered("MoreChecks", MORE_CHECKS, &vars)?;
+        refused.extend(errors);
+        contexts = take(&mut data, "/repository/object/statusCheckRollup/contexts");
+        requests += 1;
+    }
+    let checks = named(&nodes);
+    let merge = merge(&found, &checks);
+    let running = checks.iter().any(|c| c["state"] == "running")
+        || (found["state"] == "OPEN" && merge.is_none());
+    let mut said = json!({"head": head, "checks": checks});
+    if let Some(merge) = merge {
+        said["merge"] = merge;
+    }
+    if !refused.is_empty() {
+        said["error"] = json!(line(&messages(&refused)));
+    }
+    Ok(Checks {
+        said,
+        running,
+        requests,
+        low,
+    })
+}
+
+/// `text` as dffy takes it, a printable line of up to 200 characters.
+fn line(text: &str) -> String {
+    let text: String = (text.trim().chars())
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(200)
+        .collect();
+    text.trim_end().to_owned()
+}
+
+/// A check run or commit status, to tell from others by the same name.
+struct Ran {
+    name: String,
+    /// The workflow it's of, else the app that runs it.
+    origin: String,
+    /// That workflow's path on GitHub, as others may have its name.
+    workflow: String,
+    /// What the workflow ran on, such as `push`.
+    event: String,
+    /// When it started; one that hasn't yet comes after every time.
+    started: String,
+    check: Value,
+}
+
+/// The checks of `nodes`, by name: the last of those run again, and those
+/// that share a name with what tells them apart in it.
+fn named(nodes: &[Value]) -> Vec<Value> {
+    fn is(r: &Ran) -> [&String; 4] {
+        [&r.name, &r.origin, &r.workflow, &r.event]
+    }
+    let mut ran: Vec<Ran> = nodes.iter().filter_map(check).collect();
+    ran.sort_by(|a, b| (is(a), &a.started).cmp(&(is(b), &b.started)));
+    // The later of two that are the same.
+    ran.reverse();
+    ran.dedup_by(|a, b| is(a) == is(b));
+    ran.reverse();
+    let same =
+        |of: fn(&Ran) -> [&str; 3], r: &Ran| ran.iter().filter(|o| of(o) == of(r)).count() > 1;
+    ran.iter()
+        .map(|r| {
+            let mut name = r.name.clone();
+            if same(|r| [&r.name, "", ""], r) {
+                if !r.origin.is_empty() {
+                    name = format!("{} / {name}", r.origin);
+                }
+                if same(|r| [&r.name, &r.origin, &r.event], r) {
+                    let file = r.workflow.rsplit('/').next().unwrap_or_default();
+                    name = format!("{file}: {name}");
+                }
+                if same(|r| [&r.name, &r.origin, ""], r) && !r.event.is_empty() {
+                    name = format!("{name} ({})", r.event);
+                }
+            }
+            let mut check = r.check.clone();
+            check["name"] = json!(line(&name));
+            check
+        })
+        .collect()
+}
+
+fn check(node: &Value) -> Option<Ran> {
+    let run = match node["__typename"].as_str()? {
+        "CheckRun" => true,
+        "StatusContext" => false,
+        _ => return None,
+    };
+    let (name, at, link, words) = if run {
+        ("name", "startedAt", "detailsUrl", "title")
+    } else {
+        ("context", "createdAt", "targetUrl", "description")
+    };
+    let word = if run && node["status"] != "COMPLETED" {
+        "PENDING"
+    } else {
+        node[if run { "conclusion" } else { "state" }]
+            .as_str()
+            .unwrap_or_default()
+    };
+    let state = match word {
+        "SUCCESS" => "passed",
+        "PENDING" | "EXPECTED" => "running",
+        "SKIPPED" | "NEUTRAL" => "skipped",
+        "CANCELLED" | "STALE" => "cancelled",
+        // What GitHub says that isn't known here may well be a failure.
+        _ => "failed",
+    };
+    let mut check = json!({"name": null, "state": state});
+    if node["isRequired"] == true {
+        check["required"] = json!(true);
+    }
+    if state == "failed" {
+        let given = line(node[words].as_str().unwrap_or_default());
+        let reason = match word {
+            _ if !given.is_empty() => given,
+            "TIMED_OUT" => "timed out".to_owned(),
+            "ACTION_REQUIRED" => "needs someone to act on it".to_owned(),
+            "STARTUP_FAILURE" => "didn't start".to_owned(),
+            _ => String::new(),
+        };
+        if !reason.is_empty() {
+            check["reason"] = json!(reason);
+        }
+    }
+    if let Some(url) = node[link].as_str().filter(|url| !url.is_empty()) {
+        check["url"] = json!(url);
+    }
+    let suite = &node["checkSuite"];
+    let workflow = &suite["workflowRun"];
+    Some(Ran {
+        name: match string(&node[name]) {
+            name if line(&name).is_empty() => "unnamed".to_owned(),
+            name => name,
+        },
+        origin: match &workflow["workflow"]["name"] {
+            Value::String(workflow) => workflow.clone(),
+            _ => string(&suite["app"]["name"]),
+        },
+        workflow: string(&workflow["workflow"]["resourcePath"]),
+        event: string(&workflow["event"]),
+        started: node[at].as_str().unwrap_or("~").to_owned(),
+        check,
+    })
+}
+
+/// Whether GitHub would merge the PR `found`, and why not; `None` when it
+/// doesn't say or is still working it out, and of a PR that's closed.
+fn merge(found: &Value, checks: &[Value]) -> Option<Value> {
+    if found["state"] != "OPEN" {
+        return None;
+    }
+    let status = found["mergeStateStatus"].as_str().unwrap_or_default();
+    let base = found["baseRefName"].as_str().unwrap_or("its base");
+    let draft = found["isDraft"] == true;
+    if !draft && matches!(status, "CLEAN" | "HAS_HOOKS" | "UNSTABLE") {
+        return Some(json!({"can": true}));
+    }
+    let required = |state: &str| {
+        status == "BLOCKED" && (checks.iter()).any(|c| c["required"] == true && c["state"] == state)
+    };
+    let mut why: Vec<Value> = Vec::new();
+    let mut say = |so: bool, reason: Value| {
+        if so {
+            why.push(reason);
+        }
+    };
+    say(draft, json!("it's a draft"));
+    say(
+        status == "DIRTY" || found["mergeable"] == "CONFLICTING",
+        json!(line(&format!("it conflicts with {base}"))),
+    );
+    say(
+        status == "BEHIND",
+        json!(line(&format!("it's behind {base}"))),
+    );
+    // GitHub takes nobody's approval of their own PR, and one that the user
+    // gave wasn't enough.
+    let theirs =
+        found["viewerDidAuthor"] == false && found["viewerLatestReview"]["state"] != "APPROVED";
+    let mut approving = json!("it needs an approving review");
+    if theirs {
+        approving = json!({"words": approving, "waits": "review"});
+    }
+    say(found["reviewDecision"] == "REVIEW_REQUIRED", approving);
+    say(
+        found["reviewDecision"] == "CHANGES_REQUESTED",
+        json!("changes were requested"),
+    );
+    say(
+        required("failed") || required("cancelled"),
+        json!("a required check failed"),
+    );
+    say(
+        required("running"),
+        json!("a required check is still running"),
+    );
+    if why.is_empty() && status == "BLOCKED" {
+        why.push(json!(line(&format!("the rules of {base} block it"))));
+    }
+    (!why.is_empty()).then(|| json!({"can": false, "why": why}))
+}
+
 /// The open PRs to pick from, each once: those the current branch is the
 /// head of, then those asking for your review, then yours.
 pub(crate) fn list(remote: &Remote, head: Option<&Head>) -> Result<Vec<Value>, Error> {
@@ -1218,6 +1564,178 @@ mod tests {
         assert_eq!(files["new.rs"], []);
         assert_eq!(files.len(), 3, "{:?}", files.keys());
         assert_eq!(parse_files(b"[{}] [oops"), None);
+    }
+
+    /// Each thing GitHub calls a check is in one of the protocol's states,
+    /// one it doesn't list here failed; a failed one's reason is GitHub's
+    /// own when it gives one.
+    #[test]
+    fn a_checks_state_is_one_of_the_protocols() {
+        let run = |status: &str, conclusion: &str| {
+            json!({"__typename": "CheckRun", "name": "a", "status": status,
+                "conclusion": conclusion, "title": ""})
+        };
+        let status = |state: &str| {
+            json!({"__typename": "StatusContext", "context": "a", "state": state,
+                "description": "Two\nlines"})
+        };
+        for (node, state, reason) in [
+            (run("QUEUED", ""), "running", None),
+            (run("IN_PROGRESS", ""), "running", None),
+            (run("COMPLETED", "SUCCESS"), "passed", None),
+            (run("COMPLETED", "NEUTRAL"), "skipped", None),
+            (run("COMPLETED", "SKIPPED"), "skipped", None),
+            (run("COMPLETED", "CANCELLED"), "cancelled", None),
+            (run("COMPLETED", "STALE"), "cancelled", None),
+            (run("COMPLETED", "FAILURE"), "failed", None),
+            (run("COMPLETED", "TIMED_OUT"), "failed", Some("timed out")),
+            (run("COMPLETED", "NEW_WORD"), "failed", None),
+            (status("SUCCESS"), "passed", None),
+            (status("EXPECTED"), "running", None),
+            (status("ERROR"), "failed", Some("Two lines")),
+        ] {
+            let checks = named(std::slice::from_ref(&node));
+            assert_eq!(checks[0]["state"], state, "{node}");
+            assert_eq!(checks[0]["reason"].as_str(), reason, "{node}");
+        }
+    }
+
+    /// A check run again counts once, as it last went. Others of one name
+    /// are told apart by their workflow, or app, then by what it ran on.
+    #[test]
+    fn checks_of_one_name_are_told_apart_and_runs_of_one_arent() {
+        let run = |workflow: &str, event: &str, started: Option<&str>, conclusion: &str| {
+            json!({"__typename": "CheckRun", "name": "build", "status": "COMPLETED",
+                "conclusion": conclusion, "startedAt": started,
+                "checkSuite": {"app": {"name": "GitHub Actions"},
+                    "workflowRun": {"event": event, "workflow": {"name": workflow}}}})
+        };
+        let (early, late) = (Some("2026-11-17T08:00:00Z"), Some("2026-11-17T09:00:00Z"));
+        let names = |nodes: &[Value]| -> Vec<(String, String)> {
+            (named(nodes).iter())
+                .map(|c| (string(&c["name"]), string(&c["state"])))
+                .collect()
+        };
+        let is = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+            (all.iter())
+                .map(|&(name, state)| (name.to_owned(), state.to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            names(&[
+                run("CI", "push", late, "SUCCESS"),
+                run("CI", "push", early, "FAILURE")
+            ]),
+            is(&[("build", "passed")])
+        );
+        let app = json!({"__typename": "CheckRun", "name": "build", "status": "QUEUED",
+            "checkSuite": {"app": {"name": "Circle"}, "workflowRun": null}});
+        let status = json!({"__typename": "StatusContext", "context": "build", "state": "SUCCESS"});
+        assert_eq!(
+            names(&[
+                run("CI", "push", late, "SUCCESS"),
+                run("CI", "pull_request", late, "FAILURE"),
+                app,
+                status,
+            ]),
+            is(&[
+                ("build", "passed"),
+                ("CI / build (pull_request)", "failed"),
+                ("CI / build (push)", "passed"),
+                ("Circle / build", "running"),
+            ])
+        );
+        // Two workflows can have one name, and neither's failure is the
+        // other's to hide.
+        let other = |file: &str, started, conclusion| {
+            let mut run = run("CI", "push", started, conclusion);
+            let path = format!("/acme/widgets/actions/workflows/{file}");
+            run["checkSuite"]["workflowRun"]["workflow"]["resourcePath"] = json!(path);
+            run
+        };
+        assert_eq!(
+            names(&[
+                other("one.yml", early, "FAILURE"),
+                other("two.yml", late, "SUCCESS"),
+            ]),
+            is(&[
+                ("one.yml: CI / build (push)", "failed"),
+                ("two.yml: CI / build (push)", "passed"),
+            ])
+        );
+    }
+
+    /// Whether a PR can be merged is GitHub's word, and why not is in
+    /// words; nothing's said while GitHub works it out, or of a PR that's
+    /// over.
+    #[test]
+    fn whether_a_pr_can_be_merged_is_in_words() {
+        let pr = |status: &str, changes: Value| {
+            let mut pr = json!({"state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE",
+                "mergeStateStatus": status, "reviewDecision": null, "baseRefName": "main",
+                "viewerDidAuthor": false, "viewerLatestReview": null});
+            for (key, value) in changes.as_object().into_iter().flatten() {
+                pr[key] = value.clone();
+            }
+            pr
+        };
+        let check = |state: &str| json!({"name": "a", "state": state, "required": true});
+        let approving = "it needs an approving review";
+        let needs = |changes: Value| {
+            let mut pr = pr("BLOCKED", changes);
+            pr["reviewDecision"] = json!("REVIEW_REQUIRED");
+            pr
+        };
+        let blocked = |why: &[&str]| Some(json!({"can": false, "why": why}));
+        let can = || Some(json!({"can": true}));
+        for (found, checks, said) in [
+            (pr("CLEAN", json!({})), vec![], can()),
+            (pr("UNSTABLE", json!({})), vec![check("failed")], can()),
+            (
+                pr("DRAFT", json!({"isDraft": true})),
+                vec![],
+                blocked(&["it's a draft"]),
+            ),
+            (
+                pr("BEHIND", json!({})),
+                vec![],
+                blocked(&["it's behind main"]),
+            ),
+            (
+                pr("BLOCKED", json!({"reviewDecision": "CHANGES_REQUESTED"})),
+                vec![check("failed"), check("running")],
+                blocked(&[
+                    "changes were requested",
+                    "a required check failed",
+                    "a required check is still running",
+                ]),
+            ),
+            (
+                pr("BLOCKED", json!({})),
+                vec![check("passed")],
+                blocked(&["the rules of main block it"]),
+            ),
+            // One that the user can give, which nobody can of their own PR.
+            (
+                needs(json!({"viewerLatestReview": {"state": "COMMENTED"}})),
+                vec![],
+                Some(json!({"can": false, "why": [{"words": approving, "waits": "review"}]})),
+            ),
+            (
+                needs(json!({"viewerDidAuthor": true})),
+                vec![],
+                blocked(&[approving]),
+            ),
+            (
+                needs(json!({"viewerLatestReview": {"state": "APPROVED"}})),
+                vec![],
+                blocked(&[approving]),
+            ),
+            (pr("UNKNOWN", json!({"mergeable": "UNKNOWN"})), vec![], None),
+            (pr("CLEAN", json!({"state": "MERGED"})), vec![], None),
+        ] {
+            assert_eq!(merge(&found, &checks), said, "{found}");
+        }
     }
 
     /// Not a test: compares GitHub's hunks of a PR with git's, file by

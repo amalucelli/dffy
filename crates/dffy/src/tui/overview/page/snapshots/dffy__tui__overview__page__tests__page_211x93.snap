@@ -1,0 +1,38 @@
+---
+source: crates/dffy/src/tui/overview/page/tests.rs
+expression: "rows.join(\"\\n\")"
+---
+CHECKS        ✓ lint passed   ✗ test failed: 3 tests failed   r runs them                                               MAP                                     A ──▶ B: A imports B    + new  ~ changed  - removed
+                                                                                                                          ┌───────────────────────┐  ┌────────────────────────┐
+LOOK AT  8 of 8 left                                                                        v marks one as looked at      │      ~ tui/tree       │  │       ~ plugins        │
+❯ ○ App::input            a click that opens something now also selects it                                                │ +3,154 -68 · 27 edits │  │ +59 -1,869 · 117 edits │
+    same signature, used by 21 functions · no test reaches it · tui/app.rs                                                └─────┬───────────┬─────┘  └────────────┬───────────┘
+  ○ Tree::follow          callers must now say whether the tree has the keys                                                    │           │                     │
+    3 other files use it · tui/tree.rs                                                                                          └───────┐   └─────┐           ┌───┘
+  ○ core/outline          new, +2,378 lines                                                                                             │         │          new
+    new, and 2 other parts use it                                                                                                       │         ▼           ▼
+  ○ Config::keep_prompts  what's asked of an agent is kept unless it's turned off                                                       │  ┌────────────────────────┐
+    used by 4 functions · no test reaches it · src/config.rs                                                                            │  │      ~ dffy-core       │
+  ○ MAX_BYTES             is 256 << 10 now, not 128 << 10                                                                               │  │ +2,760 -114 · 35 edits │
+    used by 5 functions · groups/request.rs                                                                                             │  └────────────┬───────────┘
+  ○ Session::run          checks and prompts are read as the page opens                                                                 │               │
+    same signature, used by 2 functions · no test reaches it · tui/mod.rs                                                               └───┐       ┌───┘
+  ○ state::write          it keeps another key                                                                                              ▼       ▼
+    same signature, used by 6 functions · src/state.rs                                                                                 ┌────────────────┐
+  ○ plugin::stop_all      it waits for what it stops                                                                                   │ + core/outline │
+    used by 3 functions · plugin/mod.rs                                                                                                │  +2,378 · new  │
+                                                                                                                                       └────────────────┘
+Code +16,545 -2,277 in 73 files, 74% of it new · Tests +8,844 -19 · Docs and other +828 -43                               Select a part to see what it imports and what imports it.
+
+                                                                                                                        COULD BREAK                                5 of 99 changed declarations used in other files
+                                                                                                                          Tree::follow          - (&mut self, file: usize)
+                                                                                                                          used in 3 files       + (&mut self, file: usize, keys: bool)
+                                                                                                                          write                 - …l, ctx: &Ctx, out: &mut Output) -> io::Result<()>
+                                                                                                                          used in 2 files       + …l, outline: bool, ctx: &Ctx, out: &mut Output) -> io::Result<()>
+                                                                                                                          Layout                  3 fields changed: tree, width, height
+                                                                                                                          used in another file
+                                                                                                                          Handoff::session      - pub session: bool
+                                                                                                                          tui/app.rs              removed
+                                                                                                                          helper_1              - (at: usize)
+                                                                                                                          src/json.rs           + (at: usize, of: usize)
+                                                                                                                          91 more, less likely

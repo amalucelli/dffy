@@ -47,6 +47,11 @@ pub struct Grammar {
     /// defines, for go-to-definition (see [`super::definitions`]). Empty
     /// for a language without one.
     pub tags: Words,
+    /// What a file's outline lists beyond [`Grammar::tags`], as parts
+    /// concatenated after it: the definitions no lookup by name asks for,
+    /// such as constructors, private members and prototypes. Empty for a
+    /// language whose tags list them all.
+    pub outline: Words,
     /// The locals query, as parts concatenated in order: the scopes of a
     /// function and the names they define, for what a name used there
     /// names. Empty for a language without one.
@@ -83,6 +88,7 @@ struct Entry {
     compiled: OnceLock<Option<Compiled>>,
     scopes: OnceLock<Option<ScopeQuery>>,
     tags: OnceLock<Option<Result<TagsQuery, TagsError>>>,
+    outline: OnceLock<Result<TagsQuery, TagsError>>,
     locals: OnceLock<Option<LocalsQuery>>,
     identity: OnceLock<ObjectId>,
     tags_identity: OnceLock<ObjectId>,
@@ -114,6 +120,7 @@ impl Language {
             compiled: OnceLock::new(),
             scopes: OnceLock::new(),
             tags: OnceLock::new(),
+            outline: OnceLock::new(),
             locals: OnceLock::new(),
             identity: OnceLock::new(),
             tags_identity: OnceLock::new(),
@@ -284,6 +291,22 @@ impl Language {
             })
             .as_ref()
             .map(Result::as_ref)
+    }
+
+    /// [`Language::tags_query`] for an outline, with [`Grammar::outline`]'s
+    /// patterns and the definitions lookups leave out.
+    pub(super) fn outline_query(&self) -> Option<Result<&TagsQuery, &TagsError>> {
+        let g = &self.0.grammar;
+        if g.tags.is_empty() {
+            return None;
+        }
+        // Of two patterns that find one definition the earlier wins, and the
+        // outline's says more of it.
+        let query = self.0.outline.get_or_init(|| {
+            let source = [g.outline.concat(), g.tags.concat()].concat();
+            TagsQuery::outline(self.grammar(), &g.name, &source)
+        });
+        Some(query.as_ref())
     }
 
     #[cfg(test)]
@@ -652,6 +675,7 @@ fn builtin() -> [Grammar; 30] {
         highlights: words![],
         scopes: words![],
         tags: words![],
+        outline: words![],
         locals: words![],
         indentation_is_syntax: false,
     };
@@ -681,6 +705,7 @@ fn builtin() -> [Grammar; 30] {
             highlights: words![tree_sitter_c::HIGHLIGHT_QUERY],
             scopes: words![include_str!("queries/c/scopes.scm")],
             tags: words![include_str!("queries/c/tags.scm")],
+            outline: words![include_str!("queries/c/outline.scm")],
             locals: words![include_str!("queries/c/locals.scm")],
             ..grammar("c", || tree_sitter_c::LANGUAGE.into())
         },
@@ -700,6 +725,10 @@ fn builtin() -> [Grammar; 30] {
                 include_str!("queries/cpp/tags.scm"),
                 include_str!("queries/c/tags.scm"),
             ],
+            outline: words![
+                include_str!("queries/cpp/outline.scm"),
+                include_str!("queries/c/outline.scm"),
+            ],
             locals: words![
                 include_str!("queries/c/locals.scm"),
                 include_str!("queries/cpp/locals.scm")
@@ -710,6 +739,7 @@ fn builtin() -> [Grammar; 30] {
             extensions: words!["cs"],
             highlights: words![tree_sitter_c_sharp::HIGHLIGHTS_QUERY],
             tags: words![include_str!("queries/csharp/tags.scm")],
+            outline: words![include_str!("queries/csharp/outline.scm")],
             locals: words![include_str!("queries/csharp/locals.scm")],
             ..grammar("csharp", || tree_sitter_c_sharp::LANGUAGE.into())
         },
@@ -737,6 +767,7 @@ fn builtin() -> [Grammar; 30] {
             highlights: words![tree_sitter_go::HIGHLIGHTS_QUERY],
             scopes: words![include_str!("queries/go/scopes.scm")],
             tags: words![include_str!("queries/go/tags.scm")],
+            outline: words![include_str!("queries/go/outline.scm")],
             locals: words![include_str!("queries/go/locals.scm")],
             ..grammar("go", || tree_sitter_go::LANGUAGE.into())
         },
@@ -755,6 +786,7 @@ fn builtin() -> [Grammar; 30] {
             highlights: words![tree_sitter_java::HIGHLIGHTS_QUERY],
             scopes: words![include_str!("queries/java/scopes.scm")],
             tags: words![include_str!("queries/java/tags.scm")],
+            outline: words![include_str!("queries/java/outline.scm")],
             locals: words![include_str!("queries/java/locals.scm")],
             ..grammar("java", || tree_sitter_java::LANGUAGE.into())
         },
@@ -769,6 +801,10 @@ fn builtin() -> [Grammar; 30] {
             tags: words![
                 include_str!("queries/javascript/tags.scm"),
                 include_str!("queries/javascript/fields.scm"),
+            ],
+            outline: words![
+                include_str!("queries/javascript/outline.scm"),
+                include_str!("queries/javascript/outline_fields.scm"),
             ],
             locals: words![
                 include_str!("queries/javascript/locals.scm"),
@@ -786,6 +822,7 @@ fn builtin() -> [Grammar; 30] {
             highlights: words![tree_sitter_kotlin_sg::HIGHLIGHTS_QUERY, KOTLIN_JUMPS],
             scopes: words![include_str!("queries/kotlin/scopes.scm")],
             tags: words![include_str!("queries/kotlin/tags.scm")],
+            outline: words![include_str!("queries/kotlin/outline.scm")],
             locals: words![include_str!("queries/kotlin/locals.scm")],
             ..grammar("kotlin", || tree_sitter_kotlin_sg::LANGUAGE.into())
         },
@@ -814,6 +851,7 @@ fn builtin() -> [Grammar; 30] {
             interpreters: words!["php"],
             highlights: words![tree_sitter_php::HIGHLIGHTS_QUERY],
             tags: words![include_str!("queries/php/tags.scm")],
+            outline: words![include_str!("queries/php/outline.scm")],
             locals: words![include_str!("queries/php/locals.scm")],
             ..grammar("php", || tree_sitter_php::LANGUAGE_PHP.into())
         },
@@ -841,6 +879,7 @@ fn builtin() -> [Grammar; 30] {
             highlights: words![tree_sitter_rust::HIGHLIGHTS_QUERY],
             scopes: words![include_str!("queries/rust/scopes.scm")],
             tags: words![include_str!("queries/rust/tags.scm")],
+            outline: words![include_str!("queries/rust/outline.scm")],
             locals: words![include_str!("queries/rust/locals.scm")],
             ..grammar("rust", || tree_sitter_rust::LANGUAGE.into())
         },
@@ -862,6 +901,7 @@ fn builtin() -> [Grammar; 30] {
             highlights: words![tree_sitter_swift::HIGHLIGHTS_QUERY],
             scopes: words![include_str!("queries/swift/scopes.scm")],
             tags: words![include_str!("queries/swift/tags.scm")],
+            outline: words![include_str!("queries/swift/outline.scm")],
             locals: words![include_str!("queries/swift/locals.scm")],
             ..grammar("swift", || tree_sitter_swift::LANGUAGE.into())
         },
@@ -886,6 +926,10 @@ fn builtin() -> [Grammar; 30] {
                 include_str!("queries/javascript/tags.scm"),
                 include_str!("queries/typescript/tags.scm"),
             ],
+            outline: words![
+                include_str!("queries/javascript/outline.scm"),
+                include_str!("queries/typescript/outline.scm"),
+            ],
             locals: words![
                 include_str!("queries/javascript/locals.scm"),
                 include_str!("queries/typescript/locals.scm"),
@@ -905,6 +949,10 @@ fn builtin() -> [Grammar; 30] {
             tags: words![
                 include_str!("queries/javascript/tags.scm"),
                 include_str!("queries/typescript/tags.scm"),
+            ],
+            outline: words![
+                include_str!("queries/javascript/outline.scm"),
+                include_str!("queries/typescript/outline.scm"),
             ],
             locals: words![
                 include_str!("queries/javascript/locals.scm"),
@@ -929,6 +977,7 @@ fn builtin() -> [Grammar; 30] {
             extensions: words!["zig", "zon"],
             highlights: words![tree_sitter_zig::HIGHLIGHTS_QUERY],
             tags: words![include_str!("queries/zig/tags.scm")],
+            outline: words![include_str!("queries/zig/outline.scm")],
             locals: words![include_str!("queries/zig/locals.scm")],
             ..grammar("zig", || tree_sitter_zig::LANGUAGE.into())
         },

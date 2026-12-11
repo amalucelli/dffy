@@ -1190,8 +1190,9 @@ impl Fixture {
 
 /// `initialize` names the command dffy adds, the words its screens use, a
 /// PR as `PR #7`, and the events the post dialog offers: `pending` leaves
-/// the review open, the others submit it. It watches. dffy starts it from
-/// anywhere, so it needs no repository, git or gh to answer.
+/// the review open, the others submit it. It watches, and says how the PR's
+/// checks went. dffy starts it from anywhere, so it needs no repository,
+/// git or gh to answer.
 #[test]
 fn initialize_names_the_command_from_nothing_but_itself() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1201,7 +1202,10 @@ fn initialize_names_the_command_from_nothing_but_itself() {
     let (_, described) = session.call(1, "initialize", &json!({"protocol": 1}));
     let described = described.expect("an answer");
     session.close();
-    assert_eq!(described["capabilities"], json!({"watch": true}));
+    assert_eq!(
+        described["capabilities"],
+        json!({"watch": true, "checks": true})
+    );
     assert_eq!(
         [
             &described["command"],
@@ -1514,6 +1518,238 @@ fn watching_asks_github_by_etag_and_never_git() {
     );
     let ssh = fs::read_to_string(f.path("stub/ssh.log")).expect("prepare fetched");
     assert_eq!(ssh.lines().count(), 1, "prepare's fetch alone: {ssh}");
+}
+
+/// A session asked for the PR's checks.
+struct Checks<'a> {
+    session: Session,
+    fixture: &'a Fixture,
+}
+
+impl Checks<'_> {
+    fn pushed(&mut self) -> Value {
+        let push = self.session.next();
+        assert_eq!(push["method"], "checks/changed", "{push}");
+        push["params"].clone()
+    }
+
+    /// Back from idle, which asks GitHub at once; returns once the request
+    /// that makes it `n` in all was made.
+    fn look(&mut self, n: usize) {
+        self.session.notify("idle/changed", &json!({"idle": true}));
+        self.session.notify("idle/changed", &json!({"idle": false}));
+        let start = Instant::now();
+        while self.fixture.operations().len() < n {
+            assert!(start.elapsed() < WAIT, "it didn't ask");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Fixture {
+    fn watch_checks(&self) -> Checks<'_> {
+        let mut session = self.session(&mut self.command(&self.stub_path()));
+        session.notify("checks/watch", &json!({"id": PR}));
+        Checks {
+            session,
+            fixture: self,
+        }
+    }
+
+    /// Answers the `n`th `operation` (every one when `None`) with `answer`,
+    /// as gh does one with errors when it has some.
+    fn graphql(&self, operation: &str, n: Option<usize>, answer: &Value) {
+        let n = n.map(|n| format!(".{n}")).unwrap_or_default();
+        let error = if answer["errors"].is_array() {
+            ".error"
+        } else {
+            ""
+        };
+        let name = format!("{operation}{n}{error}.json");
+        fs::write(self.path("stub/gh").join(name), answer.to_string()).expect("an answer written");
+    }
+
+    /// The answer of the `checks.json` fixture, to change.
+    fn checks_answer(&self) -> Value {
+        self.reply("Checks", None, "checks.json");
+        let answer = self.answer("Checks.json");
+        fs::remove_file(self.path("stub/gh/Checks.json")).expect("remove");
+        answer
+    }
+}
+
+const CONTEXTS: &str =
+    "/data/repository/pullRequest/commits/nodes/0/commit/statusCheckRollup/contexts";
+
+/// Asked for, GitHub's check runs and commit statuses of the PR's last
+/// commit come in one request, with whether it can be merged, in the words
+/// dffy's protocol fixtures have.
+#[test]
+fn checks_come_as_the_protocol_has_them() {
+    let f = Fixture::new();
+    let protocol = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/dffy/tests/fixtures/review-protocol/checks.json"),
+    )
+    .expect("dffy's fixture")
+    .replace("@HEAD@", &f.head);
+    let protocol: Value = serde_json::from_str(&protocol).expect("JSON");
+    f.reply("Checks", None, "checks.json");
+    let mut session = f.session(&mut f.command(&f.stub_path()));
+    session.notify("checks/watch", &protocol["checks/watch"]);
+    let mut checks = Checks {
+        session,
+        fixture: &f,
+    };
+    assert_eq!(checks.pushed(), protocol["checks/changed"]);
+    assert_eq!(f.operations(), ["Checks"]);
+    assert_eq!(
+        f.requests()[0]["variables"],
+        json!({"owner": "acme", "name": "widgets", "number": 7, "after": null})
+    );
+    assert_eq!(f.rest(), [] as [String; 0]);
+    checks.session.close();
+}
+
+/// What's the same as last time isn't pushed again, what changed is, and
+/// once dffy says no one looks at them any more, GitHub isn't asked.
+#[test]
+fn checks_are_pushed_as_they_change_and_not_asked_for_unwatched() {
+    let f = Fixture::new();
+    let mut answer = f.checks_answer();
+    f.graphql("Checks", Some(1), &answer);
+    f.graphql("Checks", Some(2), &answer);
+    *answer
+        .pointer_mut(&format!("{CONTEXTS}/nodes/1"))
+        .expect("the build") = Value::Null;
+    answer
+        .pointer_mut(&format!("{CONTEXTS}/nodes"))
+        .expect("nodes")
+        .as_array_mut()
+        .expect("a list")
+        .retain(Value::is_object);
+    f.graphql("Checks", None, &answer);
+    let mut checks = f.watch_checks();
+    assert_eq!(checks.pushed()["checks"].as_array().map(Vec::len), Some(5));
+    checks.look(2);
+    checks.look(3);
+    assert_eq!(
+        checks.pushed()["checks"].as_array().map(Vec::len),
+        Some(4),
+        "the third answer's, as the second said nothing new"
+    );
+    checks.session.notify("checks/watch", &json!({"id": null}));
+    checks
+        .session
+        .notify("idle/changed", &json!({"idle": true}));
+    checks
+        .session
+        .notify("idle/changed", &json!({"idle": false}));
+    std::thread::sleep(Duration::from_millis(200));
+    checks.session.close();
+    assert_eq!(f.operations().len(), 3);
+}
+
+/// A matrix of more checks than a page holds takes a request a page, the
+/// later ones of the same commit, and comes whole in one push.
+#[test]
+fn many_checks_come_a_page_at_a_time() {
+    let f = Fixture::new();
+    let run = |n: usize| {
+        json!({"__typename": "CheckRun", "name": format!("test ({n:03})"), "status": "COMPLETED",
+            "conclusion": "SUCCESS", "isRequired": true})
+    };
+    let mut first = f.checks_answer();
+    *first.pointer_mut(CONTEXTS).expect("contexts") = json!({
+        "pageInfo": {"hasNextPage": true, "endCursor": "Y3Vyc29yOjEwMA=="},
+        "nodes": (0..100).map(run).collect::<Vec<_>>()});
+    f.graphql("Checks", None, &first);
+    f.graphql(
+        "MoreChecks",
+        None,
+        &json!({"data": {"repository": {"object": {"statusCheckRollup": {"contexts": {
+            "pageInfo": {"hasNextPage": false, "endCursor": null},
+            "nodes": (100..104).map(run).collect::<Vec<_>>()}}}}}}),
+    );
+    let mut checks = f.watch_checks();
+    let pushed = checks.pushed();
+    let names: Vec<&str> = (pushed["checks"].as_array().expect("checks").iter())
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert_eq!((names.len(), names[103]), (104, "test (103)"));
+    assert_eq!(f.operations(), ["Checks", "MoreChecks"]);
+    let asked = &f.requests()[1]["variables"];
+    assert_eq!(
+        (&asked["oid"], &asked["after"]),
+        (&json!(f.head), &json!("Y3Vyc29yOjEwMA=="))
+    );
+    checks.session.close();
+}
+
+/// A PR without checks has none, and may be merged.
+#[test]
+fn a_pr_without_checks_has_none() {
+    let f = Fixture::new();
+    let mut answer = f.checks_answer();
+    let pr = &mut answer["data"]["repository"]["pullRequest"];
+    pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = Value::Null;
+    pr["mergeable"] = json!("MERGEABLE");
+    pr["mergeStateStatus"] = json!("CLEAN");
+    pr["reviewDecision"] = Value::Null;
+    f.graphql("Checks", None, &answer);
+    let mut checks = f.watch_checks();
+    assert_eq!(
+        checks.pushed(),
+        json!({"id": PR, "head": f.head, "checks": [], "merge": {"can": true}})
+    );
+    checks.session.close();
+}
+
+/// Checks gh's login may not read are said so, once, beside what it may:
+/// the commit statuses, and whether the PR can be merged. One GitHub can't
+/// be reached for has nothing but why.
+#[test]
+fn checks_that_cant_be_read_say_why() {
+    let f = Fixture::new();
+    let mut answer = f.checks_answer();
+    let nodes = answer
+        .pointer_mut(&format!("{CONTEXTS}/nodes"))
+        .expect("nodes");
+    for n in 0..4 {
+        nodes[n] = Value::Null;
+    }
+    answer["errors"] = (0..4)
+        .map(|n| {
+            json!({"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+                "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit",
+                    "statusCheckRollup", "contexts", "nodes", n]})
+        })
+        .collect();
+    f.graphql("Checks", Some(1), &answer);
+    f.down("Checks", Some(2));
+    let mut checks = f.watch_checks();
+    assert_eq!(
+        checks.pushed(),
+        json!({"id": PR, "head": f.head, "checks": [{"name": "preview", "state": "running"}],
+            "error": "Resource not accessible by personal access token",
+            "merge": {"can": false, "why": ["it conflicts with main",
+                {"words": "it needs an approving review", "waits": "review"}]}})
+    );
+    checks.look(2);
+    assert_eq!(
+        checks.pushed(),
+        json!({"id": PR, "error": "error connecting to api.github.com"})
+    );
+    let gone = "Could not resolve to a PullRequest with the number of 7.";
+    f.graphql(
+        "Checks",
+        Some(3),
+        &json!({"data": {"repository": {"pullRequest": null}}, "errors": [
+            {"type": "NOT_FOUND", "message": gone, "path": ["repository", "pullRequest"]}]}),
+    );
+    checks.look(3);
+    assert_eq!(checks.pushed(), json!({"id": PR, "error": gone}));
+    checks.session.close();
 }
 
 /// A REST answer of a used-up rate limit says when it resets.

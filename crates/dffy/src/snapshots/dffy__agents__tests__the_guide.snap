@@ -1,6 +1,6 @@
 ---
 source: crates/dffy/src/agents.rs
-expression: "guide(false, false)"
+expression: "guide(false, false, false)"
 ---
 # dffy for agents
 
@@ -9,7 +9,8 @@ dffy shows what changed in a git repository and keeps the user's review comments
 ## Read the changes
 
 1. `dffy --json --stat` lists the changed files with their line counts: one JSON object a line, a header first and an end object last. Without revisions it's the uncommitted changes, staged, unstaged and untracked.
-2. `dffy --json -- <path>` gives one file's hunks and lines. Read only the files that matter, so a large change never lands in your context at once.
+2. For a large change, `dffy --json --outline --stat` adds what each file's changes do to its functions and types: which are new, removed or changed, and the lines they're on, without the code.
+3. `dffy --json -- <path>` gives one file's hunks and lines. Read only the files that matter, so a large change never lands in your context at once.
 
 Revisions go before `--`, as in git: `dffy --json --stat main...HEAD` for a branch, `HEAD~3..HEAD` for the last commits, `<commit>^!` for one commit.
 

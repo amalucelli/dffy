@@ -41,16 +41,23 @@ use crate::highlight::{
 };
 use crate::view;
 
+mod direct;
 mod imports;
+mod manifests;
 mod names;
 mod references;
 mod resolve;
 mod store;
 
+pub(crate) use imports::{reexports, shares_definitions};
+pub(crate) use manifests::{Manifest, Needed, is_major, is_manifest};
+pub(crate) use names::{Comments, each_name, is_keyword};
 pub use names::{name_at, names, names_at};
+pub(crate) use references::calls;
 pub use references::{
     Filter, MAX_REFERENCE_FILES, MAX_REFERENCE_LINES, Reference, References, release_search_buffers,
 };
+pub(crate) use resolve::{is_lock, is_test, is_vendored, kept_out, says_generated};
 use store::{Locator, Postings, Store};
 
 /// How many of the asking file's included files, directly or through
@@ -1341,7 +1348,7 @@ impl Navigator {
             if origin.path.is_empty() {
                 of == language
             } else {
-                imports::shares_definitions(language, of)
+                shares_definitions(language, of)
             }
         };
         let mut local: Vec<u32> = (related.files.iter())
@@ -1443,7 +1450,7 @@ impl Navigator {
             let l = self.indexed[f as usize].listed;
             let path = self.listed[l as usize].path.as_ref();
             for d in defs.iter().filter(|d| d.name == name) {
-                if d.kind != DefinitionKind::Reexport || imports::reexports(path) {
+                if d.kind != DefinitionKind::Reexport || reexports(path) {
                     let container = d.container.map(str::to_owned);
                     candidates.push(candidate(l, d.kind, d.start, d.end, container));
                 }
@@ -1580,7 +1587,7 @@ impl Navigator {
                 origin,
             );
         }
-        let from_test = resolve::is_test(origin.path.as_ref());
+        let from_test = is_test(origin.path.as_ref());
         let mut packages = FxHashMap::default();
         let own = self.package_of(origin.path.as_ref(), &mut packages);
         candidates.sort_by_cached_key(|c| {
@@ -1589,9 +1596,9 @@ impl Navigator {
             (
                 c.kind == Some(DefinitionKind::Reexport),
                 c.rank,
-                resolve::kept_out(c.path.as_ref()),
+                kept_out(c.path.as_ref()),
                 unmentioned,
-                !from_test && resolve::is_test(c.path.as_ref()),
+                !from_test && is_test(c.path.as_ref()),
                 own.is_some() && self.package_of(c.path.as_ref(), &mut packages) != own,
                 depths.get(c.path.as_bstr()).copied().unwrap_or(u8::MAX),
                 foreign_arch(c.path.as_ref(), arch),
@@ -1783,57 +1790,62 @@ impl Navigator {
     /// name: within its crate (`crate::`, `self::`, `super::`), or another
     /// crate of the repository by its folder's name.
     fn used(&self, from: &BStr, text: &[u8]) -> Vec<u32> {
-        let Some(krate) = self.crate_of(from) else {
-            return Vec::new();
-        };
-        let src: BString = [krate.as_bytes(), b"src/"].concat().into();
-        let own = module_folder(from);
         let mut out = Vec::new();
         for path in uses(text) {
-            let Some((first, rest)) = path.split_first() else {
-                continue;
-            };
-            let parent = |dir: &BString| -> BString {
-                folder(dir.strip_suffix(b"/").unwrap_or(dir).as_bstr()).to_owned()
-            };
-            let (mut dir, src) = match first.as_slice() {
-                b"crate" => (src.clone(), src.clone()),
-                b"self" => (own.clone(), src.clone()),
-                b"super" => (parent(&own), src.clone()),
-                name => {
-                    let Some(other) = self.crates.iter().find(|c| {
-                        let base = c.strip_suffix(b"/").unwrap_or(c);
-                        let base = base.rsplit(|&b| b == b'/').next().unwrap_or(base);
-                        !base.is_empty() && base.replace(b"-", b"_") == name
-                    }) else {
-                        continue;
-                    };
-                    let src: BString = [other.as_bytes(), b"src/"].concat().into();
-                    (src.clone(), src)
-                }
-            };
-            let mut rest = rest;
-            while first.as_slice() == b"super" && rest.first().is_some_and(|s| s == "super") {
-                dir = parent(&dir);
-                rest = &rest[1..];
-            }
-            let mut deepest = self.module_file(dir.as_ref(), src.as_ref());
-            for segment in rest {
-                let file = [dir.as_bytes(), segment, b".rs"].concat();
-                let module = [dir.as_bytes(), segment, b"/mod.rs"].concat();
-                let Some(l) = self.find(&file).or_else(|| self.find(&module)) else {
-                    break;
-                };
-                deepest = Some(l);
-                dir = [dir.as_bytes(), segment, b"/"].concat().into();
-            }
-            if let Some(l) = deepest
+            if let Some(l) = self.used_path(from, &path)
                 && !out.contains(&l)
             {
                 out.push(l);
             }
         }
         out
+    }
+
+    /// The file Rust path `path` in the file at `from` names, as
+    /// [`Navigator::used`] has it.
+    fn used_path(&self, from: &BStr, path: &[BString]) -> Option<u32> {
+        let src: BString = [self.crate_of(from)?.as_bytes(), b"src/"].concat().into();
+        let own = module_folder(from);
+        let (first, rest) = path.split_first()?;
+        let parent = |dir: &BString| -> BString {
+            folder(dir.strip_suffix(b"/").unwrap_or(dir).as_bstr()).to_owned()
+        };
+        let (mut dir, src) = match first.as_slice() {
+            b"crate" => (src.clone(), src),
+            b"self" => (own, src),
+            b"super" => (parent(&own), src),
+            name => {
+                let other = self.crate_named(name)?;
+                let src: BString = [other.as_bytes(), b"src/"].concat().into();
+                (src.clone(), src)
+            }
+        };
+        let mut rest = rest;
+        while first.as_slice() == b"super" && rest.first().is_some_and(|s| s == "super") {
+            dir = parent(&dir);
+            rest = &rest[1..];
+        }
+        let mut deepest = self.module_file(dir.as_ref(), src.as_ref());
+        for segment in rest {
+            let file = [dir.as_bytes(), segment, b".rs"].concat();
+            let module = [dir.as_bytes(), segment, b"/mod.rs"].concat();
+            let Some(l) = self.find(&file).or_else(|| self.find(&module)) else {
+                break;
+            };
+            deepest = Some(l);
+            dir = [dir.as_bytes(), segment, b"/"].concat().into();
+        }
+        deepest
+    }
+
+    /// The folder of the crate that Rust code calls `name`, by the folder's
+    /// name.
+    fn crate_named(&self, name: &[u8]) -> Option<&BString> {
+        self.crates.iter().find(|c| {
+            let base = c.strip_suffix(b"/").unwrap_or(c);
+            let base = base.rsplit(|&b| b == b'/').next().unwrap_or(base);
+            !base.is_empty() && base.replace(b"-", b"_") == name
+        })
     }
 
     /// The file of the Rust module whose children are in folder `dir`, in a

@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"t1"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Here are the groups:\n\n```json\n{\"groups\":[{\"title\":\"Checked sums\",\"risk\":\"high\",\"reason\":\"Every total goes through it.\",\"explanation\":\"Sums no longer wrap.\",\"items\":[1]}],\"problems\":[{\"path\":\"src/sum.rs\",\"side\":\"new\",\"line\":2,\"text\":\"It panics on overflow.\\n```suggestion\\nx.wrapping_add(y)\\n```\"}]}\n```\n"}}
+{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}

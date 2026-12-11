@@ -10,12 +10,14 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use serde_json::{Value, json};
 
+use crate::reads::{Reads, without_at};
 use crate::server::{FAILED, Failure, LOGGED_OUT, Out, UNAVAILABLE};
+use crate::took::{Took, Used};
 
 /// How long each of `doctor`'s probes may take: `--version`, and asking
 /// whether it's logged in. dffy waits longer for the whole `doctor`, so a
@@ -26,15 +28,39 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// an ask failed.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long after an agent failed as its service is busy it's asked again.
+const BUSY_WAIT: Duration = Duration::from_secs(20);
+
+/// What an agent says within this long goes to dffy together.
+const TOGETHER: Duration = Duration::from_millis(200);
+
+/// The most bytes of what an agent says that dffy is handed before the
+/// answer.
+const MAX_SAID: usize = 1 << 20;
+
 /// A built-in agent: how it's run so it only reads, and how what it prints
 /// is read. To add one, follow "Add an agent recipe" in docs/design.md.
 struct Recipe {
     /// Its program on `PATH`, and its `name` in `initialize`.
     name: &'static str,
     args: &'static [&'static str],
+    /// The flag that names the model to run.
+    model_flag: &'static str,
+    /// The arguments that have it think this hard.
+    effort: fn(&str) -> [String; 2],
     /// The flag that names the worktree after `args`, for a CLI that
     /// doesn't take it from its directory alone.
     worktree_flag: Option<&'static str>,
+    /// The flag that names, last, a directory to read besides its own, for
+    /// a CLI that reads nothing elsewhere.
+    beside_flag: Option<&'static str>,
+    /// Its arguments, besides, for an ask about what a stranger may have
+    /// written: what of the user's own setup reaches out of the recipe is
+    /// turned off.
+    untrusted: &'static [&'static str],
+    /// What such an ask's agent may still do, as the user is told before
+    /// one: `can read your other files`.
+    still: &'static str,
     /// How its replies are labeled; `None` for none.
     mark: Option<&'static str>,
     /// What the recipe allows, for `doctor`.
@@ -45,8 +71,8 @@ struct Recipe {
     /// What to run to log in, as a failed ask says it.
     log_in: &'static str,
     /// Reads one event of its stdout into the stream, the answer or failure
-    /// included, by whatever rule the CLI's output needs: the progress to
-    /// show, if any.
+    /// included, by whatever rule the CLI's output needs, and the files it
+    /// read: the progress to show, if any.
     event: fn(&mut Stream, &Value) -> Option<&'static str>,
 }
 
@@ -82,7 +108,12 @@ static RECIPES: [Recipe; 3] = [
             "--permission-mode",
             "dontAsk",
         ],
+        model_flag: "--model",
+        effort: |effort| ["--effort".to_owned(), effort.to_owned()],
         worktree_flag: None,
+        beside_flag: Some("--add-dir"),
+        untrusted: &[],
+        still: "runs your own hooks",
         mark: None,
         said: "read-only: Read, Grep and Glob only, MCP tools denied, user settings only",
         brief: "read-only: Read, Grep, Glob",
@@ -95,7 +126,11 @@ static RECIPES: [Recipe; 3] = [
         // Its shell in its read-only sandbox, which the OS holds to no
         // writes and no network, and web search off. The user's own setup
         // loads as in their normal use, MCP servers and hooks included,
-        // which run outside the sandbox.
+        // which run outside the sandbox: not for what may be a stranger's,
+        // nor the connectors of their account, nor the rules that let a
+        // command out. Codex refuses to run outside a git repository, where
+        // an ask's empty directory is, to keep its edits from files no one
+        // can get back; this one makes none.
         args: &[
             "exec",
             "--json",
@@ -104,8 +139,25 @@ static RECIPES: [Recipe; 3] = [
             "--ephemeral",
             "-c",
             "web_search=\"disabled\"",
+            "--skip-git-repo-check",
         ],
+        model_flag: "-m",
+        effort: |effort| {
+            let quoted = json!(effort);
+            ["-c".to_owned(), format!("model_reasoning_effort={quoted}")]
+        },
         worktree_flag: Some("-C"),
+        // Its sandbox holds it to no writes, and lets it read anything.
+        beside_flag: None,
+        untrusted: &[
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--disable",
+            "hooks",
+            "--disable",
+            "apps",
+        ],
+        still: "can read your other files",
         mark: Some("read-only sandbox"),
         said: "read-only sandbox: commands may run, no writes, no network, web search off",
         brief: "read-only sandbox",
@@ -129,7 +181,12 @@ static RECIPES: [Recipe; 3] = [
             "--no-approve",
             "--offline",
         ],
+        model_flag: "--model",
+        effort: |effort| ["--thinking".to_owned(), effort.to_owned()],
         worktree_flag: None,
+        beside_flag: None,
+        untrusted: &[],
+        still: "can read your files, runs your extensions",
         mark: Some("read-only tools"),
         said: "read-only tools: read, grep, find and ls only, MCP off, \
                project config ignored, offline; no sandbox",
@@ -179,6 +236,18 @@ static HANDOFFS: [Handoff; 4] = [
     },
 ];
 
+/// What an agent is asked.
+#[derive(Clone, Copy)]
+pub(crate) struct Ask<'a> {
+    pub prompt: &'a str,
+    /// Where it runs.
+    pub cwd: &'a Path,
+    /// A directory it reads besides.
+    pub beside: Option<&'a Path>,
+    /// It's about what a stranger may have written.
+    pub untrusted: bool,
+}
+
 /// An agent an ask can name.
 pub(crate) struct Agent {
     name: &'static str,
@@ -186,9 +255,35 @@ pub(crate) struct Agent {
     recipe: Option<&'static Recipe>,
     /// Its program by absolute path, or why there's none.
     program: Result<PathBuf, String>,
-    /// A custom command's arguments.
+    /// A custom command's arguments, or the model and the effort the config
+    /// names, as the recipe's CLI takes them.
     args: Vec<String>,
+    /// Those as the config names them: `sonnet · low`.
+    with: Option<String>,
     mark: Option<&'static str>,
+}
+
+/// What dffy's config has for the plugin, as dffy passed it.
+#[derive(Clone)]
+struct Config {
+    agent: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+impl Config {
+    /// What `initialize`'s `params` have of it.
+    fn of(params: &Value) -> Self {
+        let value = |key: &str| {
+            let value = params[key].as_str().map(str::trim);
+            value.filter(|value| !value.is_empty()).map(str::to_owned)
+        };
+        Self {
+            agent: value("agent"),
+            model: value("model"),
+            effort: value("effort"),
+        }
+    }
 }
 
 /// The agents found, as `initialize` looked for them.
@@ -197,26 +292,29 @@ pub(crate) struct Agents {
     /// The agents a thread can be handed to that are on `PATH`, each with
     /// its program.
     handoffs: Vec<(&'static Handoff, PathBuf)>,
-    /// The config's `agent` value, as dffy passed it.
-    configured: Option<String>,
+    config: Config,
 }
 
 impl Agents {
+    /// [`Agents::find`] with the config that `initialize`'s `params` have.
+    pub(crate) fn probe(params: &Value) -> Self {
+        Self::find(Config::of(params))
+    }
+
     /// Looks for each recipe's and handoff's program on `PATH`, and a
-    /// custom command when `configured` is one: a value with a space. Any
-    /// other value names the default agent. Nothing is run.
-    pub(crate) fn probe(configured: Option<&str>) -> Self {
-        let configured = configured.map(str::trim).filter(|c| !c.is_empty());
-        let custom = configured.filter(|c| c.contains(char::is_whitespace));
+    /// custom command when the config's `agent` is one: a value with a
+    /// space. Any other value names the default agent. Nothing is run.
+    fn find(config: Config) -> Self {
+        let custom = (config.agent.as_deref()).filter(|c| c.contains(char::is_whitespace));
         let mut list: Vec<Agent> = custom.map(custom_agent).into_iter().collect();
-        list.extend(RECIPES.iter().map(built_in));
+        list.extend(RECIPES.iter().map(|recipe| built_in(recipe, &config)));
         let handoffs = (HANDOFFS.iter())
             .filter_map(|handoff| Some((handoff, on_path(handoff.name)?)))
             .collect();
         Self {
             list,
             handoffs,
-            configured: configured.map(str::to_owned),
+            config,
         }
     }
 
@@ -242,7 +340,7 @@ impl Agents {
     /// The agent an ask without a name goes to: a custom command, then the
     /// one the config names, then the first that can run.
     fn default(&self) -> Option<&'static str> {
-        let named = self.configured.as_deref();
+        let named = self.config.agent.as_deref();
         self.ready()
             .find(|a| a.recipe.is_none())
             .or_else(|| self.ready().find(|a| Some(a.name) == named))
@@ -254,7 +352,19 @@ impl Agents {
     pub(crate) fn listed(&self) -> Value {
         let default = self.default();
         self.ready()
-            .map(|a| json!({"name": a.name, "default": Some(a.name) == default, "mark": a.mark}))
+            .map(|a| {
+                let mut said = json!({
+                    "name": a.name,
+                    "default": Some(a.name) == default,
+                    "mark": a.mark,
+                    // A command of the user's is held to nothing.
+                    "still": a.recipe.map_or("can do all you can", |recipe| recipe.still),
+                });
+                if let Some(with) = &a.with {
+                    said["with"] = json!(with);
+                }
+                said
+            })
             .collect()
     }
 
@@ -278,9 +388,9 @@ impl Agents {
     /// The agents are probed side by side, each probe for
     /// [`PROBE_TIMEOUT`] at most, and their rows kept in order.
     pub(crate) fn doctor(&self) -> Value {
-        let fresh = Self::probe(self.configured.as_deref());
+        let fresh = Self::find(self.config.clone());
         let mut checks = Vec::new();
-        if let Some(named) = fresh.configured.as_deref().filter(|c| {
+        if let Some(named) = fresh.config.agent.as_deref().filter(|c| {
             !c.contains(char::is_whitespace) && !fresh.list.iter().any(|a| a.name == *c)
         }) {
             let row = if !HANDOFFS.iter().any(|h| h.name == named) {
@@ -317,7 +427,7 @@ impl Agents {
             checks.push(row);
         }
         let any_ready = fresh.ready().next().is_some();
-        let configured = fresh.configured.as_deref();
+        let configured = fresh.config.agent.as_deref();
         let rows: Vec<Vec<Value>> = std::thread::scope(|scope| {
             let probes: Vec<_> = (fresh.list.iter())
                 .map(|agent| scope.spawn(move || agent.checks(configured, any_ready)))
@@ -355,8 +465,9 @@ fn version_number(said: &str) -> &str {
         .unwrap_or(said)
 }
 
-/// The recipe's flags that `help`, its CLI's `--help`, doesn't list.
-fn unknown_flags(recipe: &Recipe, help: &str) -> Vec<&'static str> {
+/// The flags of the recipe and those `more` that `help`, its CLI's
+/// `--help`, doesn't list.
+fn unknown_flags<'a>(recipe: &'a Recipe, more: &'a [String], help: &str) -> Vec<&'a str> {
     let listed = |flag: &str| {
         help.match_indices(flag).any(|(at, _)| {
             let before = help[..at].chars().next_back();
@@ -365,10 +476,15 @@ fn unknown_flags(recipe: &Recipe, help: &str) -> Vec<&'static str> {
             !before.is_some_and(word) && !after.is_some_and(word)
         })
     };
-    (recipe.args.iter().copied())
+    let mut unknown: Vec<&str> = (recipe.args.iter().copied())
         .chain(recipe.worktree_flag)
+        .chain(recipe.untrusted.iter().copied())
+        .chain(recipe.beside_flag)
+        .chain(more.iter().map(String::as_str))
         .filter(|arg| arg.starts_with('-') && !listed(arg))
-        .collect()
+        .collect();
+    unknown.dedup();
+    unknown
 }
 
 /// A probe that didn't answer in its time, and was killed.
@@ -394,12 +510,22 @@ fn executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-fn built_in(recipe: &'static Recipe) -> Agent {
+fn built_in(recipe: &'static Recipe, config: &Config) -> Agent {
+    let mut args = Vec::new();
+    if let Some(model) = &config.model {
+        args.extend([recipe.model_flag.to_owned(), model.clone()]);
+    }
+    if let Some(effort) = &config.effort {
+        args.extend((recipe.effort)(effort));
+    }
+    let with = [&config.model, &config.effort];
+    let with: Vec<&str> = with.into_iter().flatten().map(String::as_str).collect();
     Agent {
         name: recipe.name,
         recipe: Some(recipe),
         program: on_path(recipe.name).ok_or_else(|| "not installed".to_owned()),
-        args: Vec::new(),
+        args,
+        with: (!with.is_empty()).then(|| with.join(" · ")),
         mark: recipe.mark,
     }
 }
@@ -449,8 +575,33 @@ fn custom_agent(command: &str) -> Agent {
         recipe: None,
         program: found,
         args: words.collect(),
+        with: None,
         mark: Some("custom"),
     }
+}
+
+/// [`BUSY_WAIT`], or for the tests as long as they say.
+fn busy_wait() -> Duration {
+    let secs = std::env::var("DFFY_AGENT_BUSY_SECS").ok();
+    let secs = secs.and_then(|secs| secs.parse().ok());
+    secs.map_or(BUSY_WAIT, Duration::from_secs)
+}
+
+/// Whether `why`, what an agent's CLI failed with, is that its service is
+/// overloaded or takes no more for the moment. A plan's limit that's used up
+/// for hours isn't that.
+fn is_busy(why: &str) -> bool {
+    let why = why.to_lowercase();
+    let says = [
+        "overloaded",
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "at capacity",
+    ];
+    // HTTP's for too many requests, and Anthropic's for overloaded.
+    let mut words = why.split(|c: char| !c.is_alphanumeric());
+    says.iter().any(|says| why.contains(says)) || words.any(|word| matches!(word, "429" | "529"))
 }
 
 fn kill_group(group: Pid) {
@@ -585,13 +736,13 @@ impl Agent {
             let name = format!("{} recipe", self.name);
             // Help that couldn't be read says nothing against the recipe.
             let unknown = match help.join() {
-                Ok(Ok(Some(help))) => unknown_flags(recipe, &help),
-                _ => Vec::new(),
+                Ok(Ok(Some(help))) => unknown_flags(recipe, &self.args, &help).join(", "),
+                _ => String::new(),
             };
             let recipe = if unknown.is_empty() {
                 check_brief(&name, true, recipe.said, recipe.brief)
             } else {
-                let detail = format!("doesn't know {}: upgrade {}", unknown.join(", "), self.name);
+                let detail = format!("doesn't know {unknown}: upgrade {}", self.name);
                 check(&name, false, &detail)
             };
             let mut rows = vec![version, recipe];
@@ -614,9 +765,44 @@ impl Agent {
         })
     }
 
-    /// Asks the agent `prompt` in `cwd`, the prompt on its stdin, telling
-    /// dffy what it's doing as it goes: `{text, suggestion?}`.
-    pub(crate) fn ask(&self, prompt: &str, cwd: &Path, out: &Out) -> Result<Value, Failure> {
+    /// Asks the agent `ask`, its prompt on its stdin, telling dffy what it's
+    /// doing and saying as it goes: `{text, suggestion?, read, took}`. One
+    /// whose service is busy is asked again, once. What a failure took is
+    /// its data's `took`.
+    pub(crate) fn ask(&self, ask: &Ask, out: &Out) -> Result<Value, Failure> {
+        let mut took = Took::new();
+        let mut answer = self.ask_once(ask, out, &mut took);
+        let busy = |of: &Failure| of.code == FAILED && is_busy(&of.message);
+        if self.recipe.is_some() && answer.as_ref().is_err_and(busy) {
+            out.progress("waiting…");
+            if out.wait(busy_wait()) {
+                answer = self.ask_once(ask, out, &mut took);
+            }
+        }
+        let took = took.value();
+        if took.is_null() {
+            return answer;
+        }
+        match answer {
+            Ok(mut said) => {
+                said["took"] = took;
+                Ok(said)
+            }
+            Err(failure) => Err(Failure {
+                data: json!({ "took": took }),
+                ..failure
+            }),
+        }
+    }
+
+    /// [`Agent::ask`], running its program once.
+    fn ask_once(&self, ask: &Ask, out: &Out, took: &mut Took) -> Result<Value, Failure> {
+        let Ask {
+            prompt,
+            cwd,
+            beside,
+            untrusted,
+        } = *ask;
         let program = self
             .program
             .as_ref()
@@ -625,16 +811,26 @@ impl Agent {
         match self.recipe {
             Some(recipe) => {
                 command.args(recipe.args);
+                if untrusted {
+                    command.args(recipe.untrusted);
+                }
+                command.args(&self.args);
                 if let Some(flag) = recipe.worktree_flag {
                     command.arg(flag).arg(cwd);
+                }
+                if let (Some(flag), Some(beside)) = (recipe.beside_flag, beside) {
+                    command.arg(flag).arg(beside);
                 }
             }
             None => {
                 command.args(&self.args);
             }
         }
-        let (status, stream, stderr) =
-            self.run(command.current_dir(cwd), prompt.to_owned(), out)?;
+        // The user's own hooks run in it: dffy's leaves the prompt out of
+        // what the user asked for, as they didn't type it.
+        command.current_dir(cwd).env("DFFY_ASK", "1");
+        let (status, stream, stderr) = self.run(&mut command, prompt.to_owned(), out)?;
+        took.ran(stream.first, stream.used);
         // The server answers it as cancelled; asking whether it's logged in
         // would only delay that.
         if out.cancelled() {
@@ -662,6 +858,9 @@ impl Agent {
                 if let Some(suggestion) = suggestion {
                     said["suggestion"] = json!(suggestion);
                 }
+                // What a command of the user's read isn't known, which isn't
+                // to say that it read nothing.
+                said["read"] = json!(self.recipe.map(|_| stream.reads.files(cwd, beside)));
                 Ok(said)
             }
             Err(_) if stderr.logged_out || self.logged_in(AUTH_TIMEOUT) == Ok(Some(false)) => {
@@ -709,14 +908,23 @@ impl Agent {
             _ => &[][..],
         };
         let stderr_said = std::thread::spawn(move || read_stderr(stderr, logged_out));
-        let mut stream = Stream::new(self.recipe);
-        if self.recipe.is_none() {
-            stream.say("thinking…", out);
-        }
-        for line in BufReader::new(stdout).split(b'\n') {
-            let Ok(line) = line else { break };
-            stream.line(&line, out);
-        }
+        let stream = std::thread::scope(|scope| {
+            let (words, spoken) = mpsc::channel();
+            // Apart from the reading, which waits on the agent.
+            scope.spawn(move || hand_over(&spoken, out));
+            let mut stream = Stream::new(self.recipe);
+            if self.recipe.is_none() {
+                stream.say("thinking…", out);
+            }
+            for line in BufReader::new(stdout).split(b'\n') {
+                let Ok(line) = line else { break };
+                stream.line(&line, out);
+                for text in stream.words.drain(..) {
+                    words.send(text).ok();
+                }
+            }
+            stream
+        });
         // Reaped only once nothing can signal its group: until then the
         // exited leader keeps the group's id from being reused.
         let exited = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
@@ -730,6 +938,28 @@ impl Agent {
             .map_err(|e| Failure::new(FAILED, format!("{} vanished: {e}", self.name)))?;
         writer.join().ok();
         Ok((status, stream, stderr_said.join().unwrap_or_default()))
+    }
+}
+
+/// Hands dffy what an agent says, a message or a line at a time from
+/// `spoken`: what comes within [`TOGETHER`] at once, and the last as soon
+/// as there's no more, as the answer waits for that.
+fn hand_over(spoken: &mpsc::Receiver<String>, out: &Out) {
+    let mut left = MAX_SAID;
+    while let Ok(mut said) = spoken.recv() {
+        let until = Instant::now() + TOGETHER;
+        while let Ok(more) = spoken.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            said.push_str(&more);
+        }
+        if said.len() > left {
+            let fits = (0..=left).rev().find(|&at| said.is_char_boundary(at));
+            said.truncate(fits.unwrap_or_default());
+            left = 0;
+        }
+        left = left.saturating_sub(said.len());
+        if !said.is_empty() {
+            out.said(&said);
+        }
     }
 }
 
@@ -747,6 +977,12 @@ struct Stream {
     failure: Option<String>,
     /// An error said on the way, the failure when no answer came.
     error: Option<String>,
+    /// What it said, still to hand over, and when it said something first.
+    words: Vec<String>,
+    first: Option<Instant>,
+    reads: Reads,
+    /// What it used, as the recipe's events give it.
+    used: Used,
 }
 
 impl Stream {
@@ -758,7 +994,24 @@ impl Stream {
             answer: None,
             failure: None,
             error: None,
+            words: Vec::new(),
+            first: None,
+            reads: Reads::default(),
+            used: Used::default(),
         }
+    }
+
+    /// The agent wrote the message `text`.
+    fn spoke(&mut self, text: &str) {
+        let text = text.trim();
+        if !text.is_empty() {
+            self.hand_over(format!("{text}\n\n"));
+        }
+    }
+
+    fn hand_over(&mut self, words: String) {
+        self.first.get_or_insert_with(Instant::now);
+        self.words.push(words);
     }
 
     fn say(&mut self, progress: &'static str, out: &Out) {
@@ -772,8 +1025,10 @@ impl Stream {
     /// custom command's reply.
     fn line(&mut self, line: &[u8], out: &Out) {
         let Some(recipe) = self.recipe else {
-            self.text.push_str(&String::from_utf8_lossy(line));
-            self.text.push('\n');
+            let line = format!("{}\n", String::from_utf8_lossy(line));
+            self.text.push_str(&line);
+            self.hand_over(line);
+            self.say("writing…", out);
             return;
         };
         // Not an event: a warning printed to stdout.
@@ -790,14 +1045,44 @@ fn text(v: &Value) -> Option<String> {
     v.as_str().map(str::to_owned)
 }
 
+/// How many tokens `usage` says under these `keys`; `None` when it has not
+/// the first.
+fn tokens(usage: &Value, keys: &[&str]) -> Option<u64> {
+    let (first, more) = keys.split_first()?;
+    let more = more.iter().filter_map(|key| usage[*key].as_u64());
+    Some(usage[*first].as_u64()? + more.sum::<u64>())
+}
+
 /// Claude's stream-json: the answer is the final `result` event, a failure
-/// when it's marked an error.
+/// when it's marked an error, which says what all of the run used. It read
+/// the files its Read tool gave.
 fn claude_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
+    let content = event["message"]["content"].as_array();
+    let blocks = |kind: &'static str| {
+        let content = content.into_iter().flatten();
+        content.filter(move |c| c["type"] == kind)
+    };
     match event["type"].as_str().unwrap_or_default() {
         "system" => Some("starting…"),
+        "user" => {
+            for result in blocks("tool_result") {
+                let id = result["tool_use_id"].as_str().unwrap_or_default();
+                stream.reads.answered(id, result["is_error"] == true);
+            }
+            None
+        }
         "assistant" => {
-            let content = event["message"]["content"].as_array();
-            let has = |kind: &str| content.into_iter().flatten().any(|c| c["type"] == kind);
+            for call in blocks("tool_use").filter(|call| call["name"] == "Read") {
+                if let (Some(id), Some(path)) =
+                    (call["id"].as_str(), call["input"]["file_path"].as_str())
+                {
+                    stream.reads.called(id, path);
+                }
+            }
+            for said in blocks("text") {
+                stream.spoke(said["text"].as_str().unwrap_or_default());
+            }
+            let has = |kind| blocks(kind).next().is_some();
             if has("text") {
                 Some("writing…")
             } else if has("thinking") {
@@ -807,6 +1092,17 @@ fn claude_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
             }
         }
         "result" => {
+            let sent = [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            ];
+            stream.used = Used {
+                turns: event["num_turns"].as_u64(),
+                sent: tokens(&event["usage"], &sent),
+                wrote: tokens(&event["usage"], &["output_tokens"]),
+                usd: event["total_cost_usd"].as_f64(),
+            };
             let result = text(&event["result"]);
             if event["is_error"] == true {
                 stream.failure =
@@ -824,7 +1120,9 @@ fn claude_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
 
 /// Codex's JSONL: the answer is the last completed agent message; a failed
 /// turn fails the run whatever came before, and an error event does when
-/// no answer came.
+/// no answer came. It read the files that its commands printed. Its one turn
+/// is all of the run, so how often its model answered isn't known, nor is
+/// the cost.
 fn codex_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
     match event["type"].as_str().unwrap_or_default() {
         "thread.started" => Some("starting…"),
@@ -833,15 +1131,29 @@ fn codex_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
             let item = &event["item"];
             match item["type"].as_str().unwrap_or_default() {
                 "reasoning" => Some("thinking…"),
-                "command_execution" => Some("running a command…"),
+                "command_execution" => {
+                    if kind == "item.completed"
+                        && item["exit_code"] == 0
+                        && let Some(command) = item["command"].as_str()
+                    {
+                        stream.reads.ran(command);
+                    }
+                    Some("running a command…")
+                }
                 "agent_message" => {
                     if kind == "item.completed" {
                         stream.answer = text(&item["text"]);
+                        stream.spoke(item["text"].as_str().unwrap_or_default());
                     }
                     Some("writing…")
                 }
                 _ => None,
             }
+        }
+        "turn.completed" => {
+            stream.used.sent = tokens(&event["usage"], &["input_tokens"]);
+            stream.used.wrote = tokens(&event["usage"], &["output_tokens"]);
+            None
         }
         "turn.failed" => {
             stream.failure = Some(
@@ -860,7 +1172,9 @@ fn codex_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
 /// Pi's JSON mode, which exits 0 whatever happened: the last assistant
 /// message decides, as Pi retries a failed one itself. One that stopped on
 /// an error, an abort or the length limit is a failure; any other is the
-/// answer, its text blocks joined.
+/// answer, its text blocks joined. It read the files its `read` tool gave.
+/// Each says what it used; one without a price costs nothing by that, which
+/// isn't known then.
 fn pi_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
     match event["type"].as_str().unwrap_or_default() {
         "session" => Some("starting…"),
@@ -873,11 +1187,35 @@ fn pi_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
             _ => None,
         },
         "tool_execution_start" => Some(match event["toolName"].as_str() {
-            Some("read") => "reading…",
+            Some("read") => {
+                if let (Some(id), Some(path)) =
+                    (event["toolCallId"].as_str(), event["args"]["path"].as_str())
+                {
+                    stream.reads.called(id, without_at(path));
+                }
+                "reading…"
+            }
             _ => "searching…",
         }),
+        "tool_execution_end" => {
+            let id = event["toolCallId"].as_str().unwrap_or_default();
+            stream.reads.answered(id, event["isError"] == true);
+            None
+        }
         "message_end" if event["message"]["role"] == "assistant" => {
             let message = &event["message"];
+            let usage = &message["usage"];
+            let add = |to: &mut Option<u64>, keys: &[&str]| {
+                if let Some(more) = tokens(usage, keys) {
+                    *to = Some(to.unwrap_or(0) + more);
+                }
+            };
+            add(&mut stream.used.sent, &["input", "cacheRead", "cacheWrite"]);
+            add(&mut stream.used.wrote, &["output"]);
+            stream.used.turns = Some(stream.used.turns.unwrap_or(0) + 1);
+            if let Some(usd) = usage["cost"]["total"].as_f64().filter(|usd| *usd > 0.0) {
+                stream.used.usd = Some(stream.used.usd.unwrap_or(0.0) + usd);
+            }
             let stop = message["stopReason"].as_str().unwrap_or_default();
             if let "error" | "aborted" | "length" = stop {
                 stream.answer = None;
@@ -893,6 +1231,7 @@ fn pi_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
                     .filter_map(|c| c["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
+                stream.spoke(&answer);
                 stream.failure = None;
                 stream.answer = (!answer.trim().is_empty()).then_some(answer);
             }

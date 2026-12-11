@@ -137,16 +137,21 @@ impl App {
             entries.push(self.menu_entry(true, "Diff's files only", Act::ToggleAllFiles));
             return entries;
         }
-        let Item::File(file) = item else {
+        // A row under an open file lists the file's keys, and its own.
+        let (Item::File(file) | Item::Under { file, .. }) = item else {
             return Vec::new();
         };
         // `e` would open a line tapped before, maybe in another file.
         self.tapped = None;
-        self.browse(file);
+        self.show_row(item);
         let entry = &self.doc.document.files()[file];
         let on_disk = !entry.is_commit() && !self.piped;
         let editable = on_disk && entry.change().new.is_some();
-        let mut entries = vec![self.menu_entry(true, "Copy path", Act::CopyPath)];
+        let mut entries = Vec::new();
+        if self.tree.definition().is_some() {
+            entries.push(self.menu_entry(true, "Uses", Act::GoToDefinition));
+        }
+        entries.push(self.menu_entry(true, "Copy path", Act::CopyPath));
         if on_disk {
             entries.push(self.menu_entry(true, "Copy absolute path", Act::CopyAbsolutePath));
         }
@@ -191,7 +196,7 @@ impl App {
                 self.tapped_comment = self.doc.comment_at(y - 1);
                 return self.menu_entries(self.thread_offers(&thread, true));
             }
-            Some((Block::New, _)) => return Vec::new(),
+            Some((Block::New | Block::Group, _)) => return Vec::new(),
             Some((Block::Peek, _)) => {
                 self.doc.selection = None;
                 self.peek_tap(x, y);
@@ -422,6 +427,30 @@ impl App {
         Some(hit)
     }
 
+    /// A tap on the tree's row at `line`.
+    fn tap_tree(&mut self, line: usize) {
+        match self.tree.click(line) {
+            Some(Item::File(file)) => self.open_file_row(file),
+            Some(Item::Under { file, at }) => self.open_under(file, at),
+            Some(Item::Dir { open }) => self.tree.set_open(!open),
+            // A tap shows the commit's header and its files.
+            Some(Item::Commit { file, open }) => {
+                if !open {
+                    self.tree.set_open(true);
+                }
+                self.open(file);
+            }
+            // Opened as the tap ends (see `App::release`).
+            Some(Item::Path(i)) => self.tree_tap = Some(i),
+            Some(item @ Item::Group { open, .. }) => {
+                self.show_row(item);
+                self.tree.set_open(!open);
+            }
+            // Selected, for `enter`: a tap may be meant for a row near it.
+            Some(Item::Sorter) | None => {}
+        }
+    }
+
     fn click(&mut self, x: usize, y: usize) {
         self.press = None;
         self.drag_edge = None;
@@ -451,6 +480,9 @@ impl App {
             self.pane = Pane::Tree;
             // Under the panel's top border.
             let Some(line) = y.checked_sub(tree_top + 1) else {
+                if y == tree_top && self.panel.is_none() && self.tree.on_trail(x) {
+                    self.back_to_overview();
+                }
                 return;
             };
             if let Some(panel) = &mut self.panel {
@@ -459,20 +491,7 @@ impl App {
                 }
                 return;
             }
-            match self.tree.click(line) {
-                Some(Item::File(file)) => self.open(file),
-                Some(Item::Dir { open }) => self.tree.set_open(!open),
-                // A tap shows the commit's header and its files.
-                Some(Item::Commit { file, open }) => {
-                    if !open {
-                        self.tree.set_open(true);
-                    }
-                    self.open(file);
-                }
-                // Opened as the tap ends (see `App::release`).
-                Some(Item::Path(i)) => self.tree_tap = Some(i),
-                None => {}
-            }
+            self.tap_tree(line);
             return;
         }
         self.pane = Pane::Diff;
@@ -507,7 +526,7 @@ impl App {
                 }
                 return;
             }
-            Some((Block::New, _)) => return,
+            Some((Block::New | Block::Group, _)) => return,
             Some((Block::Peek, _)) => {
                 self.peek_tap(x, y);
                 return;

@@ -16,6 +16,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use common::TOOLS;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,7 +61,6 @@ impl Term {
     fn spawn_sh(dir: &Path, cols: u16, rows: u16, script: &str) -> Self {
         let mut cmd = CommandBuilder::new("sh");
         cmd.args(["-c", script]);
-        cmd.env("DFFY", env!("CARGO_BIN_EXE_dffy"));
         Self::spawn_command(cmd, dir, cols, rows, &[])
     }
 
@@ -75,6 +75,12 @@ impl Term {
             .openpty(size(cols, rows))
             .expect("open a pty");
         cmd.cwd(dir);
+        common::prepare();
+        cmd.env_clear();
+        cmd.env("HOME", common::HOME);
+        cmd.env("PATH", TOOLS);
+        // For the pipelines into dffy that `sh` runs.
+        cmd.env("DFFY", env!("CARGO_BIN_EXE_dffy"));
         cmd.env("TERM", "xterm-256color");
         cmd.env("XDG_CONFIG_HOME", dir.join(".no-config"));
         // Inside the git directory, so the cache never shows as a change.
@@ -104,18 +110,6 @@ impl Term {
         };
         cmd.env("XDG_RUNTIME_DIR", &runtime);
         cmd.env("DFFY_DAEMON_IDLE_SECS", "1");
-        cmd.env("PATH", common::path_without_review_plugins());
-        for name in [
-            "NO_COLOR",
-            "CLICOLOR_FORCE",
-            "COLORTERM",
-            "DFFY_PAGER",
-            "COLUMNS",
-            "VISUAL",
-            "TMUX",
-        ] {
-            cmd.env_remove(name);
-        }
         for (name, value) in env {
             cmd.env(name, value);
         }
@@ -152,7 +146,7 @@ impl Term {
     /// `dffy ctl` with `args`, run in `dir` as the viewer's user would: its
     /// output, or what it said on failing.
     fn ctl(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
-        let out = Command::new(env!("CARGO_BIN_EXE_dffy"))
+        let out = common::dffy()
             .arg("ctl")
             .args(args)
             .current_dir(dir)
@@ -687,6 +681,66 @@ fn a_failed_editor_keeps_what_it_wrote() {
     assert!(term.wait_exit().success());
 }
 
+/// A mark, and what the user wrote that they asked for, are kept as the
+/// viewer quits right after, whoever has their files then.
+#[test]
+fn a_quick_quit_keeps_marks_and_what_was_written() {
+    let repo = repo_to_sort();
+    let bin = tempfile::tempdir().expect("tempdir");
+    let editor = bin.path().join("vim");
+    std::fs::write(&editor, include_str!("fixtures/stubs/editor-appends.sh"))
+        .expect("write editor");
+    Command::new("chmod")
+        .arg("+x")
+        .arg(&editor)
+        .status()
+        .expect("chmod");
+    let editor = editor.to_str().expect("utf-8 path").to_owned();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let env = [("EDITOR", editor.as_str()), ("TMPDIR", &path(&tmp))];
+    let dir = repo.path().join(".git/dffy");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let locks = ["looked.json.lock", "asked.json.lock"].map(|name| {
+        let lock = std::fs::File::create(dir.join(name)).expect("create");
+        lock.lock().expect("lock");
+        lock
+    });
+    let mut term = Term::spawn(repo.path(), 120, 40, &env);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":\t");
+    term.wait_for("the places", |t| t.contains("LOOK AT  1 of 1 left"));
+    term.send("v");
+    term.wait_for("the mark", |t| t.contains("all 1 looked at"));
+    term.send("E");
+    term.wait_for("the page again", |t| t.contains("all 1 looked at"));
+    let files = || std::fs::read_dir(tmp.path()).expect("reads").count();
+    let start = Instant::now();
+    while files() == 0 || term.output().ends_with(b"\x1b[?1049l") {
+        assert!(start.elapsed() < TIMEOUT, "the editor never ran");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let unlocks = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(locks);
+    });
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
+    unlocks.join().expect("joins");
+    let kept = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    assert!(
+        kept("looked.json").contains("src/sum.rs"),
+        "{}",
+        kept("looked.json")
+    );
+    assert!(
+        kept("asked.json").contains("in vim"),
+        "{}",
+        kept("asked.json")
+    );
+    assert_eq!(files(), 0, "what's kept is there no more");
+}
+
 fn rev_parse(dir: &Path, rev: &str) -> String {
     String::from_utf8(git_out(dir, &["rev-parse", rev]))
         .expect("utf-8")
@@ -808,11 +862,7 @@ impl Pull {
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_dffy"));
         cmd.args(["--review", "test"]);
         cmd.args(args);
-        let search = format!(
-            "{}:{}",
-            self.stub.path().display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
+        let search = format!("{}:{TOOLS}", self.stub.path().display());
         Term::spawn_command(cmd, self.repo.path(), 120, 16, &[("PATH", &search)])
     }
 }
@@ -828,12 +878,7 @@ fn a_piped_diff_doesnt_ask_the_review_plugin() {
         "-c",
         "cat in.diff | \"$DFFY\" --review test --paging=always --no-cache",
     ]);
-    cmd.env("DFFY", env!("CARGO_BIN_EXE_dffy"));
-    let search = format!(
-        "{}:{}",
-        pull.stub.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let search = format!("{}:{TOOLS}", pull.stub.path().display());
     let mut term = Term::spawn_command(cmd, pull.repo.path(), 100, 20, &[("PATH", &search)]);
     term.wait_for("the viewer", |t| {
         t.vt.screen().alternate_screen() && t.contains("new 0")
@@ -1065,7 +1110,7 @@ fn plain_dffy_uses_the_only_review_plugin_on_path_unless_review_is_none() {
     let pull = Pull::new();
     pull.verb("detect", &[NO_REVIEW]);
     std::fs::write(pull.repo.path().join("README.md"), "# demo\n\nLocal.\n").expect("write");
-    let search = format!("{}:/usr/bin:/bin", pull.stub.path().display());
+    let search = format!("{}:{TOOLS}", pull.stub.path().display());
     let mut term = Term::spawn(pull.repo.path(), 120, 16, &[("PATH", &search)]);
     term.wait_for("detect", |_| pull.calls().starts_with("detect {}\n"));
     term.send(" O");
@@ -1808,7 +1853,7 @@ impl Watching {
     }
 
     fn dffy(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dffy"));
+        let mut cmd = common::dffy();
         cmd.args(args)
             .envs(self.env())
             .env("XDG_STATE_HOME", self.runtime.path().join("state"));
@@ -2792,6 +2837,198 @@ fn the_all_files_tree_opens_folders_and_files_outside_the_diff() {
     term.wait_for("the file, whole", |t| t.contains("util contents"));
     term.send("\ta");
     term.wait_for("the diff's files", |t| !t.contains("All files"));
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// `:` turns the tree into the outline: `l` on a file lists the functions
+/// it changes, and stepping onto a new one shows it in the diff, where
+/// `enter` goes.
+#[test]
+fn the_outline_opens_a_file_to_its_functions() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let d = repo.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(d.join("src")).expect("mkdir");
+    std::fs::create_dir_all(d.join("tests")).expect("mkdir");
+    let filler: Vec<String> = (0..200).map(|i| format!("// filler {i}\n")).collect();
+    let lib = format!("fn first() {{\n    1;\n}}\n{}", filler.concat());
+    for (path, text) in [
+        ("src/lib.rs", lib.as_str()),
+        ("tests/api.rs", "fn api() {}\n"),
+        ("README.md", "# demo\n"),
+    ] {
+        std::fs::write(d.join(path), text).expect("write");
+    }
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "init"]);
+    let changed = lib.replace("1;", "2;") + "fn fresh() {\n    shown_here();\n}\n";
+    std::fs::write(d.join("src/lib.rs"), changed).expect("write");
+    std::fs::write(d.join("tests/api.rs"), "fn api() { 1; }\n").expect("write");
+    std::fs::write(d.join("README.md"), "# demo\n\nMore.\n").expect("write");
+
+    let mut term = Term::spawn(d, 120, 12, &[]);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send("::");
+    term.wait_for("the outline", |t| {
+        let rows = tree_rows(t, 33);
+        let shows = |text: &str| rows.iter().any(|r| r.contains(text));
+        shows("▶ Tests (1)") && shows("▶ Docs (1)") && shows("A1  M1")
+    });
+    assert!(term.row(1).starts_with("┌ Outline · 3"), "{}", term.row(1));
+    // From the README's group: the folder, then the file.
+    term.send("gjl");
+    term.wait_for("the file's functions", |t| t.contains("b first"));
+    assert!(!term.contains("shown_here"));
+    term.send("jj");
+    term.wait_for("the new function", |t| t.contains("shown_here();"));
+    assert!(term.row(0).contains(" src/lib.rs"), "{}", term.row(0));
+    assert!(term.status().contains("tab diff"), "{}", term.status());
+    term.send("\r");
+    assert!(term.status().contains("tab tree"), "{}", term.status());
+    assert!(term.contains("shown_here();"));
+    term.send(":");
+    term.wait_for("the files", |t| t.contains("┌ Files · 3"));
+    assert!(tree_row(&term, "Tests (1)").is_none());
+    term.send("q");
+    assert!(term.wait_exit().success());
+    // The next run starts with the files.
+    let mut term = Term::spawn(d, 120, 12, &[]);
+    term.wait_for("the files", |t| t.contains("┌ Files · 3"));
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// A row of the outline says which other change uses it, as does the status
+/// bar, and `K` on it lists every line of the repository that does.
+#[test]
+fn the_outline_says_what_uses_a_change_and_k_lists_it() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let d = repo.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(d.join("src")).expect("mkdir");
+    let write = |path: &str, text: &str| std::fs::write(d.join(path), text).expect("write");
+    write("src/cli.rs", "pub fn flags() {}\n");
+    write("src/main.rs", "fn main() {}\n");
+    write("src/old.rs", "fn old() {\n    early_flags();\n}\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "init"]);
+    write(
+        "src/cli.rs",
+        "pub fn flags() {}\n\npub fn early_flags() {}\n",
+    );
+    write("src/main.rs", "fn main() {\n    early_flags();\n}\n");
+
+    let mut term = Term::spawn(d, 140, 30, &[]);
+    term.wait_for("the diff", |t| t.contains("pub fn early_flags() {}"));
+    term.send("::");
+    term.wait_for("the outline", |t| {
+        tree_rows(t, 39).iter().any(|r| r.contains("A1"))
+    });
+    term.send("gjl");
+    term.wait_for("who uses it", |t| t.contains("A early_flags ← main"));
+    term.send("j");
+    status_shows(&mut term, "by name: used by main");
+    term.send("K");
+    term.wait_for("the lines using it", |t| {
+        t.contains("Uses · 2 files") && t.contains("src/old.rs")
+    });
+    assert!(term.row(0).contains("src/cli.rs"), "{}", term.row(0));
+    term.send("\x1b");
+    term.wait_for("the peek closed", |t| !t.contains("Uses · 2 files"));
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// `:` shows the overview; `enter` on a box of the map in its details opens
+/// the outline on that part alone, and `backspace` comes back to it. `esc`
+/// there lifts that, and `q` in the overview goes back to the diff.
+#[test]
+fn the_overview_opens_the_outline_on_a_part() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let d = repo.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(d.join(path).parent().expect("a folder")).expect("mkdir");
+        std::fs::write(d.join(path), text).expect("write");
+    };
+    write("src/flags.rs", "pub fn flags() {}\n");
+    write("src/main.rs", "mod flags;\n\nfn main() {}\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "init"]);
+    write("src/flags.rs", "pub fn flags(x: u8) {}\n");
+    write(
+        "src/main.rs",
+        "mod flags;\nmod fresh;\n\nfn main() {\n    flags::flags(1);\n    fresh::start();\n}\n",
+    );
+    write("src/fresh/mod.rs", "pub fn start() {}\n");
+
+    let agents = Agents::new();
+    let mut term = agents.spawn(d, 120, 40);
+    term.wait_for("the diff", |t| {
+        t.contains("pub fn flags(x: u8) {}") && t.contains("Files · 3")
+    });
+    term.send(":");
+    term.wait_for("the overview", |t| {
+        t.row(0).starts_with("┌─ Overview ─")
+            && t.contains("NOT READ YET")
+            && t.contains("has claude read it")
+            && t.contains("+ fresh")
+    });
+    assert!(!term.contains("Files · 3"));
+    term.send("\t");
+    term.wait_for("its details", |t| {
+        t.row(0).starts_with("┌─ Overview · details ─") && t.contains("COULD BREAK")
+    });
+    // To the last box, and the one beside it.
+    let boxed = |t: &Term, name: &str| {
+        (0..40).any(|y| t.row(y).split('┃').nth(1).is_some_and(|r| r.contains(name)))
+    };
+    term.send("G");
+    for _ in 0..3 {
+        if !boxed(&term, "+ fresh") {
+            term.send("\x1b[C");
+        }
+    }
+    assert!(boxed(&term, "+ fresh"), "{}", term.vt.screen().contents());
+    term.send("\r");
+    term.wait_for("the part's files", |t| t.contains("Overview › fresh · 1/3"));
+    assert!(term.contains("pub fn start() {}"));
+    assert!(tree_row(&term, "flags.rs").is_none());
+    term.send("\x7f");
+    term.wait_for("the overview again", |t| {
+        t.row(0).starts_with("┌─ Overview · details ─") && boxed(t, "+ fresh")
+    });
+    term.send("\r");
+    term.wait_for("the part's files", |t| t.contains("Overview › fresh · 1/3"));
+    term.send("\x1b");
+    term.wait_for("every file", |t| t.contains("Outline · 3"));
+    term.send(":");
+    term.wait_for("the files", |t| t.contains("Files · 3"));
+    term.send("gg\t:");
+    term.wait_for("the overview", |t| t.row(0).starts_with("┌─ Overview ─"));
+    term.send("q");
+    term.wait_for("the diff", |t| t.contains("Files · 3"));
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// A piped diff has no whole files for the overview and the outline: `:`
+/// says so, and the tree lists its files.
+#[test]
+fn a_piped_diff_refuses_the_overview() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("in.diff"), many_files_diff(3)).expect("write");
+    let mut term = Term::spawn_sh(
+        dir.path(),
+        120,
+        20,
+        "cat in.diff | \"$DFFY\" --paging=always",
+    );
+    term.wait_for("the diff", |t| t.contains("new 0"));
+    term.send(":");
+    status_shows(&mut term, "the overview needs whole files");
+    assert!(!term.contains("Overview"));
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -4020,7 +4257,7 @@ fn a_layout_remembered_in_the_viewer_leaves_printed_output_alone() {
     let state = d.join(".git/dffy-test-state");
     let saved = std::fs::read_to_string(state.join("dffy/state")).expect("state");
     assert!(saved.contains("view = split"), "{saved}");
-    let out = Command::new(env!("CARGO_BIN_EXE_dffy"))
+    let out = common::dffy()
         .current_dir(d)
         .arg("--color=never")
         .env("XDG_CONFIG_HOME", d.join(".no-config"))
@@ -4858,7 +5095,7 @@ fn an_idle_control_api_never_wakes() {
     );
     assert!(raw.recv().contains("view/changed"), "what's shown now");
     term.settle();
-    let status = Command::new(env!("CARGO_BIN_EXE_dffy"))
+    let status = common::dffy()
         .args(["daemon", "status"])
         .env("XDG_RUNTIME_DIR", &term.runtime)
         .output()
@@ -4968,9 +5205,8 @@ fn a_viewer_registers_while_another_dffyd_holds_the_broker() {
 }
 
 /// The agent plugin as the viewer runs it: the real `dffy-agent`, built
-/// with the workspace, and the stub `claude` in a directory of their own,
-/// which with `/usr/bin` and `/bin` is the whole PATH, so no agent of the
-/// machine's runs. The stub's files are in `stub`.
+/// with the workspace, and the stub `claude` in a directory of their own.
+/// The stub's files are in `stub`.
 struct Agents {
     bin: tempfile::TempDir,
     stub: tempfile::TempDir,
@@ -5026,12 +5262,21 @@ impl Agents {
         std::fs::read_to_string(self.stub.path().join(name)).unwrap_or_default()
     }
 
+    fn forget(&self, name: &str) {
+        std::fs::remove_file(self.stub.path().join(name)).expect("there");
+    }
+
+    /// The viewer on `repo`, in `cols` × `rows`.
+    fn spawn(&self, repo: &Path, cols: u16, rows: u16) -> Term {
+        let path = format!("{}:{TOOLS}", self.bin.path().display());
+        let stub = self.stub.path().to_str().expect("utf-8 path");
+        Term::spawn(repo, cols, rows, &[("PATH", &path), ("STUB", stub)])
+    }
+
     /// The viewer on `repo`, a comment written on its first line and
     /// focused, then `a` and `enter` on the empty box asking about it.
     fn ask(&self, repo: &Path) -> Term {
-        let path = format!("{}:/usr/bin:/bin", self.bin.path().display());
-        let stub = self.stub.path().to_str().expect("utf-8 path");
-        let mut term = Term::spawn(repo, 120, 30, &[("PATH", &path), ("STUB", stub)]);
+        let mut term = self.spawn(repo, 120, 30);
         term.wait_for("the diffs", |t| t.contains("More."));
         term.send("c");
         term.send("Can this overflow?");
@@ -5041,6 +5286,17 @@ impl Agents {
         term.wait_for("the question's box", |t| t.status().contains("enter asks"));
         term.send("\r");
         term
+    }
+
+    /// Has the stub sort the outline, saying so to the question first. The
+    /// key is pressed whether or not the diff is listed to its end yet.
+    fn sort(&self, term: &mut Term) {
+        term.send("`");
+        term.wait_for("the question", |t| {
+            t.status().contains("sort? enter sends 2")
+        });
+        assert_eq!(self.read("stdin"), "", "asked nothing yet");
+        term.send("\r");
     }
 
     /// Waits for the stub's run of `claude`, sleeping, and its pids.
@@ -5220,6 +5476,394 @@ fn quitting_stops_claude() {
     gone(&pids);
 }
 
+/// A repository with uncommitted changes to a Rust file, two functions and
+/// a line outside them, and to a README.
+fn repo_to_sort() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let d = repo.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir(d.join("src")).expect("mkdir");
+    let write = |path: &str, text: &str| std::fs::write(d.join(path), text).expect("write");
+    write(
+        "src/sum.rs",
+        "pub fn sum(x: u32, y: u32) -> u32 {\n    x + y\n}\n",
+    );
+    write("README.md", "# demo\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "init"]);
+    write(
+        "src/sum.rs",
+        "use std::num::Wrapping;\n\npub fn sum(x: u32, y: u32) -> Option<u32> {\n    x.checked_add(y)\n}\n\npub fn twice(x: u32) -> u32 {\n    sum(x, x).unwrap()\n}\n",
+    );
+    write("README.md", "# demo\n\nMore.\n");
+    repo
+}
+
+/// `` ` `` asks, then has Claude Code sort the outline's changes through
+/// dffy-agent, reading only: the groups take the files' place, what it says of one is
+/// in a block at the top of the diff, and a problem it found is a thread
+/// `m` goes to. The next viewer has them as its outline opens, and asks
+/// nothing.
+#[test]
+fn the_outline_is_sorted_by_claude() {
+    let repo = repo_to_sort();
+    let agents = Agents::new();
+    agents.answer(
+        r#"{"groups":[{"title":"Say so when a sum overflows","risk":"high","reason":"Its callers now get an `Option`, and one unwraps it.","explanation":"`sum` used to wrap silently. It returns **nothing** now when the total is too large:\n\n- check that each caller handles that\n- `twice` doesn't","items":[1,2]},{"title":"Words","risk":"low","reason":"Nothing runs it.","explanation":"The README says more.","items":[4]}],"problems":[{"path":"src/sum.rs","side":"new","line":8,"text":"This panics for a large `x`."}]}"#,
+        false,
+    );
+    let mut term = agents.spawn(repo.path(), 120, 40);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    agents.sort(&mut term);
+    term.wait_for("the groups", |t| {
+        t.status()
+            .contains("claude sorted 3 of 4 changes · 1 problem found · m goes to them")
+            && t.row(0).starts_with("┌ Groups · 2")
+    });
+    let rows = tree_rows(&term, 33);
+    let shows = |text: &str| rows.iter().any(|r| r.contains(text));
+    assert!(
+        shows("claude · just now") && shows("▶ low Words (1)") && shows("▶ Not sorted (1)"),
+        "{rows:?}"
+    );
+    let args = agents.read("args");
+    assert!(args.contains("\n--tools\nRead,Grep,Glob\n"), "{args}");
+    let prompt = agents.read("stdin");
+    assert!(prompt.contains("sum(x, x).unwrap()"), "{prompt}");
+    term.send("gj");
+    term.wait_for("the first group's block", |t| {
+        t.contains("claude · high risk") && t.contains("It returns nothing now")
+    });
+    assert!(term.row(0).contains(" src/sum.rs"), "{}", term.row(0));
+    term.send("l");
+    term.send("jj");
+    term.wait_for("a change in it", |t| t.contains("A twice"));
+    assert!(term.contains("claude · high risk"));
+    term.send("m");
+    term.wait_for("the problem's thread", |t| {
+        t.contains("claude · just now") && t.contains("This panics for a large x.")
+    });
+    term.send("q");
+    assert!(term.wait_exit().success());
+
+    agents.forget("stdin");
+    let mut term = agents.spawn(repo.path(), 120, 40);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send("::");
+    term.wait_for("the groups kept", |t| {
+        tree_rows(t, 33).iter().any(|r| r.contains("▶ high Say so"))
+    });
+    term.send("`");
+    term.wait_for("the files", |t| t.row(0).starts_with("┌ Outline · 2"));
+    term.send("q");
+    assert!(term.wait_exit().success());
+    assert_eq!(agents.read("stdin"), "", "asked nothing");
+}
+
+/// Sets up two checks in `repo`, one that passes and one that fails, and
+/// returns where they say that they ran.
+fn set_up_checks(repo: &Path) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let check = dir.path().join("check.sh");
+    std::fs::write(&check, include_str!("fixtures/stubs/check.sh")).expect("write");
+    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    for (name, does) in [("lint", "passes"), ("test", "fails")] {
+        let check = format!("{name}: {} {does}", check.display());
+        git(repo, &["config", "--add", "dffy.check", &check]);
+    }
+    dir
+}
+
+/// On the overview `r` asks, then runs the user's checks. The next viewer
+/// has what they came to, and runs none.
+#[test]
+fn the_overview_runs_the_checks() {
+    let repo = repo_to_sort();
+    let checks = set_up_checks(repo.path());
+    let runs = || std::fs::read_to_string(checks.path().join("runs")).unwrap_or_default();
+    let mut term = Term::spawn(repo.path(), 120, 40, &[]);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":");
+    term.wait_for("the overview", |t| t.contains(" not run · r runs them"));
+    term.send("r");
+    term.wait_for("the commands", |t| {
+        t.status().contains("run these 2 checks? enter runs")
+            && t.contains("check.sh passes")
+            && t.contains("check.sh fails")
+    });
+    term.send("\x1b");
+    term.wait_for("no", |t| t.status().contains("nothing run"));
+    assert_eq!(runs(), "");
+    term.send("r");
+    term.wait_for("the commands", |t| {
+        t.status().contains("run these 2 checks? enter runs")
+    });
+    term.send("\r");
+    let came = |t: &Term| t.contains("✓ lint passed   ✗ test failed: why   r runs them");
+    term.wait_for("what they came to", came);
+    assert_eq!(runs(), "passes\nfails\n");
+    term.send("\t");
+    term.wait_for("the overview", |t| t.contains("✗ test failed"));
+    term.send("qq");
+    assert!(term.wait_exit().success());
+
+    let mut term = Term::spawn(repo.path(), 120, 40, &[]);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":\t");
+    term.wait_for("what they came to", came);
+    term.send("\tqq");
+    assert!(term.wait_exit().success());
+    assert_eq!(runs(), "passes\nfails\n", "ran nothing");
+}
+
+/// On the overview `R` or `enter` asks, then has Claude Code read the
+/// change through dffy-agent, reading only: what there's to decide shows as
+/// it comes, and a key on each leaves none. The next viewer has all of it
+/// as its overview opens, and asks nothing.
+#[test]
+fn a_change_is_decided_on_the_overview() {
+    let repo = repo_to_sort();
+    let agents = Agents::new();
+    let [users, api] = [
+        r#"{"stake":"existing users","says":"A large number still ends the program","wrong":"it stops while someone uses it.","needs":"fix","proof":[{"path":"src/sum.rs","lines":"7-9"}]}"#,
+        r#"{"stake":"API","says":"Every caller has to expect no sum now","wrong":"other code doesn't build.","proof":[{"path":"src/sum.rs","lines":"3"}]}"#,
+    ];
+    agents.touch(
+        "said.jsonl",
+        &format!(
+            "{}\n{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{}\\n\"}}]}}}}\n",
+            r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}"#,
+            format!("{{\"decision\":{api}}}").replace('"', "\\\""),
+        ),
+    );
+    agents.answer(
+        &format!(
+            r#"{{"summary":"A sum that overflows now says so.","decisions":[{users},{api}],"parts":[]}}"#
+        ),
+        false,
+    );
+    let mut term = agents.spawn(repo.path(), 120, 40);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":");
+    term.wait_for("the overview", |t| {
+        t.contains("NOT READ YET") && t.contains(" R  has claude read it")
+    });
+    let asks = |t: &Term| {
+        let question = "enter: claude reads this whole change, 2 files, in a few minutes";
+        t.status().contains(question)
+    };
+    // Held down, the `enter` that asks isn't the answer.
+    term.send("\r");
+    term.wait_for("the question", asks);
+    term.send("\r\r");
+    term.send("\x1b");
+    term.wait_for("no", |t| t.status().contains("nothing sent"));
+    term.send("R");
+    term.wait_for("the question", asks);
+    assert_eq!(agents.read("stdin"), "", "asked nothing yet");
+    term.send("\r");
+    term.wait_for("the first of them", |t| {
+        t.contains("READING") && t.contains("1 decision so far") && t.contains("API: Every caller")
+    });
+    agents.touch("go", "");
+    term.wait_for("both of them", |t| {
+        t.contains("HOLD")
+            && t.contains("2 decisions before this can go in")
+            && t.contains("A sum that overflows now says so.")
+    });
+    let args = agents.read("args");
+    assert!(args.contains("\n--tools\nRead,Grep,Glob\n"), "{args}");
+    let prompt = agents.read("stdin");
+    assert!(prompt.contains("-> Option<u32>"), "{prompt}");
+    term.send("j");
+    term.wait_for("the first one's code", |t| {
+        t.contains("▸ Existing users: A large number")
+            && t.contains("sum(x, x).unwrap()")
+            && t.contains("If it's wrong: it stops while someone uses it.")
+    });
+    // In the diff, and back.
+    term.send("\r");
+    term.wait_for("its line", |t| {
+        t.contains("src/sum.rs ·") && !t.contains("HOLD")
+    });
+    term.send("\x7f");
+    term.wait_for("the decision", |t| t.contains("▸ Existing users"));
+    term.send("f");
+    term.wait_for("the next one", |t| {
+        t.contains("1 decision before this") && t.contains("▸ API: Every caller")
+    });
+    term.send("a");
+    term.wait_for("none left", |t| {
+        t.contains("● to be fixed") && t.contains("✓ accepted") && t.contains("send the fix to ")
+    });
+    // Taken back, and accepted as it is.
+    term.send("Gu");
+    term.wait_for("one of them back", |t| t.contains("1 decision before this"));
+    term.send("gja");
+    term.wait_for("none left", |t| {
+        t.contains("YOUR CALL") && t.contains("Nothing left to decide")
+    });
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
+
+    agents.forget("stdin");
+    let mut term = agents.spawn(repo.path(), 120, 40);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":");
+    term.wait_for("all that was kept", |t| {
+        t.contains("YOUR CALL")
+            && t.contains("A sum that overflows now says so.")
+            && t.contains("✓ accepted")
+    });
+    assert!(!term.contains("changed since"));
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
+    assert_eq!(agents.read("stdin"), "", "asked nothing");
+}
+
+/// Claude reads a change with the model and the effort the config names,
+/// which the question says, and what that took is in the overview's details
+/// and in the next question.
+#[test]
+fn a_run_is_as_configured_and_says_what_it_took() {
+    let repo = repo_to_sort();
+    let agents = Agents::new();
+    let config = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(config.path().join("dffy")).expect("mkdir");
+    std::fs::write(
+        config.path().join("dffy/config"),
+        "agent-model = sonnet\nagent-effort = low\n",
+    )
+    .expect("write");
+    let said = r#"{\"summary\":\"A sum says so.\",\"decisions\":[]}"#;
+    let used =
+        r#""num_turns":61,"total_cost_usd":0.84,"usage":{"input_tokens":9,"output_tokens":1}"#;
+    agents.touch(
+        "answer.jsonl",
+        &format!(r#"{{"type":"result","is_error":false,"result":"{said}",{used}}}"#),
+    );
+    let path = format!("{}:{TOOLS}", agents.bin.path().display());
+    let env = [
+        ("PATH", path.as_str()),
+        ("STUB", agents.stub.path().to_str().expect("utf-8 path")),
+        ("XDG_CONFIG_HOME", config.path().to_str().expect("utf-8")),
+    ];
+    let mut term = Term::spawn(repo.path(), 120, 40, &env);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":");
+    term.wait_for("the agent", |t| t.contains(" R  has claude read it"));
+    term.send("R");
+    term.wait_for("the question", |t| {
+        let question = "enter: claude · sonnet · low reads 2 files · a few minutes";
+        t.status().contains(question)
+    });
+    term.send("\r");
+    term.wait_for("its summary", |t| t.contains("A sum says so."));
+    let args = agents.read("args");
+    assert!(
+        args.contains("\n--model\nsonnet\n--effort\nlow\n"),
+        "{args}"
+    );
+    term.send("\t");
+    term.wait_for("what it took", |t| {
+        t.contains(" · took ") && t.contains(" · 1 agent · 61 turns · $0.84")
+    });
+    term.send("\tR");
+    term.wait_for("the next question", |t| {
+        t.status().contains(" · last time: ") && t.status().contains(", $0.84")
+    });
+    term.send("\x1b");
+    term.wait_for("no", |t| t.status().contains("nothing sent"));
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// `esc` on the overview stops Claude judging it, and what it started,
+/// and leaves the page there.
+#[test]
+fn esc_on_the_overview_stops_claude() {
+    let repo = repo_to_sort();
+    let agents = Agents::new();
+    agents.touch("sleep", "");
+    let mut term = agents.spawn(repo.path(), 120, 30);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":R");
+    term.wait_for("the question", |t| t.status().contains("enter: "));
+    term.send("\r");
+    let pids = agents.running(&mut term);
+    term.wait_for("the run", |t| {
+        t.contains("READING") && t.contains(" reading the change · ")
+    });
+    term.wait_for("time going by", |t| {
+        (1..9).any(|s| t.contains(&format!(" reading the change · {s}s")))
+    });
+    term.send("\x1b");
+    term.wait_for("the stop", |t| t.status().contains("stopped asking claude"));
+    gone(&pids);
+    assert!(term.row(0).starts_with("┌─ Overview ─"), "{}", term.row(0));
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// `esc` in the outline stops Claude sorting it, and what it started.
+#[test]
+fn esc_in_the_outline_stops_claude_sorting() {
+    let repo = repo_to_sort();
+    let agents = Agents::new();
+    agents.touch("sleep", "");
+    let mut term = agents.spawn(repo.path(), 120, 30);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    agents.sort(&mut term);
+    let pids = agents.running(&mut term);
+    term.wait_for("the run", |t| {
+        t.status().contains("sorting: asking claude…")
+    });
+    term.send("\x1b");
+    term.wait_for("the stop", |t| t.status().contains("stopped asking claude"));
+    gone(&pids);
+    assert!(term.row(0).starts_with("┌ Outline · 2"), "{}", term.row(0));
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// `K` on a change whose name code writes another way, as Ruby's methods
+/// that end in a mark, lists the lines using it as code has it.
+#[test]
+fn k_in_the_outline_looks_up_the_name_code_writes() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let d = repo.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    let write = |path: &str, text: &str| std::fs::write(d.join(path), text).expect("write");
+    write("user.rb", "class User\n  def save!\n    1\n  end\nend\n");
+    write("main.rb", "User.new.save!\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "init"]);
+    write("user.rb", "class User\n  def save!\n    2\n  end\nend\n");
+    let agents = Agents::new();
+    let mut term = agents.spawn(d, 140, 30);
+    term.wait_for("the diff", |t| t.contains("def save!"));
+    term.send("::");
+    term.send("gl");
+    term.wait_for("the method", |t| {
+        tree_rows(t, 39).iter().any(|r| r.contains("save!"))
+    });
+    // Its type, then itself.
+    term.send("jj");
+    term.send("K");
+    term.wait_for("the line using it", |t| {
+        t.contains("Uses · 1 file") && t.contains("main.rb")
+    });
+    term.send("\x1b");
+    term.wait_for("the peek closed", |t| !t.contains("Uses ·"));
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
 /// A failed ask says the plugin's words in the status bar: for Claude not
 /// logged in, how to log in.
 #[test]
@@ -5275,14 +5919,14 @@ fn only_your_mention_asks_and_the_agents_are_asked_each_run() {
     std::fs::write(&plugin, include_str!("fixtures/stubs/review-plugin.sh")).expect("write");
     std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     stub_agent(bin.path(), &["claude"]);
-    let path = format!("{}:/usr/bin:/bin", bin.path().display());
+    let path = format!("{}:{TOOLS}", bin.path().display());
     let spawn = || Term::spawn(dir, 120, 30, &[("PATH", &path)]);
     let calls = || std::fs::read_to_string(bin.path().join("calls")).unwrap_or_default();
 
     let mut term = spawn();
     term.wait_for("the diffs", |t| t.contains("More."));
     term.wait_views(dir, 1);
-    let mut apply = Command::new(env!("CARGO_BIN_EXE_dffy"))
+    let mut apply = common::dffy()
         .args(["comments", "apply"])
         .current_dir(dir)
         .env("XDG_CONFIG_HOME", dir.join(".no-config"))
@@ -5364,7 +6008,7 @@ fn first_comment(repo: &Path) -> String {
 fn f_runs_your_agent_on_the_thread_here() {
     let repo = repo();
     let agents = Agents::new();
-    let path = format!("{}:/usr/bin:/bin", agents.bin.path().display());
+    let path = format!("{}:{TOOLS}", agents.bin.path().display());
     let stub = agents.stub.path().to_str().expect("utf-8 path");
     let mut env = vec![("PATH", path.as_str()), ("STUB", stub)];
     env.extend(NO_TERMINAL);
@@ -5420,7 +6064,7 @@ fn f_runs_the_handoff_the_agent_plugin_describes() {
         ),
     )
     .expect("write");
-    let path = format!("{}:/usr/bin:/bin", bin.path().display());
+    let path = format!("{}:{TOOLS}", bin.path().display());
     let stub_dir = stub.path().to_str().expect("utf-8 path");
     let mut env = vec![("PATH", path.as_str()), ("STUB", stub_dir)];
     env.extend(NO_TERMINAL);
@@ -5473,7 +6117,7 @@ fn f_takes_a_checkpoint_and_apostrophe_shows_the_agents_turn() {
         ),
     )
     .expect("write");
-    let path = format!("{}:/usr/bin:/bin", bin.path().display());
+    let path = format!("{}:{TOOLS}", bin.path().display());
     let stub_dir = stub.path().to_str().expect("utf-8 path");
     let mut env = vec![("PATH", path.as_str()), ("STUB", stub_dir)];
     env.extend(NO_TERMINAL);
@@ -5528,7 +6172,7 @@ fn sending_open_threads_takes_a_checkpoint_and_points_the_agent_at_them() {
         ),
     )
     .expect("write");
-    let path = format!("{}:/usr/bin:/bin", bin.path().display());
+    let path = format!("{}:{TOOLS}", bin.path().display());
     let stub_dir = stub.path().to_str().expect("utf-8 path");
     let mut env = vec![("PATH", path.as_str()), ("STUB", stub_dir)];
     env.extend(NO_TERMINAL);
@@ -5629,7 +6273,7 @@ impl Sessions {
     }
 
     fn dffy(&self, dir: &Path, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dffy"));
+        let mut cmd = common::dffy();
         cmd.args(args)
             .current_dir(dir)
             .env("XDG_RUNTIME_DIR", self.runtime.path())
@@ -5641,7 +6285,7 @@ impl Sessions {
     fn view(&self, dir: &Path, args: &[&str]) -> Term {
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_dffy"));
         cmd.args(args);
-        let search = format!("{}:/usr/bin:/bin", path(&self.bin));
+        let search = format!("{}:{TOOLS}", path(&self.bin));
         let runtime = path(&self.runtime);
         let stub = path(&self.bin);
         let mut env = vec![
@@ -6057,7 +6701,7 @@ fn a_review_not_checked_out_isnt_sent_to_a_session() {
 #[test]
 fn a_viewer_started_since_a_checkpoint_goes_to_the_plain_diff() {
     let repo = repo();
-    let taken = Command::new(env!("CARGO_BIN_EXE_dffy"))
+    let taken = common::dffy()
         .current_dir(repo.path())
         .arg("checkpoint")
         .env("XDG_CONFIG_HOME", repo.path().join(".no-config"))
@@ -6094,7 +6738,7 @@ fn f_says_the_agent_plugin_is_starting_and_when_it_doesnt_answer() {
     std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     stub_agent(bin.path(), &["claude"]);
     std::fs::write(bin.path().join("initialize.gate"), "").expect("write");
-    let path = format!("{}:/usr/bin:/bin", bin.path().display());
+    let path = format!("{}:{TOOLS}", bin.path().display());
     let mut term = Term::spawn(repo.path(), 120, 30, &[("PATH", &path)]);
     term.wait_for("the diffs", |t| t.contains("More."));
     term.send("c");
@@ -6123,7 +6767,7 @@ fn a_says_the_agent_plugin_is_starting_and_when_it_doesnt_answer() {
     std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     stub_agent(bin.path(), &["claude"]);
     std::fs::write(bin.path().join("initialize.gate"), "").expect("write");
-    let path = format!("{}:/usr/bin:/bin", bin.path().display());
+    let path = format!("{}:{TOOLS}", bin.path().display());
     let mut term = Term::spawn(repo.path(), 120, 30, &[("PATH", &path)]);
     term.wait_for("the diffs", |t| t.contains("More."));
     term.send("c");
@@ -6148,7 +6792,7 @@ fn a_says_the_agent_plugin_is_starting_and_when_it_doesnt_answer() {
 fn a_reply_through_mcp_asks_no_agent() {
     let repo = repo();
     let agents = Agents::new();
-    let path = format!("{}:/usr/bin:/bin", agents.bin.path().display());
+    let path = format!("{}:{TOOLS}", agents.bin.path().display());
     let stub = agents.stub.path().to_str().expect("utf-8 path");
     let mut term = Term::spawn(repo.path(), 120, 30, &[("PATH", &path), ("STUB", stub)]);
     term.wait_for("the diffs", |t| t.contains("More."));
@@ -6157,7 +6801,7 @@ fn a_reply_through_mcp_asks_no_agent() {
     term.send("\x1b");
     term.wait_for("the thread", |t| t.contains("you · just now"));
     let id = first_comment(repo.path());
-    let mut mcp = Command::new(env!("CARGO_BIN_EXE_dffy"))
+    let mut mcp = common::dffy()
         .arg("mcp")
         .current_dir(repo.path())
         .env("XDG_CONFIG_HOME", repo.path().join(".no-config"))
@@ -6501,7 +7145,7 @@ fn a_peek_reads_the_working_tree_past_a_path_filter() {
 #[test]
 fn f_without_the_agent_plugin_says_so() {
     let repo = repo();
-    let mut term = Term::spawn(repo.path(), 120, 30, &[("PATH", "/usr/bin:/bin")]);
+    let mut term = Term::spawn(repo.path(), 120, 30, &[]);
     term.wait_for("the diffs", |t| t.contains("More."));
     term.send("c");
     term.send("Spell it out");

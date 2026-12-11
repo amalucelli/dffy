@@ -1525,6 +1525,79 @@ proptest! {
             .sum();
         prop_assert_eq!(found.other_side, other);
     }
+
+    /// A file may have changed since it was asked to be searched as it's
+    /// read: what's searched is what it is now.
+    #[test]
+    fn search_by_the_reading_of_another_version_reads_this_one(
+        (was, is) in (read_case(), read_case()),
+        old in any::<bool>(),
+        structural in any::<bool>(),
+    ) {
+        let side = side_of(old);
+        let m = was.measured();
+        let mut doc = was.document_as(&m, structural);
+        doc.set_reading(Some(side), &m, &m);
+        let reading = doc.reading_in(0);
+        let m = is.measured();
+        let doc = is.document_as(&m, structural);
+        let diff = doc.diff_of(0).expect("loaded");
+        let needle = Needle::new("e");
+        let found = find(diff, Some(&[]), reading.as_ref(), &is.blocks(), &needle, || false)
+            .expect("not cancelled");
+        let count = |side: Side| -> usize {
+            let text = text_of(diff, side);
+            (0..text.len()).map(|i| needle.find_all(&shown_text(text, i)).len()).sum()
+        };
+        let lines = |hidden: Vec<usize>| -> usize {
+            let text = text_of(diff, side.other());
+            (hidden.into_iter()).map(|i| needle.find_all(&shown_text(text, i)).len()).sum()
+        };
+        prop_assert_eq!(found.list.len(), count(side));
+        prop_assert_eq!(found.other_side, lines(hidden_lines(&diff.hunks, side)));
+    }
+
+    /// A position that no row has any more, as one of a frame drawn before
+    /// the file changed, shows nothing, and is put back on a row.
+    #[test]
+    fn a_position_past_the_rows_shows_nothing(
+        case in read_case(),
+        reading in prop_oneof![Just(None), Just(Some(Side::Old)), Just(Some(Side::New))],
+        structural in any::<bool>(),
+        past in 0..30usize,
+    ) {
+        let m = case.measured();
+        let mut doc = case.document_as(&m, structural);
+        doc.set_reading(reading, &m, &m);
+        for part in doc.first_part(0)..doc.parts(0) + 2 {
+            let rows = doc.rows(0, part, &m);
+            for row in [rows, rows + past] {
+                let pos = Pos { file: 0, part, row, offset: 0 };
+                if part > 0 {
+                    prop_assert!(doc.row(pos, &m).is_none(), "{pos:?} of {rows}");
+                    prop_assert_eq!(doc.row_lines(pos, &m), [None, None]);
+                }
+                prop_assert!(doc.mark(pos, &m).is_none());
+                doc.line_of(pos, &m);
+                doc.arrangement(pos, &m);
+                let _ = doc.missing(pos, pos).count();
+                doc.pos = pos;
+                let _ = doc.context(&m);
+                doc.remeasure(0, None, &m);
+                doc.pos = pos;
+                doc.relayout(&m, &m, |_| {});
+                for step in [Document::next_row, Document::prev_row] {
+                    let mut at = pos;
+                    step(&mut doc, &mut at, &m);
+                    let _ = doc.row(at, &m);
+                }
+                doc.pos = pos;
+                doc.normalize(&m);
+                let at = doc.pos;
+                prop_assert!(doc.row(at, &m).is_some(), "{at:?}");
+            }
+        }
+    }
 }
 
 /// Read alone, the old side's unchanged lines show its own text and syntax

@@ -1389,6 +1389,58 @@ fn checkpoints_keep_the_last_five_per_worktree() {
     assert_eq!(repo.checkpoints().expect("listed").len(), 5);
 }
 
+/// The commits a diff's sides are: where they part for the old one, as
+/// `git merge-base` finds it, and none for a new one that isn't committed.
+#[test]
+fn a_diffs_ends_are_commits() {
+    let dir = init();
+    let d = dir.path();
+    let repo = Repo::discover(d).expect("repo");
+    let ends = |revs: &[&str]| {
+        let revisions = Revisions {
+            revs: revs.iter().map(|&rev| rev.to_owned()).collect(),
+            ..Revisions::default()
+        };
+        let ends = repo.ends(&revisions).expect("has ends");
+        [ends.base, ends.head].map(|id| id.map(|id| id.to_string()))
+    };
+    let commit = |name: &str| {
+        write(d, name, "x\n");
+        git(d, &["add", "-A"]);
+        git(d, &["commit", "-q", "-m", name]);
+        Some(git(d, &["rev-parse", "HEAD"]).trim().to_owned())
+    };
+    assert_eq!(ends(&[]), [None, None], "before the first commit");
+    let root = commit("root");
+    let fork = commit("fork");
+    git(d, &["switch", "-q", "-c", "topic"]);
+    let topic = commit("topic");
+    git(d, &["switch", "-q", "main"]);
+    let main = commit("main");
+    assert_eq!(ends(&[]), [main, None]);
+    assert_eq!(ends(&["topic"]), [fork.clone(), None]);
+    for revs in [&["main..topic"][..], &["main...topic"], &["main", "topic"]] {
+        assert_eq!(ends(revs), [fork.clone(), topic.clone()], "{revs:?}");
+    }
+    assert_eq!(ends(&["topic^!"]), [fork, topic]);
+    assert_eq!(ends(&["main~2^!"]), [None, root], "a root commit");
+
+    let taken = repo.take_checkpoint().expect("checkpoint");
+    let since = Revisions {
+        since_checkpoint: Some(WhichCheckpoint::Latest),
+        ..Revisions::default()
+    };
+    let ends = repo.ends(&since).expect("has ends");
+    assert_eq!((ends.base, ends.head), (Some(taken.commit), None));
+    let time = repo.commit_time(taken.commit).expect("its time");
+    assert_eq!(time, taken.time);
+    let tree = Revisions {
+        revs: vec!["main^{tree}".to_owned()],
+        ..Revisions::default()
+    };
+    assert!(repo.ends(&tree).is_err(), "a tree is no commit");
+}
+
 fn listed(repo: &Repo, at: Snapshot, filter: &[&str]) -> Vec<(String, Mode)> {
     let filter: Vec<_> = filter.iter().map(|p| (*p).into()).collect();
     let mut out = Vec::new();
@@ -1666,4 +1718,95 @@ fn the_index_holds_a_conflicted_path_once() {
     let uu = collect(&repo, &spec, &["uu"]);
     assert_eq!(uu.len(), 1);
     assert!(matches!(uu[0].new, Some(Side::Worktree { .. })), "{uu:?}");
+}
+
+/// The values of the repository's config then the worktree's, as git lists
+/// them, read again each time. Those of a file in a working tree of the
+/// repository, which a checkout changes, are left out and the file named,
+/// whichever worktree it's in and whatever includes it.
+#[test]
+fn trusted_config_leaves_out_what_a_checkout_could_change() {
+    let dir = init();
+    let d = dir.path().join("main");
+    let d = d.as_path();
+    std::fs::create_dir(d).expect("mkdir");
+    git(d, &["init", "-q", "-b", "main"]);
+    write(d, "shared.gitconfig", "[dffytest]\n\tone = from the tree\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "init"]);
+    let repo = Repo::discover(d).expect("repo");
+    let read = |repo: &Repo| {
+        let found = repo.trusted_config("dffytest.one").expect("read");
+        let values = found.values.iter().map(ToString::to_string);
+        (values.collect::<Vec<_>>(), found.left_out)
+    };
+    assert_eq!(read(&repo), (vec![], vec![]));
+
+    git(d, &["config", "--add", "dffytest.one", "first"]);
+    git(d, &["config", "--add", "dffytest.one", "second"]);
+    let linked = dir.path().join("linked");
+    git(
+        d,
+        &["worktree", "add", "-q", linked.to_str().expect("utf-8")],
+    );
+    git(d, &["config", "extensions.worktreeConfig", "true"]);
+    git(
+        &linked,
+        &["config", "--worktree", "dffytest.one", "the worktree's"],
+    );
+    assert_eq!(read(&repo).0, ["first", "second"]);
+    let other = Repo::discover(&linked).expect("repo");
+    assert_eq!(read(&other).0, ["first", "second", "the worktree's"]);
+    let all = git(&linked, &["config", "--get-all", "dffytest.one"]);
+    assert_eq!(all, "first\nsecond\nthe worktree's\n");
+
+    let outside = dir.path().join("mine.gitconfig");
+    std::fs::write(&outside, "[dffytest]\n\tone = included\n").expect("write");
+    std::os::unix::fs::symlink(
+        d.join("shared.gitconfig"),
+        dir.path().join("link.gitconfig"),
+    )
+    .expect("symlink");
+    for path in [
+        "../shared.gitconfig",
+        "../../link.gitconfig",
+        outside.to_str().expect("utf-8"),
+    ] {
+        git(d, &["config", "--add", "include.path", path]);
+    }
+    for repo in [&repo, &other] {
+        let (values, left_out) = read(repo);
+        assert!(values.contains(&"included".to_owned()), "{values:?}");
+        assert!(!values.contains(&"from the tree".to_owned()), "{values:?}");
+        let tree = d.join("shared.gitconfig").canonicalize().expect("exists");
+        assert_eq!(left_out, [tree]);
+    }
+}
+
+/// Nor do the values of a file that one in a working tree includes, however
+/// many are between them and wherever it is; those of what the repository's
+/// own config includes beside it do.
+#[test]
+fn trusted_config_leaves_out_what_a_file_in_the_tree_includes() {
+    let dir = init();
+    let d = dir.path().join("main");
+    let d = d.as_path();
+    std::fs::create_dir(d).expect("mkdir");
+    git(d, &["init", "-q", "-b", "main"]);
+    let outside = |name: &str, text: &str| {
+        std::fs::write(dir.path().join(name), text).expect("write");
+    };
+    write(d, "tree.gitconfig", "[include]\n\tpath = ../one\n");
+    outside("one", "[include]\n\tpath = two\n");
+    outside("two", "[dffytest]\n\tone = named by the tree\n");
+    outside("mine", "[dffytest]\n\tone = mine\n");
+    for path in ["../../mine", "../tree.gitconfig", "../../mine"] {
+        git(d, &["config", "--add", "include.path", path]);
+    }
+    git(d, &["config", "dffytest.one", "the repository's"]);
+    let repo = Repo::discover(d).expect("repo");
+    let found = repo.trusted_config("dffytest.one").expect("read");
+    assert_eq!(found.values, ["mine", "mine", "the repository's"]);
+    let two = dir.path().join("two").canonicalize().expect("exists");
+    assert_eq!(found.left_out, [two]);
 }

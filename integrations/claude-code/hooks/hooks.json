@@ -1,5 +1,5 @@
 {
-  "description": "Tells Claude how to take dffy hand-overs, and dffy which session was last prompted or edited",
+  "description": "Tells Claude how to take dffy hand-overs, and dffy what each session was asked for and which was last prompted or edited",
   "hooks": {
     "SessionStart": [
       {
@@ -32,6 +32,11 @@
           {
             "type": "command",
             "command": "dffy comments listening --key $PPID >/dev/null 2>&1 || true",
+            "async": true
+          },
+          {
+            "type": "command",
+            "command": "dffy asked add --as claude >/dev/null 2>&1 || true",
             "async": true
           }
         ]

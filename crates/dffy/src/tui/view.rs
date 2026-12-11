@@ -9,8 +9,8 @@
 //! Rows come from the same [`Layout`] code print mode uses, so both
 //! frontends draw identical lines, less print's file headers.
 //!
-//! Review threads and the text box writing one are blocks among the core's
-//! rows ([`document::Block`]): the core places them, counts their rows and
+//! Review threads, the text box writing one and what an agent says of a group
+//! of changes are blocks among the core's rows ([`document::Block`]): the core places them, counts their rows and
 //! searches their text, and this module measures each box by width and
 //! draws it a row at a time.
 
@@ -36,6 +36,7 @@ use super::peek::{self, Peek};
 use super::piped::Body;
 use crate::pager;
 use crate::render::{Canvas, Layout, Mapped};
+use crate::review::groups::{Group, Groups};
 use crate::review::model::{At, Look, Thread, ThreadComment};
 use crate::term::Grid;
 use crate::theme::{Ink, Role, Style, Theme};
@@ -69,6 +70,8 @@ pub(crate) type Entry = document::Entry<Body>;
 const NEW: BlockId = BlockId(u32::MAX);
 /// The go-to-definition peek's block, below the ids threads fall back to.
 const PEEK: BlockId = BlockId(u32::MAX - 2);
+/// The block of the group selected in the outline.
+const GROUP: BlockId = BlockId(u32::MAX - 3);
 
 /// How a file's rows are laid out, for the core's row queries: `layout`'s
 /// arrangement of a hunk, and the boxes' rows at its width. Every query on
@@ -222,6 +225,41 @@ pub(crate) enum Block {
     New,
     /// The go-to-definition peek.
     Peek,
+    /// What an agent says of the group selected in the outline.
+    Group,
+}
+
+/// What an agent says of a group, at the top of a file with changes of it.
+struct GroupBox {
+    agent: String,
+    /// How it ran, as its replies are labeled.
+    mark: Option<String>,
+    group: Group,
+    /// Its box at the width it was last drawn at, so neither measuring nor
+    /// a frame renders its text again.
+    drawn: RefCell<Option<(usize, Canvas)>>,
+}
+
+impl GroupBox {
+    /// Writes its box, `width` columns wide, into `c`.
+    fn rows(&self, width: usize, highlight: bool, c: &mut Canvas) {
+        let mut drawn = self.drawn.borrow_mut();
+        let drawn = match &mut *drawn {
+            Some((at, rows)) if *at == width => rows,
+            stale => {
+                let mut rows = Canvas::default();
+                let by = (self.agent.as_str(), self.mark.as_deref());
+                comments::group_rows(by, &self.group, (width, highlight), &mut rows);
+                &mut stale.insert((width, rows)).1
+            }
+        };
+        for row in drawn.rows() {
+            for (ink, piece) in row {
+                c.push_ink(ink, piece);
+            }
+            c.end_line();
+        }
+    }
 }
 
 /// The peek open under a line of the file shown.
@@ -431,6 +469,8 @@ pub(crate) struct Boxes {
     new_at: Option<Attach>,
     /// The go-to-definition peek, while it's open on `file`.
     peek: Option<PeekBox>,
+    /// The group selected in the outline, while `file` has changes of it.
+    group: Option<GroupBox>,
 }
 
 impl Boxes {
@@ -448,6 +488,7 @@ impl Boxes {
             writing: None,
             new_at: None,
             peek: None,
+            group: None,
         }
     }
 
@@ -458,6 +499,9 @@ impl Boxes {
         if id == PEEK {
             return self.peek.as_ref().map(|_| Block::Peek);
         }
+        if id == GROUP {
+            return self.group.as_ref().map(|_| Block::Group);
+        }
         self.of.get(&id).map(|&i| Block::Thread(i))
     }
 
@@ -465,6 +509,7 @@ impl Boxes {
         match block {
             Block::New => Some(NEW),
             Block::Peek => Some(PEEK),
+            Block::Group => Some(GROUP),
             Block::Thread(i) => self.ids.get(&self.threads.get(i)?.root).copied(),
         }
     }
@@ -481,9 +526,16 @@ impl Boxes {
         }
     }
 
-    /// The core's blocks for the threads, then the text box for a new one.
+    /// The core's blocks: the group's, which is above what else hangs at the
+    /// file's top, the threads', then the text box for a new one.
     fn list(&self) -> Vec<document::Block> {
-        let mut out = thread_blocks(&self.threads, |_, t| self.ids.get(&t.root).copied());
+        let group = self.group.as_ref().map(|_| document::Block {
+            id: GROUP,
+            at: Attach::Start,
+            text: Arc::from(""),
+        });
+        let threads = thread_blocks(&self.threads, |_, t| self.ids.get(&t.root).copied());
+        let mut out: Vec<document::Block> = group.into_iter().chain(threads).collect();
         out.extend(self.new_at.map(|at| document::Block {
             id: NEW,
             at,
@@ -543,7 +595,7 @@ impl Boxes {
                 }) => Some(*side),
                 _ => None,
             },
-            Block::Peek => None,
+            Block::Peek | Block::Group => None,
         };
         let split =
             layout.one_sided.is_none() && layout.arrangement(&ANY_HUNK) == Arrangement::Split;
@@ -648,6 +700,12 @@ impl Boxes {
             Block::Peek => {
                 if let Some(p) = &self.peek {
                     p.peek.rows(boxed, p.tab, c);
+                }
+                None
+            }
+            Block::Group => {
+                if let Some(group) = &self.group {
+                    group.rows(boxed, self.highlight, c);
                 }
                 None
             }
@@ -1014,7 +1072,8 @@ impl Doc {
         }
     }
 
-    /// The rows showing `lines` of `side` in `file`, the selection's ends.
+    /// The rows showing `lines` of `side` in `file`, as the selection's
+    /// ends.
     fn selection_rows(
         &mut self,
         file: usize,
@@ -1687,6 +1746,7 @@ impl Doc {
         if file != self.boxes.file {
             self.set_blocks(self.boxes.file, Vec::new());
             self.boxes.peek = None;
+            self.boxes.group = None;
         }
         // Another file, and still no boxes: no rows changed.
         if threads.is_empty()
@@ -1694,6 +1754,7 @@ impl Doc {
             && self.boxes.new_at.is_none()
             && self.boxes.writing.is_none()
             && self.boxes.peek.is_none()
+            && self.boxes.group.is_none()
         {
             self.boxes.file = file;
             return;
@@ -1888,6 +1949,39 @@ impl Doc {
         Some(closed.peek)
     }
 
+    /// Puts what an agent says of `group` at the top of the file shown, in
+    /// place of another's, or with `None` takes it away, keeping the
+    /// position on what it showed. Returns whether that's any different.
+    pub(crate) fn set_group(&mut self, group: Option<(&Groups, &Group)>) -> bool {
+        let file = self.document.pos.file;
+        let same = match (&self.boxes.group, group) {
+            (None, None) => true,
+            (Some(shown), Some((by, group))) => {
+                self.boxes.file == file
+                    && shown.group == *group
+                    && (&shown.agent, &shown.mark) == (&by.agent, &by.mark)
+            }
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        if self.boxes.file != file {
+            self.set_threads(file, Arc::new([]));
+        }
+        self.boxes.group = group.map(|(by, group)| GroupBox {
+            agent: by.agent.clone(),
+            mark: by.mark.clone(),
+            group: group.clone(),
+            drawn: RefCell::default(),
+        });
+        let list = self.boxes.list();
+        self.set_blocks(file, list);
+        self.painted = None;
+        self.fit();
+        true
+    }
+
     /// Whether any row of the peek is on screen, counted from the position.
     pub(crate) fn peek_shown(&mut self) -> bool {
         let Some((first, rows)) = self.block_rows(Block::Peek) else {
@@ -1943,6 +2037,9 @@ impl Doc {
             self.boxes.highlight = on;
             for boxed in self.boxes.cache.get_mut().values_mut() {
                 boxed.bodies = None;
+            }
+            if let Some(group) = &mut self.boxes.group {
+                *group.drawn.get_mut() = None;
             }
             self.painted = None;
         }
@@ -3345,6 +3442,26 @@ impl Doc {
         true
     }
 
+    /// [`Doc::goto_line`] to the first of `lines`, scrolled down to show as
+    /// many of the others as fit after it. Those a gap hides stay hidden.
+    pub(crate) fn goto_lines(&mut self, file: usize, side: Side, lines: &Range<usize>) -> bool {
+        if !self.goto_line(file, side, lines.start) {
+            return false;
+        }
+        let Some((first, last)) = (lines.end.checked_sub(1))
+            .filter(|&last| last > lines.start)
+            .and_then(|last| self.selection_rows(file, side, (lines.start, last)))
+        else {
+            return true;
+        };
+        self.reveal(last);
+        if self.document.pos > first {
+            self.document.pos = first;
+            self.clamp();
+        }
+        true
+    }
+
     /// Puts line `line` (0-based) of `side` of `file`, a loaded file, at
     /// the top of the pane, revealed as [`Doc::goto_line`] reveals it.
     /// False when no row shows that line.
@@ -3755,7 +3872,8 @@ impl Doc {
         if first < self.document.pos {
             self.document.pos = if end {
                 Pos {
-                    row: first.row + rows.saturating_sub(self.height),
+                    // Of a pane with no rows, as while it's tiny, its last.
+                    row: first.row + rows.saturating_sub(self.height.max(1)),
                     ..first
                 }
             } else {

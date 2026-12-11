@@ -9,11 +9,11 @@ expression: text
        │ x                 more context            d                 toggle syntax diff    │
        │ X                 toggle whole file       r                 toggle rendered view  │
        │ l                 toggle file view                                                │
+       │ :                 overview, outline                                               │
        │ s                 cycle layout                                                    │
        │ W                 toggle wrap                                                     │
        │ z                 fold thread                                                     │
        │ Z                 fold all threads                                                │
-       │                                                                                   │
        │                                                                                   │
        │                                                                                   │
        │                                                                                   │

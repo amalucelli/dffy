@@ -20,7 +20,7 @@
 //! closed, which gives its memory back, and the next ask starts another
 //! that reads the index back from the disk cache.
 
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,7 @@ use crate::render::{escape, thousands};
 use crate::term::{Input, Key, Mods};
 use crate::tui::menu;
 use crate::tui::peek::{Found, Names, Peek, Picked, Refs};
+use crate::tui::tree::Held;
 use crate::tui::view::{Doc, Hit};
 use crate::tui::worker::{
     Code, HelperSlot, Job, Looked, LookupJob, NO_CACHE, NavigatorJob, PeekCodeJob, Referenced,
@@ -47,6 +48,9 @@ use crate::tui::worker::{
 
 /// How long the helper is kept with no peek open and no `K`.
 const IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// How many of a definition's first lines its name is looked for on.
+const NAME_WITHIN: usize = 50;
 
 /// Searches for a name's uses whose answer is kept, by version and name.
 const KEPT_REFERENCES: usize = 8;
@@ -203,11 +207,16 @@ struct Shown {
     moving: bool,
 }
 
-/// A line to go to once its file's diff is loaded.
+/// Lines to go to once their file's diff is loaded.
 struct Land {
     path: BString,
     side: Side,
-    line: usize,
+    lines: Range<usize>,
+    /// The definition they're of, to peek at the uses of.
+    named: Option<String>,
+    /// The change of the outline they're of, whose lines are others once
+    /// its file changed.
+    change: Option<Held>,
 }
 
 /// Go to definition's state in the viewer.
@@ -446,9 +455,13 @@ impl App {
 
     /// `K`: the names on the line last tapped, else the top line, to pick
     /// the one to look up.
+    /// On a definition's row in the outline, its uses.
     pub(super) fn go_to_definition(&mut self) {
         // From the tree, as `v` does: the peek's keys are the diff's.
         if self.pane == Pane::Tree {
+            if self.panel.is_none() && self.peek_row() {
+                return;
+            }
             self.leave_panel();
         }
         self.navigation.used = Some(Instant::now());
@@ -1329,7 +1342,9 @@ impl App {
         self.navigation.land = Some(Land {
             path: path.clone(),
             side,
-            line: c.start,
+            lines: c.start..c.start + 1,
+            named: None,
+            change: None,
         });
         let opened = listed.or_else(|| {
             (self.unchanged_file(path.as_ref())).filter(|_| self.opened.get(&path) == Some(&side))
@@ -1548,34 +1563,126 @@ impl App {
         self.message(format!("definitions in {version}"));
     }
 
-    /// Goes to the line a definition was opened at, once its file's diff
-    /// is in.
+    /// Goes to the change selected in the outline, at `lines` of `side` of
+    /// the file shown, once the file's diff and its outline are in, and
+    /// peeks at the uses of the definition there, if it's `named`.
+    pub(super) fn land_at(&mut self, side: Side, lines: Range<usize>, named: Option<String>) {
+        let change = self.tree.selected_change();
+        let shown = self.doc.document.files().get(self.doc.document.pos.file);
+        self.navigation.land = shown.map(|e| Land {
+            path: e.change().path.clone(),
+            side,
+            lines,
+            named,
+            change,
+        });
+        self.peek_settle();
+    }
+
+    /// The file whose outline the change to go to waits for.
+    pub(super) fn landing(&self) -> Option<usize> {
+        let land = (self.navigation.land.as_ref()).filter(|land| land.change.is_some())?;
+        let file = self.listed_entry(land.path.as_ref())?;
+        (self.tree)
+            .wants_outline(file, &self.doc.document.files()[file])
+            .then_some(file)
+    }
+
+    /// Peeks at the uses of the definition of `name` at `lines` of `side`
+    /// of the file shown: those of the newer version when it's gone from
+    /// there.
+    fn peek_uses(&mut self, name: String, side: Side, lines: &Range<usize>) {
+        let file = self.doc.document.pos.file;
+        let Some(diff) = self.doc.document.diff_of(file).map(Arc::clone) else {
+            self.message("this file has no diff to look names up from");
+            return;
+        };
+        let text = match side {
+            Side::Old => &diff.old,
+            Side::New => &diff.new,
+        };
+        let language = crate::grammars().detect(&diff.change.path, b"");
+        let language = language.map_or("", Language::name);
+        // Its name may come after its attributes.
+        let at = (lines.clone().take_while(|&line| line < text.len()))
+            .take(NAME_WITHIN)
+            .find_map(|line| {
+                let names = navigate::names_at(text.line(line), language);
+                let (_, column) = names.into_iter().find(|(n, _)| *n == name)?;
+                Some(Use {
+                    line,
+                    column: Some(column),
+                })
+            });
+        let line = at.map_or(lines.start, |at| at.line);
+        let Some((mut ask, _)) = self.ask_from(file, side, line) else {
+            return;
+        };
+        if side == Side::Old {
+            ask.side = Side::New;
+            ask.origin.path = ask.paths[Side::New.index()].clone();
+            ask.at = None;
+        } else if at.is_some() {
+            ask.at = at;
+        }
+        self.look_up(name, ask);
+        self.doc.edit_peek(Peek::open_on_uses);
+    }
+
+    /// Goes to no line any more: another move came first.
+    pub(super) fn forget_land(&mut self) {
+        self.navigation.land = None;
+    }
+
+    /// Goes to the line a definition was opened at, or a change in the
+    /// outline, once its file's diff is in.
     pub(super) fn peek_settle(&mut self) {
         let Some(land) = &self.navigation.land else {
             return;
         };
         let path: &BStr = land.path.as_ref();
-        let Some(file) = (self.listed_entry(path)).or_else(|| self.unchanged_file(path)) else {
+        let pos = self.doc.document.pos.file;
+        let shown = (self.doc.document.files().get(pos))
+            .filter(|e| !e.is_commit() && e.change().path == path);
+        let Some(file) = (shown.map(|_| pos))
+            .or_else(|| self.listed_entry(path))
+            .or_else(|| self.unchanged_file(path))
+        else {
             return;
         };
         if file != self.doc.document.pos.file {
             self.navigation.land = None;
             return;
         }
-        let (side, line) = (land.side, land.line);
-        match self.doc.document.files()[file].state() {
-            State::Pending => return,
-            State::Failed(_) => {}
+        let entry = &self.doc.document.files()[file];
+        // The lines are the newer diff's, as the newer outline has them.
+        let outdated = land.change.is_some() && self.tree.wants_outline(file, entry);
+        if entry.wants_diff() || outdated {
+            return;
+        }
+        let at = match &land.change {
+            Some(change) if self.tree.outlined() => self.tree.place(file, change),
+            _ => Some((land.side, land.lines.clone())),
+        };
+        let Some((side, lines)) = at else {
+            self.navigation.land = None;
+            return;
+        };
+        match entry.state() {
+            State::Pending | State::Failed(_) => {}
             State::Loaded(_) => {
-                if !self.doc.goto_line(file, side, line) {
+                if !self.doc.goto_lines(file, side, &lines) {
                     let version = self.version_name(side);
-                    self.message(format!("no line {} in {version} here", line + 1));
+                    self.message(format!("no line {} in {version} here", lines.start + 1));
                 }
                 self.dirty = true;
                 self.kept = false;
             }
         }
-        self.navigation.land = None;
+        let named = self.navigation.land.take().and_then(|land| land.named);
+        if let Some(name) = named {
+            self.peek_uses(name, side, &lines);
+        }
     }
 
     /// `file` has a new diff: a peek in it follows the line it hangs under,

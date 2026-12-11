@@ -665,6 +665,10 @@ fn swift_types_are_told_apart_by_their_keyword() {
 }
 
 fn c_with_tags(tags: &'static str) -> Registry {
+    c_with(tags, "")
+}
+
+fn c_with(tags: &'static str, outline: &'static str) -> Registry {
     Registry::new([Grammar {
         name: Cow::Borrowed("c"),
         file_names: Cow::Owned(Vec::new()),
@@ -674,9 +678,81 @@ fn c_with_tags(tags: &'static str) -> Registry {
         highlights: Cow::Owned(Vec::new()),
         scopes: Cow::Owned(Vec::new()),
         tags: Cow::Owned(vec![Cow::Borrowed(tags)]),
+        outline: Cow::Owned(vec![Cow::Borrowed(outline)]),
         locals: Cow::Owned(Vec::new()),
         indentation_is_syntax: false,
     }])
+}
+
+/// What an outline lists beyond go-to-definition's definitions changes
+/// neither them nor the key they're cached under.
+#[test]
+fn an_outlines_patterns_are_its_own() {
+    let tags = "(preproc_def name: (identifier) @name) @definition.macro\n";
+    let registries = [
+        c_with(tags, ""),
+        c_with(
+            tags,
+            "(struct_specifier name: (_) @name) @definition.struct\n",
+        ),
+    ];
+    let [without, with] = registries.each_ref().map(|r| r.named("c").expect("c"));
+    let source = b"#define A 1\nstruct b {};\n";
+    let all = |_, _: &str, _| true;
+    let shapes = crate::highlight::shapes(with, source, all, &|_| false, TAGS_PARSE_BUDGET)
+        .expect("compiles")
+        .expect("a tags query")
+        .expect("parsed")
+        .shapes;
+    let names: Vec<_> = shapes.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["A", "b"]);
+    assert_eq!(definitions(with, source), definitions(without, source));
+    assert_eq!(with.tags_identity(), without.tags_identity());
+    assert_eq!(with.identity(), without.identity());
+}
+
+/// An outline lists every definition go-to-definition does, on the same
+/// lines, by the whole of its name.
+#[test]
+fn an_outline_lists_every_definition() {
+    for &(lang, source) in [("c", C), ("rust", RUST)].iter().chain(FIXTURES) {
+        let lang = GRAMMARS.named(lang).expect("bundled");
+        let query = lang
+            .outline_query()
+            .expect("a tags query")
+            .expect("compiles");
+        assert!(
+            query.roots.is_some(),
+            "{}: a pattern's first node isn't named",
+            lang.name()
+        );
+        let all = |_, _: &str, _| true;
+        let source_bytes = source.as_bytes();
+        let none = |_: &Range<usize>| false;
+        let shapes = crate::highlight::shapes(lang, source_bytes, all, &none, TAGS_PARSE_BUDGET)
+            .expect("compiles")
+            .expect("a tags query")
+            .expect("parsed")
+            .shapes;
+        let looked_up = |name: &str| {
+            let suffixes = rules(lang.name()).map_or(&[][..], |r| r.name_suffixes);
+            name.trim_end_matches(suffixes).to_owned()
+        };
+        let defs = definitions(lang, source.as_bytes())
+            .expect("compiles")
+            .expect("a tags query")
+            .expect("parsed");
+        for d in defs.iter() {
+            assert!(
+                shapes.iter().any(|s| looked_up(&s.name) == d.name
+                    && s.kind == d.kind
+                    && s.container.as_deref() == d.container
+                    && s.lines == (d.start..d.end + 1)),
+                "{}: {d:?}",
+                lang.name()
+            );
+        }
+    }
 }
 
 #[test]

@@ -7,6 +7,7 @@ use dffy_core::document::{Side, Source, State};
 use dffy_core::git::{Side as GitSide, Status};
 use dffy_core::view::Attributes;
 
+use super::overview::Overview;
 use super::{App, OnSave, Pane, Watch};
 use crate::columns::Columns as _;
 use crate::config::StatusBar;
@@ -73,6 +74,49 @@ impl App {
         Some((spans, Cut::Right))
     }
 
+    /// The chrome around the overview's page.
+    fn overview_chrome(&mut self) -> Chrome {
+        let narrow = !self.side_tree();
+        let note = note(self);
+        let output = (self.overview.as_mut()).and_then(|o| Some(o.output()?.title.clone()));
+        let watching = match self.watch {
+            Watch::Off => None,
+            Watch::Starting | Watch::Watching => Some("watch".to_owned()),
+            Watch::Polling => Some("watch:polling".to_owned()),
+        };
+        Chrome {
+            framed: self.framed(),
+            status_top: self.status_bar == StatusBar::Top,
+            tree: None,
+            overlay: false,
+            tree_editing: false,
+            heading: Some(Heading::File(match output {
+                Some(title) => Title {
+                    head: vec![("Overview · ".to_owned(), Role::Dim)],
+                    flex: (title, Role::FileHeader, Cut::Right),
+                    name: (String::new(), Role::Plain),
+                    tail: Vec::new(),
+                },
+                None => Title {
+                    head: Vec::new(),
+                    flex: (String::new(), Role::Plain, Cut::Right),
+                    name: ("Overview".to_owned(), Role::FileHeader),
+                    tail: Vec::new(),
+                },
+            })),
+            context: None,
+            status: chrome::Status {
+                chip: chip(self),
+                note: note.is_some(),
+                asks: self.confirm.is_some(),
+                review: review_status(self, note.as_deref()),
+                middle: note.or(watching),
+                hints: overview_hints(self, narrow),
+                ..chrome::Status::default()
+            },
+        }
+    }
+
     fn chrome(&mut self) -> Chrome {
         let narrow = !self.side_tree();
         let note = note(self);
@@ -98,10 +142,11 @@ impl App {
                 .map(|(i, n)| format!("{i}/{n} hunk")),
             middle: note.clone().or_else(|| Some(modes(self))),
             note: note.is_some(),
-            review: review_status(self),
+            asks: self.confirm.is_some(),
+            review: review_status(self, note.as_deref()),
             search: [
                 self.search_status(),
-                (!self.tree.filter().is_empty() || self.tree.commented())
+                (!self.tree.filter().is_empty() || self.tree.limited())
                     .then(|| "filter".to_owned()),
                 // While the conflict's keys come first.
                 self.has_conflicts().then(|| "conflicts".to_owned()),
@@ -111,6 +156,7 @@ impl App {
             .reduce(|a, b| format!("{a} {b}")),
             extra,
             hints: hints(self, narrow),
+            keeps_hint: way_back(self).is_some(),
         };
         // The picker covers the tree, which isn't drawn under it.
         let tree = self.picker.is_none();
@@ -141,27 +187,31 @@ impl App {
         self.update_render();
         let (width, height) = (self.screen.width(), self.screen.height());
         let x = self.content_x();
-        let tree_columns = self.tree_columns();
+        self.sync_overview();
+        let page = self.overview_shown();
+        let page_at = self.page_at();
+        let tree_columns = self.tree_columns().filter(|_| !page);
         let framed = self.framed();
-        let search_line = self.search.as_ref().filter(|s| s.editing).map(|s| {
-            let file = self.doc.document.pos.file;
-            let here = match &self.doc.document.search {
-                Some(m) if m.file == file => m.matches.len().to_string(),
-                _ if s.needle.text.is_empty() => "0".to_owned(),
-                _ => "…".to_owned(),
-            };
-            (
-                format!("/{}", s.needle.text),
-                format!("  {here} in this file · enter goes · esc cancels"),
-            )
-        });
-        let chrome = self.chrome();
-        let empty = self
-            .doc
-            .document
-            .files()
-            .is_empty()
-            .then(|| self.empty_note());
+        let search_line = (self.search.as_ref())
+            .filter(|s| s.editing && !page)
+            .map(|s| {
+                let file = self.doc.document.pos.file;
+                let here = match &self.doc.document.search {
+                    Some(m) if m.file == file => m.matches.len().to_string(),
+                    _ if s.needle.text.is_empty() => "0".to_owned(),
+                    _ => "…".to_owned(),
+                };
+                (
+                    format!("/{}", s.needle.text),
+                    format!("  {here} in this file · enter goes · esc cancels"),
+                )
+            });
+        let mut chrome = if page {
+            self.overview_chrome()
+        } else {
+            self.chrome()
+        };
+        let empty = (self.doc.document.files().is_empty() && !page).then(|| self.empty_note());
         let overlays = self.picker.is_some()
             || self.help.is_some()
             || self.commands.is_some()
@@ -171,6 +221,7 @@ impl App {
             || self.menu.is_some()
             || self.navigation.names().is_some();
         self.sync_threads();
+        self.sync_group();
         self.doc.now = model::text::now();
         let sending = (self.posting.as_ref())
             .map(|d| (self.sending(d.with_local()), self.reviewing.checked()));
@@ -182,10 +233,27 @@ impl App {
         let (grid, last) = self.screen.frame();
         chrome.outline(grid, &self.theme);
         let last = std::mem::take(&mut self.kept).then_some(last);
-        let (visible, scrolled) = self
-            .doc
-            .draw(grid, last, (x, width, 1), &self.theme, self.frame);
-        self.visible = visible;
+        let mut scrolled = None;
+        if let Some(overview) = self.overview.as_mut().filter(|_| page) {
+            let size = (
+                width.saturating_sub(2 * page_at.0),
+                height.saturating_sub(2),
+            );
+            if let Some(output) = overview.output() {
+                output.draw(grid, page_at, size, &self.theme);
+            } else {
+                overview.page().draw(grid, page_at, size, &self.theme);
+                // How much is below the screen is known by now.
+                if let (Some(note), Some(Heading::File(title))) =
+                    (overview.note(), &mut chrome.heading)
+                {
+                    title.tail = vec![(format!(" · {note}"), Role::Dim)];
+                }
+            }
+        } else {
+            let place = (x, width, 1);
+            (self.visible, scrolled) = (self.doc).draw(grid, last, place, &self.theme, self.frame);
+        }
         // The picker covers the tree, and refreshing it costs a pass over
         // every file while the picker reads a long input.
         if let Some(columns) = tree_columns.filter(|_| self.picker.is_none()) {
@@ -211,8 +279,9 @@ impl App {
                 // The all-files tree doesn't follow: it revealed the file
                 // once.
                 if self.pane == Pane::Diff && !files.is_empty() && self.all_files.is_none() {
-                    self.tree.follow(self.doc.document.pos.file);
+                    self.tree.follow(self.doc.document.pos.file, false);
                 }
+                self.tree.set_trail(self.overview.is_some());
                 let key = (self.doc.document.counts_version(), self.enumerating);
                 let totals = match self.totals {
                     Some((version, listing, totals)) if (version, listing) == key => totals,
@@ -233,6 +302,7 @@ impl App {
                     joined,
                     &self.theme,
                 );
+                self.tree.ask_uses();
             }
         }
         // After the tree, so an empty one over the diff says why.
@@ -241,7 +311,7 @@ impl App {
             grid.put_str(left, height / 2, width, &text, self.theme.style(Role::Dim));
         }
         self.switcher = chrome.text(grid, &self.theme);
-        self.tree_button = (!overlays)
+        self.tree_button = (!overlays && !page)
             .then(|| {
                 tree_button(
                     grid,
@@ -294,7 +364,12 @@ impl App {
         if let Some(picker) = &mut self.listeners.picking {
             picker.draw(grid, &self.theme);
         }
-        self.kept = !overlays && !chrome.overlay;
+        self.kept = !overlays && !chrome.overlay && !page;
+        if let Some(overview) = self.overview.as_mut().filter(|_| !overlays)
+            && overview.tells()
+        {
+            self.errands.push(super::Errand::Told);
+        }
         // The terminal scrolls whole rows, so the cell diff sends the tree's
         // columns again on every row it scrolled: worth it while they're
         // fewer than the diff's cells that moved. Tree cells count a third
@@ -651,19 +726,24 @@ fn file_title(app: &App, entry: &view::Entry, dir: String, name: String) -> Titl
 }
 
 /// A note for the status bar, in place of the mode words: the question
-/// waiting for `y`, the message, or the keys of the text box or of the thread focused or selected in the
+/// waiting for `y`, the message, why an agent couldn't sort the outline, or
+/// the keys of the text box or of the thread focused or selected in the
 /// comments panel, or what its ask is doing, or while lines are selected,
-/// how many, or while asks run with nothing else to back out of, that
+/// how many, or what's known of the uses of the definition selected in the
+/// outline, or while asks run with nothing else to back out of, that
 /// `esc` stops them all.
 pub(super) fn note(app: &mut App) -> Option<String> {
     // Looked for only while the focused thread has an ask, not every frame.
     let asked = (app.doc.focused()).is_some_and(|t| app.asking.asking(&t.root));
     let focus_shown = asked && app.doc.focused_shown();
     let app = &*app;
-    let asking = app.confirm.as_ref().map(|(prompt, ..)| prompt);
+    let asking = app.confirm.as_ref().map(|(prompt, ..)| prompt.clone());
     asking
-        .or_else(|| app.message.as_ref().map(|(text, _)| text))
-        .cloned()
+        .or_else(|| app.sort_waits())
+        .or_else(|| app.message.as_ref().map(|(text, _)| text.clone()))
+        .or_else(|| app.sorting_failed())
+        // The rest is of what the page is over.
+        .or_else(|| app.overview_shown().then(String::new))
         .or_else(|| {
             if app.doc.writing().is_some() {
                 // A question's keys only, short enough to fit beside the
@@ -742,21 +822,67 @@ pub(super) fn note(app: &mut App) -> Option<String> {
             Some(format!("{lines} {side} line{s} · {copy} copies"))
         })
         .or_else(|| {
-            // With nothing else to back out of, `esc` stops every ask, not
-            // only the one the status bar names.
-            let last_layer =
-                app.pane == Pane::Diff && app.search.is_none() && app.doc.focused().is_none();
-            let cancels =
-                app.keys.action(false, term::Key::Esc, term::Mods::NONE) == Some(Act::Cancel);
-            (last_layer && cancels && app.asking.busy()).then(|| "esc stops all asks".to_owned())
+            let uses = app.uses_note().filter(|_| app.pane == Pane::Tree)?;
+            // First, as a narrow status bar cuts the end.
+            Some(match app.sorting_brief() {
+                Some(doing) => format!("{doing} · {STOPS} · {uses}"),
+                None => uses,
+            })
         })
+        .or_else(|| esc_stops(app))
+        .filter(|note| !note.is_empty())
+}
+
+/// What's said of a run sorting the outline: its key.
+const STOPS: &str = "esc stops it";
+
+/// That `esc` stops the asks running, with nothing else to back out of:
+/// every one, not only the one the status bar names.
+fn esc_stops(app: &App) -> Option<String> {
+    let diff = app.pane == Pane::Diff && app.search.is_none();
+    let diff = diff && app.doc.focused().is_none() && esc_cancels(app);
+    if diff && app.asking.busy() {
+        return Some("esc stops all asks".to_owned());
+    }
+    let sorting = app.sorting_status()?;
+    let tree = app.pane == Pane::Tree && app.panel.is_none();
+    (diff || tree).then(|| {
+        // A narrow status bar cuts the end.
+        if app.side_tree() {
+            format!("{sorting} · {STOPS}")
+        } else {
+            format!("{STOPS} · {sorting}")
+        }
+    })
+}
+
+/// Whether `esc` in the diff backs out.
+fn esc_cancels(app: &App) -> bool {
+    app.keys.action(false, term::Key::Esc, term::Mods::NONE) == Some(Act::Cancel)
+}
+
+/// What the status bar says of an agent sorting the outline, unless the
+/// `note` does: how far it is, and that `esc` stops it, once it's out of
+/// what else is open. A question or a text box takes `esc` for its own.
+fn sorting_status(app: &App, note: Option<&str>) -> Option<String> {
+    let note = note.unwrap_or_default();
+    let sorting = app
+        .sorting_status()
+        .filter(|words| !note.contains(words.as_str()))?;
+    let taken = app.confirm.is_some() || app.doc.writing().is_some() || app.overview_shown();
+    let stops = !taken && (app.pane == Pane::Tree || esc_cancels(app));
+    Some(if stops && !note.contains(STOPS) {
+        format!("{sorting} · {STOPS}")
+    } else {
+        sorting
+    })
 }
 
 /// The review's part of the status bar: `PR #7 · 18 threads · 2 drafts`,
 /// the review in review mode and the counts when the comments file has
-/// threads, an ask running before the counts, as `asking claude…
-/// thinking…`.
-fn review_status(app: &App) -> Option<String> {
+/// threads, an agent sorting the outline and an ask running before the
+/// counts, as `asking claude… thinking…`, unless the `note` says so.
+fn review_status(app: &App, note: Option<&str>) -> Option<String> {
     let (threads, drafts) = app.comments.as_ref().map_or((0, 0), Comments::counts);
     let counts = (threads > 0).then(|| {
         let mut text = session::plural(threads, "thread");
@@ -765,10 +891,15 @@ fn review_status(app: &App) -> Option<String> {
         }
         text
     });
-    let counts = match (app.asking.status_besides(noted_ask(app)), counts) {
-        (Some(asking), Some(counts)) => Some(format!("{asking} · {counts}")),
-        (asking, counts) => asking.or(counts),
-    };
+    let running = [
+        sorting_status(app, note),
+        app.asking.status_besides(noted_ask(app)),
+        counts,
+    ];
+    let counts = running.into_iter().flatten().reduce(|mut all, words| {
+        let _ = write!(all, " · {words}");
+        all
+    });
     let review = app.reviewing.status(app.comments.as_ref());
     match (review.map(|words| app.say(&words)), counts) {
         (Some(review), Some(counts)) => Some(format!("{review} · {counts}")),
@@ -798,7 +929,8 @@ fn noted_ask(app: &App) -> Option<&str> {
 /// space commands` with the tree; then without the pane switch;
 /// then the menu alone. Each key is the first one that runs its action
 /// where the focus is, and a part whose action has none is left out. On a
-/// narrow screen `space` shows as `␣`.
+/// narrow screen `space` shows as `␣`. While there's an overview to go back
+/// to, the way there comes first in each ([`way_back`]).
 fn hints(app: &App, narrow: bool) -> [Option<String>; 3] {
     let tree = app.pane == Pane::Tree;
     let key = |action| {
@@ -823,17 +955,83 @@ fn hints(app: &App, narrow: bool) -> [Option<String>; 3] {
         (key(Act::Search).map(|k| format!("{k} search")), "tree")
     };
     let switch = key(Act::SwitchPane).map(|k| format!("{k} {other}"));
-    let menu = key(Act::Leader).map(|k| {
-        let k = if narrow && k == "space" {
-            "␣".to_owned()
-        } else {
-            k
-        };
-        format!("{k} commands")
-    });
+    let menu = key(Act::Leader).map(|k| commands_hint(k, narrow));
     let join = |parts: &[&Option<String>]| {
         let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_deref()).collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
     };
+    let back = way_back(app);
+    if back.is_some() {
+        return [
+            join(&[&back, &find, &switch, &menu]),
+            join(&[&back, &menu]),
+            back,
+        ];
+    }
     [join(&[&find, &switch, &menu]), join(&[&find, &menu]), menu]
+}
+
+/// The hint of the key that goes back, and where to, while there's an
+/// overview to go back to: `backspace overview`.
+fn way_back(app: &App) -> Option<String> {
+    let to = app.goes_back_to()?;
+    let key = app.key_for(app.pane == Pane::Tree, Act::JumpBack)?;
+    Some(format!("{key} {to}"))
+}
+
+/// The hint of the key `k` that opens the command panel.
+fn commands_hint(k: String, narrow: bool) -> String {
+    let k = if narrow && k == "space" {
+        "␣".to_owned()
+    } else {
+        k
+    };
+    format!("{k} commands")
+}
+
+/// [`hints`] for the overview's page: what opens the entry selected, turns
+/// to the details, or the decisions, and goes on to the outline, and back.
+fn overview_hints(app: &App, narrow: bool) -> [Option<String>; 3] {
+    // A question says what its keys are.
+    if app.confirm.is_some() {
+        return [None, None, None];
+    }
+    if app.overview.as_ref().is_some_and(|o| o.shows_output()) {
+        let back = Some("esc back".to_owned());
+        let scroll = app.key_for(false, Act::ScrollDown);
+        let both = scroll.map(|key| format!("{key} scrolls · esc back"));
+        return [both, back.clone(), back];
+    }
+    let own = |action| (app.keys.overview_chords(action).next()).map(crate::keys::Chord::name);
+    let overview: Option<&Overview> = app.overview.as_deref();
+    let opens = own(Act::Open).map(|k| {
+        let what = match overview.map(|o| (o.opens_part(), o.shows_decisions())) {
+            Some((true, _)) => " its files",
+            Some((_, true)) => " it in the diff",
+            _ => "",
+        };
+        format!("{k} opens{what}")
+    });
+    let decisions = overview.is_some_and(Overview::shows_decisions);
+    let opens = opens.filter(|_| !decisions || overview.is_some_and(Overview::opens_something));
+    let other = own(Act::ShowDetails).map(|k| {
+        let other = if decisions { "details" } else { "decisions" };
+        format!("{k} {other}")
+    });
+    let on = (app.key_for(true, Act::CycleOverview)).map(|k| format!("{k} outline"));
+    let back = Some(if (app.summing_up() || app.checking()) && decisions {
+        STOPS.to_owned()
+    } else {
+        "esc back".to_owned()
+    });
+    let menu = (app.key_for(true, Act::Leader)).map(|k| commands_hint(k, narrow));
+    let join = |parts: &[&Option<String>]| {
+        let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_deref()).collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    };
+    [
+        join(&[&opens, &other, &on, &back, &menu]),
+        join(&[&opens, &back]),
+        back,
+    ]
 }

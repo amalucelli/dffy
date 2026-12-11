@@ -16,11 +16,13 @@ mod fuzzy;
 mod help;
 mod markdown;
 mod menu;
+pub(crate) mod overview;
 mod peek;
 pub(crate) mod picker;
 pub(crate) mod piped;
 mod textbox;
 mod tree;
+pub(crate) mod uses;
 pub(crate) mod view;
 pub(crate) mod worker;
 
@@ -41,17 +43,19 @@ use dffy_core::bstr::{BString, ByteSlice};
 use dffy_core::conflict::Choices;
 use dffy_core::diff::Options;
 use dffy_core::git::{
-    Applied, ChangeSet, Checkpoint, DiffSpec, Edit, FileChange, FileDiff, NewSide, Picked, Repo,
-    Revisions, Side, Snapshot, Update,
+    Applied, ChangeSet, Checkpoint, DiffSpec, Edit, FileChange, FileDiff, NewSide, ObjectId,
+    Picked, Repo, Revisions, Side, Snapshot, Update,
 };
 use dffy_core::watch::{Change, Notice, Plain, Root, Watcher};
 
 pub(crate) use app::{
-    Action, App, Checkout, HandTo, Handed, Handoff, Listening, Suggestion, To, Uncommitted,
+    Action, App, Checkout, Errand, FoundAsked, HandTo, Handed, Handoff, Kept, Listening, Sorting,
+    Suggestion, Then, To, Uncommitted, Wrote,
 };
 pub(crate) use tree::bench_all_files;
 pub(crate) use worker::Done;
 
+use crate::checks;
 use crate::control::viewer::{Inbound, Reply};
 use crate::control::{object, text};
 use crate::daemon::client::{self, Subscription};
@@ -60,6 +64,10 @@ use crate::plugin::agent;
 use crate::plugin::review::{self, Listed, Said};
 use crate::print::{self, Plan};
 use crate::render::{Canvas, escape};
+use crate::review::groups::decisions;
+use crate::review::groups::looked::Looked;
+use crate::review::groups::request::Prepared;
+use crate::review::groups::{Subject, Taken};
 use crate::review::prompt;
 use crate::state;
 use crate::term::{self, Input, Reader, Signal, Tty};
@@ -78,6 +86,13 @@ pub(crate) enum Event {
     EnumerationDone(Option<String>),
     Refreshed(Update),
     RefreshFailed(String),
+    /// The last `asked` lists of other revisions the changes thread was
+    /// asked for are dealt with: the list is the last one's if it's
+    /// `listed`, else it couldn't be.
+    Retargeted {
+        asked: usize,
+        listed: bool,
+    },
     /// The watch started, degraded or moved in-process; changes themselves
     /// bypass the loop.
     Watch(client::Event),
@@ -99,8 +114,11 @@ pub(crate) enum Event {
     /// The branch comments are written on now, as read when git's state
     /// changed: HEAD moved to another, or detached (`None`).
     Branch(Option<String>),
-    /// HEAD's commit, read then too, when it moved.
-    Head(Option<String>),
+    /// HEAD's commit and its tree, read then too, when it moved.
+    Head {
+        commit: Option<String>,
+        tree: Option<ObjectId>,
+    },
     /// The working tree's latest checkpoint, read after the list and on
     /// each rescan, when it changed.
     Checkpoint(Option<Checkpoint>),
@@ -150,8 +168,49 @@ pub(crate) enum Event {
         id: u64,
         said: agent::Said,
     },
-    /// The agent plugin initialized, listing these agents, or couldn't.
-    Agents(Result<Vec<agent::Agent>, String>),
+    /// And this, on the way to what it ends with.
+    AgentHeard {
+        id: u64,
+        heard: agent::Heard,
+    },
+    /// What's kept of `subject`, the diff shown as [`App::diffs`] was
+    /// `diff`, of what agents made of it, read for what `then` says.
+    GroupsKept {
+        diff: u64,
+        subject: Subject,
+        kept: Kept,
+        then: Then,
+    },
+    /// The diff was read for run `id` of an agent, or why not.
+    SortPrepared {
+        id: u64,
+        prepared: Result<Box<Prepared>, String>,
+    },
+    /// Run `id`'s answer was taken, or why not.
+    SortTaken {
+        id: u64,
+        taken: Result<Box<Taken>, String>,
+    },
+    /// The user's checks were read.
+    ChecksRead(Box<checks::Look>),
+    /// This happened as they ran.
+    Checks(checks::Said),
+    /// What the diff shown as [`App::diffs`] was `diff` was asked for, or
+    /// why that can't be read.
+    Asked {
+        diff: u64,
+        found: Result<FoundAsked, String>,
+        /// What the user wrote of it was to be kept first.
+        wrote: bool,
+    },
+    /// The agent plugin was looked for on PATH, and found or not.
+    AgentLookedFor(bool),
+    /// A place's mark was kept, with all there are, or why not.
+    Marked(Result<Option<Looked>, String>),
+    /// What the user did about a decision was kept, or why not.
+    Decided(Result<decisions::Done, String>),
+    /// The agent plugin initialized, listing its agents, or couldn't.
+    Agents(Result<agent::Ready, String>),
     /// A request from the control API, or what's subscribed to now.
     Control(Inbound),
     /// What [`Opening::at`] asked of the view failed, as the control API
@@ -218,7 +277,7 @@ fn checkpoint(repo: Option<&Repo>, handoff: bool) -> Event {
 /// `handoff` is of them all.
 fn left_of(handoff: &Handoff) -> Option<usize> {
     match handoff.what {
-        Handed::Thread(_) => None,
+        Handed::Thread(_) | Handed::Threads(_) => None,
         Handed::Open { left, .. } => Some(left),
     }
 }
@@ -257,9 +316,10 @@ fn deliver(
         return;
     }
     reply.send(Ok(object(vec![("prompt", text(seed))])));
-    let what = match handoff.what {
+    let what = match &handoff.what {
         Handed::Open { count: 1, .. } => "1 thread".to_owned(),
         Handed::Open { count, .. } => format!("{count} threads"),
+        Handed::Threads(roots) => format!("{} threads", roots.len()),
         Handed::Thread(_) => "the thread".to_owned(),
     };
     let handed = Event::HandedOff {
@@ -495,6 +555,7 @@ pub(crate) fn run(
         ctx.indicators(),
     );
     app.versions = plan.versions;
+    app.set_state(state::path().and_then(|file| Some(file.parent()?.to_owned())));
     app.set_disk_cache(ctx.cache.is_some());
     prepare(&mut app, ctx);
     // Not in `prepare`: a piped diff has no review, so the plugin isn't
@@ -618,6 +679,11 @@ pub(crate) fn run(
         agent: None,
         agent_config: ctx.config.agent.clone(),
         asks: HashMap::new(),
+        taking: None,
+        keeping: Vec::new(),
+        unkept: Vec::new(),
+        paths,
+        keep_prompts: ctx.config.keep_prompts,
     };
     if watch {
         app.set_watching(true);
@@ -626,9 +692,10 @@ pub(crate) fn run(
     let result = session.interact(&mut app, tx, &rx);
     term::restore();
     // Off the alternate screen, so it stays once the viewer is gone.
-    if let Some(note) = app.unposted_note() {
+    for note in app.unposted_note().iter().chain(&session.unkept) {
         eprintln!("{}", escape(note.as_bytes()));
     }
+    crate::asked::expire(&repo);
     result?;
     Ok(ExitCode::SUCCESS)
 }
@@ -733,8 +800,13 @@ pub(crate) fn run_piped(tty: &Tty, stdin: Stdin, ctx: &Ctx) -> Result<ExitCode, 
         control: None,
         at: None,
         agent: None,
-        agent_config: None,
+        agent_config: agent::Settings::default(),
         asks: HashMap::new(),
+        taking: None,
+        keeping: Vec::new(),
+        unkept: Vec::new(),
+        paths: Vec::new(),
+        keep_prompts: false,
     };
     let result = session.interact(&mut app, tx, &rx);
     term::restore();
@@ -993,9 +1065,20 @@ struct Session<'a> {
     /// The agent plugin's process, started on the first ask, for the
     /// viewer's life, and the config's `agent` it's given.
     agent: Option<agent::Plugin>,
-    agent_config: Option<String>,
+    agent_config: agent::Settings,
     /// The asks it runs, by id, to stop.
     asks: HashMap<u64, agent::Run>,
+    /// The thread that keeps an agent's answer, for the quit to wait for:
+    /// the answer is paid for.
+    taking: Option<JoinHandle<Option<()>>>,
+    /// The threads that keep the user's marks and words, for the quit to
+    /// wait for too, and what of those wasn't kept, said after it.
+    keeping: Vec<JoinHandle<()>>,
+    unkept: Vec<String>,
+    /// The only paths the diff lists, all without any.
+    paths: Vec<BString>,
+    /// What the user asks an agent for may be shown.
+    keep_prompts: bool,
 }
 
 impl Session<'_> {
@@ -1034,6 +1117,8 @@ impl Session<'_> {
         if let Some(plugin) = &self.plugin {
             plugin.close();
         }
+        // What agents said so far of a change is paid for.
+        app.leave_run();
         // Before stop_all, which kills the plugin outright: it stops the
         // agents it runs, in process groups of their own, only as it exits.
         for run in self.asks.values() {
@@ -1043,6 +1128,19 @@ impl Session<'_> {
             agent.close();
         }
         crate::plugin::stop_all();
+        // One that came as a post held it, then one being kept.
+        for work in app.take_sorting() {
+            if let Sorting::Take { taking, .. } = work {
+                match taking.take() {
+                    Ok(taken) => self.unkept.extend(taken.failures()),
+                    Err(why) => self.unkept.push(why),
+                }
+            }
+        }
+        if let Some(thread) = self.taking.take() {
+            thread.join().ok();
+        }
+        self.keep_all(app, rx);
         let remembered = app.take_remembered(true);
         if !remembered.is_empty() {
             state::write(&remembered);
@@ -1175,6 +1273,7 @@ impl Session<'_> {
                 // HEAD is read here, after the first frame, once.
                 app.set_branch(self.files.as_ref().and_then(crate::review::current_branch));
                 app.set_head(self.files.as_ref().and_then(crate::review::head_commit));
+                app.set_head_tree(self.files.as_ref().and_then(|repo| repo.head_tree().ok()));
                 let files = app.comment_files(path.clone());
                 app.set_comments(path);
                 self.watching = watch_comments(files, self.events.clone());
@@ -1189,10 +1288,17 @@ impl Session<'_> {
 
     /// What the app left for the loop once a frame is out: work for the
     /// pool, settings to remember, whether you're idle, for the review
-    /// plugin, and asks for the agent plugin.
+    /// plugin, the diff to read for an agent to sort, and asks for the agent
+    /// plugin.
     fn hand_off(&mut self, app: &mut App) {
         if let Some(handoff) = app.take_handoff() {
             self.hand_to_agent(app, &handoff);
+        }
+        for work in app.take_sorting() {
+            self.sort(app, work);
+        }
+        for errand in app.take_errands() {
+            self.errand(app, errand);
         }
         let (asks, stops) = app.take_agent_work();
         for id in stops {
@@ -1200,11 +1306,15 @@ impl Session<'_> {
                 run.cancel();
             }
         }
-        for (id, request) in asks {
-            self.ask(id, &request);
+        for (id, request, cwd) in asks {
+            let place = app.take_place(id).unwrap_or_else(|| cwd.into());
+            self.ask(id, &request, place);
         }
         if let Some(files) = app.take_count_pass() {
             self.pool.count(files);
+        }
+        if let Some(files) = app.take_outline_pass() {
+            self.pool.read(files, app.overview_sides());
         }
         let languages = app.take_languages();
         if !languages.is_empty() {
@@ -1217,6 +1327,9 @@ impl Session<'_> {
         state::stage(app.pending_remembered());
         if let (Some(idle), Some(plugin)) = (app.take_idle(), &self.plugin) {
             plugin.idle(idle);
+        }
+        if let Some(plugin) = &self.plugin {
+            plugin.watch_checks(app.watched_checks());
         }
     }
 
@@ -1318,6 +1431,7 @@ impl Session<'_> {
                             }
                         }
                         Some(Action::Compose(text)) => self.compose(app, &text)?,
+                        Some(Action::EditAsked(text)) => self.edit_asked(app, &text)?,
                         Some(Action::Browse(url)) => browse(app, &url),
                         Some(Action::OpenTerminal) => self.open_terminal(app),
                         Some(Action::TakeCheckpoint) => self.take_checkpoint(),
@@ -1768,7 +1882,7 @@ impl Session<'_> {
     fn hand_to_agent(&mut self, app: &mut App, handoff: &Handoff) {
         // Through the channel: the frame is out, and the loop waits next.
         let open = match handoff.what {
-            Handed::Thread(_) => None,
+            Handed::Thread(_) | Handed::Threads(_) => None,
             Handed::Open { count, left } => Some((count, left)),
         };
         let refuse = |events: &mpsc::Sender<Event>, why: String| {
@@ -1803,6 +1917,11 @@ impl Session<'_> {
         };
         let seed = match &handoff.what {
             Handed::Thread(root) => prompt::handoff(root, kept),
+            // On one line, which is what a session that listens takes.
+            Handed::Threads(roots) => {
+                let each = roots.iter().map(|root| prompt::handoff(root, kept));
+                each.collect::<Vec<_>>().join(" ")
+            }
             Handed::Open { .. } => prompt::open_handoff(kept),
         };
         match app.hand_over(handoff) {
@@ -1818,7 +1937,7 @@ impl Session<'_> {
             }
         }
         let dir = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
-        let (config, events) = (self.agent_config.clone(), self.events.clone());
+        let (config, events) = (self.agent_config.agent.clone(), self.events.clone());
         match self.agent() {
             Ok(plugin) => {
                 // Before the handoff can come, so it can't be said after.
@@ -1894,7 +2013,7 @@ impl Session<'_> {
                 return Ok(());
             }
         };
-        let custom = if (self.agent_config.as_deref()).is_some_and(|c| c != handoff.name) {
+        let custom = if (self.agent_config.agent.as_deref()).is_some_and(|c| c != handoff.name) {
             " · the agent setting is a command of yours, which takes no thread"
         } else {
             ""
@@ -2084,17 +2203,166 @@ impl Session<'_> {
         self.agent.as_ref().ok_or(agent::Said::NotInstalled)
     }
 
-    /// Asks the agent plugin `request` as ask `id`, what it says coming
-    /// back as [`Event::Agent`]. An ask that can't be made says why as its
-    /// end.
-    fn ask(&mut self, id: u64, request: &agent::Request) {
+    /// Does `work` on a thread of its own: it reads what's kept in files
+    /// that may be large, or the whole diff, or keeps an answer.
+    fn sort(&mut self, app: &App, work: Sorting) {
+        let Some(repo) = &self.files else {
+            return;
+        };
+        let events = self.events.clone();
+        let spawn = |read: Box<dyn FnOnce() -> Event + Send>| {
+            std::thread::Builder::new()
+                .name("dffy-groups".into())
+                .spawn(move || events.send(read()).ok())
+        };
+        let (started, id) = match work {
+            Sorting::Kept(then) => {
+                let Some(subject) = app.groups_subject(repo, &self.paths) else {
+                    return;
+                };
+                if then == Then::Listed && app.shows_kept(&subject) {
+                    return;
+                }
+                let (diff, overview) = (app.diffs(), app.overview_open());
+                let read = move || Event::GroupsKept {
+                    diff,
+                    kept: Kept::read(&subject, overview),
+                    subject,
+                    then,
+                };
+                (spawn(Box::new(read)), None)
+            }
+            Sorting::Read { id, reading, diff } => {
+                let repo = repo.without_object_cache();
+                let read = move || Event::SortPrepared {
+                    id,
+                    prepared: reading.prepare(&repo, *diff).map(Box::new),
+                };
+                (spawn(Box::new(read)), Some(id))
+            }
+            Sorting::Take { id, taking } => {
+                let take = move || Event::SortTaken {
+                    id,
+                    taken: taking.take().map(Box::new),
+                };
+                match spawn(Box::new(take)) {
+                    Ok(thread) => self.taking = Some(thread),
+                    Err(e) => {
+                        let taken = Err(format!("couldn't keep the answer: {e}"));
+                        self.events.send(Event::SortTaken { id, taken }).ok();
+                    }
+                }
+                return;
+            }
+        };
+        if let (Err(e), Some(id)) = (started, id) {
+            let prepared = Err(format!("couldn't read the changes: {e}"));
+            self.events.send(Event::SortPrepared { id, prepared }).ok();
+        }
+    }
+
+    /// Does `errand` for the overview's page, what reads or writes files on
+    /// a thread of its own.
+    fn errand(&mut self, app: &mut App, errand: Errand) {
+        if matches!(errand, Errand::ListAgents) {
+            // One that can't start says so once it's asked for something.
+            drop(self.agent());
+            return;
+        }
+        let keeps = keeps(&errand);
+        let Some(repo) = &self.files else {
+            return;
+        };
+        let events = self.events.clone();
+        let spawn = |work: Box<dyn FnOnce() -> Option<Event> + Send>| {
+            let events = self.events.clone();
+            std::thread::Builder::new()
+                .name("dffy-overview".into())
+                .spawn(move || {
+                    if let Some(event) = work() {
+                        events.send(event).ok();
+                    }
+                })
+                .map(Some)
+        };
+        let started = match errand {
+            Errand::Read => match app.checks_reading(repo) {
+                Some(reading) => spawn(Box::new(|| {
+                    Some(Event::ChecksRead(Box::new(reading.read())))
+                })),
+                None => Ok(None),
+            },
+            Errand::Run(go) => {
+                app.start_checks(go, repo, move |said| {
+                    events.send(Event::Checks(said)).ok();
+                });
+                Ok(None)
+            }
+            Errand::Asked { diff, wrote } => {
+                let (repo, prompts) = (repo.without_object_cache(), self.keep_prompts);
+                spawn(Box::new(move || {
+                    Some(Event::Asked {
+                        diff: diff.diff,
+                        found: diff.read(&repo, wrote.as_ref(), prompts),
+                        wrote: wrote.is_some(),
+                    })
+                }))
+            }
+            Errand::ListAgents => Ok(None),
+            Errand::FindAgent(find) => spawn(Box::new(move || Some(Event::AgentLookedFor(find())))),
+            Errand::Mark(marking) => spawn(Box::new(move || Some(Event::Marked(marking.keep())))),
+            Errand::Decide(deciding, diff) => {
+                let repo = repo.without_object_cache();
+                spawn(Box::new(move || {
+                    Some(Event::Decided(deciding.keep(&repo, &diff)))
+                }))
+            }
+            Errand::Told => {
+                let dir = repo.common_dir().map(Path::to_owned);
+                spawn(Box::new(move || {
+                    if let Some(dir) = dir {
+                        state::tell_prompts(&dir);
+                    }
+                    None
+                }))
+            }
+        };
+        match started {
+            Ok(thread) => {
+                self.keeping.retain(|thread| !thread.is_finished());
+                self.keeping.extend(thread.filter(|_| keeps));
+            }
+            Err(e) => app.message(format!("couldn't start a thread: {e}")),
+        }
+    }
+
+    /// Ends what keeps the user's marks and words, as the viewer ends, for
+    /// as long as that takes: what's under way, and what was still to start.
+    fn keep_all(&mut self, app: &mut App, rx: &mpsc::Receiver<Event>) {
+        for thread in self.keeping.drain(..) {
+            thread.join().ok();
+        }
+        let events = rx.try_iter();
+        let unkept = keep_left(app, events, self.files.as_ref(), self.keep_prompts);
+        self.unkept.extend(unkept);
+    }
+
+    /// Asks the agent plugin `request` as ask `id`, its agent running in
+    /// `place`, what it says coming back as [`Event::Agent`], and what it
+    /// says on the way as [`Event::AgentHeard`]. An ask that can't be made
+    /// says why as its end.
+    fn ask(&mut self, id: u64, request: &agent::Request, place: agent::Place) {
         let sink = self.events.clone();
+        let hears = self.events.clone();
         match self.agent() {
             Ok(plugin) => {
                 if !plugin.ready() {
                     sink.send(Event::AgentStarting).ok();
                 }
-                let run = plugin.request(request, move |said| {
+                let hear = move |heard| {
+                    hears.send(Event::AgentHeard { id, heard }).ok();
+                };
+                let run = plugin.ask_in(place, request, hear, move |said| {
                     sink.send(Event::Agent { id, said }).ok();
                 });
                 self.asks.insert(id, run);
@@ -2263,6 +2531,46 @@ impl Session<'_> {
         Ok(())
     }
 
+    /// Has the user edit `text`, what they asked for, in the editor, on a
+    /// temporary file that's removed once what they wrote is kept.
+    fn edit_asked(&self, app: &mut App, text: &str) -> io::Result<()> {
+        let Some(reader) = &self.reader else {
+            return Ok(());
+        };
+        let path = std::env::temp_dir().join(format!("dffy-asked-{}.md", std::process::id()));
+        if let Err(e) = write_private(&path, text) {
+            app.message(format!("couldn't write {}: {e}", path.display()));
+            return Ok(());
+        }
+        let clean = self.in_editor(app, reader, &path, 1)?;
+        match std::fs::read_to_string(&path) {
+            Ok(written) if written.trim() == text.trim() => {
+                if clean {
+                    app.message("nothing changed");
+                }
+                std::fs::remove_file(&path).ok();
+            }
+            Ok(written) if clean => app.asked_edited(Wrote {
+                text: written,
+                file: keep(&path),
+            }),
+            Ok(_) => {
+                let kept = keep(&path);
+                app.message(format!(
+                    "the editor failed; what it wrote is in {}",
+                    kept.display()
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => app.message("nothing changed"),
+            Err(e) => {
+                let kept = keep(&path);
+                let kept = kept.display();
+                app.message(format!("what you wrote can't be read: {e}; it's in {kept}"));
+            }
+        }
+        Ok(())
+    }
+
     /// Points the session pointer at the review session shown, for `dffy
     /// comments --session` and agents, and the review plugin at it, for it
     /// to watch. The pointer stays when the viewer exits; the next session
@@ -2285,6 +2593,62 @@ impl Session<'_> {
     }
 }
 
+/// Keeps what's left to of the user's marks and words as the viewer ends,
+/// `events` being those that came since it did. What isn't kept, and why.
+fn keep_left(
+    app: &mut App,
+    events: impl IntoIterator<Item = Event>,
+    repo: Option<&Repo>,
+    prompts: bool,
+) -> Vec<String> {
+    let mut unkept = Vec::new();
+    for event in events {
+        match event {
+            Event::Asked {
+                found: Err(why),
+                wrote: true,
+                ..
+            } => unkept.push(why),
+            // What's kept isn't again: a thread would be another one.
+            Event::Decided(done) => {
+                let why = done.as_ref().err();
+                unkept.extend(why.map(|why| format!("a decision isn't kept: {why}")));
+                app.event(Event::Decided(done));
+            }
+            _ => {}
+        }
+    }
+    for errand in app.take_errands() {
+        if let (Errand::Asked { diff, wrote }, Some(repo)) = (errand, repo)
+            && wrote.is_some()
+        {
+            unkept.extend(diff.read(repo, wrote.as_ref(), prompts).err());
+        }
+    }
+    for mark in app.unkept_marks() {
+        if let Err(why) = mark.keep() {
+            unkept.push(format!("the mark isn't kept: {why}"));
+        }
+    }
+    if let Some(repo) = repo {
+        let (decided, diff) = app.unkept_decisions();
+        for deciding in decided {
+            if let Err(why) = deciding.keep(repo, &diff) {
+                unkept.push(format!("a decision isn't kept: {why}"));
+            }
+        }
+    }
+    unkept
+}
+
+/// Whether `errand` keeps something of the user's.
+fn keeps(errand: &Errand) -> bool {
+    matches!(
+        errand,
+        Errand::Mark(_) | Errand::Decide(..) | Errand::Asked { wrote: Some(_), .. }
+    )
+}
+
 /// Keeps `text`, a box's whose thread is gone, in a file of its own that
 /// the status bar names.
 fn keep_text(app: &mut App, text: &str) {
@@ -2303,12 +2667,12 @@ fn keep_text(app: &mut App, text: &str) {
     }
 }
 
-/// Keeps the comment's file at `path` under a name of its own, which the
-/// next comment's doesn't take; where it is now.
+/// Keeps the file at `path` that the user wrote in under a name of its own,
+/// which the next one's doesn't take; where it is now.
 fn keep(path: &Path) -> PathBuf {
     let kept = path.with_file_name(format!(
-        "dffy-comment-{}-{}.md",
-        std::process::id(),
+        "{}-{}.md",
+        path.file_stem().unwrap_or_default().display(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis())

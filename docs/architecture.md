@@ -8,6 +8,7 @@ dffy's priorities, in order, are performance, usability and developer experience
 
 - `dffy-core` is the library that decides what a diff means. It's versioned on its own and not published to crates.io. Its API is 0.x and unstable.
 - `dffy` is the binary that shows it in a terminal. It has no supported API.
+- `dffy-graph` draws graphs as text, for the Mermaid plugin and for dffy. It's versioned with the plugins and not published.
 - `xtask` is the benchmark tooling.
 - `plugins/` holds the plugins: two renderers (`markdown`, `mermaid`), the GitHub review plugin (`review-github`) and the agent plugin (`agent`). Each is a program of its own and is never linked into dffy.
 
@@ -26,7 +27,7 @@ A module imports only from its own layer and the layers below it:
 | 0 | `diff`, `patch`, `view`, `conflict` | memchr and rustc-hash. No git, no tree-sitter, no I/O or threads. |
 | 1 | `highlight`, `structural` | tree-sitter |
 | 2 | `git`, `watch`, `cache` | gix and the filesystem |
-| 3 | `document`, `annotation`, `navigate` | Everything below |
+| 3 | `document`, `annotation`, `navigate`, `outline`, `overview` | Everything below |
 
 Layer 1 is the exception. `highlight` and `structural` store results through `cache` and name blobs by `git::ObjectId`, and the grammar registry hashes grammar identities with gix. `suggest` imports nothing, and `git` uses it.
 
@@ -40,12 +41,13 @@ Layer 1 is the exception. `highlight` and `structural` store results through `ca
 | `structural` | The syntax-aware diff: anchoring, per-region matching, the result cache. |
 | `conflict` | Merge conflicts in a conflicted file: the marker rule, the regions the markers bound (settled by the index's sides where they read two ways), a choice per region, the text the choices resolve to, and the preview's hunks. |
 | `git` | Revision resolution (through gix), streaming change enumeration, content loading, and one side of a diff as a whole ([below](#git)). |
-| `git::spec` | `git diff`-style arguments resolved to the two sides of a diff. |
+| `git::spec` | `git diff`-style arguments resolved to the two sides of a diff, and to the commits those are. |
 | `git::tree` | Tree-to-tree and tree-to-index diffs as ordered merge-joins that skip equal subtrees. |
 | `git::status` | The working-tree side: a parallel stat scan of the index in index order, and the untracked walk. |
 | `git::rename` | Rename detection after enumeration, following git's diffcore-rename so pairs and scores match `git diff -M`. |
 | `git::changes` | A diff's file list kept current for watch mode, with the parsed index kept loaded. |
 | `git::checkpoint` | Checkpoints: the working tree as the uncommitted diff lists it, written as a commit under `refs/worktree/dffy/checkpoints/<n>`. Its tree is `HEAD`'s with the status scan's changes and the untracked files. The last 5 are kept per worktree. Taking one never touches the index, `HEAD` or the working tree. Comparing with one is `DiffSpec::Checkpoint`: the status scan against its tree, with untracked files paired to the tree's by path. |
+| `git::config` | A setting in git's config that names a program to run, without what a file in the working tree says of it. |
 | `git::conflict` | A conflicted file's conflicts as the index (stages 1 to 3) and the working tree have them, why one can't be resolved by region, and writing a resolution. |
 | `git::paths` | Two files or folders compared outside git, behind the same `Repo` handle. It walks both trees in step. A worker per core stats and compares files, and results come back in path order. |
 | `watch` | The file watcher: inotify and FSEvents backends, coalescing, ignore rules, polling. |
@@ -54,6 +56,19 @@ Layer 1 is the exception. `highlight` and `structural` store results through `ca
 | `document::blocks` | Rows a host inserts among a file's rows ([below](#documentblocks)). |
 | `annotation` | Ranges of a file's lines that something outside the diff holds on to, and where they land on a version of the file ([below](#annotation)). The viewer's comments are one source. |
 | `navigate` | Go-to-definition at one side of a diff, by matching names, resolved as far as the asking file tells ([below](#navigate)). |
+| `outline` | What one file's changes do to its definitions: each one new, removed, changed in its declaration or in its body alone, the changed lines outside all of them, and whether the file is code, tests, docs or other. Made from a file's diff, for a host to run on its worker threads ([below](#outline)). |
+| `outline::uses` | Which changed code uses which, across a diff's files, and which moved between them, by name ([below](#outline)). |
+| `outline::uses::reach` | Which new and changed functions a test reaches, by name ([below](#outline)). |
+| `outline::uses::codebase` | What all the code of one side says of a change: what relies on each definition, and which a test reaches ([below](#outline)). |
+| `outline::uses::silent` | The existing code that changes where no build tells what relies on it ([below](#outline)). |
+| `outline::uses::copied` | The new functions that are copies of others, the new code nothing names, and the code that came from another file ([below](#outline)). |
+| `outline::declaration` | A changed or removed declaration's text before and after, on a line each. |
+| `outline::digest` | Hashes of a change that a host keeps, to tell later whether it's still as it was. |
+| `overview` | What a change is as a whole: its size, its parts and which import which, what could break, and where to start reading ([below](#overview)). |
+| `overview::places` | The at most 10 places to look at in a change, and how many of each part's functions a test reaches ([below](#overview)). |
+| `overview::sure` | What's plain from a change itself: facts such as tests removed or warnings silenced, each with every place it was seen at, and apart from them what's only worth a look ([below](#overview)). |
+| `navigate::manifests` | The packages a package manager's manifest says it depends on. |
+| `navigate::direct` | The files one file's own code imports, at one side of a diff, with no index. |
 | `suggest` | Closest-name suggestions for "did you mean" hints. |
 
 #### `git`
@@ -110,7 +125,7 @@ A lookup can be cancelled between files. The working tree's changed files are ex
 
 1. Vendored and generated code goes last.
 2. A member of a type the asking file names goes first.
-3. A test's goes after other code, unless the asking file is a test's.
+3. A test's, a fixture's or a benchmark's goes after other code, unless the asking file is one.
 4. The asking file's package (by its nearest manifest) goes first.
 5. Other architectures go after the asking file's.
 
@@ -137,6 +152,103 @@ The asking file is parsed only for a lookup with a place, once, and the last 4 a
 
 `Navigator::references` searches a side for a name's uses, a step of files at a time, so a host streams them and stops between files. It goes closest files first. It skips comments and strings (those over several lines too, followed per language by `navigate::names::Comments`) and the line inside each definition that names it. It lists the lines of the first 200 files with one, at most 1000 a file, and counts the rest. A search steps only with the navigator that made it.
 
+#### `outline`
+
+`Outline::of` parses a file's two sides and matches their definitions by container, kind and name. Where several share them, they match by the lines the diff keeps, then by equal text, then by equal declaration, then in order. It keeps only what it lists, so the host can drop the diff.
+
+- The definitions are go-to-definition's and, from each language's `outline.scm`, the members that one leaves out, such as constructors and private members. They're never cached.
+- The syntax tree says where a body starts. A declaration is what's before it, its attributes included, compared without whitespace. A field's, a variant's, a constant's or a variable's is all but its value. A comment directly above a definition is part of it, but not of its declaration.
+- "Body only" is said of a function alone. A type is listed as changed only for lines that no listed member has, and otherwise only to hold the members listed under it. Kotlin's and Elixir's grammars mark no body, so their functions are only "changed".
+- A new or a removed type stands for its fields and variants, which aren't listed.
+- A definition is new or removed only when the diff changes a line of it, and one whose name is still in the text where the grammar lost it is neither. Code being written can hide the definitions after it, and `Outline::parse_errors` says which side doesn't parse cleanly.
+- Every changed line that isn't blank is an item's or in `Outline::outside`.
+- `Group::of` needs only a path, so a host can sort files before any is parsed. `Outline::shown_first` says which items come before a host's "N more".
+- A file with conflicts or a side over 512KB, or whose parse takes over 2s, has no items and says why.
+
+`Mentions::of` reads the names a file's changes use from its diff and its outline, with no parse: every name on an added line, comments and strings left out, with the item it's in. A changed function's calls on lines it keeps are read too. It needs no other file, so a host runs it in the job that makes the outline. `Uses` holds every file's, as they come, and answers for an item:
+
+- `used_by`: the changed code using it, matched by name between languages that see each other's. A function is used where it's called. A type's member is used where it's reached through something, and one whose name is a single word only where the changed code of the file names the type too. A call on a kept line uses only what changed its declaration or is removed.
+- `is_common`: its name is in too much of the changed code to read. `used_by` then lists none, and `still_used` says no.
+- `is_ambiguous`: another changed item has its name. A re-export doesn't make the definition it names ambiguous. `still_used`: it's removed, and changed code uses it.
+- `moved`: the new or removed item with its text, ignoring whitespace, when that's 3 lines or 40 bytes long. `Item::hash` is that text's.
+- `shown_first`: `Outline::shown_first` with new items that other files use, and without what moved. What only tests use doesn't count, but for a test's own helpers.
+
+A file read again takes the place of what it was, and no other is read again for it.
+
+**Reached by a test.** `Uses::reached` says of each new or changed function whether a test uses it, whether only code that a test reaches does, whether none does, or that it can't be told. It goes from the tests along what uses what, by name. No test is run. It leaves out what moved, examples, tests and their helpers, `main`, and functions with one line of code.
+
+- The change alone rarely tells that no test reaches something: code or a test that it leaves alone may. So `Reach::No` is then said only of new functions that nothing but new code uses.
+- A `Codebase` tells the rest. `Codebase::read` reads every file of code at the new side on several threads, changed or not. It isn't done on a side of over 4,000 files or 32MB of code.
+- It can't be told when a name may be another function's, for a method that std's types have too, for what a trait asks for, and for what's only reached through a program's `main`, which tests run whole. What such a function uses can't be told of either.
+- Reached means that a test leads there, not that it runs every path. A key handler's every action is reached by a test of one.
+
+**Changed silently.** `Uses::silent` lists the existing code that changes where no build tells whoever relies on it. Most of them are left alone by the change, so it needs the `Codebase`. Each has how many other files and definitions use it, and whether a test reaches it. What nothing uses is left out.
+
+- A function whose body changed, comments aside.
+- A constant, a variable or a field with another value.
+- In a language that nothing checks before it runs, what's gone while code still has its name.
+
+**Copies and code of no use.** With the `Codebase`, `Uses::copied` lists the new functions whose words are another function's, all of them or all but names. One of at least 6 lines and 40 words counts, and where the names differ, 10 lines and 100 words. `Uses::unused` lists the new functions, types and constants whose name is nowhere else on the new side, in code, text or data, where the language says that nothing outside the package may name them. Not what may run without being named: what a trait asks for, what has an attribute or a decorator. Nothing is said of C, whose macros make names, nor of Bash, Ruby, Lua, Elixir and Zig. Tests are left out of both.
+
+What most code uses and no test reaches comes first. Half as much is made of a function with less than an eighth of its lines changed, such as a dispatcher with an arm more.
+
+#### `overview`
+
+`Overview` joins what's known of a change's files. It decides no words or colors. The size and the parts come from the list of files and their line counts, so they're there before any file is read. The rest comes from three steps a host runs per file on its threads, in any order:
+
+- `Reading::of` makes the file's outline, and from the same parse keeps the text of the declarations it changes and removes. It takes the place of `Outline::of`.
+- `Imports::of` finds what the file imports on each side, with a `Navigator` per side and no index built.
+- `Evidence::of` finds what's plain from the file's diff, for `Overview::sure`. It parses a side only when a changed line may hold something, or the file may have tests.
+
+**Parts.** A part is a folder or a module, which is a file with the folder of its name. All the code starts as one. The largest part gives up its largest folder or module until there are about 8, and what's left of it stays a part. A module the change adds or removes whole comes out first, and isn't split itself. Parts too small to show join the one they share the most folders with. There are at most 10. A part that another is in is named the rest of it, and is with the rest of what it's in itself when it's under a tenth of the lines. A name leaves out the leading folders that all the parts in its language share. Once the arrows are known, a little part that none joins to another is with those that share no folder. Tests, docs and other files have no part, and neither does what's generated: lock files, snapshots, and code whose name or opening comment says that a program wrote it. `Overview::generated` counts that, which the size has among the other files. A comment can say it of any file, so one that only its comment says it of, before the change too if it was there, is `File::marked`: it's still among the places to look at.
+
+**Arrows.** One part imports another when a file of it imports one in the other's folder, whether or not the change touches that file. The imports are `navigate`'s, resolved to files, and never names matched. An arrow only the new side's changed files have is new, unless a file of the part that the change leaves alone has the import too, which `Overview::settle` reads those files to tell. Until it has, the arrow counts as kept. `Overview::arrows` lists every arrow added or removed between parts that were there, and of the rest as many as a map shows readably: those to new parts first, none that closes a loop, and none but a new part's that the others already lead to.
+
+**What could break.** A declaration that changed or went, in this order:
+
+1. Gone, and changed code still uses it. This is said only in languages that run such code, such as Python. Code that compiles uses another of its name.
+2. What's written, read or accepted changed: a Go field's tag, or an attribute such as `serde`'s.
+3. A type got looser, such as a parameter that takes `any` now.
+4. Changed, by how many other files' changed code uses it. What's in a language that nothing checks before it runs comes first.
+5. Public, with no changed code of another file seen to use it.
+6. The same, but not public, in a language that runs what would break. Where a build finds that, `Breaks::own` counts it instead.
+7. Only its attributes changed, a type is named by another path, or a union type has one more.
+
+What the code that uses it needs no change for isn't listed: docs, an optional parameter, a parameter called something else where it's passed by its place, or letting more use it. What moved isn't unless it's the first. Fields and variants of one type are one entry. So are an interface's method and those that implement it, and a type that's gone with its methods and what held it: `Break::also` has the rest.
+
+**What it touches.** `Overview::touches` tells by their paths alone which files are database migrations, API descriptions, permissions, deployment, infrastructure, dependencies or configuration. A path that only may be one isn't.
+
+**Read first.** The new part that the most parts import, then the existing files with the most lines changed, 3 to 5 in all. A removed line counts a quarter, and no definition counts for more than 200 lines, so generated tables don't lead.
+
+**Places to look.** `Overview::places` lists at most 10, each a definition, a file or a part, with its reasons and a digest of its code. A host keeps the digest with a mark that the user looked, so the mark lapses when that code changes. In this order, with a few of each kind at most:
+
+1. A declaration that's gone and still used, one whose format changed or whose type got looser, or one that changed where no build finds what it breaks and other files use it: in a language that nothing checks before it runs, or public in a package that's published.
+2. What changed silently and two definitions or more use.
+3. A file that makes its part import another it didn't before.
+4. A new part, those that most others import first, and a new file with a sixteenth of the code's new lines, one marked as generated too.
+5. Functions that no test reaches: their file, or the function when it's one alone.
+6. The files whose existing code changes most, but for one with a definition above.
+7. A declaration that changed and that a build checks, or that's public.
+
+Only Cargo and npm packages are known to be published, unless they say they aren't. Of a Cargo one that's the modules its library says are public.
+
+A place inside another isn't listed. Its reasons are the other's.
+
+**What's sure.** `Overview::sure` gives facts, each a kind with every place it was seen at: its file, side, lines and text. It's told from the syntax trees, so in a comment only what opens it counts, and in a string only a host, SQL and a secret. A kind is a fact only in the languages it's proven in: about 50 of its places in real changes were read, or all there were, and at most one in fifty was wrong. The table of those is in `overview::sure::proof`. Elsewhere it's in `Sure::look`, what's worth a look and may be nothing.
+
+- Tests: added, removed, skipped, the only ones run, and those that expect something else now, in an assertion or a snapshot: `Seen::about` is the assertion that was there. A test is the same one by its name, by what it does, or by 60% of its words. One that's gone may be replaced, which is only worth a look, when the change adds more than one test for every 50 gone, or 85% of its words are on lines the change adds.
+- Errors thrown away, crashes left in and debug prints, outside tests, examples and code that runs only where it's built. Each language says what's one. What's often harmless isn't: in Rust `let _ =`, an empty `Err(_)` arm, `expect`, and unwrapping a lock.
+- Warnings silenced, outside tests and in them. Things left to do, and at least 3 lines of code commented out.
+- Checks turned off: a GitHub workflow's step gone, one that may fail and stop nothing in a workflow that was there, and a rule that lets more pass than it did.
+- What a SQL migration does, but for what undoes it.
+- What the code can now do to the outside world, in Go, JavaScript, TypeScript, Python and Rust, outside tests, examples, docs and scripts: hosts it talks to, settings it reads from the environment, programs and shells it starts, files it writes or deletes, text it runs as code or puts in a page as HTML, safety checks it turns off, SQL joined with a variable, routes, ports and cookies, and what it starts in the background. It's told by the names the code calls, so what's called through another isn't seen, and it's not said whether any of it is safe. With the `Codebase`, a host, a setting, a program or a safety check that no code has but the lines the change adds is a kind of its own, the first. A key is seen by its shape, in scripts and in files that aren't code too, and no fact's text has more of it than the start. What's only called a secret, and reads as no words, is worth a look.
+- With the `Codebase`: dependencies added, removed, or moved to a version that may break what uses it, public names removed from a published package, and copied functions. Such a version has another first number, or for Cargo, npm and Composer another first one that isn't 0. A package kept in the repository is no dependency, and one whose version its workspace says counts where that does.
+- Always worth a look: existing code that changed silently, declarations that changed, code that only moved from another file, new code that nothing names, and parts that no import joins, which could have been a change each.
+
+What's on both sides of the change cancels out: the same line in any file, which moved, or as many of a kind in one hunk, whose lines changed around it. A host, a setting, a program, a route or a secret cancels by its name instead, and counts once. Nothing is said of generated code and of fixtures. `Sure::unread` has the files that couldn't be read, and `Sure::whole` says whether the `Codebase` was there.
+
+**What a change means.** `Overview::means` says what a declaration's change means for the code that uses it, as data a frontend words: what callers pass or get otherwise, who may use it, a type's fields and variants that came or went, a constant's value. It's read from the declaration's text before and after, and from nothing else. Where that doesn't plainly say it, as for a parameter that may only be called something else, there's nothing. Functions in Kotlin, whose bodies the grammar doesn't mark, say nothing.
+
 ### `dffy`
 
 The `dffy` binary: CLI, printed output, pager mode, the viewer, the MCP server and the watch broker. It's also a library so the benchmarks can reach it.
@@ -145,23 +257,27 @@ The `dffy` binary: CLI, printed output, pager mode, the viewer, the MCP server a
 |---|---|
 | `cli` | clap definitions. Inserts the default `diff` subcommand. |
 | `config` | The config file, every key with its default, value sources. |
-| `state` | Remembered viewer settings in `$XDG_STATE_HOME/dffy/state`. |
-| `keys` | Named actions and the key tables: the main one, the tree's, a thread's and the command panel's. |
+| `state` | Remembered viewer settings in `$XDG_STATE_HOME/dffy/state`, and what the user was told once. |
+| `keys` | Named actions and the key tables: the main one, the tree's, the overview's, a thread's and the command panel's. |
 | `docs` | The generated reference pages (`dffy config --markdown`). |
 | `theme` | Roles, themes and tints. Tints mix a hue into the background in Oklab. The added, removed, moved and modified hues share one OKLCH lightness and chroma, so their tints read equally strong on any background. A built-in theme's modified color is its palette's blue, unless that blue is a purple or a teal that moved or added code would share (Dracula, Gruvbox, Nord). Those get a blue of the same lightness and chroma. |
 | `output` | Terminal facts, color decisions, stdout or a pager process. |
 | `print` | Printed output from the repository, streamed file by file: the threads and output budget around the core's per-file steps, and the layout of each file. |
-| `encode` | The core model as JSON, the one encoding `--json`, MCP and the control API share. It writes the header, file and end objects of [json.md](json.md) with their hunks, lines and annotations, by hand from the core's per-file steps, and where each thread is placed. A file object can hold a window of its hunks, for hosts that page. |
+| `encode` | The core model as JSON, the one encoding `--json`, MCP and the control API share. It writes the header, file and end objects of [json.md](json.md) with their hunks, lines, outlines and annotations, by hand from the core's per-file steps, and where each thread is placed. A file object can hold a window of its hunks, for hosts that page. |
 | `json` | `--json`: `encode`'s objects as JSON Lines, streamed through `print`'s writer. |
-| `mcp` | `dffy mcp`, the Model Context Protocol server ([mcp.md](mcp.md)). Hand-written JSON-RPC over stdio on the `plugin` module's JSON, both protocol eras, the tools (with `encode`'s file objects and placements), cursors and the text rendering. The viewer tools go through `control::client`. `definitions` keeps a navigator per version asked about across calls, its index built on threads of its own between them. |
+| `mcp` | `dffy mcp`, the Model Context Protocol server ([mcp.md](mcp.md)). Hand-written JSON-RPC over stdio on the `plugin` module's JSON, both protocol eras, the tools (with `encode`'s file objects, outlines and placements), cursors and the text rendering. The viewer tools go through `control::client`. `definitions` keeps a navigator per version asked about across calls, its index built on threads of its own between them. |
 | `control` | The control API ([control.md](control.md)): its newline-delimited JSON on the `plugin` module's JSON, the handshake, capabilities and schema. `control::server` is dffyd's side: registered views, requests handed to their viewers and answers back, the sessions listening for threads, subscriptions. `control::viewer` is a viewer's registration, made again when dffyd goes. It holds the connection on its own threads, turns requests into commands for the viewer's loop and encodes what the view answers. `control::client` connects from outside and finds the view a command means, for `dffy ctl` and the MCP server. `control::listen` is `dffy comments listen` and `listening`, an agent's session waiting for threads and reporting what it did. |
 | `no_index` | Deciding when two arguments are paths to compare rather than revisions, and naming the comparison (`git difftool`'s temporary copies included). |
 | `pager` | Pager mode: the stdin reader and line splitting, streaming the core's `patch` events into rendered rows, and `--color-only`. |
 | `plugin` | Renderer plugins: the `render` setting, finding `dffy-render-<name>` on `PATH`, running one with a timeout, the protocol's JSON. Its submodules are below the table. |
 | `review` | Review comments: the comments file's format and the operations that write it under a lock. Its submodules are below the table. Nothing in it draws or reads keys. A word that points to an action carries a `Hint`, and the frontend says it with the key it binds. |
+| `checks` | The user's own commands that check a change ([checks.md](checks.md)), as a state machine for a frontend: what's read on another thread, what may run and why not, the run and what it says. `checks::command` reads the commands. `checks::code` is the digest of the code a result is of: every file's path, mode and content, from the index and the status scan for the working tree, or from a tree. `checks::run` is `dffy __check`, the process between dffy and a check that leaves the terminal's session, so nothing the check does reaches it, and ends what the check started with the check or with dffy. `checks::kept` keeps results in `dffy/checks.json` of the shared git directory, and what the user agreed to run in the state directory. |
+| `asked` | What the user asked their coding agent for ([asked.md](asked.md)). `asked::hear` is `dffy asked add`, an agent's hook. `asked::kept` keeps the prompts, and what's written by hand for a diff, in `dffy/asked.json` of the worktree's own git directory. `asked::about` says which of them a diff is about. What a frontend gets is `Asked`: all of them, the few to show, and the text for an agent. |
+| `locked` | Writing the files more than one dffy writes: under a lock, replaced whole. `listed` is those that hold a list. |
+| `ours` | What this user's dffy kept in a repository, told from what came with it by digests in the state directory. A check's result, what an agent said of a change and what the user decided on it count only when they're its own. |
 | `fuzzy` | Fzf-style matching for the filters of the picker, the panels and the lists. |
 | `render` | The core's `view` rows turned into cells (split, unified, stat): widths, wrapping, the role for each line's state, and escaping. Printed output and the viewer share it. It decides nothing about what a line is. |
-| `columns` | How many columns text takes. Everything that places or cuts text measures by it, the grid included; the Mermaid plugin has its own copy for what plugins lay out. |
+| `columns` | How many columns text takes. Everything that places or cuts text measures by it, the grid included; `dffy-graph` has its own copy for what it and the plugins lay out. |
 | `term` | The terminal layer: cell grid, raw mode, input parsing, OSC 52, OSC 7501. |
 | `terminal` | Which terminal dffy runs in, innermost first, read from the environment alone. It builds the command that opens a new tab there at a directory, running the shell or a program such as a coding agent a thread is handed to. The directory and each word of the program are always separate arguments. Where there's no such command, it builds the shell-quoted `cd` to copy instead. The viewer runs the command. |
 | `tui` | The viewer (submodules below). |
@@ -176,7 +292,7 @@ The `plugin` submodules:
 
 - `plugin::rpc` is dffy's side of a long-lived plugin process speaking JSON-RPC over stdio, shared by every such kind of plugin. The process starts in its own session, through `dffy __review-plugin`, because std can start one only from unsafe code. It's restarted when it crashes. The module owns `initialize` and the cache of its answer, request ids, pending requests, cancelling and closing. One thread writes requests, building each as it's written. Another reads answers and notifications and hands them to the plugin kind.
 - `plugin::review` runs review plugins (`dffy-review-<name>`), one process per repository. It makes the requests, reading the review's comments file into them, applies the comment operations the plugin sends, and hands the rest to the viewer as events.
-- `plugin::agent` runs the agent plugin (`dffy-agent`), one process per viewer. It starts on the first ask, its `initialize` is never cached, and closing waits a moment for it to stop its agents. It picks the agent for an ask from what `initialize` listed.
+- `plugin::agent` runs the agent plugin (`dffy-agent`), one process per viewer. It starts on the first ask, its `initialize` is never cached, and closing waits a moment for it to stop its agents. It picks the agent for an ask from what `initialize` listed. An ask's agent runs in the working tree, or in an empty directory the module makes for the ask and removes as it ends.
 
 The `review` submodules:
 
@@ -185,6 +301,9 @@ The `review` submodules:
 - `review::prompt` turns a thread or a selection into the plain-text prompt a coding agent answers: its comments, where it is, the lines around it and the file's changes near it. It trims to a size and marks every cut. Copy as prompt, `dffy comments prompt` and MCP's `thread_prompt` use it.
 - `review::session` is the review session with a review plugin, as a state machine. It takes intents, the plugin's answers and pushes, and returns effects for the frontend to carry out: ask the plugin, show a range, place threads again, say something.
 - `review::ask` keeps the asks to a coding agent, one per thread, through the same effects. It writes an answer as the agent's reply through the comments file's write.
+- `review::groups` has an agent sort a diff's changes into groups or several of them read the whole diff, one run at a time, through the same effects. `groups::request` reads the diff on a thread of the frontend's and makes the prompt. `groups::answer` takes what's whole of the JSON that comes back. `groups::kept` keeps each diff's last groups and its last summary, in `dffy/groups.json` and `dffy/summaries.json` of the shared git directory, outside the cache as they were paid for. `groups::looked` keeps which of a diff's places the user looked at the same way, in `dffy/looked.json`. For groups, a change is told apart by its path, its outline id and its hash. `Sorted` is the only way to read a result, and puts every change of the diff in one group or among those not sorted. The problems found become threads through the comments file's write.
+- `groups::summary` is what an agent that read a diff says of it. `summary::request` makes the prompt, which tells it what a decision is and where to look, from the overview, and has what changes in its files. `summary::split` gives each of several agents its files, when a change is too large for one. `groups::readers` makes their asks, a few at once, `groups::took` is what they took, and `summary::merge` puts what they said together. `summary::order` is the last ask, which puts their decisions in order. `summary::place` is where they read the change: the working tree with the diffs beside it, or a copy they share. `summary::telling` takes each thing one says as it comes, and `summary::mend` reads JSON that isn't written right.
+- `groups::decisions` is what's to decide on a diff. `decisions::raised` is the decisions an agent raised, each with the lines that prove it. `decisions::settle` finds those lines in the code as it is now, on a worker. `decisions::marks` keeps what the user did about each, in `dffy/decided.json`, and starts the threads for those that are fixed or asked about. `decisions::checks` is what the user's checks and the review host's say, as one list. `Grouping::sheet` is the only way to read all this, and the one place that says whether the change can go in.
 
 The viewer's submodules, under `tui`:
 
@@ -193,8 +312,10 @@ The viewer's submodules, under `tui`:
 | `app` | State and event handling ([below](#the-viewers-app)). |
 | `comments` | Drawing comment threads' boxes, and the comments panel over `review::listing`'s list. |
 | `view` | The screen layer over the core's `Document` ([below](#the-viewers-view)). |
-| `worker` | The change-set thread, and the pool that runs diffs, annotation placement, renderings, the core's `File::prepare` steps and go to definition's requests to the navigator helper off the UI thread. `app` turns the screen's `missing()` into the pool's jobs. The definitions index is built in the helper's process, not on the pool, and the helper pushes how far it is, an event the viewer takes like any other. |
-| `tree`, `picker`, `commands`, `help` | The file tree, the file picker, the command panel, the key list. |
+| `worker` | The change-set thread, and the pool that runs diffs, annotation placement, renderings, the core's `File::prepare` steps, go to definition's requests to the navigator helper and the change outline's files off the UI thread. `app` turns the screen's `missing()` into the pool's jobs. An outline diffs its file itself and is read after every other job, leaving one worker free where the pool has several. With the outline on, the rest of the diff's outlines are a pass of their own, as the count pass is: handed over once per list, read a file at a time when there's nothing else to do, the counting included, and dropped with the outline. With the overview open, which waits for all of them, the threads that count read them too, and each gives what the overview takes of a file. The definitions index is built in the helper's process, not on the pool, and the helper pushes how far it is, an event the viewer takes like any other. |
+| `tree`, `picker`, `commands`, `help` | The file tree, the file picker, the command panel, the key list. `tree::outline` is what the tree holds while it's the change outline: the files' outlines, the rows they open to and what those say of uses. `tree::groups` is the rows of an agent's groups, which can take the files' place. A worker puts the changes in the groups, when a file is read again or the groups are others. |
+| `uses` | What the outline's rows say of uses, put together by a worker: the viewer hands over each file read and asks for the files it shows, so the core's `Uses` never runs on its thread. |
+| `overview` | What the overview says of the change, put together by a worker from the list and each file read, as the core's `Overview` takes longer than a frame. `overview::page` is the page it's on. It opens on what there's to decide (`page::board`): the headline, the list of decisions, or of what's plain from the change before an agent read it (`board::facts`), and beside it the code of the one selected (`overview::proof`, which a worker reads) or the map. Its details are a list of sections, each with the fewest rows it's of use in and those it would fill, which the screen's rows are dealt out among; the entries to select; and the drawing. What one decides by comes first there (`page::decide`), then the rest, where a new section is one more in the list (`page::sections`). `overview::purpose` and `overview::places` are the words of what the authors say the change is for and of the places to look at. `overview::output` is a check's output, or a text the page cut, whole. |
 | `peek` | Go to definition on screen: the list of names on a line, and the peek, a block of fixed height under the line with a definition's code beside the name's definitions. |
 | `chrome` | The frame. |
 | `piped` | Diffs from a pipe: the reader thread, its backpressure, and the spill file that keeps patches out of memory until drawn. |
@@ -210,6 +331,10 @@ Input reaches the overlays, the panels and the key tables in a fixed order, and 
 - `app::checkpoint` has the loop take a checkpoint on its own thread, including before threads are handed to an agent. It switches the list to the changes since the latest checkpoint and back, as a new range.
 - `app::review` is review mode's keys and overlays, the review picker and the post dialog, over `review::session`, whose effects it carries out. Updating a review or opening another goes through the change-set thread as a new range, the way watch mode's refreshes do.
 - `app::control` carries out the control API's commands, which arrive as `Event::Control`. It answers requests waiting for a file's diff once the diff is in, and pushes subscribed events.
+- `app::outline` is the change outline: turning the tree into it, asking the pool for the outlines of the files near the tree's screen and the open ones, once per version, and of the rest behind all else, and showing in the diff what its rows stand for.
+- `app::overview` is the overview: opening it over the diff with the tree as the outline under it, so each file is read once for both, handing the worker the list and the files, the page's keys, and the outline it opens into and comes back from.
+- `app::deciding` is what the overview has one decide by, over `checks`, `asked` and `review::groups`: the keys on a decision and what's next with none left, the key that runs the checks, with its question, the marks on the places looked at, and what the page says of all of it. What takes a file or a process goes to the loop as an `Errand`, done on a thread of its own.
+- `app::groups` is an agent's groups in the outline and its reading of the change for the overview, over `review::groups`: the one key that starts a run, the reading of the diff and of the groups kept, which the loop does on a thread of their own, and the block that says what the selected group is.
 - `app::listeners` is the sessions listening for threads in the view's working tree, which of them a hand-over goes to, and the list to pick from.
 - `app::peek` is go to definition:
   - It keeps a navigator per version of the diff, made on the first ask about it from everything that differs between the diff's snapshots, whatever paths the view lists. The definitions read are shared between them.
@@ -222,9 +347,19 @@ Input reaches the overlays, the panels and the key tables in a fixed order, and 
 
 It owns row heights when wrapping, scrolling and keeping the screen full, opening a file a few rows above its first change, drawing, the overview column, selections and the mouse. It reports what `Document::missing` names for the rows drawn in the last frame.
 
-- The shown file's threads, the text box and the go-to-definition peek are core blocks. `view::Boxes` measures each box by width (folded or not, with the text box in it) for the core and draws it a row at a time, so a frame with boxes on screen is copied until a box's displayed age changes.
+- The shown file's threads, the text box, the go-to-definition peek and what an agent says of the selected group are core blocks. `view::Boxes` measures each box by width (folded or not, with the text box in it) for the core and draws it a row at a time, so a frame with boxes on screen is copied until a box's displayed age changes.
 - `view::select` is the selections: lines, text in a comment, what's under the pointer, and copies.
 - `view::rendered` turns a renderer's blocks into a rendered `File`.
+
+### `dffy-graph`
+
+Graphs drawn as text in cells. It knows no format, color or key. A `Graph` is nodes, edges and groups, each node and edge with a `Role` (new, changed, removed or plain) when it's of a change. A `Drawing` is lines of spans, each saying which part of the graph it is and its role, for the caller to style, and the cells each box takes. `Graph::draw` fits a width by wrapping labels, and `draw_folded` also moves boxes out of layers that are too wide, into as few rows as it can.
+
+| Module | What it owns |
+|---|---|
+| `canvas` | A grid of cells, in whatever styles the caller has. Lines are kept as the directions each cell joins, so meeting and crossing lines become the right junction in any drawing order. |
+| `layout` | The layered layout, in the manner of Sugiyama: back edges reversed, longest-path layers, placeholders for long edges, barycenter ordering with groups kept together, least-squares placement, one track per bending edge between layers, and frames. It works in layer/along-layer coordinates, so top-down and left-right graphs share it, and bottom-up and right-left are flips. |
+| `columns` | How many columns text takes: dffy's rule. |
 
 ### `plugins/markdown`
 
@@ -236,10 +371,8 @@ It owns row heights when wrapping, scrolling and keeping the screen full, openin
 
 | Module | What it owns |
 |---|---|
-| `canvas` | A grid of cells. Lines are kept as the directions each cell joins, so meeting and crossing lines become the right junction in any drawing order. |
-| `flowchart` | The flowchart parser. |
-| `flowchart::layout` | The layered layout, in the manner of Sugiyama: back edges reversed, longest-path layers, placeholders for long edges, barycenter ordering with subgraphs kept together, least-squares placement, one track per bending edge between layers, and frames. It works in layer/along-layer coordinates, so top-down and left-right charts share it, and bottom-up and right-left are flips. |
-| `sequence` | Sequence diagrams: parser, column spacing, and a block per statement. |
+| `flowchart` | The flowchart parser, into a `dffy-graph` graph. |
+| `sequence` | Sequence diagrams: parser, column spacing, and a block per statement, drawn on `dffy-graph`'s canvas. |
 
 Each module draws once, at the narrowest label wrap that fits the width, and measures sizes before drawing. Past the size limits in [plugins.md](plugins.md#the-mermaid-plugin), the library returns nothing. Layout cost grows with edges times layers, and drawing cost with the drawing's area.
 
@@ -490,9 +623,10 @@ A dependency must be an established crate, added only when a few lines can't do 
 | Crate | Direct dependencies |
 |---|---|
 | dffy-core | gix, tree-sitter with 30 grammars, ignore, memchr, rustc-hash, thiserror, objc2 (macOS), rustix (Linux) |
-| dffy | dffy-core, clap (with clap_complete and clap_mangen), pulldown-cmark, rustix, signal-hook, unicode-width, nix (macOS) |
+| dffy | dffy-core, dffy-graph, clap (with clap_complete and clap_mangen), pulldown-cmark, rustix, signal-hook, unicode-width, nix (macOS) |
 | `plugins/markdown` | dffy-render-mermaid, pulldown-cmark, serde_json |
-| `plugins/mermaid` | serde_json, unicode-width |
+| `dffy-graph` | unicode-width |
+| `plugins/mermaid` | dffy-graph, serde_json |
 | `plugins/review-github` | serde_json |
 | `plugins/agent` | rustix, serde_json |
 | `xtask` | serde_json, portable-pty, vt100, perf-event2 (Linux) |

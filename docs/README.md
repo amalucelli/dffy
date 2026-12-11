@@ -11,6 +11,8 @@
 - [config.md](config.md): the config file, every setting (generated), remembered settings.
 - [themes.md](themes.md): built-in themes and writing your own.
 - [git.md](git.md): dffy as git's pager, `git add -p` filter and `git difftool`, staging, checkpoints, merge conflicts, repositories without commits, line endings.
+- [checks.md](checks.md): your own commands that check a change, such as a linter and tests: naming them in git's config, running them, and how long a result holds.
+- [asked.md](asked.md): what you asked your coding agent for: what dffy keeps of it, where and until when, which prompts a diff is about, and how an agent's hook hands them over.
 - [watch.md](watch.md): watch mode, the `dffyd` broker, the Linux inotify limit, macOS.
 - [plugins.md](plugins.md): experimental plugins. Renderers, the rendered view and the Markdown plugin, review plugins, the agent plugin and its recipes, their protocols, and writing your own.
 - [review-github.md](review-github.md): `dffy-review-github`, the experimental review plugin for GitHub pull requests: how it opens, imports, posts and watches a PR, and what it keeps.

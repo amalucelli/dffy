@@ -15,8 +15,8 @@ categories = ["command-line-utilities", "development-tools"]
 workspace = true
 
 [dependencies]
+dffy-graph = { version = "0.7.0", path = "../../crates/dffy-graph" }
 serde_json = "1.0.154"
-unicode-width = "0.2.3"
 
 [dev-dependencies]
 insta = "1.49.0"

@@ -6,6 +6,7 @@
 
 mod changes;
 mod checkpoint;
+mod config;
 mod conflict;
 mod paths;
 mod rename;
@@ -27,15 +28,17 @@ use gix::bstr::{BStr, BString, ByteSlice};
 
 pub use changes::{ChangeSet, Update};
 pub use checkpoint::{Checkpoint, KEPT_CHECKPOINTS, WhichCheckpoint};
+pub use config::TrustedConfig;
 pub use gix::ObjectId;
 pub use paths::{Compare, Endpoint};
-pub use spec::{DiffSpec, Revisions};
+pub use spec::{DiffSpec, Ends, Revisions};
 pub use stage::{Applied, Edit, Picked};
 pub use stats::StatStore;
 pub(crate) use status::excludes_file;
 pub use suggestion::NewSide;
 pub(crate) use suggestion::check_suggestion;
 
+use crate::cache::digest;
 use crate::diff::{self, Hunk, Options, Text};
 use crate::view::Staging;
 
@@ -1003,6 +1006,58 @@ impl Repo {
             }
         }
         Ok(out)
+    }
+
+    /// Gives `diff`, of a file that's binary or too large, the ids of its
+    /// working-tree sides, so that another version of the file is another
+    /// change to [`crate::outline::digest`]. It reads the file again.
+    pub fn identify(&self, diff: &mut FileDiff) {
+        if !diff.binary && !diff.too_large {
+            return;
+        }
+        let change = &mut diff.change;
+        let paths = [change.old_path().to_owned(), change.path.clone()];
+        for (path, side) in paths.iter().zip([&mut change.old, &mut change.new]) {
+            if let Some(Side::Worktree { mode, id: None }) = *side
+                && let Ok(id) = self.content_id(path.as_bstr(), &Side::Worktree { mode, id: None })
+            {
+                *side = Some(Side::Worktree { mode, id });
+            }
+        }
+    }
+
+    /// The id git would store the file at `path` on `side` under; `None`
+    /// once it's gone from the working tree. One there that's too large to
+    /// diff has an id of its size and time instead, as reading it could take
+    /// seconds.
+    ///
+    /// # Errors
+    ///
+    /// See [`Repo::load`].
+    pub fn content_id(&self, path: &BStr, side: &Side) -> Result<Option<ObjectId>> {
+        use std::os::unix::fs::MetadataExt as _;
+        if let Some(id) = side.id() {
+            return Ok(Some(id));
+        }
+        let found = self.size(path, side).and_then(|size| {
+            if size >= MAX_DIFF_BYTES
+                && let Some(meta) = self.on_disk(path).and_then(|file| file.metadata().ok())
+            {
+                let time = (meta.mtime(), meta.mtime_nsec());
+                return Ok(digest(format!("large {size} {time:?}").as_bytes()));
+            }
+            let content = self.load(path, side)?;
+            let mut text = format!("blob {}\0", content.len()).into_bytes();
+            text.extend_from_slice(&content);
+            Ok(digest(&text))
+        });
+        match found {
+            Ok(id) => Ok(Some(id)),
+            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Counts the added and removed lines of `change` without building hunks

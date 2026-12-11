@@ -9,7 +9,7 @@ How dffy's speed is measured: the gate that checks a change against an earlier c
 
   | Group | Runs |
   |---|---|
-  | `frame` | the divan benchmarks in `crates/dffy/benches/frame.rs`: drawing, scrolling, searching and preparing files in the viewer |
+  | `frame` | the divan benchmarks in `crates/dffy/benches/frame.rs`: drawing, scrolling, searching and preparing files in the viewer, with its tree, overview, outline and groups over the whole range, picker and peek |
   | `engine` | the divan benchmarks in `crates/dffy-core/benches/engine.rs`: line diffs and enumerating changes |
   | `pty` | the `first_frame` example: dffy's first frame in a pseudo-terminal |
   | `count` | the `count_pass` example: the file tree's line counts over the range, checked against each file's diff |

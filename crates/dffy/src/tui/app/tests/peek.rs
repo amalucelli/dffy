@@ -1216,6 +1216,44 @@ fn a_refresh_moving_the_searched_version_stops_the_search() {
     assert!(uses.contains(&"mm/z.c".to_owned()), "{uses:?}");
 }
 
+/// `K` on a definition's row in the outline peeks under it at the lines
+/// using it; on a removed one's, at those of the newer version. On other
+/// rows it's the line's names, as in the diff.
+#[test]
+fn k_on_an_outline_row_lists_its_uses() {
+    let mut f = Fixture::new(160, true);
+    f.rewrite("mm/a.c", "int a;\n");
+    f.run(|_| true);
+    f.app.show_outline();
+    f.run(|_| true);
+    let shown = |f: &Fixture| {
+        let file = f.app.doc.document.pos.file;
+        f.app.doc.document.files()[file].change().path.clone()
+    };
+    for (keys, path) in [("jljK", "mm/x.c"), ("hkkljK", "mm/a.c")] {
+        for c in keys.chars() {
+            f.key(Key::Char(c));
+        }
+        assert_eq!(f.app.pane, Pane::Diff);
+        f.run(|_| true);
+        assert_eq!(shown(&f), path);
+        assert!(f.app.doc.peek_shown(), "{path}");
+        let peek = f.app.doc.def_peek().expect("open");
+        assert!(peek.on_a_use(), "{}", f.current());
+        assert_eq!(
+            (peek.name.as_str(), peek.version.as_str()),
+            ("kmalloc_array", "working tree")
+        );
+        assert_eq!(f.current(), "mm/use.c:5", "{path}");
+        f.key(Key::Esc);
+        f.key(Key::Tab);
+    }
+    f.key(Key::Char('h'));
+    f.key(Key::Char('K'));
+    assert!(f.app.doc.def_peek().is_none());
+    assert!(f.app.navigation.names().is_some(), "{}", f.message());
+}
+
 /// A refresh whose list is shorter leaves the viewer's work valid before
 /// the next frame: the files the last frame showed may be gone.
 #[test]

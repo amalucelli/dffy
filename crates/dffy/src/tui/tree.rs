@@ -11,22 +11,37 @@
 //! for every row, and names are cut to fit it whether or not their own
 //! counts are known. The column changes width once, when every file is
 //! counted.
+//!
+//! It turns into the change outline and back ([`Tree::set_outline`]): its
+//! code files come first, tests, docs and other files in groups below, and
+//! a file opens to the definitions it changes. An agent's groups of those
+//! can take the files' place ([`Tree::set_groups`]).
+
+mod groups;
+mod outline;
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use dffy_core::bstr::{BString, ByteSlice};
+use dffy_core::bstr::{BStr, BString, ByteSlice};
 use dffy_core::document::{Counts, Side};
+use dffy_core::outline::{Group, Id};
 use dffy_core::view::Attributes;
 
+pub(super) use self::outline::Held;
+use self::outline::{Outlines, Shown};
 use super::comments::look_role;
 use super::fuzzy;
 use super::picker::Paths;
+use super::uses::{Answer, Links};
 use super::view::Entry;
+use super::worker::{Changed, Read, UsesJob};
 use crate::columns::Columns as _;
 use crate::render::{escape, stat};
 use crate::review::model::Comments;
+use crate::review::session::plural;
 use crate::term::Grid;
 use crate::theme::{Role, Style, Theme};
 
@@ -86,14 +101,24 @@ enum Kind {
     },
 }
 
-/// The kinds of file the tree keeps apart, in the document's order: the
+/// The kinds of file the tree keeps apart, in the order they show: the
 /// diff's files, untracked ones among them, then those opened outside it.
 /// The diff's files are at the top level until a file outside it is
 /// opened; then each kind has its group. The files of a commit's tree go
 /// under the commit instead.
+///
+/// In the outline the diff's tests, docs and other files have groups too,
+/// and its code has none, which the group's heading would call all that
+/// changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Section {
     Changed,
+    /// The outline's.
+    Tests,
+    /// The outline's.
+    Docs,
+    /// The outline's.
+    Other,
     /// Files the diff doesn't list, shown whole
     /// ([`Source::Unchanged`](dffy_core::document::Source::Unchanged)).
     Unlisted,
@@ -108,10 +133,29 @@ impl Section {
         }
     }
 
+    /// The outline's section for the diff's file at `path`.
+    fn outlined(path: &BStr) -> Self {
+        match Group::of(path, crate::grammars()) {
+            Group::Code => Self::Changed,
+            Group::Tests => Self::Tests,
+            Group::Docs => Self::Docs,
+            Group::Other => Self::Other,
+        }
+    }
+
+    /// One only the outline has: it starts folded, and its folders fold
+    /// apart from those of their path elsewhere.
+    fn in_outline(self) -> bool {
+        matches!(self, Self::Tests | Self::Docs | Self::Other)
+    }
+
     /// Its row's words, and its name among collapsed paths.
     fn label(self) -> &'static str {
         match self {
             Self::Changed => "Changed in this diff",
+            Self::Tests => "Tests",
+            Self::Docs => "Docs",
+            Self::Other => "Other files",
             Self::Unlisted => "Not in this diff",
         }
     }
@@ -165,12 +209,58 @@ struct Row {
     node: usize,
     /// The first directory of a chain; `node` otherwise.
     top: usize,
-    depth: usize,
+    depth: u32,
+    /// Which row under the file, from 1; `None` for the file's own. Kept
+    /// small: every file of the tree has a row.
+    line: Option<NonZeroU32>,
+}
+
+impl Row {
+    /// Its place among the rows under its file, when it's one of those.
+    fn under(self) -> Option<usize> {
+        self.line.map(|n| n.get() as usize - 1)
+    }
+}
+
+/// What a row is of, to find it again as rows come and go: its node, and
+/// which of the rows under the file it is when it's one of those.
+struct Spot {
+    node: usize,
+    held: Option<Held>,
+}
+
+/// A [`Spot`] as a tree built anew finds it, its nodes being others.
+struct Named {
+    path: BString,
+    dir: bool,
+    held: Option<Held>,
+}
+
+/// Where a tree is: its selected row, and the first it shows.
+pub(super) struct Here {
+    named: Option<Named>,
+    scroll: usize,
+}
+
+/// What a row under an open file of the outline is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Under {
+    /// A change, at this side's lines from this one to before that.
+    Change(Side, (usize, usize)),
+    /// What the rest of the file's changes are under.
+    More,
+    /// Why no changes are listed, or some may not be.
+    Note,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
     File(usize),
+    /// A row under file `file`, open in the outline.
+    Under {
+        file: usize,
+        at: Under,
+    },
     /// A file the diff doesn't list, in the all-files mode (see
     /// [`Tree::all_path`]).
     Path(usize),
@@ -181,6 +271,15 @@ pub(super) enum Item {
     Commit {
         file: usize,
         open: bool,
+    },
+    /// The row saying which agent sorted the outline's changes.
+    Sorter,
+    /// An agent's group: its first change's file, and the first of its
+    /// lines there.
+    Group {
+        open: bool,
+        file: usize,
+        line: Option<(Side, usize)>,
     },
 }
 
@@ -263,6 +362,112 @@ fn place_counts(
     (stats_x, placed)
 }
 
+/// The columns each of the outline's counts takes: a letter and two digits
+/// after a blank, which a third takes.
+const MARK_COLUMNS: usize = 4;
+
+/// In place of the counts of a file whose outline couldn't be read.
+const NO_OUTLINE: &str = "–";
+
+/// What the title starts with where it says the way back to the overview.
+const OVERVIEW: &str = " Overview";
+
+/// The least room what a row says of its uses is cut to.
+const MIN_USES: usize = 5;
+
+/// Where an outline row's counts of new, changed and removed definitions
+/// go, as [`place_counts`] places a file's lines, by the letters and the
+/// roles of their rows.
+fn place_marks(
+    counts: Option<[usize; 3]>,
+    (x, end): (usize, usize),
+) -> (usize, Vec<(String, Role, usize)>) {
+    const MARKS: [(char, Role); 3] = [('A', Role::Added), ('M', Role::Warn), ('D', Role::Removed)];
+    let stats_x = (end.saturating_sub(MARKS.len() * MARK_COLUMNS + 1)).max(x);
+    let placed = (MARKS.into_iter().zip(counts.unwrap_or_default()))
+        .enumerate()
+        .filter(|(_, (_, n))| *n > 0)
+        .map(|(i, ((letter, role), n))| {
+            let text = format!("{letter}{}", short(n, MARK_COLUMNS - 1));
+            let pad = MARK_COLUMNS.saturating_sub(text.chars().count());
+            (text, role, stats_x + i * MARK_COLUMNS + pad)
+        })
+        .collect();
+    (stats_x, placed)
+}
+
+/// The first row shown for `row` to be [`SCROLLOFF`] rows from the edges of
+/// a panel of `height` rows, scrolling it only as far as that takes from
+/// `scroll`.
+fn scrolled(scroll: usize, row: usize, height: usize) -> usize {
+    let margin = SCROLLOFF.min(height.saturating_sub(1) / 2);
+    if row < scroll + margin {
+        row.saturating_sub(margin)
+    } else if row + margin >= scroll + height {
+        row + margin + 1 - height
+    } else {
+        scroll
+    }
+}
+
+/// How a row's parts are drawn: a selected one (`Some`, whether the tree has
+/// the keys) takes the theme's selection background, its name in bold.
+struct Look<'a> {
+    theme: &'a Theme,
+    selected: Option<bool>,
+}
+
+impl Look<'_> {
+    /// The row's background on screen line `line`, up to column `end`.
+    fn fill(&self, grid: &mut Grid, line: usize, end: usize) {
+        if let Some(focused) = self.selected {
+            grid.fill(1, line, end, self.theme.selected(Style::PLAIN, focused));
+        }
+    }
+
+    fn style(&self, role: Role, dim: bool) -> Style {
+        let style = self.theme.style(if dim { Role::Dim } else { role });
+        (self.selected).map_or(style, |focused| self.theme.selected(style, focused))
+    }
+
+    /// The style of the row's name.
+    fn named(&self, role: Role, dim: bool) -> Style {
+        let mut style = self.style(role, dim);
+        if self.selected.is_some() {
+            style.attributes |= Attributes::BOLD;
+        }
+        style
+    }
+}
+
+/// `shown` in columns `x..end` of screen line `line`, with `file`, where
+/// it is, after its name.
+fn draw_shown(
+    grid: &mut Grid,
+    (x, line, end): (usize, usize, usize),
+    shown: &Shown,
+    file: Option<String>,
+    look: &Look,
+    dim: bool,
+) {
+    let mark = look.style(shown.letter_role, dim);
+    grid.put_str(x, line, end, shown.letter, mark);
+    let x = x + 2;
+    let name = fit_right(&shown.name, end.saturating_sub(x + 1));
+    let mut x = grid.put_str(x, line, end, &name, look.named(shown.name_role, dim)) + 1;
+    let container = shown.container.map(|c| escape(c.as_bytes()));
+    let uses = shown.uses.clone();
+    for text in [file, container, uses].into_iter().flatten() {
+        // Less says nothing.
+        let room = end.saturating_sub(x + 1);
+        if room < MIN_USES.min(text.width()) {
+            break;
+        }
+        let text = fit_right(&text, room);
+        x = grid.put_str(x, line, end, &text, look.style(Role::Dim, dim)) + 1;
+    }
+}
+
 /// `n` within `digits` columns: in thousands or millions when it's longer.
 fn short(n: usize, digits: usize) -> String {
     [(1, ""), (1000, "k"), (1_000_000, "M")]
@@ -303,20 +508,32 @@ pub(super) struct Tree {
     /// For each file, the matched characters of its name when the filter
     /// keeps it; `None` when it hides it. Empty without a filter.
     hits: Vec<Option<Vec<usize>>>,
-    /// The paths with comments, while the tree keeps only those, along
-    /// with what the filter keeps.
-    commented: Option<HashSet<BString>>,
+    /// The only files the tree keeps, along with what the filter keeps.
+    only: Option<Only>,
     /// The page's node, shown first.
     page: Option<usize>,
     /// Each [`Section`]'s node, once it has a file.
-    sections: [Option<usize>; 2],
+    sections: [Option<usize>; 5],
     /// There are files outside the diff: the diff's go in a group too.
     grouped: bool,
+    /// While the tree is the outline.
+    outline: Option<Box<Outlines>>,
     /// The files opened at the diff's old side, which a tag names by the
     /// version it is.
     at_old: (HashSet<usize>, String),
     /// In the all-files mode, what it lists.
     all: Option<Box<AllFiles>>,
+}
+
+/// The files a tree is limited to.
+struct Only {
+    paths: Arc<HashSet<BString>>,
+    /// The part of the change they are, named; `None` for those with
+    /// comments.
+    part: Option<String>,
+    /// There's an overview to go back to, which the title of a part's files
+    /// says the way to.
+    trail: bool,
 }
 
 /// The all-files mode's source (see [`Tree::all_files`]): every file of a
@@ -404,10 +621,11 @@ impl Default for Tree {
             filter: String::new(),
             editing: false,
             hits: Vec::new(),
-            commented: None,
+            only: None,
             page: None,
-            sections: [None; 2],
+            sections: [None; 5],
             grouped: false,
+            outline: None,
             at_old: (HashSet::new(), String::new()),
             all: None,
         }
@@ -417,15 +635,23 @@ impl Default for Tree {
 impl Tree {
     /// Adds file `file` (the next index) at `path`, in `section`: a file
     /// the diff lists goes under the last commit when there is one, else
-    /// at the top level unless files outside the diff are listed too.
+    /// at the top level unless files outside the diff are listed too, or
+    /// in the outline in the section of its kind.
     pub(super) fn insert(&mut self, file: usize, path: &[u8], section: Section) {
+        let outlined = self.outline.is_some();
+        let section = if outlined && section == Section::Changed {
+            Section::outlined(path.as_bstr())
+        } else {
+            section
+        };
         let top = match section {
-            Section::Changed if self.base != ROOT || !self.grouped => self.base,
+            Section::Changed if self.base != ROOT || !(self.grouped || outlined) => self.base,
             _ => self.section(section),
         };
         let mut dir = top;
         // Collapsed folders are kept by their path (see `Tree::path`).
-        let in_section = matches!(self.nodes[top].kind, Kind::Section { .. });
+        let in_section =
+            matches!(self.nodes[top].kind, Kind::Section { section, .. } if !section.in_outline());
         let prefix = if top == ROOT || in_section || self.collapsed.is_empty() {
             Vec::new()
         } else {
@@ -493,13 +719,17 @@ impl Tree {
             return node;
         }
         let id = self.nodes.len();
+        let open = match &self.outline {
+            Some(outline) if section.in_outline() => outline.opened.contains(&section),
+            _ => !self.collapsed.contains(section.label().as_bytes()),
+        };
         self.nodes.push(Node {
             name: section.label().as_bytes().into(),
             parent: ROOT,
             kind: Kind::Section {
                 section,
                 children: Vec::new(),
-                open: !self.collapsed.contains(section.label().as_bytes()),
+                open,
                 files: 0,
             },
         });
@@ -544,16 +774,27 @@ impl Tree {
         self.stale = true;
     }
 
-    /// Builds the tree anew for `files`, keeping what's collapsed. The
-    /// selection goes to the caller's current file.
-    pub(super) fn rebuild(&mut self, files: &[Entry]) {
+    /// Builds the tree anew for `files`, keeping what's collapsed and what
+    /// the outline has open. The selection goes to the caller's current
+    /// file, but in the outline it stays on its row: returns whether that's
+    /// still there. When it isn't, the row in its place is selected.
+    pub(super) fn rebuild(&mut self, files: &[Entry]) -> bool {
+        let outlined = self.outline.is_some();
+        let (row, scroll) = (self.selected, self.scroll);
+        let selected = (self.spot(row).filter(|_| outlined)).map(|spot| self.named(spot));
+        let anchor =
+            (self.anchor().filter(|_| outlined)).map(|(row, spot)| (row, self.named(spot)));
+        let mut outline = self.outline.take();
+        let mut read = outline.as_mut().map(|o| o.take()).unwrap_or_default();
         *self = Self {
+            outline,
             collapsed: std::mem::take(&mut self.collapsed),
             filter: std::mem::take(&mut self.filter),
-            commented: self.commented.take(),
+            only: self.only.take(),
             at_old: std::mem::take(&mut self.at_old),
             editing: self.editing,
-            scroll: self.scroll,
+            selected: if outlined { row } else { 0 },
+            scroll,
             height: self.height,
             grouped: files.last().is_some_and(Entry::is_unchanged),
             ..Self::default()
@@ -574,9 +815,394 @@ impl Tree {
                 self.insert_commit(i, &e.change().path);
             } else {
                 self.insert(i, &e.change().path, Section::of(e));
+                if !read.is_empty()
+                    && let Some(outline) = &mut self.outline
+                    && let Some(listed) = read.remove(&e.change().path)
+                {
+                    outline.put(i, e, listed);
+                }
             }
         }
         self.stale = true;
+        let Some(outline) = &mut self.outline else {
+            return false;
+        };
+        for path in read.keys() {
+            outline.gone(path.as_ref());
+        }
+        self.selected_node = selected.and_then(|named| Some(self.find(named)?.node));
+        let kept = self.selected_node.is_some();
+        self.refresh();
+        let anchor = anchor.and_then(|(row, named)| Some((row, self.find(named)?)));
+        self.keep_in_place(anchor, scroll);
+        self.relocate_groups();
+        kept || self.grouped()
+    }
+
+    fn named(&self, spot: Spot) -> Named {
+        Named {
+            path: self.path(spot.node),
+            dir: self.nodes[spot.node].is_dir(),
+            held: spot.held,
+        }
+    }
+
+    fn find(&self, Named { path, dir, held }: Named) -> Option<Spot> {
+        // The end of its name first, to make few paths.
+        let name = path.rsplit(|&b| b == b'/').next()?;
+        let node = (0..self.nodes.len()).find(|&i| {
+            let node = &self.nodes[i];
+            node.is_dir() == dir && node.name.ends_with(name) && self.path(i) == path
+        })?;
+        Some(Spot { node, held })
+    }
+
+    /// Whether the tree is the outline.
+    pub(super) fn outlined(&self) -> bool {
+        self.outline.is_some()
+    }
+
+    /// Makes the tree the outline, every file closed, or lists only files
+    /// again, letting the outlines go. [`Tree::rebuild`] then sorts the
+    /// files for it. Returns the outlines, which on a large diff take longer
+    /// to free than a frame has.
+    pub(super) fn set_outline(&mut self, on: bool) -> Option<Box<dyn Send>> {
+        // A part of the change is the outline's to be limited to.
+        self.only.take_if(|only| only.part.is_some());
+        let gone = std::mem::replace(&mut self.outline, on.then(Box::default));
+        gone.map(|outlines| outlines as Box<dyn Send>)
+    }
+
+    /// What the outline's files say of uses, while the tree is it.
+    pub(super) fn links(&self) -> Option<&Arc<Links>> {
+        Some(self.outline.as_ref()?.links())
+    }
+
+    /// Has the outline read every file of the diff when `on`, whatever it
+    /// is, else only code. Returns whether that changes which it reads.
+    pub(super) fn read_whole(&mut self, on: bool) -> bool {
+        (self.outline.as_mut())
+            .is_some_and(|outline| on != std::mem::replace(&mut outline.whole, on))
+    }
+
+    /// The changes of the files the outline has read.
+    pub(super) fn changes(&self) -> Vec<Changed> {
+        (self.outline.as_ref()).map_or_else(Vec::new, |outline| outline.changed())
+    }
+
+    /// How many files the outline still has to read, of how many, once
+    /// they're listed.
+    pub(super) fn left_of(&self) -> Option<(usize, usize)> {
+        self.outline.as_ref()?.left_of()
+    }
+
+    /// Selects `file`, `entry`, in the outline, opened to its changes, or
+    /// the one of them called `id`, with the folders it's in open.
+    pub(super) fn show_change(&mut self, file: usize, entry: &Entry, id: Option<&Id>) {
+        let Some(&leaf) = self.leaves.get(file) else {
+            return;
+        };
+        let mut above = self.nodes[leaf].parent;
+        while above != ROOT {
+            let path = self.path(above);
+            match &mut self.nodes[above].kind {
+                Kind::Section { section, open, .. } if section.in_outline() => {
+                    let opened = *section;
+                    *open = true;
+                    if let Some(outline) = &mut self.outline {
+                        outline.opened.retain(|s| *s != opened);
+                        outline.opened.push(opened);
+                    }
+                }
+                Kind::Dir { open, .. } | Kind::Section { open, .. } | Kind::Commit { open, .. } => {
+                    *open = true;
+                    self.collapsed.remove(&path);
+                }
+                Kind::File(_) | Kind::Path(_) | Kind::Page(_) => {}
+            }
+            above = self.nodes[above].parent;
+        }
+        if let Some(outline) = &mut self.outline {
+            outline.open(file, entry);
+            outline.held = id.map(|id| Held::Item(id.clone()));
+            outline.show_held(file);
+        }
+        self.selected_node = Some(leaf);
+        self.stale = true;
+        self.refresh();
+        self.select(self.selected);
+    }
+
+    /// Where the tree is, for [`Tree::go_back`] once it was made anew.
+    pub(super) fn here(&mut self) -> Here {
+        self.refresh();
+        let named = self.spot(self.selected).map(|spot| self.named(spot));
+        Here {
+            named,
+            scroll: self.scroll,
+        }
+    }
+
+    /// Goes back to where the tree was, as far as that's still there.
+    pub(super) fn go_back(&mut self, here: Here) {
+        if let Some(spot) = here.named.and_then(|named| self.find(named)) {
+            self.selected_node = Some(spot.node);
+            self.stale = true;
+            self.refresh();
+            self.scroll = here.scroll;
+            self.clamp_scroll();
+        }
+    }
+
+    /// The files whose outlines to read now: those on the panel's screen
+    /// and a screen either side, the ones on it first, then the others
+    /// that are open.
+    pub(super) fn outlines_wanted(&self, files: &[Entry]) -> Vec<usize> {
+        let Some(outline) = &self.outline else {
+            return Vec::new();
+        };
+        let wants = |f: &usize| files.get(*f).is_some_and(|e| outline.wants(*f, e));
+        let mut wanted = self.files_near_screen();
+        wanted.retain(wants);
+        let near = wanted.len();
+        for &file in outline.open_files().iter().filter(|f| wants(f)) {
+            if !wanted[..near].contains(&file) {
+                wanted.push(file);
+            }
+        }
+        wanted[near..].sort_unstable();
+        wanted
+    }
+
+    /// The files of `files`, the whole diff's, left to read for what they
+    /// use, for the outline to say who uses what.
+    pub(super) fn uses_unread(&mut self, files: &[Entry]) -> Vec<usize> {
+        (self.outline.as_mut()).map_or_else(Vec::new, |outline| outline.unread(files))
+    }
+
+    /// Asks for what the rows about to show say of uses, if need be, for
+    /// [`Tree::uses_job`] to give.
+    pub(super) fn ask_uses(&mut self) {
+        if self.outline.is_none() {
+            return;
+        }
+        let near = self.files_near_screen();
+        if let Some(outline) = &mut self.outline {
+            outline.ask(&near);
+        }
+        self.ask_sort();
+    }
+
+    /// The work that says what the rows do of uses, until it's done.
+    pub(super) fn uses_job(&self) -> Option<UsesJob> {
+        self.outline.as_ref()?.asking().cloned()
+    }
+
+    /// Takes the answer of [`Tree::uses_job`] `id`. The selection stays on
+    /// its row, and the rows on screen where they are.
+    pub(super) fn uses_said(&mut self, id: u64, answers: Vec<Answer>) {
+        let anchor = self.anchor();
+        let Some(outline) = &mut self.outline else {
+            return;
+        };
+        let changed = outline.answered(id, answers);
+        if changed.is_empty() {
+            return;
+        }
+        let selected = self.rows.get(self.selected).map(|r| r.node);
+        for file in changed {
+            if self.leaves.get(file).copied() == selected {
+                outline.show_held(file);
+            }
+        }
+        self.relist(anchor);
+    }
+
+    /// What's said of the selected row's uses, where there's room for it, or
+    /// of an agent's group.
+    pub(super) fn uses_note(&self) -> Option<String> {
+        if self.grouped() {
+            return self.group_note();
+        }
+        let (outline, file, line) = self.selected_under()?;
+        outline.uses(file, line)
+    }
+
+    /// The definition selected in the outline: its file, its name and where
+    /// it is.
+    pub(super) fn definition(&self) -> Option<(usize, String, Side, std::ops::Range<usize>)> {
+        if self.grouped() {
+            return self.group_definition();
+        }
+        let (outline, file, line) = self.selected_under()?;
+        let (name, side, lines) = outline.definition(file, line)?;
+        Some((file, name, side, lines))
+    }
+
+    /// The change selected in the outline, to find again once its file's
+    /// outline is another.
+    pub(super) fn selected_change(&self) -> Option<Held> {
+        let held = if self.grouped() {
+            self.group_change()
+        } else {
+            self.outline.as_ref()?.held.clone()
+        };
+        held.filter(|held| matches!(held, Held::Item(_) | Held::Outside))
+    }
+
+    /// Whether the outline of `file`, `entry`, is still to be read as the
+    /// file is now.
+    pub(super) fn wants_outline(&self, file: usize, entry: &Entry) -> bool {
+        (self.outline.as_ref()).is_some_and(|outline| outline.wants(file, entry))
+    }
+
+    /// Where the change `held` of `file` is in the outline read last.
+    pub(super) fn place(&self, file: usize, held: &Held) -> Option<(Side, std::ops::Range<usize>)> {
+        self.outline.as_ref()?.place(file, held)
+    }
+
+    /// The row selected under an open file: the file's, and which it is.
+    fn selected_under(&self) -> Option<(&Outlines, usize, usize)> {
+        let row = self.rows.get(self.selected)?;
+        match self.nodes[row.node].kind {
+            Kind::File(file) => Some((self.outline.as_ref()?, file, row.under()?)),
+            _ => None,
+        }
+    }
+
+    /// Takes the outline of `file`, `entry` at its version, or why there's
+    /// none. The selection stays on its row, and the rows on screen where
+    /// they are. Returns whether it's worth a frame.
+    pub(super) fn outline_read(
+        &mut self,
+        file: usize,
+        entry: &Entry,
+        read: Result<Read, String>,
+    ) -> bool {
+        let anchor = self.anchor();
+        let Some(outline) = &mut self.outline else {
+            return false;
+        };
+        let open = outline.read(file, entry, read);
+        if !open {
+            let due = outline.due();
+            return due || self.files_on_screen().any(|f| f == file);
+        }
+        if (self.rows.get(self.selected)).is_some_and(|r| self.leaves.get(file) == Some(&r.node)) {
+            outline.show_held(file);
+        }
+        self.relist(anchor);
+        true
+    }
+
+    /// Lists the rows again with `anchor`'s where it was on screen.
+    fn relist(&mut self, anchor: Option<(usize, Spot)>) {
+        let scroll = self.scroll;
+        self.stale = true;
+        self.refresh();
+        self.keep_in_place(anchor, scroll);
+    }
+
+    /// Scrolls for `anchor`'s row to be where it was on a screen that
+    /// started at row `scroll`.
+    fn keep_in_place(&mut self, anchor: Option<(usize, Spot)>, scroll: usize) {
+        if let Some((was, spot)) = anchor
+            && let Some(now) = self.row_of(&spot)
+        {
+            self.scroll = scroll.saturating_add_signed(now.cast_signed() - was.cast_signed());
+            self.clamp_scroll();
+        }
+    }
+
+    /// The row that rows coming and going don't move on screen: the one
+    /// selected, or the first shown while that isn't on screen.
+    fn anchor(&self) -> Option<(usize, Spot)> {
+        let shown = (self.scroll..self.scroll + self.height).contains(&self.selected);
+        let row = if shown { self.selected } else { self.scroll };
+        Some((row, self.spot(row)?))
+    }
+
+    /// What row `row` is of.
+    fn spot(&self, row: usize) -> Option<Spot> {
+        let row = self.rows.get(row)?;
+        let held = match (&self.outline, row.under(), &self.nodes[row.node].kind) {
+            (Some(outline), Some(line), &Kind::File(file)) => outline.hold(file, line),
+            _ => None,
+        };
+        Some(Spot {
+            node: row.node,
+            held,
+        })
+    }
+
+    /// The row of `spot`, or of its file when it's none of the file's now.
+    fn row_of(&self, spot: &Spot) -> Option<usize> {
+        let row = self.rows.iter().position(|r| r.node == spot.node)?;
+        let under = match (&self.outline, &spot.held, &self.nodes[spot.node].kind) {
+            (Some(outline), Some(held), &Kind::File(file)) => outline.row_of(file, held),
+            _ => None,
+        };
+        Some(under.map_or(row, |line| row + 1 + line))
+    }
+
+    /// Opens `file`, `entry`, to the definitions it changes, in the
+    /// outline. False when it's open, or changes none.
+    pub(super) fn open_file(&mut self, file: usize, entry: &Entry) -> bool {
+        if self.grouped() {
+            return false;
+        }
+        let opened = (self.outline.as_mut()).is_some_and(|o| o.open(file, entry));
+        if opened {
+            self.stale = true;
+            self.refresh();
+        }
+        opened
+    }
+
+    /// Closes the file selected, or the one whose row under it is, its own
+    /// row taking the selection. False when it isn't open.
+    pub(super) fn close_file(&mut self) -> bool {
+        if self.grouped() {
+            return false;
+        }
+        let Some(outline) = &mut self.outline else {
+            return false;
+        };
+        let selected = (self.rows.get(self.selected)).map(|r| &self.nodes[r.node].kind);
+        let Some(&Kind::File(file)) = selected else {
+            return false;
+        };
+        if !outline.close(file) {
+            return false;
+        }
+        outline.held = None;
+        let scroll = self.scroll;
+        self.stale = true;
+        self.refresh();
+        self.scroll = scroll;
+        self.select(self.selected);
+        true
+    }
+
+    /// Whether `file` is in a folded group of the outline's.
+    pub(super) fn folds_away(&mut self, file: usize) -> bool {
+        self.refresh();
+        let row = self.file_rows.get(file).copied().flatten();
+        row.is_some_and(|row| {
+            matches!(
+                self.nodes[self.rows[row].node].kind,
+                Kind::Section { section, open: false, .. } if section.in_outline()
+            )
+        })
+    }
+
+    /// Opens or closes what's under the "more" row of `file`.
+    pub(super) fn toggle_rest(&mut self, file: usize) {
+        if let Some(outline) = &mut self.outline {
+            outline.toggle_rest(file);
+            self.stale = true;
+            self.refresh();
+        }
     }
 
     /// The all-files tree: every file of the version at `side` named
@@ -970,6 +1596,7 @@ impl Tree {
                 node,
                 top: node,
                 depth: 0,
+                line: None,
             });
         }
         let keep = self.filtered().then(|| self.matches());
@@ -978,6 +1605,20 @@ impl Tree {
         self.flatten(ROOT, 0, keep.as_deref());
         if let Some(node) = self.selected_node {
             self.selected = self.rows.iter().position(|r| r.node == node).unwrap_or(0);
+        }
+        if let Some(outline) = &mut self.outline {
+            // Found by its file, then among the rows under it.
+            let under = (self.rows.get(self.selected))
+                .filter(|r| Some(r.node) == self.selected_node)
+                .zip(outline.held.as_ref())
+                .and_then(|(r, held)| match self.nodes[r.node].kind {
+                    Kind::File(file) => outline.row_of(file, held),
+                    _ => None,
+                });
+            match under {
+                Some(line) => self.selected += 1 + line,
+                None => outline.held = None,
+            }
         }
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
         self.selected_node = self.rows.get(self.selected).map(|r| r.node);
@@ -999,7 +1640,7 @@ impl Tree {
                 continue;
             }
             let raw = self.file_path(leaf);
-            if self.commented.as_ref().is_some_and(|c| !c.contains(&raw)) {
+            if (self.only.as_ref()).is_some_and(|only| !only.paths.contains(&raw)) {
                 continue;
             }
             let path = escape(&raw);
@@ -1045,20 +1686,60 @@ impl Tree {
     }
 
     fn filtered(&self) -> bool {
-        // The all-files tree keeps to commented files in no way of its own.
-        !self.filter.is_empty() || (self.commented.is_some() && self.all.is_none())
+        // The all-files tree keeps to some files in no way of its own.
+        !self.filter.is_empty() || (self.only.is_some() && self.all.is_none())
     }
 
+    /// Whether the tree is limited to the files with comments.
     pub(super) fn commented(&self) -> bool {
-        self.commented.is_some()
+        self.only.as_ref().is_some_and(|only| only.part.is_none())
+    }
+
+    /// Whether the tree is limited to some files.
+    pub(super) fn limited(&self) -> bool {
+        self.only.is_some()
     }
 
     /// Keeps only the files at `paths`, those with comments, as well as
     /// the filter keeps them; every file again with `None`. Selects the
     /// first file kept when the selection's is hidden.
     pub(super) fn set_commented(&mut self, paths: Option<HashSet<BString>>) {
-        self.commented = paths;
+        self.only = paths.map(|paths| Only {
+            paths: Arc::new(paths),
+            part: None,
+            trail: false,
+        });
         self.set_filter(&self.filter.clone());
+    }
+
+    /// [`Tree::set_commented`] of the files at `paths`, the part of the
+    /// change called `name`.
+    pub(super) fn set_part(&mut self, name: String, paths: Arc<HashSet<BString>>) {
+        self.only = Some(Only {
+            paths,
+            part: Some(name),
+            trail: false,
+        });
+        self.set_filter(&self.filter.clone());
+    }
+
+    /// Whether there's an overview to go back to: limited to a part of the
+    /// change, the title then says the way there.
+    pub(super) fn set_trail(&mut self, trail: bool) {
+        if let Some(only) = &mut self.only {
+            only.trail = trail;
+        }
+    }
+
+    /// The part of the change that the title has under the overview.
+    fn trail(&self) -> Option<&str> {
+        let only = self.only.as_ref().filter(|only| only.trail)?;
+        only.part.as_deref().filter(|_| self.all.is_none())
+    }
+
+    /// Whether column `x` of the title is the overview's name there.
+    pub(super) fn on_trail(&self, x: usize) -> bool {
+        self.trail().is_some() && (2..1 + OVERVIEW.len()).contains(&x)
     }
 
     /// Sets the filter. When it hides the selection, the first file it
@@ -1079,6 +1760,7 @@ impl Tree {
         {
             self.select(row);
         }
+        self.relist_groups();
     }
 
     /// Whether `file` is one the filter keeps (every file without one).
@@ -1091,34 +1773,36 @@ impl Tree {
         self.hits.get(file).is_some_and(Option::is_some)
     }
 
-    fn flatten(&mut self, dir: usize, depth: usize, keep: Option<&[bool]>) {
+    fn flatten(&mut self, dir: usize, depth: u32, keep: Option<&[bool]>) {
         for i in 0..self.nodes[dir].children().len() {
             let child = self.nodes[dir].children()[i];
             if keep.is_some_and(|k| !k[child]) {
                 continue;
             }
+            let own = Row {
+                node: child,
+                top: child,
+                depth,
+                line: None,
+            };
             match self.nodes[child].kind {
                 Kind::File(file) => {
                     self.file_rows[file] = Some(self.rows.len());
-                    self.rows.push(Row {
-                        node: child,
-                        top: child,
-                        depth,
-                    });
+                    self.rows.push(own);
+                    if let Some(outline) = &self.outline {
+                        let lines = (1..).map(NonZeroU32::new).zip(outline.lines(file));
+                        self.rows.extend(lines.map(|(line, at)| Row {
+                            depth: depth + 1 + at.depth(),
+                            line,
+                            ..own
+                        }));
+                    }
                 }
-                Kind::Path(_) => self.rows.push(Row {
-                    node: child,
-                    top: child,
-                    depth,
-                }),
+                Kind::Path(_) => self.rows.push(own),
                 Kind::Commit { entry, open, .. } => {
                     let row = self.rows.len();
                     self.file_rows[entry] = Some(row);
-                    self.rows.push(Row {
-                        node: child,
-                        top: child,
-                        depth,
-                    });
+                    self.rows.push(own);
                     // A filter shows what it keeps, folded or not.
                     if open || keep.is_some() {
                         self.flatten(child, depth + 1, keep);
@@ -1126,13 +1810,14 @@ impl Tree {
                         self.hide(child, row);
                     }
                 }
+                // The outline's code, under no heading.
+                Kind::Section {
+                    section: Section::Changed,
+                    ..
+                } if self.outline.is_some() => self.flatten(child, depth, keep),
                 Kind::Section { open, .. } => {
                     let row = self.rows.len();
-                    self.rows.push(Row {
-                        node: child,
-                        top: child,
-                        depth,
-                    });
+                    self.rows.push(own);
                     // A heading over its files rather than a folder: they
                     // keep the tree's width.
                     if open || keep.is_some() {
@@ -1152,8 +1837,7 @@ impl Tree {
                     let row = self.rows.len();
                     self.rows.push(Row {
                         node: bottom,
-                        top: child,
-                        depth,
+                        ..own
                     });
                     let open = matches!(self.nodes[bottom].kind, Kind::Dir { open: true, .. });
                     if open || keep.is_some() {
@@ -1195,20 +1879,27 @@ impl Tree {
         };
         self.selected = row;
         self.selected_node = Some(r.node);
-        let margin = SCROLLOFF.min(self.height.saturating_sub(1) / 2);
-        if row < self.scroll + margin {
-            self.scroll = row.saturating_sub(margin);
-        } else if row + margin >= self.scroll + self.height {
-            self.scroll = row + margin + 1 - self.height;
+        if let Some(outline) = &mut self.outline {
+            outline.held = match (r.under(), &self.nodes[r.node].kind) {
+                (Some(line), &Kind::File(file)) => outline.hold(file, line),
+                _ => None,
+            };
         }
+        self.scroll = scrolled(self.scroll, row, self.height);
         self.clamp_scroll();
     }
 
-    /// Moves the selection to the row of `file` if it isn't there already.
-    pub(super) fn follow(&mut self, file: usize) {
+    /// Moves the selection to the row of `file` if it isn't there already,
+    /// or on a row under it. While the tree has the `keys`, not to a folded
+    /// group of the outline's, which may be far below.
+    pub(super) fn follow(&mut self, file: usize, keys: bool) {
+        if self.follow_groups(file, keys) {
+            return;
+        }
         self.refresh();
         if let Some(Some(row)) = self.file_rows.get(file).copied()
-            && row != self.selected
+            && self.rows[row].node != self.rows[self.selected].node
+            && !(keys && self.folds_away(file))
         {
             self.select(row);
         }
@@ -1216,9 +1907,13 @@ impl Tree {
 
     /// The files of rows `from..to`, as far as there are rows.
     fn files_in(&self, from: usize, to: usize) -> impl Iterator<Item = usize> + '_ {
+        let groups = self.group_rows_files(from..to);
+        // The groups' rows, which show instead.
+        let to = if groups.is_some() { 0 } else { to };
         let to = to.min(self.rows.len());
         self.rows[from.min(to)..to]
             .iter()
+            .filter(|r| r.line.is_none())
             .filter_map(|r| match self.nodes[r.node].kind {
                 Kind::File(file) => Some(file),
                 Kind::Dir { .. }
@@ -1227,22 +1922,23 @@ impl Tree {
                 | Kind::Page(_)
                 | Kind::Section { .. } => None,
             })
+            .chain(groups.into_iter().flatten())
     }
 
     /// The first row the panel showed last.
     pub(super) fn scroll(&self) -> usize {
-        self.scroll
+        self.groups_scroll().unwrap_or(self.scroll)
     }
 
     /// The files on the rows the panel showed last.
     pub(super) fn files_on_screen(&self) -> impl Iterator<Item = usize> + '_ {
-        self.files_in(self.scroll, self.scroll + self.height)
+        self.files_in(self.scroll(), self.scroll() + self.height)
     }
 
     /// [`Tree::files_on_screen`], then the files of a panel's height of
     /// rows below them and above them, where a scroll goes next.
     pub(super) fn files_near_screen(&self) -> Vec<usize> {
-        let (top, height) = (self.scroll, self.height);
+        let (top, height) = (self.scroll(), self.height);
         self.files_on_screen()
             .chain(self.files_in(top + height, top + 2 * height))
             .chain(self.files_in(top.saturating_sub(height), top))
@@ -1250,9 +1946,18 @@ impl Tree {
     }
 
     pub(super) fn item(&self) -> Option<Item> {
+        if self.grouped() {
+            return self.group_item();
+        }
         let row = self.rows.get(self.selected)?;
         Some(match self.nodes[row.node].kind {
-            Kind::File(file) | Kind::Page(file) => Item::File(file),
+            Kind::File(file) | Kind::Page(file) => match row.under() {
+                Some(line) => Item::Under {
+                    file,
+                    at: self.outline.as_ref()?.under(file, line)?,
+                },
+                None => Item::File(file),
+            },
             Kind::Path(i) => Item::Path(i),
             Kind::Dir { open, .. } | Kind::Section { open, .. } => Item::Dir { open },
             Kind::Commit { entry, open, .. } => Item::Commit { file: entry, open },
@@ -1261,6 +1966,9 @@ impl Tree {
 
     /// Moves the selection by `delta` rows and returns what it lands on.
     pub(super) fn step(&mut self, delta: isize) -> Option<Item> {
+        if self.step_groups(delta) {
+            return self.item();
+        }
         self.refresh();
         let last = self.rows.len().checked_sub(1)?;
         let row = self.selected.saturating_add_signed(delta).min(last);
@@ -1275,11 +1983,18 @@ impl Tree {
     }
 
     pub(super) fn set_open(&mut self, open: bool) {
+        if self.fold_group(open) {
+            return;
+        }
         self.refresh();
         let Some(row) = self.rows.get(self.selected).copied() else {
             return;
         };
         let path = self.path(row.node);
+        let in_outline = match &self.nodes[row.node].kind {
+            Kind::Section { section, .. } if section.in_outline() => Some(*section),
+            _ => None,
+        };
         if let Kind::Dir { open: o, .. }
         | Kind::Commit { open: o, .. }
         | Kind::Section { open: o, .. } = &mut self.nodes[row.node].kind
@@ -1295,6 +2010,9 @@ impl Tree {
                     all.opened.remove(&path);
                     all.closed.insert(path);
                 }
+            } else if let (Some(outline), Some(section)) = (&mut self.outline, in_outline) {
+                outline.opened.retain(|s| *s != section);
+                outline.opened.extend(open.then_some(section));
             } else if open {
                 self.collapsed.remove(&path);
             } else {
@@ -1307,6 +2025,9 @@ impl Tree {
 
     /// Selects the directory holding the selected row.
     pub(super) fn select_parent(&mut self) {
+        if self.group_parent() {
+            return;
+        }
         self.refresh();
         let Some(row) = self.rows.get(self.selected) else {
             return;
@@ -1322,12 +2043,14 @@ impl Tree {
 
     /// A node's path, its name among collapsed ones: from below its
     /// section, so a folder folds the same with or without the section's
-    /// heading; a section's own is its heading.
+    /// heading, but with it for one of the outline's, where the path may be
+    /// another section's too; a section's own is its heading.
     fn path(&self, mut node: usize) -> BString {
         let mut parts = Vec::new();
         let start = node;
         while node != ROOT {
-            if node == start || !matches!(self.nodes[node].kind, Kind::Section { .. }) {
+            let heading = matches!(self.nodes[node].kind, Kind::Section { section, .. } if !section.in_outline());
+            if node == start || !heading {
                 parts.push(&self.nodes[node].name[..]);
             }
             node = self.nodes[node].parent;
@@ -1344,12 +2067,18 @@ impl Tree {
 
     /// Scrolls the panel without moving the selection.
     pub(super) fn scroll_by(&mut self, delta: isize) {
+        if self.scroll_groups(delta) {
+            return;
+        }
         self.scroll = self.scroll.saturating_add_signed(delta);
         self.clamp_scroll();
     }
 
     /// The row at panel line `y` (0 is the first row below the border).
     pub(super) fn click(&mut self, y: usize) -> Option<Item> {
+        if let Some(there) = self.click_groups(y) {
+            return self.item().filter(|_| there);
+        }
         self.refresh();
         let row = self.scroll + y;
         if row >= self.rows.len() || y >= self.height {
@@ -1393,6 +2122,10 @@ impl Tree {
             joined,
             theme,
         );
+        if self.grouped() {
+            self.draw_groups(grid, (top + 1, width - 1), files, (theme, focused));
+            return;
+        }
         for (y, row) in self
             .rows
             .iter()
@@ -1430,6 +2163,12 @@ impl Tree {
         theme: &Theme,
     ) {
         let growing = if listing { "+" } else { "" };
+        let grouped = self.grouped();
+        let name = match &self.outline {
+            Some(_) if grouped => " Groups",
+            Some(_) => " Outline",
+            None => " Files",
+        };
         let parts = if let Some(all) = &self.all {
             let mut parts = vec![
                 (" All files".to_owned(), Role::Plain),
@@ -1454,19 +2193,46 @@ impl Tree {
         } else if self.filtered() {
             let kept = self.hits.iter().filter(|h| h.is_some()).count();
             let mut parts = vec![
-                (" Files".to_owned(), Role::Plain),
+                (name.to_owned(), Role::Plain),
                 (format!(" · {kept}/{}{growing}", totals.files), Role::Dim),
             ];
-            if self.commented.is_some() {
-                parts.push((" · with comments".to_owned(), Role::Hint));
+            match &self.only {
+                _ if let Some(part) = self.trail() => {
+                    parts[0] = (OVERVIEW.to_owned(), Role::Hint);
+                    let room = place.2.saturating_sub(OVERVIEW.width() + 6);
+                    parts.insert(1, (format!(" › {}", fit_left(part, room)), Role::Plain));
+                }
+                Some(Only { part: None, .. }) => {
+                    parts.push((" · with comments".to_owned(), Role::Hint));
+                }
+                // Before the count, which goes first where there's no room.
+                Some(Only {
+                    part: Some(part), ..
+                }) => {
+                    let room = place.2.saturating_sub(name.width() + 6);
+                    parts.insert(1, (format!(" · {}", fit_left(part, room)), Role::Hint));
+                }
+                None => {}
             }
             if !self.filter.is_empty() {
                 parts.push((format!(" · {}", self.filter), Role::Hint));
             }
             parts
+        } else if grouped && let Some(left) = self.outline.as_ref().and_then(|o| o.left()) {
+            // The changes of those aren't among the rows yet.
+            vec![
+                (name.to_owned(), Role::Plain),
+                (format!(" · reading {}", plural(left, "file")), Role::Dim),
+            ]
+        } else if let Some(read) = self.outline.as_ref().and_then(|o| o.progress()) {
+            vec![
+                (name.to_owned(), Role::Plain),
+                (" · reading uses".to_owned(), Role::Dim),
+                (format!(" {read}%"), Role::Dim),
+            ]
         } else {
             vec![
-                (" Files".to_owned(), Role::Plain),
+                (name.to_owned(), Role::Plain),
                 (format!(" · {}{growing}", totals.files), Role::Dim),
                 (format!(" +{}", totals.added), Role::Added),
                 (format!(" -{}", totals.removed), Role::Removed),
@@ -1498,23 +2264,21 @@ impl Tree {
         theme: &Theme,
     ) {
         let inner = end - 1;
-        if let Some(focused) = selected {
-            grid.fill(1, line, end, theme.selected(Style::PLAIN, focused));
-        }
-        let style = |role, dim: bool| {
-            let s = theme.style(if dim { Role::Dim } else { role });
-            selected.map_or(s, |focused| theme.selected(s, focused))
-        };
-        let named = |role, dim: bool| {
-            let mut s = style(role, dim);
-            if selected.is_some() {
-                s.attributes |= Attributes::BOLD;
-            }
-            s
-        };
-        let indent = (row.depth * 2).min(inner / 2);
+        let look = Look { theme, selected };
+        look.fill(grid, line, end);
+        let style = |role, dim| look.style(role, dim);
+        let named = |role, dim| look.named(role, dim);
+        let indent = (row.depth as usize * 2).min(inner / 2);
         let x = 2 + indent;
         match self.nodes[row.node].kind {
+            Kind::File(file) if row.line.is_some() => {
+                let shown = (self.outline.as_ref().zip(row.under()))
+                    .and_then(|(outline, at)| outline.shown(file, at));
+                if let Some(shown) = shown {
+                    let dim = files[file].viewed();
+                    draw_shown(grid, (x, line, end), &shown, None, &look, dim);
+                }
+            }
             Kind::Page(_) => {
                 let x = grid.put_str(x, line, end, "≡ ", style(Role::Dim, false));
                 let count = comments.map_or(0, Comments::conversation_len).to_string();
@@ -1544,7 +2308,10 @@ impl Tree {
                 let (letter, role) = letter(entry);
                 let x = grid.put_str(x, line, end, letter, style(role, dim)) + 1;
                 let name = escape(&self.nodes[row.node].name);
-                let (mut stats_x, counts) = place_counts(entry.counts(), (x, end), totals);
+                let (mut stats_x, counts) = match &self.outline {
+                    Some(outline) => self.outline_counts(outline, row, entry, (x, end), totals),
+                    None => place_counts(entry.counts(), (x, end), totals),
+                };
                 if let Some((n, look)) = comments.and_then(|c| c.tally(&entry.change().path)) {
                     let tag = n.to_string();
                     let at = stats_x.saturating_sub(tag.width() + 1);
@@ -1589,6 +2356,58 @@ impl Tree {
                 grid.put_str(x, line, end, &shown, named(Role::Plain, false));
             }
         }
+    }
+
+    /// What a file's row counts in the outline, placed as
+    /// [`place_counts`] does: its changed definitions, those that moved
+    /// when it has no others, or its lines where it has none listed. A row that may come to show either keeps room
+    /// for both, and shows nothing until it's known which.
+    fn outline_counts(
+        &self,
+        outline: &Outlines,
+        row: Row,
+        entry: &Entry,
+        (x, end): (usize, usize),
+        totals: &Totals,
+    ) -> (usize, Vec<(String, Role, usize)>) {
+        let (lines_x, lines) = place_counts(entry.counts(), (x, end), totals);
+        let (Kind::File(file), None | Some(Section::Changed | Section::Tests)) =
+            (&self.nodes[row.node].kind, self.section_of(row.node))
+        else {
+            return (lines_x, lines);
+        };
+        let marks = outline.counts(*file);
+        let (marks_x, placed) = place_marks(marks, (x, end));
+        let last = |text: String, role| {
+            let at = end.saturating_sub(1 + text.width()).max(x);
+            vec![(text, role, at)]
+        };
+        let counts = if marks.is_some() {
+            placed
+        } else if outline.reading(*file, entry) {
+            Vec::new()
+        } else if outline.unknown(*file) {
+            last(NO_OUTLINE.to_owned(), Role::Dim)
+        } else if outline.moved(*file) > 0 {
+            last(
+                format!("»{}", short(outline.moved(*file), MAX_DIGITS)),
+                Role::Moved,
+            )
+        } else {
+            lines
+        };
+        (lines_x.min(marks_x), counts)
+    }
+
+    /// The section `node` is in.
+    fn section_of(&self, mut node: usize) -> Option<Section> {
+        while node != ROOT {
+            if let Kind::Section { section, .. } = self.nodes[node].kind {
+                return Some(section);
+            }
+            node = self.nodes[node].parent;
+        }
+        None
     }
 
     /// A folder's or a section's row label within `room` columns: a
@@ -1722,6 +2541,7 @@ pub(super) fn fit_left(path: &str, max: usize) -> String {
 mod tests {
     use dffy_core::document::{Document, Source};
     use dffy_core::git::{FileChange, Mode, Side, Status};
+    use dffy_core::outline::{Mentions, Outline};
 
     use super::*;
     use crate::tui::piped::Body;
@@ -1885,6 +2705,580 @@ mod tests {
         let shown = draw(&mut tree, doc.files(), 12);
         assert!(!shown.contains("Changed in this diff"), "{shown}");
         assert!(shown.contains("▶ crates/dffy/src/tui/"), "{shown}");
+    }
+
+    fn modified(paths: &[&str]) -> Document<Body> {
+        let list: Vec<Listed> = (paths.iter())
+            .map(|p| (*p, Status::Modified, Some((3, 1))))
+            .collect();
+        files(&list)
+    }
+
+    /// The outline of `files`, none read.
+    fn outline_tree(files: &[Entry]) -> Tree {
+        let mut tree = tree_of(files);
+        tree.set_outline(true);
+        tree.rebuild(files);
+        tree.refresh();
+        tree
+    }
+
+    /// The outline of a Rust file that went from `old` to `new`.
+    fn outline(old: &str, new: &str) -> Outline {
+        use dffy_core::diff::{Options, Text, hunks};
+        let text = |s: &str| Text::new(s.as_bytes().to_vec());
+        let (old, new) = (text(old), text(new));
+        let diff = dffy_core::git::FileDiff {
+            change: change("src/lib.rs", Status::Modified),
+            hunks: hunks(&old, &new, &Options::default()),
+            old,
+            new,
+            binary: false,
+            too_large: false,
+            note: None,
+        };
+        Outline::of(&diff, crate::grammars()).expect("the query compiles")
+    }
+
+    /// [`outline`]'s sides for one of every mark, and a line outside.
+    const BEFORE: &str = "use std::fs;
+
+struct Store;
+
+impl Store {
+    fn get(&self) -> u8 {
+        0
+    }
+
+    fn put(&self) -> u8 {
+        0
+    }
+}
+
+fn early(x: u8) -> u8 {
+    x
+}
+
+fn gone() {}
+";
+    const AFTER: &str = "use std::io;
+
+struct Store;
+
+impl Store {
+    fn get(&self) -> u16 {
+        0
+    }
+
+    fn put(&self) -> u8 {
+        1
+    }
+}
+
+fn early(x: u8) -> u8 {
+    x + 1
+}
+
+fn fresh() {}
+";
+
+    fn read(tree: &mut Tree, files: &[Entry], file: usize, old: &str, new: &str) {
+        take(tree, files, file, outline(old, new));
+    }
+
+    fn take(tree: &mut Tree, files: &[Entry], file: usize, outline: Outline) {
+        let read = Read {
+            outline,
+            mentions: Mentions::default(),
+            entries: Vec::new(),
+            facts: None,
+        };
+        tree.outline_read(file, &files[file], Ok(read));
+    }
+
+    /// Selects `file`'s row and opens it.
+    fn open(tree: &mut Tree, files: &[Entry], file: usize) -> bool {
+        let row = tree.file_rows[file].expect("a row");
+        tree.select(row);
+        tree.open_file(file, &files[file])
+    }
+
+    /// The code's files come first, in folders, then the others in folded
+    /// groups that count them, by their paths alone. A group's folders fold
+    /// apart from the code's of the same path.
+    #[test]
+    fn the_outline_puts_tests_docs_and_other_files_in_folded_groups() {
+        let doc = modified(&[
+            "Cargo.toml",
+            "README.md",
+            "core/src/lib.rs",
+            "core/tests/api.rs",
+            "core/tests/cli.rs",
+        ]);
+        let files = doc.files();
+        let mut tree = outline_tree(files);
+        insta::assert_snapshot!(draw(&mut tree, files, 8), @r"
+        ┌ Outline · 5 +15 -5 ────────────┐
+        │ ▼ core/src/                    │
+        │   M lib.rs                     │
+        │ ▶ Tests (2)                    │
+        │ ▶ Docs (1)                     │
+        │ ▶ Other files (1)              │
+        │                                │
+        └────────────────────────────────┘
+        ");
+        tree.step(2);
+        tree.set_open(true);
+        tree.step(1);
+        tree.set_open(false);
+        tree.rebuild(files);
+        assert_eq!(
+            rows(&mut tree, files, 10),
+            [
+                "▼ core/src/",
+                "M lib.rs",
+                "▼ Tests (2)",
+                "▶ core/tests/",
+                "▶ Docs (1)",
+                "▶ Other files (1)",
+            ]
+        );
+        tree.set_outline(false);
+        tree.rebuild(files);
+        assert_eq!(
+            rows(&mut tree, files, 10)[2..5],
+            ["▼ core/", "▼ src/", "M lib.rs             +3 -1"],
+            "the files again"
+        );
+    }
+
+    /// Under a commit, its code is in its tree, the groups after it, and
+    /// files opened outside the diff stay last, with no heading over the
+    /// code that would call it all that changed.
+    #[test]
+    fn the_outlines_groups_come_after_a_commits_code_and_before_files_outside() {
+        let mut doc: Document<Body> = Document::default();
+        let commit = dffy_core::patch::Commit {
+            id: None,
+            subject: String::new(),
+            lines: Vec::new(),
+        };
+        doc.push(
+            change("0123abc Subject", Status::Modified),
+            Source::Commit(Arc::new(commit)),
+        );
+        for path in ["a.rs", "tests/a.rs"] {
+            doc.push(change(path, Status::Modified), Source::Repo);
+        }
+        let side = Side::Worktree {
+            mode: Mode::File,
+            id: None,
+        };
+        doc.show_unchanged(FileChange::unchanged("notes.txt".into(), side));
+        let mut tree = outline_tree(doc.files());
+        assert_eq!(
+            rows(&mut tree, doc.files(), 10),
+            [
+                "▼ 0123abc Subject",
+                "M a.rs",
+                "▶ Tests (1)",
+                "▼ Not in this diff (1)",
+                "· notes.txt",
+            ]
+        );
+        assert!(!open(&mut tree, doc.files(), 3), "nothing of it changed");
+        let mut doc = modified(&["a.rs", "tests/a.rs"]);
+        doc.show_unchanged(FileChange::unchanged("notes.txt".into(), side));
+        assert_eq!(
+            rows(&mut outline_tree(doc.files()), doc.files(), 10),
+            [
+                "M a.rs",
+                "▶ Tests (1)",
+                "▼ Not in this diff (1)",
+                "· notes.txt",
+            ]
+        );
+    }
+
+    /// An open file lists its changed declarations and removals, a member
+    /// under its type, and the rest under one row that opens them, each
+    /// with a letter for how it changed.
+    #[test]
+    fn an_open_file_lists_its_changes_and_the_rest_under_one_row() {
+        let doc = modified(&["src/lib.rs"]);
+        let files = doc.files();
+        let mut tree = outline_tree(files);
+        read(&mut tree, files, 0, BEFORE, AFTER);
+        assert!(open(&mut tree, files, 0));
+        insta::assert_snapshot!(draw(&mut tree, files, 8), @r"
+        ┌ Outline · 1 +3 -1 ─────────────┐
+        │ ▼ src/                         │
+        │   M lib.rs          A1  M3  D1 │
+        │     · Store                    │
+        │       M get                    │
+        │     D gone                     │
+        │     ▶ 4 more                   │
+        └────────────────────────────────┘
+        ");
+        tree.step(4);
+        assert_eq!(
+            tree.item(),
+            Some(Item::Under {
+                file: 0,
+                at: Under::More
+            })
+        );
+        tree.toggle_rest(0);
+        insta::assert_snapshot!(draw(&mut tree, files, 12), @r"
+        ┌ Outline · 1 +3 -1 ─────────────┐
+        │ ▼ src/                         │
+        │   M lib.rs          A1  M3  D1 │
+        │     · Store                    │
+        │       M get                    │
+        │     D gone                     │
+        │     ▼ 4 more                   │
+        │     b put Store                │
+        │     b early                    │
+        │     A fresh                    │
+        │     · other lines              │
+        └────────────────────────────────┘
+        ");
+        assert!(!tree.open_file(0, &files[0]), "open already");
+        assert!(tree.close_file());
+        assert_eq!(tree.item(), Some(Item::File(0)));
+        assert_eq!(rows(&mut tree, files, 8).len(), 2);
+    }
+
+    /// A file whose changes are all in bodies or new lists them directly,
+    /// and one that changes no definition doesn't open.
+    #[test]
+    fn a_file_with_nothing_to_show_first_lists_the_rest() {
+        let doc = modified(&["a.rs", "b.rs"]);
+        let files = doc.files();
+        let mut tree = outline_tree(files);
+        read(&mut tree, files, 0, "", "fn fresh() {}\n");
+        read(&mut tree, files, 1, "// one\n", "// two\n");
+        assert!(open(&mut tree, files, 0));
+        assert_eq!(
+            rows(&mut tree, files, 8),
+            [
+                "M a.rs              A1",
+                "A fresh",
+                "M b.rs                   +3 -1"
+            ]
+        );
+        assert!(!open(&mut tree, files, 1));
+    }
+
+    /// A file with no outline opens to why, and one still being read to
+    /// that until it comes.
+    #[test]
+    fn a_file_with_no_outline_opens_to_why() {
+        let mut list = vec![("a.rs", Status::Modified, None)];
+        list.push(("c.rs", Status::Modified, None));
+        let doc = files(&list);
+        let files = doc.files();
+        let mut tree = outline_tree(files);
+        assert!(open(&mut tree, files, 0));
+        assert!(open(&mut tree, files, 1));
+        let binary = Outline {
+            unlisted: Some(dffy_core::outline::Unlisted::Binary),
+            ..outline("", "")
+        };
+        take(&mut tree, files, 1, binary);
+        assert_eq!(
+            rows(&mut tree, files, 10),
+            ["M a.rs", "reading…", "M c.rs", "binary, no outline",]
+        );
+        tree.step(-10);
+        tree.step(1);
+        read(&mut tree, files, 0, "", "fn fresh() {}\n");
+        assert_eq!(tree.item(), Some(Item::File(0)), "the note went");
+        tree.outline_read(0, &files[0], Err("gone\x1b".to_owned()));
+        let shown = rows(&mut tree, files, 10);
+        assert!(shown.contains(&"gone^[".to_owned()), "{shown:?}");
+        // Code being written, after a function that is.
+        read(&mut tree, files, 0, "", "fn fresh() {}\nfn half( {\n");
+        assert_eq!(
+            rows(&mut tree, files, 10)[1..4],
+            ["A fresh", "· other lines", "some code doesn't parse"]
+        );
+        // Fixed, or broken on both sides, as by macros.
+        for new in ["fn fresh() {}\n", "fn fresh() {}\nfn other( {\n"] {
+            read(&mut tree, files, 0, "fn half( {\n", new);
+            let shown = rows(&mut tree, files, 10);
+            let said = shown.iter().any(|row| row.contains("doesn't parse"));
+            assert!(!said, "{shown:?}");
+        }
+    }
+
+    /// Reading a file's outline never moves a name: its column is kept
+    /// whether or not it's read.
+    #[test]
+    fn outlines_arriving_never_move_names() {
+        let doc = modified(&["src/a_module_with_a_rather_long_name.rs", "src/b.rs"]);
+        let files = doc.files();
+        let mut tree = outline_tree(files);
+        let before = draw(&mut tree, files, 6);
+        read(&mut tree, files, 0, BEFORE, AFTER);
+        let after = draw(&mut tree, files, 6);
+        assert_ne!(before, after);
+        for (a, b) in before.lines().zip(after.lines()) {
+            let cut = |s: &str| s.chars().take(21).collect::<String>();
+            assert_eq!(cut(a), cut(b));
+        }
+        insta::assert_snapshot!(after, @r"
+        ┌ Outline · 2 +6 -2 ─────────────┐
+        │ ▼ src/                         │
+        │   M …long_name.rs   A1  M3  D1 │
+        │   M b.rs                       │
+        │                                │
+        └────────────────────────────────┘
+        ");
+    }
+
+    /// The cursor stays on its change as the file's outline comes anew,
+    /// rows above it come, and the list is built again; with the change
+    /// gone it's on the file.
+    #[test]
+    fn the_cursor_stays_on_its_change() {
+        let doc = modified(&["src/a.rs", "src/b.rs"]);
+        let files = doc.files();
+        let mut tree = outline_tree(files);
+        read(&mut tree, files, 1, BEFORE, AFTER);
+        open(&mut tree, files, 1);
+        tree.step(3);
+        let gone = tree.item();
+        let on = |tree: &mut Tree| {
+            tree.refresh();
+            let Some(Item::Under { file, at }) = tree.item() else {
+                panic!("{:?}", tree.item());
+            };
+            let row = tree.rows[tree.selected].under().expect("under a file");
+            let outline = tree.outline.as_ref().expect("on");
+            (file, at, outline.shown(file, row).expect("shown").name)
+        };
+        let (file, at, name) = on(&mut tree);
+        assert_eq!((file, name.as_str()), (1, "gone"), "{gone:?}");
+        // The file above opens: rows come above it.
+        tree.outline.as_mut().expect("on").open(0, &files[0]);
+        read(&mut tree, files, 0, BEFORE, AFTER);
+        assert_eq!(on(&mut tree), (1, at, "gone".to_owned()));
+        // Read again with a change before it.
+        read(
+            &mut tree,
+            files,
+            1,
+            BEFORE,
+            &format!("fn first() {{}}\n{AFTER}"),
+        );
+        assert_eq!(on(&mut tree).2, "gone");
+        // The list again, at other places.
+        let again = modified(&["src/0.rs", "src/a.rs", "src/b.rs"]);
+        let before = tree.rows.len();
+        tree.rebuild(again.files());
+        tree.follow(2, true);
+        assert_eq!((on(&mut tree).0, on(&mut tree).2), (2, "gone".to_owned()));
+        assert_eq!(tree.rows.len(), before + 1, "each file open as it was");
+        read(&mut tree, again.files(), 2, "", "fn other() {}\n");
+        assert_eq!(tree.item(), Some(Item::File(2)));
+    }
+
+    /// A change moved under the closed "more" row keeps the cursor, the
+    /// row opening.
+    #[test]
+    fn a_change_gone_under_more_is_shown_there() {
+        let doc = modified(&["src/a.rs"]);
+        let files = doc.files();
+        let mut tree = outline_tree(files);
+        read(
+            &mut tree,
+            files,
+            0,
+            "fn a() {}\nfn b() {}\n",
+            "fn a(x: u8) {}\nfn b(x: u8) {}\n",
+        );
+        open(&mut tree, files, 0);
+        // On `b`.
+        tree.step(2);
+        read(
+            &mut tree,
+            files,
+            0,
+            "fn a() {}\nfn b() {}\n",
+            "fn a(x: u8) {}\nfn b() { a(1) }\n",
+        );
+        assert_eq!(
+            rows(&mut tree, files, 8),
+            [
+                "▼ src/",
+                "M a.rs                M2",
+                "M a",
+                "▼ 1 more",
+                "b b"
+            ]
+        );
+        assert_eq!(tree.selected, 4);
+    }
+
+    /// Rows coming above the cursor leave it where it is on screen.
+    #[test]
+    fn rows_coming_above_the_cursor_dont_move_it_on_screen() {
+        let doc = modified(&["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs"]);
+        let files = doc.files();
+        let mut tree = outline_tree(files);
+        draw(&mut tree, files, 6);
+        open(&mut tree, files, 0);
+        tree.select(tree.file_rows[4].expect("e.rs"));
+        let line = |tree: &Tree| tree.selected - tree.scroll;
+        let before = line(&tree);
+        read(&mut tree, files, 0, BEFORE, AFTER);
+        assert_eq!(tree.item(), Some(Item::File(4)));
+        assert_eq!(line(&tree), before);
+    }
+
+    /// Rows coming above a screen scrolled away from the cursor leave what's
+    /// on it where it is.
+    #[test]
+    fn rows_coming_above_a_scrolled_screen_dont_move_it() {
+        let names: Vec<String> = (0..20).map(|i| format!("f{i:02}.rs")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let doc = modified(&refs);
+        let files = doc.files();
+        let mut tree = outline_tree(files);
+        draw(&mut tree, files, 6);
+        open(&mut tree, files, 0);
+        tree.scroll_by(10);
+        let before = rows(&mut tree, files, 6);
+        assert!(!before.contains(&"M f00.rs".to_owned()), "{before:?}");
+        read(&mut tree, files, 0, BEFORE, AFTER);
+        assert_eq!(rows(&mut tree, files, 6), before);
+    }
+
+    /// A list that loses the file the cursor is in leaves the screen where
+    /// it is.
+    #[test]
+    fn a_file_gone_from_the_list_leaves_the_screen_where_it_is() {
+        let names: Vec<String> = (0..40).map(|i| format!("f{i:02}.rs")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let doc = modified(&refs);
+        let mut tree = outline_tree(doc.files());
+        draw(&mut tree, doc.files(), 12);
+        read(&mut tree, doc.files(), 20, BEFORE, AFTER);
+        open(&mut tree, doc.files(), 20);
+        tree.step(2);
+        let top = tree.scroll;
+        assert!(top > 10, "{top}");
+        let left = modified(&[&refs[..20], &refs[21..]].concat());
+        tree.rebuild(left.files());
+        assert_eq!(tree.scroll, top);
+        // The file shown in its place.
+        tree.follow(20, true);
+        assert_eq!(tree.item(), Some(Item::File(20)));
+        assert_eq!(tree.scroll, top);
+    }
+
+    /// A list read again keeps the cursor on its row, and a file of a
+    /// folded group shown leaves it there while the tree has the keys.
+    #[test]
+    fn a_list_read_again_keeps_the_row_selected() {
+        let doc = modified(&["Cargo.toml", "src/a.rs", "src/b.rs"]);
+        let mut tree = outline_tree(doc.files());
+        assert_eq!(tree.item(), Some(Item::Dir { open: true }));
+        let again = modified(&["Cargo.toml", "a.rs", "src/a.rs", "src/b.rs"]);
+        assert!(tree.rebuild(again.files()));
+        assert_eq!(
+            rows(&mut tree, again.files(), 8)[tree.selected],
+            "▼ src/",
+            "after the new file"
+        );
+        tree.follow(0, true);
+        assert_eq!(tree.item(), Some(Item::Dir { open: true }));
+        tree.follow(0, false);
+        assert_eq!(tree.item(), Some(Item::Dir { open: false }));
+    }
+
+    /// A closed file whose outline couldn't be read is marked, where one
+    /// that changes no definition, or whose language has none, has its
+    /// lines.
+    #[test]
+    fn a_closed_file_with_no_outline_is_marked() {
+        use dffy_core::outline::Unlisted;
+        let doc = modified(&["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs"]);
+        let files = doc.files();
+        let mut tree = outline_tree(files);
+        tree.outline_read(0, &files[0], Err("gone".to_owned()));
+        for (file, why) in [
+            (1, Unlisted::TooLarge),
+            (2, Unlisted::TimedOut),
+            (3, Unlisted::NoLanguage),
+        ] {
+            let none = Outline {
+                unlisted: Some(why),
+                ..outline("", "")
+            };
+            take(&mut tree, files, file, none);
+        }
+        read(&mut tree, files, 4, "// one\n", "// two\n");
+        insta::assert_snapshot!(draw(&mut tree, files, 8), @r"
+        ┌ Outline · 6 +18 -6 ────────────┐
+        │ M a.rs                       – │
+        │ M b.rs                       – │
+        │ M c.rs                       – │
+        │ M d.rs                   +3 -1 │
+        │ M e.rs                   +3 -1 │
+        │ M f.rs                         │
+        └────────────────────────────────┘
+        ");
+    }
+
+    /// A file that comes to have conflicts shows the outline it had until
+    /// it's read again, and then why it has none.
+    #[test]
+    fn a_conflicted_file_keeps_its_outline_until_its_read_again() {
+        use dffy_core::outline::Unlisted;
+        let doc = modified(&["a.rs"]);
+        let mut tree = outline_tree(doc.files());
+        read(&mut tree, doc.files(), 0, "", "fn fresh() {}\n");
+        open(&mut tree, doc.files(), 0);
+        let doc = files(&[("a.rs", Status::Unmerged, None)]);
+        tree.rebuild(doc.files());
+        assert_eq!(rows(&mut tree, doc.files(), 8)[1], "A fresh");
+        assert_eq!(tree.outlines_wanted(doc.files()), [0]);
+        let none = Outline {
+            unlisted: Some(Unlisted::Conflicted),
+            ..outline("", "")
+        };
+        take(&mut tree, doc.files(), 0, none);
+        assert_eq!(
+            rows(&mut tree, doc.files(), 8)[1],
+            "conflicted, no outline yet"
+        );
+    }
+
+    /// Outlines are read for the files on screen and a screen either side,
+    /// and the open ones, once per version.
+    #[test]
+    fn outlines_are_read_near_the_screen_and_where_open() {
+        let names: Vec<String> = (0..60).map(|i| format!("f{i:02}.rs")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut doc = modified(&refs);
+        let mut tree = outline_tree(doc.files());
+        draw(&mut tree, doc.files(), 12);
+        open(&mut tree, doc.files(), 0);
+        read(&mut tree, doc.files(), 1, "", "fn a() {}\n");
+        tree.scroll_by(30);
+        draw(&mut tree, doc.files(), 12);
+        let top = tree.files_on_screen().next().expect("a file");
+        let wanted = tree.outlines_wanted(doc.files());
+        assert_eq!(wanted.len(), 31, "{wanted:?}");
+        assert_eq!((wanted[0], wanted[30]), (top, 0));
+        read(&mut tree, doc.files(), top, "", "fn a() {}\n");
+        assert!(!tree.outlines_wanted(doc.files()).contains(&top));
+        doc.reread(top);
+        assert!(tree.outlines_wanted(doc.files()).contains(&top));
+        tree.set_outline(false);
+        assert_eq!(tree.outlines_wanted(doc.files()), [] as [usize; 0]);
     }
 
     fn version(paths: &[&str]) -> Arc<Paths> {

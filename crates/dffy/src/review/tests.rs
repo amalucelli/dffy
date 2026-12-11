@@ -158,7 +158,7 @@ const LINE_COMMENT: &str = r#"{"op":"add","comment":{"path":"src/lib.rs","side":
 
 const EVERY_FIELD: &str = r#"{"version":1,"notice":"as of 10:42","summary":"Two nits.","tool":{"pr":7},"comments":[
 {"id":"a1","path":"new.rs","old_path":"old.rs","side":"new","start_side":"old","start":{"old":3,"new":null},"end":{"old":null,"new":5},"text":"Use \"checked_add\".\nIt\twraps.","suggestion":"x.checked_add(y)","author":"octocat","created":"2026-11-17T10:42:00Z","resolved":true,"ref":"github:PRRC_1","anchor":{"before":["fn f() {"],"lines":["    x + y","é \r"],"after":[]},"distance":2,"url":"https://github.com/o/r/pull/7#discussion_r1","outdated":true,"branch":"feature/x","pending":true,"post_error":"line 5 isn't in the diff","host_resolved":false,"github_thread":"PRRT_1","github_draft":[1,{"a":null}]},
-{"id":"a2","path":"new.rs","text":"Agreed.","author":"","created":"2026-11-17T11:00:00Z","in_reply_to":"a1","resolved":false,"moved_from":"l9","applied":"2026-11-18T09:00:00Z"}
+{"id":"a2","path":"new.rs","text":"Agreed.","author":"","created":"2026-11-17T11:00:00Z","in_reply_to":"a1","resolved":false,"moved_from":"l9","applied":"2026-11-18T09:00:00Z","problem":"branch main","verdict":true}
 ]}
 "#;
 
@@ -1296,7 +1296,7 @@ fn writers_wait_for_the_lock_and_lose_nothing() {
     let path = file_in(&dir);
     apply(&path, vec![Op::Notice(None)]).expect("creates");
 
-    let held = File::open(lock_path(&path)).expect("lock file");
+    let held = File::open(sibling(&path, ".lock")).expect("lock file");
     held.lock().expect("locks");
     let (tx, rx) = mpsc::channel();
     let waiting = {

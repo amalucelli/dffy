@@ -70,7 +70,7 @@ fn long_messages_wrap_to_fit_the_width() {
         "sequenceDiagram\n  A->>B: a message with many words in it that goes on\n  B->>C: ok\n";
     let text = drawn(source, 30);
     for line in text.lines() {
-        assert!(crate::canvas::width(line) <= 32, "{line}");
+        assert!(crate::columns::width(line) <= 32, "{line}");
     }
     insta::assert_snapshot!(text);
 }

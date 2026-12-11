@@ -172,7 +172,8 @@ impl Shown<'_> {
         self.len - self.hidden() + separators
     }
 
-    /// The gap line row `row` shows; `None` for a separator.
+    /// The gap line row `row` shows; `None` for a separator, and past the
+    /// last row.
     #[inline]
     #[must_use]
     pub fn line(self, row: usize) -> Option<usize> {
@@ -189,7 +190,7 @@ impl Shown<'_> {
             }
             row -= shown.len();
         }
-        Some(self.len + row)
+        None
     }
 
     /// The gap lines the separator at `row` hides; `None` when the row
@@ -212,11 +213,12 @@ impl Shown<'_> {
         None
     }
 
-    /// The gap line row `row` shows, or the first its separator hides.
+    /// The gap line row `row` shows, or the first its separator hides; the
+    /// last past the last row.
     fn line_at(self, row: usize) -> usize {
         self.line(row)
             .or_else(|| self.hides(row).map(|h| h.start))
-            .unwrap_or(self.top)
+            .unwrap_or_else(|| self.len.saturating_sub(1))
     }
 
     /// The stretches of gap lines the separators hide, in order.
@@ -2062,7 +2064,8 @@ impl File {
     }
 
     /// What the row at `pos` shows, once [`File::ensure_part`] built its
-    /// part's rows; `None` past the last part. Its offset is ignored.
+    /// part's rows; `None` past its last row, and past the last part. Its
+    /// offset is ignored.
     fn row<A>(&self, shape: &Shape<'_, A>, pos: Pos) -> Option<Content<'_>> {
         let pos = match self.at(shape, pos.part, pos.row) {
             At::Block { id, line, .. } => return Some(Content::Block { id, line }),
@@ -2073,13 +2076,14 @@ impl File {
         let segment = self.segment(pos.part)?;
         let (cores, views) = self.shown_hunks(shape.structural);
         Some(match segment {
+            Segment::Start if pos.row > 0 => return None,
             Segment::Start => Content::Start(self.header(&cores[0], self.heading(views, 0))),
             Segment::Hunk(h) => {
                 let side = shape.reading.map_or(Side::New, |(side, _)| side);
                 let lines = self.lines_read(shape.structural, h, side);
                 Content::Hunk {
                     header: self.header(lines.core, self.heading(views, h)),
-                    row: lines.view.rows[pos.row],
+                    row: *lines.view.rows.get(pos.row)?,
                     lines,
                 }
             }
@@ -2088,7 +2092,7 @@ impl File {
                 let span = self.gaps[g];
                 match shown.line(pos.row) {
                     None => {
-                        let hides = shown.hides(pos.row).unwrap_or_default();
+                        let hides = shown.hides(pos.row)?;
                         let last = hides.end == shown.len - shown.bottom;
                         Content::Separator {
                             hidden: self.old_count(span.old + hides.start..span.old + hides.end),

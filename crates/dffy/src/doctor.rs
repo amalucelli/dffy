@@ -132,6 +132,8 @@ pub(crate) struct RepoFacts {
     pub untracked: usize,
     /// Counting stopped at [`MAX_CHANGES`].
     pub capped: bool,
+    /// The commands that check a change here, or why they can't be read.
+    pub checks: Result<crate::checks::Configured, String>,
 }
 
 /// The repository measured along the viewer's own paths: opening it and
@@ -367,6 +369,7 @@ impl Facts {
             ("repository", self.repository_json()),
             ("watch", self.watch_json()),
             ("speed", self.speed_json()),
+            ("dffy_check", self.change_checks_json()),
             (
                 "terminal",
                 Json::Object(vec![
@@ -568,6 +571,7 @@ impl Facts {
             self.repository(c);
             self.watch(c);
             self.speed(c);
+            self.change_checks(c);
         });
         add(Section::Terminal, &|c| {
             self.terminal(c);
@@ -755,6 +759,67 @@ impl Facts {
             check = check.note("the rest wasn't timed, to keep doctor quick on a large repository");
         }
         checks.push(check);
+    }
+
+    /// A line per command that checks a change, listed and not run, folded
+    /// into one `checks` row of their names; none without any.
+    fn change_checks(&self, checks: &mut Vec<Check>) {
+        let Ok(repo) = &self.repo else {
+            return;
+        };
+        let label = "check";
+        let group = "checks";
+        let configured = match &repo.checks {
+            Ok(configured) => configured,
+            Err(e) => {
+                checks.push(Check::new(Mark::Warn, label, e).group(group));
+                return;
+            }
+        };
+        for check in &configured.checks {
+            let detail = if check.name == check.command {
+                check.command.clone()
+            } else {
+                format!("{}: {}", check.name, check.command)
+            };
+            checks.push(
+                match check.problem() {
+                    None => Check::new(Mark::Ok, label, detail).brief(&check.name),
+                    Some(why) => Check::new(Mark::Warn, label, detail)
+                        .brief(&check.name)
+                        .note(format!("{} can't run: {why}", check.name)),
+                }
+                .group(group),
+            );
+        }
+        for path in &configured.left_out {
+            let detail = format!("{} isn't asked for any", self.short(path));
+            checks.push(
+                Check::new(Mark::Warn, label, detail)
+                    .group(group)
+                    .note(
+                        "a checkout or another user can change that file, or one that includes it",
+                    )
+                    .hint(format!(
+                        "set it here: git config --add {} <command>",
+                        crate::checks::SETTING
+                    )),
+            );
+        }
+    }
+
+    fn change_checks_json(&self) -> Json {
+        let configured = (self.repo.as_ref().ok()).and_then(|repo| repo.checks.as_ref().ok());
+        configured.map_or(Json::Null, |configured| {
+            let listed = configured.checks.iter().map(|check| {
+                Json::Object(vec![
+                    ("name", Json::str(&check.name)),
+                    ("command", Json::str(&check.command)),
+                    ("problem", check.problem().map_or(Json::Null, Json::str)),
+                ])
+            });
+            Json::Array(listed.collect())
+        })
     }
 
     fn broker(&self, checks: &mut Vec<Check>) {
@@ -1274,8 +1339,8 @@ fn review(name: &str, cache: Option<&dffy_core::cache::Cache>) -> ReviewFacts {
 
 /// The agent plugin, found on PATH, and its own checks, asked now: a
 /// process started for them alone, which probes the agents again.
-/// `config` is the config's `agent`.
-fn agent(config: Option<String>) -> AgentFacts {
+/// `config` is what the config has for it.
+fn agent(config: crate::plugin::agent::Settings) -> AgentFacts {
     let found = crate::plugin::agent::find();
     AgentFacts {
         checks: (found.as_ref()).map(|program| crate::plugin::agent::doctor(program, config)),
@@ -1466,6 +1531,7 @@ fn measure(
         unstaged: 0,
         untracked: 0,
         capped: false,
+        checks: crate::checks::Configured::read(&repo),
     };
     let mut changes = Vec::new();
     let mut first = None;
@@ -1898,6 +1964,7 @@ mod tests {
                 unstaged: 3,
                 untracked: 4,
                 capped: false,
+                checks: Ok(crate::checks::Configured::default()),
             }),
             speed: Some(Speed {
                 open: Duration::from_micros(3_200),
@@ -2204,6 +2271,64 @@ mod tests {
             (speed.largest, speed.largest_skipped) = (None, true);
         }
         insta::assert_snapshot!(check(&text(&facts).0, "speed").join("\n"));
+    }
+
+    /// One row of the checks' names in the text, a line each in
+    /// `--verbose`, and no row without any.
+    #[test]
+    fn the_checks_of_a_change_are_listed_by_name() {
+        use crate::checks::Configured;
+        assert_eq!(check(&folded(&facts()), "checks"), Vec::<&str>::new());
+        let facts = |checks| {
+            let mut facts = facts();
+            if let Ok(repo) = &mut facts.repo {
+                repo.checks = checks;
+            }
+            facts
+        };
+        let listed = Configured::parse(
+            &["lint: task lint", "task test", "fmt: a && b"],
+            &["/home/u/src/linux/.gitconfig"],
+        );
+        let some = facts(Ok(listed));
+        let unread = facts(Err("can't read git's config: why".to_owned()));
+        let lines = |text: &str| -> Vec<String> {
+            let mut lines = text.lines().skip_while(|l| !l.contains("</> speed "));
+            lines.next();
+            (lines.take_while(|l| !l.contains("</> dffyd ")))
+                .map(str::to_owned)
+                .collect()
+        };
+        let json = some.json().0;
+        let at = json.find("\"dffy_check\":").expect("the key");
+        let end = json.find(",\"terminal\":").expect("the next key");
+        insta::assert_snapshot!(
+            [
+                lines(&folded(&some)).join("\n"),
+                lines(&text(&some).0).join("\n"),
+                lines(&folded(&unread)).join("\n"),
+                json[at..end].to_owned(),
+            ]
+            .join("\n\n"),
+            @r#"
+              <warn>!</> checks       lint · task test · fmt · ~/src/linux/.gitconfig isn't asked for any
+                  <warn>fmt can't run: `&` needs a shell: start the command with `!` to run it in one</>
+                  <warn>a checkout or another user can change that file, or one that includes it</>
+                  <hint>hint:</> set it here: git config --add dffy.check <command>
+
+              <ok>✓</> check        lint: task lint
+              <ok>✓</> check        task test
+              <warn>!</> check        fmt: a && b
+                  <warn>fmt can't run: `&` needs a shell: start the command with `!` to run it in one</>
+              <warn>!</> check        ~/src/linux/.gitconfig isn't asked for any
+                  <warn>a checkout or another user can change that file, or one that includes it</>
+                  <hint>hint:</> set it here: git config --add dffy.check <command>
+
+              <warn>!</> checks       can't read git's config: why
+
+            "dffy_check":[{"name":"lint","command":"task lint","problem":null},{"name":"task test","command":"task test","problem":null},{"name":"fmt","command":"a && b","problem":"`&` needs a shell: start the command with `!` to run it in one"}]
+            "#
+        );
     }
 
     /// The review plugin set, found or not, with the command it adds or

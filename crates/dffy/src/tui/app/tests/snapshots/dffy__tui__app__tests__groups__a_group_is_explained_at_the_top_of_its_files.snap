@@ -1,0 +1,28 @@
+---
+source: crates/dffy/src/tui/app/tests/groups.rs
+expression: f.diff()
+---
+ modified · unstaged · src/flags.rs · +2 -2 ─────────────────────── @@ -1,2 +1,2 @@ ─┐
+@@ -1,2 +1,2 @@                                                                      │
+     │  ┌ claude · high risk · read-only sandbox ──────────────────────────────────┐ │
+     │  │ Read flags early                                                         │ │
+     │  │                                                                          │ │
+     │  │ Because of Read flags early.                                             │ │
+     │  │                                                                          │ │
+     │  │ It's bold.                                                               │ │
+     │  │                                                                          │ │
+     │  │ • one                                                                    │ │
+     │  │ • two                                                                    │ │
+     │  └──────────────────────────────────────────────────────────────────────────┘ │
+1   -│ fn flags() {}                                                                 │
+2   -│ fn gone() {}                                                                  │
+  1❯+│ fn flags(x: u8) {}                                                            │
+  2 +│ fn early_flags() {}                                                           │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+ 2/4 · 1/1 hunk  high risk · Read flags early  / filter · tab diff · space commands ─┘

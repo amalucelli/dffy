@@ -21,12 +21,14 @@ keybind = thread:R=reply
 keybind = conflict:O=keep_current
 # Only while a go-to-definition peek has the keys
 keybind = peek:o=open
+# Only on the overview's page
+keybind = overview:R=run_checks
 # A key in the command panel
 keybind = leader:z=toggle_wrap
 ```
 
 - **Keys:** a character as typed (`n`, `N`, `<`, `?`) or a name: `space`, `enter`, `tab`, `shift+tab`, `esc`, `backspace`, `up`, `down`, `left`, `right`, `home`, `end`, `page_up`, `page_down`, `insert`, `delete`, `f1` to `f12`. `ctrl+` and `alt+` go before the key. `shift+` works with letters (`shift+n` is `N`) and `tab`; for other characters, bind the shifted character itself.
-- **Tables:** there are six. Keys pressed while the tree has focus look in the tree's table (`tree:`) first, then in the main one. Keys pressed on a comment thread look in the thread's table (`thread:`) first, then, in a file with conflicts to resolve, in the conflict's (`conflict:`). Keys pressed while a go-to-definition peek has the keys look in its table (`peek:`) before any other. The command panel has its own table (`leader:`); rebinding a key there keeps the entry's place in the panel. By default a panel key the main table binds too does the same thing there.
+- **Tables:** there are seven. Keys pressed while the tree has focus look in the tree's table (`tree:`) first, then in the main one. Keys pressed on a comment thread look in the thread's table (`thread:`) first, then, in a file with conflicts to resolve, in the conflict's (`conflict:`). Keys pressed while a go-to-definition peek has the keys look in its table (`peek:`) before any other, and keys pressed on the overview's page look in its (`overview:`). The command panel has its own table (`leader:`); rebinding a key there keeps the entry's place in the panel. By default a panel key the main table binds too does the same thing there.
 - **Fallbacks:** a key pressed with `alt` or `shift` that has no binding of its own acts as the plain key.
 - **`esc`:** it always backs out first (closes a panel, ends a search or filter, cancels a selection, leaves the tree). Bound to another action, as in `keybind = esc=quit`, it runs that action only when there's nothing left to back out of.
 - **Mistakes:** a line with an unknown key or action is skipped with a warning that suggests the closest name.
@@ -51,7 +53,7 @@ keybind = leader:z=toggle_wrap
 | `scroll_right` | `>` `L` |  | Scroll the code right, without wrapping |
 | `scroll_left` | `<` `H` |  | Scroll the code left |
 | `scroll_reset` | `0` |  | Scroll the code back to its first column |
-| `go_to_definition` | `K` | `K` | List the names on the line last tapped, else the top line; type to narrow them, and enter shows where the one picked is defined, in the line's version, in a peek under the line. ctrl+click or alt+click on a name peeks it at once |
+| `go_to_definition` | `K` | `K` | List the names on the line last tapped, else the top line; type to narrow them, and enter shows where the one picked is defined, in the line's version, in a peek under the line. ctrl+click or alt+click on a name peeks it at once. On a change in the outline, the peek is on the lines using it |
 | `jump_back` | `backspace` | `(` | Back to where the last jump left, with the line that was at the top at the top again: a jump is a definition opened from a peek, or a file opened from find file, the tree or the control API. The last 100 places are kept; one whose file isn't shown any more is skipped |
 | `jump_forward` | `\` | `\` | Forward again, to where jump back left |
 | `next_thread` | `m` |  | Next comment thread, on into the next file with comments; it takes the focus, where r replies, e edits, x resolves, d deletes and o opens it on its host |
@@ -69,6 +71,19 @@ keybind = leader:z=toggle_wrap
 | `uses_in_diff` | `i` in a peek |  | In a peek: list only the uses in files the diff changes, or those in every file again |
 | `close_peek` | `esc` `q` in a peek |  | Close the peek |
 
+### The overview
+
+| Action | Keys | Command panel | Description |
+|---|---|---|---|
+| `read_change` | `R` on the overview |  | On the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. esc stops it (experimental, see agent) |
+| `accept_decision` | `a` on the overview |  | On the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back |
+| `ask_author` | `c` on the overview |  | On the overview of a review: ask its author about the decision selected, in a draft on its code that posts with your review; again deletes the draft |
+| `undo_decision` | `u` on the overview |  | On the overview: take back what you did about the decision selected |
+| `show_details` | `tab` on the overview |  | On the overview: its details, such as the places to look at, what could break and what its authors say, or what's to decide again |
+| `scroll_proof_down` | `J` on the overview |  | On the overview: scroll the code of the decision selected down |
+| `scroll_proof_up` | `K` on the overview |  | On the overview: scroll the code of the decision selected up |
+| `run_checks` | `r` on the overview |  | On the overview: run your checks, the commands that git's config names as dffy.check, on the code the diff shows. It lists them and asks first when one is new to you: enter runs them. esc stops them |
+
 ### Files/tree
 
 | Action | Keys | Command panel | Description |
@@ -80,10 +95,10 @@ keybind = leader:z=toggle_wrap
 | `open_picker` | `o` | `o` | Find a file: type part of its path, enter opens it |
 | `search` | `/` |  | Search the diff's text; n/N then go between matches, esc clears |
 | `filter_tree` | `/` in the tree | `\|` | Filter the file tree, fuzzily; f/F and n/N keep to the files it keeps, esc clears |
-| `open` | `enter` `l` `right` in the tree; `enter` in a peek |  | Open a file, or open or close a folder, in the tree; in a peek, the definition's file at its line: its entry in the diff, else the whole file |
-| `collapse` | `h` `left` in the tree |  | Collapse a folder in the tree |
+| `open` | `enter` `l` `right` in the tree; `enter` in a peek; `enter` `l` on the overview |  | Open a file, or open or close a folder, in the tree; in a peek, the definition's file at its line: its entry in the diff, else the whole file |
+| `collapse` | `h` `left` in the tree; `h` on the overview |  | Collapse a folder in the tree |
 | `parent_folder` | `u` |  | Go to the folder holding the file, in the tree |
-| `mark_viewed` | `v` in the tree |  | Mark a file in the tree viewed |
+| `mark_viewed` | `v` in the tree; `v` on the overview |  | Mark a file in the tree viewed, or on the overview a place looked at, until its code changes; again takes the mark back |
 | `close_file` | `x` in the tree | `)` | Close a file opened outside the diff (from find file), the one selected in the tree or else the one shown; one with comments stays |
 | `tree_wider` | `+` in the tree |  | Widen the tree |
 | `tree_narrower` | `-` in the tree |  | Narrow the tree |
@@ -97,6 +112,7 @@ keybind = leader:z=toggle_wrap
 | `toggle_full` | `X` | `X` | Whole files or changes only, for every file |
 | `toggle_file_view` | `l` | `_` | File view, or the diff again: every file whole as it is in one version, the newer first, with a mark in the gutter where the other version's lines were; s then flips the version |
 | `toggle_all_files` | `a` in the tree | `=` | The tree lists every file of the repository, the diff's changes colored among them, or the diff's files again; s in the tree then shows the other version. Folders open as you go, enter on a file outside the diff shows it whole |
+| `cycle_overview` | `:` | `:` | The change's overview, its outline, then the files again. The overview is a page to decide by: whether the change can go in, what's left to decide with the code that shows it, and a map of its parts. The outline is the file tree with the code first, each file opening with l or enter to the functions and types it changes and what uses them, then tests, docs and other files in folded groups |
 | `cycle_layout` | `s` | `s` | Layout: split, unified, then auto (split on wide screens); while selecting, the side copied; in file view, the side read |
 | `toggle_wrap` | `W` | `W` | Wrap or truncate long lines |
 | `toggle_status_bar` |  | `B` | The status bar in the frame's bottom border or its top one |
@@ -177,7 +193,7 @@ keybind = leader:z=toggle_wrap
 | `apply_suggestion` | `s` on a thread |  | On a thread: put its suggestion, the one last clicked or else its last, in place of the lines it's on in the working tree, refused when they changed since; an unstaged change, which discard undoes. On one applied already, put back the lines it replaced |
 | `open_on_host` | `o` on a thread |  | On a thread: open it on its code host, in the browser |
 | `clear_resolved` |  | `-` | Delete the resolved threads shown, after a y/n; on a code host's review only what isn't posted, as the host's threads would come back |
-| `comment_in_editor` | `E` | `E` | Write in $EDITOR: your draft in the focused thread, else a reply to it, else a comment on the line; ctrl+g does it from the text box |
+| `comment_in_editor` | `E` | `E` | Write in $EDITOR: your draft in the focused thread, else a reply to it, else a comment on the line; ctrl+g does it from the text box. On the overview, what you asked for |
 
 ### Agents
 
@@ -185,9 +201,10 @@ keybind = leader:z=toggle_wrap
 |---|---|---|---|
 | `open_terminal` |  | `.` | Open a new tab in your terminal, or a window where that's all it offers, at the working tree's root; where dffy can't, it copies a cd there instead |
 | `ask_agent` | `a`; `a` on a thread | `a` | Ask a coding agent, through the agent plugin dffy-agent, about the focused thread: write your question in a reply box, which enter sends with the thread to the agent that answered last, else the default one; enter on the empty box asks about the thread as it is, and esc keeps the question without asking. Elsewhere, write the question on the selected lines, or the line v would start on, in a text box, and enter asks. The answer comes as the agent's reply, with a suggestion when it proposes a change; esc on the thread stops it. A comment you write starting @ and an agent's name, as @name, asks that agent too (experimental, see agent) |
-| `fix_with_agent` | `f` on a thread | `&` | On a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it |
+| `fix_with_agent` | `f` on a thread; `f` on the overview | `&` | On a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it |
 | `send_open_threads` |  | `^` | Take a checkpoint, then hand over as fix with agent does, to a listening session or your coding agent, every open thread of yours in view (those you started or replied in) to change what each asks and reply in each; since checkpoint then shows its turn |
 | `confirm_send_open_threads` | `h` |  | Send open threads, asking first and naming the session or the new agent they go to: enter sends, any other key keeps them. With several sessions and none of them clear, the list to pick from opens instead |
+| `sort_outline` | `` ` `` | `` ` `` | Have a coding agent, through the agent plugin dffy-agent, sort the outline's changes into groups by risk, explain each and leave the problems it finds as threads kept private. It sends the agent their code, so it asks first: enter sends, any other key keeps it. With the changes sorted, the outline shows the groups or its files again; enter on the groups' first row sorts them again, asking too. On the overview it does what read_change does. esc stops a run (experimental, see agent) |
 
 ### Review
 
@@ -217,7 +234,7 @@ While the file tree has focus, these keys come first; every other key does what 
 | `/` | `filter_tree` | Filter the file tree, fuzzily; f/F and n/N keep to the files it keeps, esc clears |
 | `enter` `l` `right` | `open` | Open a file, or open or close a folder, in the tree; in a peek, the definition's file at its line: its entry in the diff, else the whole file |
 | `h` `left` | `collapse` | Collapse a folder in the tree |
-| `v` | `mark_viewed` | Mark a file in the tree viewed |
+| `v` | `mark_viewed` | Mark a file in the tree viewed, or on the overview a place looked at, until its code changes; again takes the mark back |
 | `x` | `close_file` | Close a file opened outside the diff (from find file), the one selected in the tree or else the one shown; one with comments stays |
 | `a` | `toggle_all_files` | The tree lists every file of the repository, the diff's changes colored among them, or the diff's files again; s in the tree then shows the other version. Folders open as you go, enter on a file outside the diff shows it whole |
 | `+` | `tree_wider` | Widen the tree |
@@ -272,6 +289,25 @@ While a go-to-definition peek has the keys, these keys come before every other t
 | `i` | `uses_in_diff` | In a peek: list only the uses in files the diff changes, or those in every file again |
 | `esc` `q` | `close_peek` | Close the peek |
 
+## On the overview
+
+On the [overview](viewer.md#overview)'s page these keys come first. `f` on anything but something to fix does what it does elsewhere. Most other keys for the diff do nothing there, and say so.
+
+| Keys | Action | Description |
+|---|---|---|
+| `enter` `l` | `open` | Open a file, or open or close a folder, in the tree; in a peek, the definition's file at its line: its entry in the diff, else the whole file |
+| `h` | `collapse` | Collapse a folder in the tree |
+| `v` | `mark_viewed` | Mark a file in the tree viewed, or on the overview a place looked at, until its code changes; again takes the mark back |
+| `f` | `fix_with_agent` | On a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it |
+| `R` | `read_change` | On the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. esc stops it (experimental, see agent) |
+| `a` | `accept_decision` | On the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back |
+| `c` | `ask_author` | On the overview of a review: ask its author about the decision selected, in a draft on its code that posts with your review; again deletes the draft |
+| `u` | `undo_decision` | On the overview: take back what you did about the decision selected |
+| `tab` | `show_details` | On the overview: its details, such as the places to look at, what could break and what its authors say, or what's to decide again |
+| `J` | `scroll_proof_down` | On the overview: scroll the code of the decision selected down |
+| `K` | `scroll_proof_up` | On the overview: scroll the code of the decision selected up |
+| `r` | `run_checks` | On the overview: run your checks, the commands that git's config names as dffy.check, on the code the diff shows. It lists them and asks first when one is new to you: enter runs them. esc stops them |
+
 ## Command panel
 
 `space` opens the panel as a quick popup of what applies to what you're on; `space` or `tab` again shows the whole panel. These keys run its entries from the popup and from any tab; within a group, the panel lists them in this order. On a setting with values (`Layout ‹ auto ›`), `h`/`l` and `left`/`right` step back and forward; on other rows they do nothing, so a `leader:h` or `leader:l` binding never runs, and `tab` and `shift+tab` switch tabs. `enter` on Theme opens the theme list.
@@ -285,6 +321,7 @@ While a go-to-definition peek has the keys, these keys come before every other t
 | `x` | More context | `expand` |
 | `B` | Status bar | `toggle_status_bar` |
 | `=` | All files | `toggle_all_files` |
+| `:` | Overview, outline | `cycle_overview` |
 | `d` | Syntax diff | `toggle_syntax` |
 | `r` | Rendered view | `toggle_rendered` |
 | `I` | Ignore whitespace | `toggle_whitespace` |
@@ -320,6 +357,7 @@ While a go-to-definition peek has the keys, these keys come before every other t
 | `a` | Ask agent | `ask_agent` |
 | `&` | Fix with agent | `fix_with_agent` |
 | `^` | Send open threads to agent | `send_open_threads` |
+| `` ` `` | Sort outline with AI | `sort_outline` |
 | `-` | Delete resolved threads… | `clear_resolved` |
 | `.` | Open terminal here | `open_terminal` |
 | `S` | Suggest change | `suggest_change` |

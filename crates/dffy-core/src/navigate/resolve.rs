@@ -717,24 +717,35 @@ impl Navigator {
 
 /// Whether `path` is vendored or generated, by its folders or its name.
 pub(crate) fn kept_out(path: &BStr) -> bool {
-    let name = &path[super::folder(path).len()..];
-    // What's between the dots of `api.gen.ts`.
-    let mut parts = name.split(|&b| b == b'.');
-    let stem = parts.next().unwrap_or(name);
-    parts.any(|part| matches!(part, b"gen" | b"generated" | b"pb"))
-        || stem.ends_with(b"_generated")
-        || stem.starts_with(b"zz_generated")
-        || is_generated_kind(name)
-        || is_lock_name(name)
-        || is_vendored(path)
+    let dir = super::folder(path);
+    is_generated_name(&path[dir.len()..]) || is_vendored_folder(dir)
 }
 
-/// Whether the file `name` ends as what generators write.
-fn is_generated_kind(name: &[u8]) -> bool {
-    // By the extension first: a lookup asks of thousands of paths.
-    let Some((base, extension)) = split_extension(name) else {
-        return false;
-    };
+/// Whether the file `name` is named as generators or package managers name
+/// theirs.
+fn is_generated_name(name: &[u8]) -> bool {
+    // One pass over the parts between the dots of `api.gen.ts`, the last
+    // the extension: a lookup asks of thousands of paths.
+    let mut parts = name.split(|&b| b == b'.');
+    let stem = parts.next().unwrap_or(name);
+    let mut extension = None;
+    for part in parts {
+        if matches!(part, b"gen" | b"generated" | b"pb") {
+            return true;
+        }
+        extension = Some(part);
+    }
+    stem.ends_with(b"_generated")
+        || stem.starts_with(b"zz_generated")
+        || extension.is_some_and(|extension| {
+            let base = &name[..name.len() - extension.len() - 1];
+            is_generated_kind(base, extension) || is_lock_kind(base, extension)
+        })
+}
+
+/// Whether a file named `base`, then a dot and `extension`, ends as what
+/// generators write.
+fn is_generated_kind(base: &[u8], extension: &[u8]) -> bool {
     match extension {
         b"snap" | b"ambr" => true,
         b"py" => base.ends_with(b"_pb2") || base.ends_with(b"_pb2_grpc"),
@@ -748,16 +759,14 @@ fn is_generated_kind(name: &[u8]) -> bool {
     }
 }
 
-/// `name` around its last dot.
-fn split_extension(name: &[u8]) -> Option<(&[u8], &[u8])> {
-    let dot = name.rfind_byte(b'.')?;
-    Some((&name[..dot], &name[dot + 1..]))
-}
-
 /// Whether `path` is in a folder of other projects' code, or of snapshots.
 pub(crate) fn is_vendored(path: &BStr) -> bool {
-    let mut segments = super::folder(path).split(|&b| b == b'/');
-    segments.any(|segment| {
+    is_vendored_folder(super::folder(path))
+}
+
+/// [`is_vendored`] of a path's folder, `dir`.
+fn is_vendored_folder(dir: &[u8]) -> bool {
+    (dir.split(|&b| b == b'/')).any(|segment| {
         matches!(
             segment,
             b"vendor" | b"third_party" | b"node_modules" | b"__snapshots__"
@@ -767,12 +776,13 @@ pub(crate) fn is_vendored(path: &BStr) -> bool {
 
 /// Whether `path` is a package manager's lock file.
 pub(crate) fn is_lock(path: &BStr) -> bool {
-    is_lock_name(&path[super::folder(path).len()..])
+    let name = &path[super::folder(path).len()..];
+    (name.rfind_byte(b'.')).is_some_and(|dot| is_lock_kind(&name[..dot], &name[dot + 1..]))
 }
 
-/// [`is_lock`] of a file's `name`.
-fn is_lock_name(name: &[u8]) -> bool {
-    split_extension(name).is_some_and(|(base, extension)| match extension {
+/// [`is_lock`] of a file named `base`, then a dot and `extension`.
+fn is_lock_kind(base: &[u8], extension: &[u8]) -> bool {
+    match extension {
         b"lock" | b"lockb" | b"lockfile" => true,
         b"hcl" => base.ends_with(b".lock"),
         b"sum" => matches!(base, b"go" | b"go.work"),
@@ -780,7 +790,7 @@ fn is_lock_name(name: &[u8]) -> bool {
         b"yaml" => base == b"pnpm-lock",
         b"resolved" => base == b"Package",
         _ => false,
-    })
+    }
 }
 
 /// Whether the file `text` says that a program wrote it, as generators have
@@ -844,30 +854,31 @@ fn has_word(text: &[u8], word: &[u8]) -> bool {
 /// Whether `path` is a test's, a fixture's or a benchmark's: in a folder of
 /// them, or named as a test.
 pub(crate) fn is_test(path: &BStr) -> bool {
-    const FOLDERS: &[&[u8]] = &[
-        b"test",
-        b"tests",
-        b"testing",
-        b"testdata",
-        b"__tests__",
-        b"spec",
-        b"selftests",
-        b"fixtures",
-        b"benches",
-    ];
     let dir = super::folder(path);
     let name = &path[dir.len()..];
-    let stem = name.split(|&b| b == b'.').next().unwrap_or(name);
-    let named = name
-        .split(|&b| b == b'.')
-        .skip(1)
-        .any(|part| matches!(part, b"test" | b"spec" | b"test-d"))
-        || [&b"_test"[..], b"_spec", b"Test", b"Tests"]
-            .iter()
-            .any(|s| stem.ends_with(s))
+    let mut parts = name.split(|&b| b == b'.');
+    let stem = parts.next().unwrap_or(name);
+    parts.any(|part| matches!(part, b"test" | b"spec" | b"test-d"))
+        || stem.ends_with(b"_test")
+        || stem.ends_with(b"_spec")
+        || stem.ends_with(b"Test")
+        || stem.ends_with(b"Tests")
         || stem.starts_with(b"test_")
-        || name == b"tests.rs";
-    named || dir.split(|&b| b == b'/').any(|c| FOLDERS.contains(&c))
+        || name == b"tests.rs"
+        || (dir.split(|&b| b == b'/')).any(|segment| {
+            matches!(
+                segment,
+                b"test"
+                    | b"tests"
+                    | b"testing"
+                    | b"testdata"
+                    | b"__tests__"
+                    | b"spec"
+                    | b"selftests"
+                    | b"fixtures"
+                    | b"benches"
+            )
+        })
 }
 
 /// Puts `pinned` first among `candidates`, in place of a candidate of the

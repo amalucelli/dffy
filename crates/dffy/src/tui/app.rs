@@ -2235,9 +2235,11 @@ impl App {
             return None;
         }
         // Legacy ctrl+j is the line feed, which some terminals send for
-        // enter; only the text box takes it as a key of its own.
+        // enter; only the text boxes take it as a key of their own.
         let input = match input {
-            Input::Key(Key::Char('j'), Mods::CTRL) if self.doc.writing().is_none() => {
+            Input::Key(Key::Char('j'), Mods::CTRL)
+                if self.doc.writing().is_none() && !self.writes_decision() =>
+            {
                 Input::Key(Key::Enter, Mods::NONE)
             }
             input => input,
@@ -2263,6 +2265,9 @@ impl App {
         }
         if self.doc.writing().is_some() {
             return self.writing_input(input);
+        }
+        if self.writes_decision() {
+            return self.decision_input(input);
         }
         if self.menu.is_some() {
             return self.menu_input(&input);
@@ -2610,6 +2615,7 @@ impl App {
             | Act::CycleOverview
             | Act::SortOutline => !self.piped,
             Act::RunChecks
+            | Act::CopyMap
             | Act::ReadChange
             | Act::AcceptDecision
             | Act::AskAuthor
@@ -2676,6 +2682,7 @@ impl App {
             Act::CycleOverview => self.cycle_overview(),
             Act::SortOutline => self.sort_outline(),
             Act::RunChecks => self.run_checks(),
+            Act::CopyMap => return self.copy_map(),
             Act::ReadChange => self.read_change(),
             Act::AcceptDecision
             | Act::AskAuthor

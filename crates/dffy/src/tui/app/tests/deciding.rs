@@ -111,9 +111,12 @@ fn only_their_keys_run_a_check_or_an_agent() {
     f.keys("q:jjkGgv");
     f.did_nothing();
     // Every key of the decisions, to none left.
-    f.keys("jaJKcfua");
+    f.keys("jaJKcfx");
+    f.press(Key::Enter);
+    f.keys("ua");
     f.has("Nothing left to decide");
     f.keys("jukujufh");
+    f.press(Key::Esc);
     f.did_nothing();
     // A refresh, and the list read again.
     f.edit("src/main.rs", "fn main() { 2; }\n");
@@ -411,15 +414,15 @@ fn a_decision_has_its_proof_beside_it() {
     f.lacks("has an agent");
     assert_eq!(f.stake(), "");
     f.keys("j");
-    f.has("If it's wrong: what people wrote is gone. It can't be undone.");
+    f.has("If it goes in as is: what people wrote is gone. It can't be");
     f.keys("j");
     assert_eq!(f.stake(), "Existing users");
     for text in [
         "src/flags.rs:2",
         "  2 +│ fn alpha(x: u8) {}",
-        "If it's wrong: someone turns on what they didn't ask for.",
+        "If it goes in as is: someone turns on what they didn't ask for.",
         " a  accept",
-        " f  fix it",
+        " f  say what to change",
     ] {
         f.has(text);
     }
@@ -478,6 +481,7 @@ fn a_decision_is_accepted_and_taken_back() {
 fn a_decision_is_to_be_fixed() {
     let mut f = Fixture::judged(&[]);
     f.keys("jf");
+    f.press(Key::Enter);
     f.has("2 decisions before this can go in");
     assert!(f.app.take_handoff().is_none());
     let threads = |f: &Fixture| f.app.comments.as_ref().expect("there").counts().0;
@@ -488,7 +492,9 @@ fn a_decision_is_to_be_fixed() {
     f.has("3 decisions before this can go in");
     assert_eq!(threads(&f), 0);
     assert_eq!(f.stake(), "Customer data");
-    f.keys("fGu");
+    f.keys("f");
+    f.press(Key::Enter);
+    f.keys("Gu");
     f.has("3 decisions before this can go in");
     assert_eq!(threads(&f), 0);
 }
@@ -533,7 +539,8 @@ fn at_none_left_it_says_whats_next() {
     f.has("open a terminal here to commit it");
     assert_eq!(press(&mut f.app, Key::Enter), Some(Action::OpenTerminal));
 
-    f.keys("jjjuf");
+    f.keys("jjjufx");
+    f.press(Key::Enter);
     f.has("send the fix to your agent");
     f.press(Key::Enter);
     let handoff = f.app.take_handoff().expect("handed over");
@@ -544,7 +551,9 @@ fn at_none_left_it_says_whats_next() {
     );
     assert!(f.app.overview_shown());
 
+    // Accepted, it's to be fixed after all.
     f.keys("jf");
+    f.press(Key::Enter);
     f.has("send the 2 fixes to your agent");
     f.press(Key::Enter);
     let handoff = f.app.take_handoff().expect("handed over");
@@ -776,6 +785,7 @@ fn a_decision_is_asked_of_the_author() {
     f.has(" c  ask the author");
     let drafts = |f: &Fixture| f.app.comments.as_ref().expect("there").counts().0;
     f.keys("c");
+    f.press(Key::Enter);
     f.has("2 decisions before this can go in");
     assert_eq!(drafts(&f), 1);
     f.keys("G");
@@ -783,7 +793,9 @@ fn a_decision_is_asked_of_the_author() {
     f.keys("u");
     f.has("3 decisions before this can go in");
     assert_eq!(drafts(&f), 0);
-    f.keys("caa");
+    f.keys("c");
+    f.press(Key::Enter);
+    f.keys("aa");
     f.has("Nothing left to decide: post your 1 question");
     // Which isn't to approve it.
     let (plan, _) = plugin_run(press(&mut f.app, Key::Enter));
@@ -883,21 +895,34 @@ fn a_review_that_waits_for_the_user_is_ready() {
     }
 }
 
-/// What the author would be asked shows before it's drafted, and on a page
-/// with no room for it the key shows it first.
+/// What the author would be asked shows before it's drafted, and `c` opens
+/// it in a box to say otherwise, on a page with no room for it too: what's
+/// in the box is the draft, and an empty one is none.
 #[test]
-fn what_the_author_is_asked_shows_first() {
+fn what_the_author_is_asked_is_yours_to_edit() {
     let mut f = Fixture::reviewed();
     f.keys("jj");
-    let asks = "c asks: A flag above 255 wraps. Is that meant?";
-    f.has(asks);
+    let asks = "A flag above 255 wraps. Is that meant?";
+    f.has(&format!("c asks: {asks}"));
     f.app.resize(80, 24);
     f.lacks(asks);
     f.keys("c");
-    assert_eq!(f.threads(), 0);
+    let question = format!("{asks} If it isn't: someone turns on what they didn't ask for.");
+    assert_eq!(f.writing(), Some(question));
+    f.has("what to ask the author?");
     f.has(asks);
+    f.press(Key::Esc);
+    assert_eq!((f.threads(), f.writing()), (0, None));
     f.keys("c");
+    f.ctrl('u');
+    f.press(Key::Enter);
+    assert!(f.status().contains("nothing to ask"), "{}", f.status());
+    assert_eq!((f.threads(), f.writing().as_deref()), (0, Some("")));
+    f.keys("Up to 255, or more?");
+    f.press(Key::Enter);
     assert_eq!(f.threads(), 1);
+    let asked = ("you".to_owned(), "Up to 255, or more?".to_owned());
+    assert_eq!(f.thread_of("existing users"), asked);
 }
 
 /// A key is for the decision that was on screen: not for the one that's in
@@ -944,7 +969,9 @@ fn a_key_is_for_what_was_on_screen() {
 fn what_is_being_kept_isnt_left() {
     let mut f = Fixture::judged(&[]);
     f.keys("jaa");
-    assert_eq!(press(&mut f.app, Key::Char('f')), None);
+    for key in [Key::Char('f'), Key::Char('x'), Key::Enter] {
+        assert_eq!(press(&mut f.app, key), None);
+    }
     f.has(" YOUR CALL ");
     f.lacks("0 decisions");
     f.settle();
@@ -956,8 +983,16 @@ fn what_is_being_kept_isnt_left() {
 fn a_quick_quit_starts_a_thread_once() {
     let mut f = Fixture::judged(&[]);
     f.keys("j");
-    assert_eq!(press(&mut f.app, Key::Char('f')), None);
-    assert_eq!(press(&mut f.app, Key::Char('f')), None);
+    // The second needs words: only the user can say what to do of it.
+    for key in [
+        Key::Char('f'),
+        Key::Enter,
+        Key::Char('f'),
+        Key::Char('x'),
+        Key::Enter,
+    ] {
+        assert_eq!(press(&mut f.app, key), None);
+    }
     let kept: Vec<Event> = f.work();
     assert!(kept.iter().any(|event| matches!(event, Event::Decided(_))));
     let unkept = crate::tui::keep_left(&mut f.app, kept, Some(&f.repo), false);
@@ -969,7 +1004,8 @@ fn a_quick_quit_starts_a_thread_once() {
 }
 
 /// A change that isn't checked out isn't an agent's to fix: it'd be in a
-/// tree without that code.
+/// tree without that code. One that is, is, whether the agent or only you
+/// can say what to do.
 #[test]
 fn what_isnt_checked_out_isnt_fixed() {
     let dir = Fixture::of(&["HEAD~5..HEAD"], (120, 40)).dir;
@@ -981,12 +1017,158 @@ fn what_isnt_checked_out_isnt_fixed() {
         f.keys(":");
         let id = f.ask();
         f.answered(id, DECISIONS);
-        f.keys("j");
-        assert!(!f.stake().is_empty(), "{}", f.screen());
-        f.keys("f");
-        assert_eq!(f.threads(), usize::from(fixes), "{range}: {}", f.status());
+        f.keys("jj");
+        assert_eq!(f.stake(), "Existing users", "{}", f.screen());
+        let says = f.screen().contains(" f  say what to change");
+        assert_eq!(says, fixes, "{range}");
+        f.keys("kf");
+        assert_eq!(f.writing().is_some(), fixes, "{range}: {}", f.status());
         assert_eq!(f.status().contains("isn't checked out"), !fixes, "{range}");
+        if fixes {
+            f.press(Key::Enter);
+        }
+        assert_eq!(f.threads(), usize::from(fixes), "{range}: {}", f.status());
     }
+}
+
+impl Fixture {
+    /// What the box for the decision selected holds, while it's open.
+    fn writing(&mut self) -> Option<String> {
+        let page = self.app.overview.as_mut().expect("open").page();
+        page.writing().map(|writing| writing.text.text().to_owned())
+    }
+
+    /// What the thread that the decision at `stake` became says first, under
+    /// whose name.
+    fn thread_of(&self, stake: &str) -> (String, String) {
+        use crate::review::groups::decisions::State;
+        let overview = self.app.overview.as_ref().expect("open");
+        let sheet = overview.sheet.as_ref().expect("said");
+        let mut decisions = sheet.decisions.iter();
+        let decision = decisions.find(|of| of.stake.eq_ignore_ascii_case(stake));
+        let made = &decision.expect("there").state;
+        let (State::Fixing(root) | State::Asked(root)) = made else {
+            panic!("{stake}: {made:?}");
+        };
+        let comments = self.app.comments.as_ref().expect("there");
+        let first = comments.thread(root)[0];
+        (review::who(&first.author).into_owned(), first.text.clone())
+    }
+
+    fn ctrl(&mut self, c: char) {
+        self.app
+            .event(Event::Input(Input::Key(Key::Char(c), Mods::CTRL)));
+        self.settle();
+    }
+}
+
+/// `f` opens a box to say what to change, empty as the agent says no more
+/// than what the decision does: what's written goes first in the thread,
+/// before what the agent said. Only you can say what to do of a decision
+/// that needs you, so empty it does nothing; of one the agent says to fix,
+/// it leaves the agent's words alone.
+#[test]
+fn what_you_say_to_fix_goes_first() {
+    let mut f = Fixture::judged(&[]);
+    f.keys("jjf");
+    assert_eq!(f.stake(), "Existing users");
+    assert_eq!(f.writing().as_deref(), Some(""));
+    f.has("what should change?");
+    f.has("enter makes the thread · esc cancels");
+    f.lacks(" a  accept");
+    f.press(Key::Enter);
+    let status = f.status();
+    assert!(status.contains("only you can say what to do"), "{status}");
+    assert_eq!((f.threads(), f.writing().as_deref()), (0, Some("")));
+    f.keys("Keep flags under 256");
+    // Where it has no room beside the list, it's over it.
+    f.app.resize(80, 24);
+    f.has("Keep flags under 256▏");
+    f.lacks("API");
+    f.app.resize(120, 40);
+    f.press(Key::Enter);
+    assert_eq!(f.writing(), None);
+    f.has("2 decisions before this can go in");
+    // Under the user's name, as what they say is what to do.
+    let said = "Keep flags under 256\n\nA flag above 255 wraps\n\n\
+                If it goes in as is: someone turns on what they didn't ask for.";
+    assert_eq!(
+        f.thread_of("existing users"),
+        ("you".to_owned(), said.to_owned())
+    );
+    assert!(f.app.take_handoff().is_none());
+
+    f.keys("gj");
+    assert_eq!(f.stake(), "Customer data");
+    f.keys("f");
+    assert_eq!(f.writing().as_deref(), Some(""));
+    f.press(Key::Enter);
+    assert_eq!(f.threads(), 2);
+    // The agent's words alone are the agent's.
+    let said = "Starting anew forgets what was there\n\n\
+                If it goes in as is: what people wrote is gone.\n\nIt turns more on.";
+    let (by, text) = f.thread_of("customer data");
+    assert_eq!(text, said);
+    assert_ne!(by, "you");
+}
+
+/// The box of a decision the agent takes back as it's written in closes,
+/// and says so.
+#[test]
+fn a_box_of_what_is_taken_back_closes() {
+    use crate::plugin::agent::Heard;
+    let mut f = Fixture::with_checks(&[]);
+    f.keys(":");
+    let id = f.ask();
+    let one = |stake: &str, lines: &str| {
+        let proof = format!(r#"{{"path":"src/main.rs","lines":"{lines}"}}"#);
+        format!(r#"{{"decision":{{"stake":"{stake}","says":"It's so","proof":[{proof}]}}}}"#) + "\n"
+    };
+    for said in [one("API", "5"), one("cost", "6")] {
+        let heard = Heard::Said(said);
+        f.app.event(Event::AgentHeard { id, heard });
+    }
+    f.settle();
+    f.keys("jfKeep it");
+    assert_eq!(f.stake(), "API");
+    assert_eq!(f.writing().as_deref(), Some("Keep it"));
+    let heard = Heard::Said("{\"drop\":\"API\"}\n".to_owned());
+    f.app.event(Event::AgentHeard { id, heard });
+    f.settle();
+    let status = f.status();
+    assert!(status.contains("is gone; nothing decided"), "{status}");
+    assert_eq!((f.writing(), f.threads()), (None, 0));
+}
+
+/// Of more than the box shows, it says how much more there is.
+#[test]
+fn a_long_box_says_what_else_it_has() {
+    let mut f = Fixture::judged(&[]);
+    f.keys("jf");
+    f.keys(&"Say more. ".repeat(80));
+    f.has("rows more · ↑ goes there");
+    for _ in 0..40 {
+        f.press(Key::Up);
+    }
+    f.has("rows more · ↓ goes there");
+    f.lacks("↑ goes there");
+}
+
+/// `esc` in the box decides nothing, and the keys are the page's again.
+#[test]
+fn a_box_let_go_decides_nothing() {
+    let mut f = Fixture::judged(&[]);
+    f.keys("jf");
+    f.keys("Not this");
+    assert_eq!(f.writing().as_deref(), Some("Not this"));
+    f.press(Key::Esc);
+    assert_eq!(f.writing(), None);
+    assert!(f.status().contains("nothing decided"), "{}", f.status());
+    assert_eq!((f.threads(), f.stake()), (0, "Customer data".to_owned()));
+    f.has("3 decisions before this can go in");
+    f.did_nothing();
+    f.keys("a");
+    f.has("2 decisions before this can go in");
 }
 
 /// Quitting while an agent reads is asked about, and what it said until then

@@ -12,7 +12,7 @@
 # one in `unknown`.
 d="$STUB/claude"
 if [ "$1" = --help ]; then
-  for flag in -p --verbose --output-format --tools --disallowedTools --strict-mcp-config \
+  for flag in -p --verbose --output-format --include-partial-messages --tools --disallowedTools --strict-mcp-config \
     --setting-sources --no-session-persistence --permission-mode --add-dir --model --effort; do
     [ "$flag" = "$(cat "$d/unknown" 2>/dev/null)" ] || printf '  %s, --other\n' "$flag"
   done

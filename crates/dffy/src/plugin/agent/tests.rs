@@ -312,6 +312,51 @@ fn an_ask_hears_what_it_took() {
     assert_eq!(hear("result", &odd), Heard::Used(Used::default()));
 }
 
+/// An ask's turns go to an agent the plugin can hold to them, with what the
+/// prompt says of them, and to no other. One stopped there is heard to be.
+#[test]
+fn an_ask_has_turns_where_its_agent_is_held_to_them() {
+    let stub = Stub::new();
+    stub.answer(
+        "ask",
+        &[&response("result", &message("outOfTurns", "result"))],
+    );
+    let plugin = stub.start(None);
+    let ask = |agent: &str| {
+        let request = Request::Ask {
+            agent: Some(agent.to_owned()),
+            prompt: "Can this overflow?\n".to_owned(),
+            ends: Ends {
+                turns: Some((20, "You have 20 turns.\n")),
+                ..Ends::default()
+            },
+        };
+        let (tx, rx) = mpsc::channel();
+        let heard = move |what| {
+            tx.send(what).ok();
+        };
+        plugin.ask_in(Cwd::Worktree, &request, heard, |_| {});
+        let mut heard: Vec<Heard> = Vec::new();
+        while !matches!(heard.last(), Some(Heard::Read(_))) {
+            heard.push(rx.recv_timeout(WAIT).expect("heard"));
+        }
+        let calls = stub.read("calls");
+        let asked = calls.lines().last().and_then(|l| l.strip_prefix("ask "));
+        (
+            heard,
+            json::parse(asked.expect(&calls).as_bytes()).expect("JSON"),
+        )
+    };
+    let (heard, asked) = ask("claude");
+    assert_eq!(asked, message("outOfTurns", "params"));
+    assert!(heard.contains(&Heard::OutOfTurns), "{heard:?}");
+    let (_, asked) = ask("codex");
+    plugin.close();
+    assert_eq!(asked.get("turns"), None);
+    let prompt = asked.get("prompt").and_then(Value::as_str);
+    assert_eq!(prompt, Some("Can this overflow?\n"));
+}
+
 /// An ask whose agent mustn't read the working tree names an empty
 /// directory of its own, there while the ask runs and gone once it ends.
 #[test]
@@ -686,6 +731,7 @@ fn a_prompt_ends_by_what_the_plugin_hands_over() {
             ends: Ends {
                 heard: "Say so once.\n",
                 unheard: "Say it all at the end.\n",
+                turns: None,
             },
         };
         ask(&plugin, &request);

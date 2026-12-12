@@ -344,6 +344,25 @@ impl Fixture {
     }
 }
 
+/// `y` on the page copies the map as Markdown for a pull request, and says
+/// what it copied, or until the files are read, why there's none yet.
+#[test]
+fn y_copies_the_map() {
+    let mut f = Fixture::new();
+    key(&mut f.app, ':');
+    assert_eq!(press(&mut f.app, Key::Char('y')), None);
+    let said = f.status();
+    assert!(said.contains("the map comes once"), "{said}");
+    f.settle();
+    let Some(Action::Copy { text, note }) = press(&mut f.app, Key::Char('y')) else {
+        panic!("a copy:\n{}", f.screen());
+    };
+    let text = String::from_utf8(text).expect("utf-8");
+    assert!(text.contains("```mermaid\nflowchart TD\n"), "{text}");
+    assert!(text.contains("[\"fresh · +6 · new\"]"), "{text}");
+    assert_eq!(note, "copied the map as Markdown: 3 parts, 0 arrows");
+}
+
 /// `:` shows the overview over the tree and the diff, then the outline,
 /// then the files.
 #[test]
@@ -949,7 +968,7 @@ fn other_keys_work_over_the_overview() {
     f.keys("B");
     assert!(f.app.overview_shown());
     let before = f.app.doc.document.pos;
-    for key in ['A', 'D', 'y', 'x'] {
+    for key in ['A', 'D', 'Y', 'x'] {
         f.keys(&key.to_string());
         assert!(f.app.overview_shown(), "{key}");
         let said = f.status();

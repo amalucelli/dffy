@@ -2,7 +2,7 @@
 "initialize": {
   "params": {"protocol":1,"client":{"name":"dffy","version":"0.3.0"},"agent":"codex","model":"sonnet","effort":"low"},
   "result": {"protocol":1,"version":"@VERSION@","agents":[
-    {"name":"claude","default":false,"mark":null,"still":"runs your own hooks","with":"sonnet · low"},
+    {"name":"claude","default":false,"mark":null,"still":"runs your own hooks","with":"sonnet · low","turns":true},
     {"name":"codex","default":true,"mark":"read-only sandbox","still":"can read your other files","with":"sonnet · low"}
   ],"handoffs":[
     {"name":"claude","program":"@BIN@/claude","args":["{prompt}"]},
@@ -40,6 +40,10 @@
 "cancelled": {
   "params": {"agent":"claude","prompt":"Can this overflow?\n","cwd":"/"},
   "error": {"code":-32800,"message":"cancelled"}
+},
+"outOfTurns": {
+  "params": {"agent":"claude","prompt":"Can this overflow?\nYou have 20 turns.\n","cwd":"/","turns":20},
+  "result": {"text":"Reading on.","read":["src/lib.rs","src/sum.rs"],"stopped":"turns"}
 },
 "doctor": {
   "params": {},

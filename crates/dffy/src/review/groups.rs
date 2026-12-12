@@ -866,6 +866,14 @@ impl Grouping {
         }
     }
 
+    /// Ask `id`'s agent was stopped at its turns, as the plugin says just
+    /// before it answers.
+    pub(crate) fn out_of_turns(&mut self, id: u64) {
+        if let Some((asks, number, _)) = self.asked(id) {
+            asks.out_of_turns(number);
+        }
+    }
+
     /// Has run `id` be going for so long, and have found something to decide
     /// after so long.
     #[cfg(test)]

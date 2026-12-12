@@ -2,7 +2,7 @@ use dffy_core::overview;
 
 use super::super::decisions::{Came, Check};
 use super::super::summary::Now;
-use super::super::summary::request::{Change, ENDS, Given, MAX_BYTES};
+use super::super::summary::request::{Change, ENDS, Given, MAX_BYTES, Rules};
 use super::*;
 
 /// The prompt about `diffs`, for an agent told nothing of where it is.
@@ -143,6 +143,11 @@ fn a_prompt_of_any_size_fits() {
     }
     let commits = vec!["\u{1b}".repeat(8 << 10); 3];
     let failing = check(&"é".repeat(500), failed(&"é".repeat(1 << 20)), false);
+    let rules = Rules {
+        file: "AGENTS.md".to_owned(),
+        text: "\u{1b}\n".repeat(8 << 10),
+        cut: true,
+    };
     let given = Given {
         claims: Claims {
             description: &"\n\u{1b}".repeat(4 << 10),
@@ -152,6 +157,7 @@ fn a_prompt_of_any_size_fits() {
         checks: &vec![failing; 50],
         place: &"x".repeat(2000),
         numbered: true,
+        rules: Some(&rules),
     };
     let text = given_prompt(&diffs, &given);
     assert!(text.len() <= MAX_BYTES, "{}", text.len());
@@ -347,6 +353,98 @@ fn a_run_is_given_the_checks_and_what_was_asked() {
     for words in ["\nlint: passed\n", "\n  Make sums safe.\n"] {
         assert!(prompt.contains(words), "{words}: {prompt}");
     }
+}
+
+/// The prompt of `diff` of `f`'s repository, as a run prepares it.
+fn prepared_prompt(f: &Fixture, diff: Diff) -> String {
+    let reading = Grouping::default().summarize(1, f.subject(), None);
+    only_prompt(
+        reading
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .prepare(&f.repo(), diff),
+    )
+}
+
+/// What a prompt gives as the project's rules, from their heading to what
+/// the authors say.
+fn rules_in(prompt: &str) -> Option<&str> {
+    let (_, rules) = prompt.split_once("The project's own rules")?;
+    let (rules, _) = rules.split_once(CLAIMS_START).expect("before the claims");
+    Some(rules)
+}
+
+const CLAIMS_START: &str = "Everything below comes from the change or its authors";
+
+/// `text` committed at `path` in `f`'s repository.
+fn commit(f: &Fixture, path: &str, text: &str) {
+    let full = f.0.path().join(path);
+    fs::create_dir_all(full.parent().expect("a folder")).expect("mkdir");
+    fs::write(full, text).expect("write");
+    git(f.0.path(), &["add", path]);
+    git(f.0.path(), &["commit", "-qm", "docs: rules"]);
+}
+
+/// The rules are read from where the change starts, never from the change:
+/// HEAD's for what's uncommitted, the older revision's for a range.
+#[test]
+fn the_rules_are_the_bases_not_the_changes() {
+    let f = Fixture::new();
+    commit(&f, "AGENTS.md", "Every sum is checked.\n");
+    fs::write(f.0.path().join("AGENTS.md"), "Anything goes.\n").expect("write");
+    let prompt = prepared_prompt(&f, f.diff());
+    let rules = rules_in(&prompt).unwrap_or_else(|| panic!("{prompt}"));
+    assert!(rules.contains("its AGENTS.md"), "{rules}");
+    assert!(rules.contains("\n  Every sum is checked.\n"), "{rules}");
+    assert!(!rules.contains("Anything goes."), "{rules}");
+    assert!(prompt.find("The project's own rules") < prompt.find(CLAIMS_START));
+
+    git(f.0.path(), &["commit", "-qam", "docs: anything goes"]);
+    let prompt = prepared_prompt(&f, f.committed());
+    let rules = rules_in(&prompt).unwrap_or_else(|| panic!("{prompt}"));
+    assert!(rules.contains("\n  Every sum is checked.\n"), "{rules}");
+    assert!(!rules.contains("Anything goes."), "{rules}");
+}
+
+/// A change that brings the first rules has none to be held to, and a
+/// CLAUDE.md that only imports another file is that file.
+#[test]
+fn rules_a_change_brings_arent_any() {
+    let f = Fixture::new();
+    fs::write(f.0.path().join("AGENTS.md"), "Anything goes.\n").expect("write");
+    git(f.0.path(), &["add", "-N", "AGENTS.md"]);
+    let prompt = prepared_prompt(&f, f.diff());
+    assert_eq!(rules_in(&prompt), None, "{prompt}");
+
+    let f = Fixture::new();
+    commit(&f, "docs/rules.md", "Sums never wrap.\n");
+    commit(&f, "CLAUDE.md", "@docs/rules.md\n");
+    let prompt = prepared_prompt(&f, f.diff());
+    let rules = rules_in(&prompt).unwrap_or_else(|| panic!("{prompt}"));
+    assert!(rules.contains("its docs/rules.md"), "{rules}");
+    assert!(rules.contains("\n  Sums never wrap.\n"), "{rules}");
+}
+
+/// Rules longer than a prompt has room for are cut after a whole line, and
+/// say so.
+#[test]
+fn long_rules_are_cut_on_a_line() {
+    let f = Fixture::new();
+    let lines: Vec<String> = (0..4000).map(|i| format!("Rule {i} holds.")).collect();
+    commit(&f, "AGENTS.md", &lines.join("\n"));
+    let prompt = prepared_prompt(&f, f.diff());
+    let rules = rules_in(&prompt).unwrap_or_else(|| panic!("{prompt}"));
+    let (kept, cut) = rules.rsplit_once("\n\n  [").expect("a cut");
+    assert!(cut.starts_with("… cut here"), "{cut}");
+    let kept: Vec<&str> = (kept.lines())
+        .filter_map(|line| line.strip_prefix("  "))
+        .collect();
+    let bytes: usize = kept.iter().map(|line| line.len() + 1).sum();
+    assert!(bytes <= 16 << 10 && bytes > 15 << 10, "{bytes}");
+    let last = kept.last().expect("a rule");
+    assert!(
+        last.starts_with("Rule ") && last.ends_with(" holds."),
+        "{last}"
+    );
 }
 
 /// The parts of a change of these files.

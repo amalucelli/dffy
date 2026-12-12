@@ -863,9 +863,9 @@ fn a_decision_to_fix_becomes_a_thread() {
     let raised = with_proof("API", proof);
     f.reads(&mut grouping, 1, &[SAYS, &raised, DONE]);
     let only = f.only(&grouping);
-    let deciding = grouping.fix(&only, Some(&comments)).expect("may");
+    let deciding = grouping.fix(&only, "", Some(&comments)).expect("may");
     let deciding = deciding.expect("to keep");
-    let twice = grouping.fix(&only, Some(&comments)).err();
+    let twice = grouping.fix(&only, "", Some(&comments)).err();
     assert_eq!(twice.as_deref(), Some("its thread is being started"));
     let then = f.keep(&mut grouping, &deciding, Some(&mut comments));
     assert_eq!(
@@ -879,7 +879,7 @@ fn a_decision_to_fix_becomes_a_thread() {
     let root = thread.id.clone();
     assert_eq!(
         thread.text,
-        "Of API.\n\nIf it's wrong: It wraps.\n\nHere\n\nSee also src/sum.rs:1-2, as it was: As it was"
+        "Of API.\n\nIf it goes in as is: It wraps.\n\nHere\n\nSee also src/sum.rs:1-2, as it was: As it was"
     );
     assert_eq!(
         (
@@ -942,6 +942,54 @@ fn a_decision_to_fix_becomes_a_thread() {
     assert_eq!(sheet(&grouping, &comments).headline, Headline::Hold(1));
 }
 
+/// What the user says to do goes first in the thread to fix, before all the
+/// agent said, under the user's name: the prompt an agent fixes it by has
+/// it as `you:`, what it takes for the user's words. Nothing but spaces is
+/// nothing said, and the thread is the agent's that raised it.
+#[test]
+fn what_the_user_says_to_fix_comes_first() {
+    use crate::review::model::At;
+    use crate::review::prompt::{self, Definitions};
+    for (words, first, by) in [
+        (
+            "  Keep it.\n",
+            "Keep it.\n\n",
+            "you:\n  Keep it.\n\n  Of API.",
+        ),
+        (" \n", "", "claude:\n  Of API."),
+    ] {
+        let f = Fixture::new();
+        let mut comments = f.comments();
+        let mut grouping = Grouping::default();
+        f.reads(&mut grouping, 1, &[SAYS, &raises("API", "5"), DONE]);
+        let only = f.only(&grouping);
+        let deciding = grouping.fix(&only, words, Some(&comments)).expect("may");
+        f.keep(
+            &mut grouping,
+            &deciding.expect("to keep"),
+            Some(&mut comments),
+        );
+        let file = super::super::super::read(comments.file()).expect("reads");
+        let texts: Vec<&str> = file.comments.iter().map(|c| c.text.as_str()).collect();
+        let text = format!("{first}Of API.\n\nIf it goes in as is: It wraps.");
+        assert_eq!(texts, [text.as_str()]);
+        let made = prompt::thread(
+            &[&file.comments[0]],
+            &At::Lost,
+            None,
+            Definitions::Parse,
+            false,
+        );
+        assert!(made.text.contains(&format!("\n{by}")), "{}", made.text);
+        assert_eq!(
+            made.text.contains("\nyou:"),
+            !first.is_empty(),
+            "{}",
+            made.text
+        );
+    }
+}
+
 /// The author of a review is asked in a draft of the user's, in words for
 /// them, and nobody is of any other change.
 #[test]
@@ -951,7 +999,9 @@ fn a_question_for_the_author_is_a_draft() {
     let mut grouping = Grouping::default();
     f.reads(&mut grouping, 1, &[SAYS, &raises("API", "5"), DONE]);
     let only = f.only(&grouping);
-    let why = grouping.ask_author(&only, Some(&comments)).err();
+    let why = grouping
+        .ask_author(&only, &only.asks(), Some(&comments))
+        .err();
     assert_eq!(why.as_deref(), Some("only a review has an author to ask"));
 
     let subject = Subject {
@@ -968,7 +1018,8 @@ fn a_question_for_the_author_is_a_draft() {
     taken(&mut grouping, 2, &text, None);
     let decisions = f.sheet(&grouping).decisions;
     for decision in &decisions {
-        let deciding = grouping.ask_author(decision, Some(&comments)).expect("may");
+        let asks = decision.asks();
+        let deciding = (grouping.ask_author(decision, &asks, Some(&comments))).expect("may");
         f.keep(
             &mut grouping,
             &deciding.expect("to keep"),
@@ -1063,7 +1114,7 @@ fn a_thread_starts_at_the_code_that_was_shown() {
     f.reads(&mut grouping, 1, &[SAYS, &raises("API", "5"), DONE]);
     let only = f.only(&grouping);
     let mut fix = |grouping: &mut Grouping, text: &str| {
-        let deciding = grouping.fix(&only, Some(&comments)).expect("may");
+        let deciding = grouping.fix(&only, "", Some(&comments)).expect("may");
         f.write(text);
         f.keep(grouping, &deciding.expect("to keep"), Some(&mut comments))
     };

@@ -306,19 +306,34 @@ impl Grouping {
         self.keep(decision, Act::Accept(accepted)).ok().flatten()
     }
 
-    /// Has `decision` of the diff shown fixed: a thread of the agent's says
-    /// what's to fix. `Err` with why not.
+    /// Has `decision` of the diff shown fixed: a thread says what's to fix.
+    /// With the user's `words` it's theirs, those words first, as the agent
+    /// it's handed to takes only what's under the user's name as what to
+    /// do; without, it's the agent's that raised it. `Err` with why not.
     pub(crate) fn fix(
         &mut self,
         decision: &Decision,
+        words: &str,
         comments: Option<&Comments>,
     ) -> Result<Option<Deciding>, String> {
         let comments = comments.ok_or("there's no comments file to say what to fix in")?;
         let key = self.shown().map(|subject| subject.key.clone());
+        let (text, author, label) = match words.trim() {
+            "" => (
+                to_fix(decision),
+                decision.agent.clone(),
+                decision.mark.clone(),
+            ),
+            words => (
+                format!("{words}\n\n{}", to_fix(decision)),
+                String::new(),
+                None,
+            ),
+        };
         let comment = Comment {
-            text: to_fix(decision),
-            author: decision.agent.clone(),
-            label: decision.mark.clone(),
+            text,
+            author,
+            label,
             branch: comments.others_branch().map(str::to_owned),
             local_only: true,
             problem: key,
@@ -329,11 +344,12 @@ impl Grouping {
     }
 
     /// Asks the author of the change about `decision` of the diff shown, in
-    /// a draft of the user's, which posts with their review. `Err` with why
-    /// not, as for a change that's no review's.
+    /// a draft of the user's that says `question`, which posts with their
+    /// review. `Err` with why not, as for a change that's no review's.
     pub(crate) fn ask_author(
         &mut self,
         decision: &Decision,
+        question: &str,
         comments: Option<&Comments>,
     ) -> Result<Option<Deciding>, String> {
         let comments = comments
@@ -341,7 +357,7 @@ impl Grouping {
             .ok_or("only a review has an author to ask")?;
         let (file, branch) = comments.for_yours();
         let comment = Comment {
-            text: decision.asks(),
+            text: question.trim().to_owned(),
             branch: branch.map(str::to_owned),
             ..Comment::default()
         };
@@ -428,7 +444,7 @@ impl Grouping {
 fn to_fix(decision: &Decision) -> String {
     let mut out = decision.says.clone();
     if let Some(wrong) = &decision.wrong {
-        let _ = write!(out, "\n\nIf it's wrong: {wrong}");
+        let _ = write!(out, "\n\nIf it goes in as is: {wrong}");
     }
     for (i, proof) in decision.proof.iter().enumerate() {
         let notes = proof.note.as_deref();
@@ -455,8 +471,8 @@ fn to_fix(decision: &Decision) -> String {
 }
 
 impl Decision {
-    /// What the change's author is asked about it, as [`Grouping::ask_author`]
-    /// drafts it under the user's name: to show before that.
+    /// What the change's author would be asked about it, in the agent's
+    /// words made inert: what the user starts from, to ask in their name.
     pub(crate) fn asks(&self) -> String {
         if let Some(question) = &self.question {
             return inert(question);

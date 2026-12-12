@@ -4,6 +4,7 @@
 //! version checks; a release that breaks one gets the recipe fixed here. A
 //! custom command is the user's, flags and all.
 
+use std::collections::VecDeque;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
@@ -46,6 +47,10 @@ struct Recipe {
     args: &'static [&'static str],
     /// The flag that names the model to run.
     model_flag: &'static str,
+    /// The flag that holds it to an ask's `turns`, for a CLI that has one.
+    /// It's left out of `doctor`'s check of the flags, as Claude's help
+    /// doesn't list it.
+    turns_flag: Option<&'static str>,
     /// The arguments that have it think this hard.
     effort: fn(&str) -> [String; 2],
     /// The flag that names the worktree after `args`, for a CLI that
@@ -91,12 +96,14 @@ static RECIPES: [Recipe; 3] = [
         // Only the tools that read and search: `--tools` leaves MCP
         // servers' tools, so they're denied apart and only the flag's
         // servers load, none; user settings only, so the reviewed
-        // repository's hooks don't run.
+        // repository's hooks don't run. Its words come as they're
+        // written, and whole after.
         args: &[
             "-p",
             "--verbose",
             "--output-format",
             "stream-json",
+            "--include-partial-messages",
             "--tools",
             "Read,Grep,Glob",
             "--disallowedTools",
@@ -109,6 +116,7 @@ static RECIPES: [Recipe; 3] = [
             "dontAsk",
         ],
         model_flag: "--model",
+        turns_flag: Some("--max-turns"),
         effort: |effort| ["--effort".to_owned(), effort.to_owned()],
         worktree_flag: None,
         beside_flag: Some("--add-dir"),
@@ -142,6 +150,7 @@ static RECIPES: [Recipe; 3] = [
             "--skip-git-repo-check",
         ],
         model_flag: "-m",
+        turns_flag: None,
         effort: |effort| {
             let quoted = json!(effort);
             ["-c".to_owned(), format!("model_reasoning_effort={quoted}")]
@@ -182,6 +191,7 @@ static RECIPES: [Recipe; 3] = [
             "--offline",
         ],
         model_flag: "--model",
+        turns_flag: None,
         effort: |effort| ["--thinking".to_owned(), effort.to_owned()],
         worktree_flag: None,
         beside_flag: None,
@@ -246,6 +256,8 @@ pub(crate) struct Ask<'a> {
     pub beside: Option<&'a Path>,
     /// It's about what a stranger may have written.
     pub untrusted: bool,
+    /// The most turns it may take, where its recipe can hold it to that.
+    pub turns: Option<u64>,
 }
 
 /// An agent an ask can name.
@@ -362,6 +374,9 @@ impl Agents {
                 });
                 if let Some(with) = &a.with {
                     said["with"] = json!(with);
+                }
+                if a.recipe.is_some_and(|recipe| recipe.turns_flag.is_some()) {
+                    said["turns"] = json!(true);
                 }
                 said
             })
@@ -802,6 +817,7 @@ impl Agent {
             cwd,
             beside,
             untrusted,
+            turns,
         } = *ask;
         let program = self
             .program
@@ -815,6 +831,9 @@ impl Agent {
                     command.args(recipe.untrusted);
                 }
                 command.args(&self.args);
+                if let (Some(flag), Some(turns)) = (recipe.turns_flag, turns) {
+                    command.arg(flag).arg(turns.to_string());
+                }
                 if let Some(flag) = recipe.worktree_flag {
                     command.arg(flag).arg(cwd);
                 }
@@ -845,6 +864,8 @@ impl Agent {
             None if status.success() && !stream.text.trim().is_empty() => Ok(stream.text),
             None if status.success() => Err(ended()),
             None => Err(stderr.reason.unwrap_or_else(ended)),
+            // What it said on the way is all there is of the answer.
+            Some(_) if stream.out_of_turns => Ok(stream.last.unwrap_or_default()),
             Some(_) => match (stream.failure, stream.answer) {
                 (Some(failure), _) => Err(failure),
                 (None, Some(answer)) => Ok(answer),
@@ -857,6 +878,9 @@ impl Agent {
                 let mut said = json!({ "text": text });
                 if let Some(suggestion) = suggestion {
                     said["suggestion"] = json!(suggestion);
+                }
+                if stream.out_of_turns {
+                    said["stopped"] = json!("turns");
                 }
                 // What a command of the user's read isn't known, which isn't
                 // to say that it read nothing.
@@ -923,6 +947,10 @@ impl Agent {
                     words.send(text).ok();
                 }
             }
+            stream.broke_off();
+            for text in stream.words.drain(..) {
+                words.send(text).ok();
+            }
             stream
         });
         // Reaped only once nothing can signal its group: until then the
@@ -980,9 +1008,27 @@ struct Stream {
     /// What it said, still to hand over, and when it said something first.
     words: Vec<String>,
     first: Option<Instant>,
+    /// What it's writing, for a CLI that streams its words.
+    writing: Writing,
+    /// The last message it wrote.
+    last: Option<String>,
+    /// It was stopped at the ask's turns.
+    out_of_turns: bool,
     reads: Reads,
     /// What it used, as the recipe's events give it.
     used: Used,
+}
+
+/// The words of a block of a message as they're written, each line handed
+/// over once it's whole, before the message is.
+#[derive(Default)]
+struct Writing {
+    /// Of the block being written: all of it so far, and how many bytes of
+    /// that are handed over.
+    text: String,
+    handed: usize,
+    /// The blocks written whole that their message hasn't come with yet.
+    whole: VecDeque<String>,
 }
 
 impl Stream {
@@ -996,16 +1042,78 @@ impl Stream {
             error: None,
             words: Vec::new(),
             first: None,
+            writing: Writing::default(),
+            last: None,
+            out_of_turns: false,
             reads: Reads::default(),
             used: Used::default(),
         }
     }
 
-    /// The agent wrote the message `text`.
+    /// The agent wrote the message `text`, all of a block of it. What of it
+    /// was handed over as it was written isn't again.
     fn spoke(&mut self, text: &str) {
         let text = text.trim();
-        if !text.is_empty() {
-            self.hand_over(format!("{text}\n\n"));
+        if text.is_empty() {
+            return;
+        }
+        self.last = Some(text.to_owned());
+        let writing = &mut self.writing;
+        let mut rest = text;
+        if let Some(written) = writing.whole.pop_front() {
+            if written.trim() == text {
+                return;
+            }
+        } else if let Some(after) = text.strip_prefix(writing.text[..writing.handed].trim_start())
+            && !writing.text.is_empty()
+        {
+            // It came whole before its block ended.
+            rest = after;
+            writing.text.clear();
+            writing.handed = 0;
+        }
+        self.hand_over(format!("{}\n\n", rest.trim()));
+    }
+
+    /// The agent wrote `more` of a block of a message: the lines that's
+    /// made whole are handed over.
+    fn wrote(&mut self, more: &str) {
+        let writing = &mut self.writing;
+        writing.text.push_str(more);
+        let Some(end) = writing.text[writing.handed..].rfind('\n') else {
+            return;
+        };
+        let end = writing.handed + end + 1;
+        let lines = writing.text[writing.handed..end].to_owned();
+        writing.handed = end;
+        self.hand_over(lines);
+    }
+
+    /// The block being written ended: the rest of it is handed over.
+    fn wrote_all(&mut self) {
+        let writing = &mut self.writing;
+        if writing.text.trim().is_empty() {
+            writing.text.clear();
+            writing.handed = 0;
+            return;
+        }
+        let text = std::mem::take(&mut writing.text);
+        let rest = format!(
+            "{}\n\n",
+            text[std::mem::take(&mut writing.handed)..].trim_end()
+        );
+        self.last = Some(text.trim().to_owned());
+        self.writing.whole.push_back(text);
+        self.hand_over(rest);
+    }
+
+    /// The stream ended: what was being written broke off, and goes as it
+    /// is, for whoever reads it to count what it can't read.
+    fn broke_off(&mut self) {
+        let writing = std::mem::take(&mut self.writing);
+        let rest = writing.text[writing.handed..].trim_end();
+        if !rest.trim().is_empty() {
+            self.hand_over(format!("{rest}\n\n"));
         }
     }
 
@@ -1054,8 +1162,10 @@ fn tokens(usage: &Value, keys: &[&str]) -> Option<u64> {
 }
 
 /// Claude's stream-json: the answer is the final `result` event, a failure
-/// when it's marked an error, which says what all of the run used. It read
-/// the files its Read tool gave.
+/// when it's marked an error, which says what all of the run used, but for
+/// one that ran out of the ask's turns, which keeps what it said. Its words
+/// come as they're written, and each message again whole. It read the files
+/// its Read tool gave.
 fn claude_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
     let content = event["message"]["content"].as_array();
     let blocks = |kind: &'static str| {
@@ -1064,6 +1174,24 @@ fn claude_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
     };
     match event["type"].as_str().unwrap_or_default() {
         "system" => Some("starting…"),
+        "stream_event" => {
+            let event = &event["event"];
+            match event["type"].as_str().unwrap_or_default() {
+                "content_block_delta" => match event["delta"]["type"].as_str() {
+                    Some("text_delta") => {
+                        stream.wrote(event["delta"]["text"].as_str().unwrap_or_default());
+                        Some("writing…")
+                    }
+                    Some("thinking_delta") => Some("thinking…"),
+                    _ => None,
+                },
+                "content_block_stop" => {
+                    stream.wrote_all();
+                    None
+                }
+                _ => None,
+            }
+        }
         "user" => {
             for result in blocks("tool_result") {
                 let id = result["tool_use_id"].as_str().unwrap_or_default();
@@ -1104,7 +1232,9 @@ fn claude_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
                 usd: event["total_cost_usd"].as_f64(),
             };
             let result = text(&event["result"]);
-            if event["is_error"] == true {
+            if event["subtype"] == "error_max_turns" {
+                stream.out_of_turns = true;
+            } else if event["is_error"] == true {
                 stream.failure =
                     Some(result.unwrap_or_else(|| {
                         event["subtype"].as_str().unwrap_or("an error").to_owned()
@@ -1172,20 +1302,29 @@ fn codex_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
 /// Pi's JSON mode, which exits 0 whatever happened: the last assistant
 /// message decides, as Pi retries a failed one itself. One that stopped on
 /// an error, an abort or the length limit is a failure; any other is the
-/// answer, its text blocks joined. It read the files its `read` tool gave.
-/// Each says what it used; one without a price costs nothing by that, which
+/// answer, its text blocks joined. Its words come as they're written, and
+/// each message again whole. It read the files its `read` tool gave. Each
+/// says what it used; one without a price costs nothing by that, which
 /// isn't known then.
 fn pi_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
     match event["type"].as_str().unwrap_or_default() {
         "session" => Some("starting…"),
-        "message_update" => match event["assistantMessageEvent"]["type"]
-            .as_str()
-            .unwrap_or_default()
-        {
-            "thinking_start" | "thinking_delta" => Some("thinking…"),
-            "text_start" | "text_delta" => Some("writing…"),
-            _ => None,
-        },
+        "message_update" => {
+            let update = &event["assistantMessageEvent"];
+            match update["type"].as_str().unwrap_or_default() {
+                "thinking_start" | "thinking_delta" => Some("thinking…"),
+                "text_start" => Some("writing…"),
+                "text_delta" => {
+                    stream.wrote(update["delta"].as_str().unwrap_or_default());
+                    Some("writing…")
+                }
+                "text_end" => {
+                    stream.wrote_all();
+                    None
+                }
+                _ => None,
+            }
+        }
         "tool_execution_start" => Some(match event["toolName"].as_str() {
             Some("read") => {
                 if let (Some(id), Some(path)) =
@@ -1223,18 +1362,20 @@ fn pi_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
                     text(&message["errorMessage"]).unwrap_or_else(|| format!("it stopped: {stop}")),
                 );
             } else {
-                let answer = message["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+                let blocks: Vec<&str> = (message["content"].as_array().into_iter().flatten())
                     .filter(|c| c["type"] == "text")
                     .filter_map(|c| c["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                stream.spoke(&answer);
+                    .collect();
+                for block in &blocks {
+                    stream.spoke(block);
+                }
+                let answer = blocks.join("\n");
                 stream.failure = None;
                 stream.answer = (!answer.trim().is_empty()).then_some(answer);
             }
+            // What was written of one that failed isn't part of the next,
+            // which Pi writes again if it tries again.
+            stream.writing = Writing::default();
             None
         }
         _ => None,

@@ -19,6 +19,7 @@ use crate::review::groups::decisions::{Reads, Settled, Sheet};
 use crate::review::groups::summary::Summary;
 use crate::term::{Input, Key, Mods};
 use crate::tui::overview::output::Output;
+use crate::tui::overview::page::board::Made;
 use crate::tui::overview::page::{Goes, Page, Way};
 use crate::tui::overview::proof::{Excerpt, Proof, Wanted};
 use crate::tui::overview::{Facts, Gather, Model, Purpose, Sides};
@@ -115,13 +116,6 @@ pub(super) struct Overview {
     drawn: Instant,
 }
 
-/// What a decision is made a thread for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Made {
-    Fix,
-    Ask,
-}
-
 /// Whether the user sees for the first time that what they ask for is kept.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FirstAsked {
@@ -180,6 +174,7 @@ fn on_page(action: Act) -> On {
         | Act::ScrollProofDown
         | Act::ScrollProofUp
         | Act::RunChecks
+        | Act::CopyMap
         | Act::OpenPicker
         | Act::OpenTerminal
         | Act::ToggleWatch
@@ -320,6 +315,11 @@ impl Overview {
     /// Whether the page shows what there's to decide, and not the details.
     pub(super) fn shows_decisions(&self) -> bool {
         self.page.decides()
+    }
+
+    /// Whether the page shows, with the box of a decision open.
+    pub(super) fn writes(&self) -> bool {
+        self.shown && self.page.writes()
     }
 
     /// Whether all of the question whether to run the checks was on screen.
@@ -646,9 +646,13 @@ impl App {
         page.set_asked(asked);
         page.set_checks(checks);
         page.say(said);
+        let lost = page.lost_writing();
         page.set_layout(layout);
         if page.looked() != self.grouping.looked() {
             page.set_looked(self.grouping.looked().clone());
+        }
+        if lost {
+            self.message("the decision you were writing of is gone; nothing decided");
         }
     }
 
@@ -1042,6 +1046,20 @@ impl App {
         self.show_outline();
         (self.tree).show_change(file, &self.doc.document.files()[file], id);
         true
+    }
+
+    /// `y` on the page: the map as Markdown, for a pull request.
+    pub(super) fn copy_map(&mut self) -> Option<Action> {
+        match self.overview.as_ref()?.page.map_markdown() {
+            Ok((text, note)) => Some(Action::Copy {
+                text: text.into_bytes(),
+                note,
+            }),
+            Err(why) => {
+                self.message(why);
+                None
+            }
+        }
     }
 
     /// Where the page's first cell is on screen.

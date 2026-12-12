@@ -25,8 +25,8 @@ expression: "shown(page, size).join(\"\\n\")"
                                               │   It deletes by customer, and only the order that's cancelled should
                                               │   lose its parcel.
                                               │
-                                              │   If it's wrong: customers lose the tracking of orders they didn't
-                                              │   cancel.
+                                              │   If it goes in as is: customers lose the tracking of orders they
+                                              │   didn't cancel.
                                               │
                                               │    a  accept     f  fix it     c  ask the author
                                               │

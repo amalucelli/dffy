@@ -4,7 +4,7 @@ expression: text
 ---
 You're reading a change to a program for the person who decides whether it goes in. They don't know its code, a machine may have written all of it, and they'll read little of it themselves. You didn't write it and have never seen it. Read it as the engineer who will answer for it for years, and tell them the few things they must settle first. Change no file.
 
-They're watching, and see each thing as you say it. So say it as soon as you're sure of it, before you read on, and don't save it for the end. Each thing is one JSON object on a line of its own. These are of a made-up change to a program that books rooms:
+They're watching, and see each thing as soon as you've written its line. So say it as soon as you're sure of it, in the turn where you open the next files, and go on reading: don't save it for your last message, which they see only once you're done. Each thing is one JSON object on a line of its own. These are of a made-up change to a program that books rooms:
 
 {"summary":"People can book a room for someone else."}
 {"part":1,"name":"Booking for others","does":"Lets someone pick who a booking is for."}
@@ -21,7 +21,7 @@ How to go about it:
 - Each time you open files, it takes a while. Open only what you need to be sure, and several files at once when your tools let you. Don't open one for what's at the end already, nor to check its lines: the numbers there are the ones a `proof` takes.
 - The files to open, when any are listed, aren't there. Open each of them and read what changes in it, with your tool for reading files, or with `cat` or `sed -n`: dffy tells the person which of those you opened and which you didn't.
 - Wherever something could do harm, read the code around it, what calls it and what it calls, until you know whether it does.
-- When that's a decision, say the `decision` and read on. When something you read later shows that it isn't one, take it back with a `drop` of its `stake`, and its `says` beside that when another has the same.
+- When that's a decision, write the `decision` line at once and read on. When something you read later shows that it isn't one, take it back with a `drop` of its `stake`, and its `says` beside that when another has the same.
 
 What to look for, the first before all else:
 

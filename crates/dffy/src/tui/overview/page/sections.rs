@@ -25,7 +25,7 @@ use crate::render::thousands;
 use crate::review::session::plural;
 use crate::theme::Role;
 use crate::tui::overview::proof::Place;
-use crate::tui::overview::{Broken, MOST_BREAKS, Part, Text, Told};
+use crate::tui::overview::{Broken, MOST_BREAKS, Part, Text, Told, mermaid};
 use crate::tui::tree::{fit_left, fit_right};
 
 /// A page this wide has room for a part's folder beside its name.
@@ -279,6 +279,28 @@ impl Page {
         self.counted
             && parts.len() >= FEWEST_PARTS
             && (parts.iter().any(says) || arrows.any(|arrow| arrow.link != Link::Kept))
+    }
+
+    /// The map as Markdown for a pull request's description, with what that
+    /// holds in words, or why there's none yet.
+    pub(in crate::tui) fn map_markdown(&self) -> Result<(String, String), &'static str> {
+        let parts = &self.model.parts;
+        let told = match &self.model.told {
+            _ if !self.counted => return Err("the map comes once the lines are counted"),
+            _ if parts.is_empty() => return Err("the change has no code, so no map"),
+            None => return Err("the map comes once every file is read"),
+            Some(told) if !told.linked => {
+                return Err("which part imports which isn't known here, so there's no map");
+            }
+            Some(told) => told,
+        };
+        let text = mermaid::markdown(parts, &told.arrows);
+        let note = format!(
+            "copied the map as Markdown: {}, {}",
+            plural(parts.len(), "part"),
+            plural(told.arrows.len(), "arrow")
+        );
+        Ok((text, note))
     }
 
     pub(super) fn map<'a>(

@@ -59,6 +59,8 @@ pub(super) struct Reader {
     used: Option<Used>,
     /// Its answer, or why there's none, once it ended.
     pub(super) end: Option<Result<String, String>>,
+    /// It was stopped at its turns, before it said all it would.
+    pub(super) out_of_turns: bool,
 }
 
 impl Reader {
@@ -160,6 +162,13 @@ impl Asks {
         };
         let reader = self.readers.get_mut(number).filter(|r| r.is_going());
         reader.is_some_and(|reader| reader.telling.hear(words, described))
+    }
+
+    /// Ask `number` was stopped at its turns.
+    pub(super) fn out_of_turns(&mut self, number: usize) {
+        if let Some(reader) = self.readers.get_mut(number) {
+            reader.out_of_turns = true;
+        }
     }
 
     /// Ask `number` used this.

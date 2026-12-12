@@ -5,8 +5,8 @@
 # and `sleep` makes a run wait in a background `sleep` instead, its own pid
 # and the sleep's written to `pids`. `said.jsonl` is what a run prints
 # first, the rest only once there's a file `go`. A run writes its arguments
-# to `args`, one a line, so an empty one shows, and what it read on stdin to
-# `stdin`.
+# to `args`, one a line, so an empty one shows, adds them as one line to
+# `all-args`, and writes what it read on stdin to `stdin`.
 d="$STUB"
 case "$1" in
   --version)
@@ -18,6 +18,7 @@ case "$1" in
     exit 0 ;;
 esac
 printf '%s\n' "$@" > "$d/args"
+printf '%s\n' "$*" >> "$d/all-args"
 cat > "$d/stdin"
 if [ -f "$d/sleep" ]; then
   sleep 30 &

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use dffy_core::git::{Repo, Revisions, Snapshot};
 
-use super::overview::{FirstAsked, Made};
+use super::overview::FirstAsked;
 use super::{Action, App, Confirmed, Handed};
 use crate::asked::Asked;
 use crate::checks::{self, Ask, Checks, Go, Look, Outcome, Reading, Ready, Setup};
@@ -36,7 +36,7 @@ use crate::state;
 use crate::term::{Input, Key, Mods};
 use crate::theme::Role;
 use crate::tui::overview::output::{self, Output};
-use crate::tui::overview::page::board::{self as said, Ran, Said, Step};
+use crate::tui::overview::page::board::{self as said, Made, Ran, Said, Step, Writing};
 use crate::tui::overview::proof::Place;
 use crate::tui::overview::{self, Summed};
 
@@ -1039,12 +1039,12 @@ impl App {
         if decision.state != Decided::Open {
             return key(Act::UndoDecision, "undo").into_iter().collect();
         }
-        let fix = || key(Act::FixWithAgent, "fix it").filter(|_| self.cant_fix().is_none());
+        let fix = |does| key(Act::FixWithAgent, does).filter(|_| self.cant_fix().is_none());
         let accept = key(Act::AcceptDecision, "accept");
         let ask = (self.ask_key()).map(|key| (key, "ask the author".to_owned()));
         let keys = match decision.needs {
-            Needs::Fix => [fix(), accept, ask],
-            Needs::You => [accept, fix(), ask],
+            Needs::Fix => [fix("fix it"), accept, ask],
+            Needs::You => [accept, fix("say what to change"), ask],
         };
         keys.into_iter().flatten().collect()
     }
@@ -1192,7 +1192,6 @@ impl App {
             self.message("that changed just now: look at it again");
             return;
         }
-        let seen = page.shows_proof();
         let id = page.decision().filter(|_| page.decides());
         let id = id.map(|decision| decision.id.clone());
         let sheet = overview.sheet.as_ref();
@@ -1237,20 +1236,108 @@ impl App {
             }
             (Act::FixWithAgent, _) => match self.cant_fix() {
                 Some(why) => self.message(why),
-                None => self.raise(&decision, Made::Fix),
+                // The agent says no more of what to do than the decision does.
+                None => self.write_decision(Made::Fix, ""),
             },
-            (Act::AskAuthor, _) => match (self.cant_ask(), &mut self.overview) {
-                (Some(why), _) => self.message(why),
-                // It's in their name: they see it first.
-                (None, Some(overview)) if !seen => {
-                    overview.page().deeper();
-                    let key = self.ask_key().unwrap_or_default();
-                    self.message(format!("{key} again asks that of the author"));
-                }
-                (None, _) => self.raise(&decision, Made::Ask),
+            (Act::AskAuthor, _) => match self.cant_ask() {
+                Some(why) => self.message(why),
+                None => self.write_decision(Made::Ask, &decision.asks()),
             },
             _ => {}
         }
+        // For the next key, which may come before a frame does.
+        self.sync_deciding();
+    }
+
+    /// Opens the box under the decision selected, holding `text`.
+    fn write_decision(&mut self, made: Made, text: &str) {
+        if let Some(overview) = &mut self.overview {
+            overview.page().write(made, text);
+        }
+        self.message = None;
+    }
+
+    /// Whether the box of a decision has the keys.
+    pub(super) fn writes_decision(&self) -> bool {
+        self.overview.as_ref().is_some_and(|o| o.writes())
+    }
+
+    /// Input while the box of a decision is open: every key edits it but
+    /// `enter`, which makes the thread, `esc`, which decides nothing, and
+    /// `ctrl+c`, which quits without it.
+    pub(super) fn decision_input(&mut self, input: Input) -> Option<Action> {
+        let page = self.overview.as_mut()?.page();
+        match input {
+            Input::Key(Key::Enter, Mods::NONE) => self.decision_written(),
+            Input::Key(Key::Esc, _) => {
+                page.stop_writing();
+                self.message("nothing decided");
+            }
+            Input::Key(Key::Char('c'), mods) if mods.contains(Mods::CTRL) => {
+                page.stop_writing();
+                return Some(Action::Quit);
+            }
+            Input::Key(key, mods) => {
+                (page.writing()?.text).key(key, mods);
+                self.message = None;
+            }
+            Input::Paste(text) => {
+                page.writing()?.text.paste(&text);
+                self.message = None;
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// `enter` in the box: the decision becomes a thread, the user's words
+    /// first. Empty, one that only the user can say what to do of stays
+    /// open, and so does a question.
+    fn decision_written(&mut self) {
+        let made = self
+            .overview
+            .as_mut()
+            .and_then(|o| Some(o.page().writing()?.made));
+        // What's checked out may have changed as the user wrote.
+        let cant = match made {
+            Some(Made::Fix) => self.cant_fix(),
+            Some(Made::Ask) => self.cant_ask(),
+            None => return,
+        };
+        if let Some(why) = cant {
+            self.message(why);
+            return;
+        }
+        let Some(overview) = &mut self.overview else {
+            return;
+        };
+        if !overview.page().is_as_drawn() {
+            self.message("that changed just now: look at it again");
+            return;
+        }
+        let Some(Writing { id, made, text }) = overview.page().stop_writing() else {
+            return;
+        };
+        let sheet = overview.sheet.as_ref();
+        let decision = sheet.and_then(|sheet| sheet.decisions.iter().find(|of| of.id == id));
+        let Some(decision) = decision.cloned() else {
+            self.message("it isn't there to decide any more; nothing decided");
+            return;
+        };
+        let empty = match made {
+            _ if !text.text().trim().is_empty() => None,
+            Made::Fix if decision.needs == Needs::You => {
+                Some("only you can say what to do of this one: write it, or esc to leave it")
+            }
+            Made::Fix => None,
+            Made::Ask => Some("nothing to ask: write the question, or esc to leave it"),
+        };
+        if let Some(why) = empty {
+            overview.page().write(made, text.text());
+            self.message(why);
+            return;
+        }
+        self.raise(&decision, made, text.text());
         // For the next key, which may come before a frame does.
         self.sync_deciding();
     }
@@ -1267,12 +1354,13 @@ impl App {
         self.keep_decision(keep);
     }
 
-    /// Has a thread started for `decision`, to fix it or to ask about it.
-    fn raise(&mut self, decision: &Decision, made: Made) {
+    /// Has a thread started for `decision`, to fix it or to ask about it,
+    /// with what the user wrote.
+    fn raise(&mut self, decision: &Decision, made: Made, wrote: &str) {
         let comments = self.comments.as_ref();
         let keep = match made {
-            Made::Fix => self.grouping.fix(decision, comments),
-            Made::Ask => self.grouping.ask_author(decision, comments),
+            Made::Fix => self.grouping.fix(decision, wrote, comments),
+            Made::Ask => self.grouping.ask_author(decision, wrote, comments),
         };
         match keep {
             Ok(keep) => {

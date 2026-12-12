@@ -1,13 +1,16 @@
 //! Which files of a change each of its readers reads. A change that's too
 //! large for one is read by several side by side, so that it takes no longer
-//! than a small one: each has about as many lines of code, in folders that
-//! are near each other, with the tests and the docs that are by it.
+//! than a small one: each has about as much to do, in folders that are near
+//! each other, with the tests and the docs that are by it. What a reader has
+//! to do is the code its prompt holds, which it reads at once, and the files
+//! it opens, each of which takes it another turn. No reader is given more
+//! code than its prompt holds: what doesn't fit goes to another.
 
 use std::collections::HashMap;
 
 use dffy_core::bstr::{BStr, ByteSlice as _};
 use dffy_core::outline::Group;
-use dffy_core::overview::{File, Overview};
+use dffy_core::overview::{File, Overview, State};
 
 use crate::review::groups::decisions::is_read;
 
@@ -18,10 +21,17 @@ const LINES: usize = 2_500;
 /// for a few lines.
 const SPARE: usize = 1_000;
 
-/// How many readers there are at most, and about how many lines each reads
-/// when that's too few of them for [`LINES`].
+/// How many readers there are at most.
 const MOST: usize = 12;
-const MOST_LINES: usize = 5_000;
+
+/// What a file that its reader opens weighs besides its code, in bytes of a
+/// prompt: about 200 lines. A file that was there before is opened to see
+/// what's around its changes, and one that no prompt holds to read them.
+const OPEN: usize = 8 << 10;
+
+/// About how many bytes of a prompt a changed line takes, for a file that
+/// isn't in one.
+const LINE_BYTES: usize = 40;
 
 /// How many there are of a change of this many lines in so many files of
 /// code.
@@ -44,38 +54,80 @@ pub(in crate::review::groups) struct Split {
     pub left: Vec<usize>,
 }
 
-/// Splits those files of `overview` that are `wanted`. When [`MOST`] readers
-/// have no room for all of the code, `risk` says which to read first: the
-/// least, the first.
+/// What a reader has of a file of code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::review::groups) enum Code {
+    /// What changes in it, in this many bytes of a prompt.
+    Sent(usize),
+    /// Nothing in a prompt: it's to open it.
+    Open,
+    /// Only its name, as a binary file or one that may hold secrets.
+    Named,
+}
+
+/// Splits those files of `overview` that are `wanted`. A prompt holds `room`
+/// bytes of code, and `code` says what a reader has of each file. When
+/// [`MOST`] readers have no room for all of the code, `risk` says which to
+/// read first: the least, the first.
 pub(in crate::review::groups) fn split(
     overview: &Overview,
     wanted: impl Fn(usize) -> bool,
     risk: impl Fn(usize) -> usize,
+    (room, code): (usize, impl Fn(usize) -> Code),
 ) -> Split {
     let files = overview.files();
     let wanted = (0..files.len()).filter(|&file| wanted(file));
-    let (mut code, others): (Vec<usize>, Vec<usize>) = wanted.partition(|&at| is_read(&files[at]));
+    let (mut read, others): (Vec<usize>, Vec<usize>) =
+        wanted.partition(|&at| is_read(&files[at]) && code(at) != Code::Named);
     let part = |file: usize| {
         let part = overview.part_of(files[file].path.as_bstr());
         part.unwrap_or(usize::MAX)
     };
     // Cut into pieces, this has each part in as few as it can, and each
     // folder of it.
-    code.sort_by_cached_key(|&file| (part(file), &files[file].path));
-    let left = leave(&mut code, files, risk);
-    let total = code.iter().map(|&file| lines(&files[file])).sum();
-    let mut readers = Vec::new();
-    let mut start = 0;
+    read.sort_by_cached_key(|&file| (part(file), &files[file].path));
+    // By file: the bytes of a prompt its code takes, and what it all takes.
+    let size = |file: usize| {
+        let sent = match code(file) {
+            Code::Sent(bytes) => Some(bytes).filter(|bytes| *bytes <= room),
+            Code::Open | Code::Named => None,
+        };
+        let opened = sent.is_none() || files[file].state == State::Changed;
+        let bytes = sent.unwrap_or_else(|| LINE_BYTES * lines(&files[file]));
+        (sent.unwrap_or(0), bytes + usize::from(opened) * OPEN)
+    };
+    let mut left = leave(&mut read, |file| size(file).1, MOST * room, risk);
+    let sizes: Vec<(usize, usize)> = read.iter().map(|&file| size(file)).collect();
     let near = |a: usize, b: usize| {
+        let (a, b) = (read[a], read[b]);
         let of = |file: usize| folders(files[file].path.as_bstr());
         let shared = of(a).zip(of(b)).take_while(|(a, b)| a == b).count();
         2 * shared + usize::from(part(a) == part(b))
     };
-    let n = self::readers(total, code.len());
-    for end in cuts(&code, files, near, n) {
-        readers.push(code[start..end].to_vec());
+    let most = MOST.min(read.len()).max(1);
+    let total = read.iter().map(|&file| lines(&files[file])).sum();
+    let bytes: usize = sizes.iter().map(|(bytes, _)| bytes).sum();
+    let mut n = readers(total, read.len()).max(bytes.div_ceil(room.max(1)));
+    let ends = loop {
+        n = n.min(most);
+        match cuts(&sizes, near, n, room) {
+            Some(ends) => break ends,
+            None if n < most => n += 1,
+            None => break fill(&sizes, room),
+        }
+    };
+    let mut readers = Vec::new();
+    let mut start = 0;
+    for end in ends {
+        let piece = read[start..end].iter().copied();
+        if readers.len() < most {
+            readers.push(piece.collect());
+        } else {
+            left.extend(piece);
+        }
         start = end;
     }
+    left.sort_unstable();
     put(&mut readers, others, files);
     for reader in &mut readers {
         reader.sort_unstable();
@@ -83,60 +135,91 @@ pub(in crate::review::groups) fn split(
     Split { readers, left }
 }
 
-/// Takes the code out of `code` that its readers have no room for, what
-/// `risk` puts last first, and gives it.
-fn leave(code: &mut Vec<usize>, files: &[File], risk: impl Fn(usize) -> usize) -> Vec<usize> {
-    let mut room = MOST * MOST_LINES + SPARE;
-    let total: usize = code.iter().map(|&file| lines(&files[file])).sum();
+/// Takes the code out of `read` that readers have no room for, as `work`
+/// says what each file takes of the `room` they all have, what `risk` puts
+/// last first, and gives it.
+fn leave(
+    read: &mut Vec<usize>,
+    work: impl Fn(usize) -> usize,
+    mut room: usize,
+    risk: impl Fn(usize) -> usize,
+) -> Vec<usize> {
+    let total: usize = read.iter().map(|&file| work(file)).sum();
     if total <= room {
         return Vec::new();
     }
-    let mut riskiest = code.clone();
+    let mut riskiest = read.clone();
     riskiest.sort_by_cached_key(|&file| risk(file));
     let mut left = Vec::new();
     for file in riskiest {
-        match room.checked_sub(lines(&files[file])) {
+        match room.checked_sub(work(file)) {
             Some(rest) => room = rest,
             None => left.push(file),
         }
     }
     left.sort_unstable();
-    code.retain(|file| left.binary_search(file).is_err());
+    read.retain(|file| left.binary_search(file).is_err());
     left
 }
 
-/// Where each of `n` pieces of `code` ends, each with about as many lines.
-/// `near` is how near two files are: of those about where a piece is to end,
-/// it's cut between the least near.
+/// Where each of `n` pieces of the files of `sizes` ends, each with about as
+/// much work and none with more bytes than `room`; `None` when they don't
+/// fit so. `near` is how near two files are: of those about where a piece is
+/// to end, it's cut between the least near.
 fn cuts(
-    code: &[usize],
-    files: &[File],
+    sizes: &[(usize, usize)],
     near: impl Fn(usize, usize) -> usize,
     n: usize,
-) -> Vec<usize> {
-    let mut before = vec![0];
-    for &file in code {
-        before.push(before[before.len() - 1] + lines(&files[file]));
+    room: usize,
+) -> Option<Vec<usize>> {
+    let (mut bytes, mut work) = (vec![0], vec![0]);
+    for &(of, takes) in sizes {
+        bytes.push(bytes[bytes.len() - 1] + of);
+        work.push(work[work.len() - 1] + takes);
     }
+    let len = sizes.len();
     let mut out = Vec::with_capacity(n);
     let mut start = 0;
+    // Each cut is near where it would be of equal pieces, so the last piece
+    // isn't left with what the others were short of.
+    let share = work[len] / n;
+    let slack = share / 8;
     for k in 1..n {
-        let lines = (before[code.len()] - before[start]) / (n - k + 1);
-        let (target, slack) = (before[start] + lines, lines / 3);
+        let after = n - k;
+        let target = share * k;
+        let fits = |end: &usize| {
+            bytes[*end] - bytes[start] <= room && bytes[len] - bytes[*end] <= after * room
+        };
         // A file at least for each of those after.
-        let ends = start + 1..=code.len() - (n - k);
-        let cut = ends.min_by_key(|&end| {
-            let off = before[end].abs_diff(target);
+        let ends = (start + 1..=len - after).filter(fits);
+        start = ends.min_by_key(|&end| {
+            let off = work[end].abs_diff(target);
             if off <= slack {
-                (0, near(code[end - 1], code[end]), off)
+                (0, near(end - 1, end), off)
             } else {
                 (1, 0, off)
             }
-        });
-        start = cut.unwrap_or(start);
+        })?;
         out.push(start);
     }
-    out.push(code.len());
+    (bytes[len] - bytes[start] <= room).then_some(())?;
+    out.push(len);
+    Some(out)
+}
+
+/// Where each piece of the files of `sizes` ends when each takes as many as
+/// fit in `room` bytes, for when [`cuts`] finds no way.
+fn fill(sizes: &[(usize, usize)], room: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut taken = 0;
+    for (end, &(bytes, _)) in sizes.iter().enumerate() {
+        if taken + bytes > room && end > out.last().copied().unwrap_or(0) {
+            out.push(end);
+            taken = 0;
+        }
+        taken += bytes;
+    }
+    out.push(sizes.len());
     out
 }
 

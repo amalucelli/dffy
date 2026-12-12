@@ -21,11 +21,12 @@ use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(30);
 
-const CLAUDE_ARGS: [&str; 14] = [
+const CLAUDE_ARGS: [&str; 15] = [
     "-p",
     "--verbose",
     "--output-format",
     "stream-json",
+    "--include-partial-messages",
     "--tools",
     "Read,Grep,Glob",
     "--disallowedTools",
@@ -305,7 +306,7 @@ fn initialize_lists_the_agents_and_the_handoffs_found() {
         json!({"protocol": 1, "version": env!("CARGO_PKG_VERSION"),
         "capabilities": {"beside": true, "untrusted": true, "said": true},
         "agents": [{"name": "claude", "default": true, "mark": null,
-            "still": "runs your own hooks"}],
+            "still": "runs your own hooks", "turns": true}],
         "handoffs": [
             {"name": "claude", "program": f.bin("claude"), "args": ["{prompt}"]},
             {"name": "amp", "program": f.bin("amp"), "args": [], "prompt": "clipboard"},
@@ -396,6 +397,40 @@ fn claude_answers_through_its_read_only_recipe_with_the_prompt_on_stdin() {
         f.read("stub/claude/cwd").trim_end(),
         f.work().to_str().expect("utf-8")
     );
+}
+
+/// An ask's `turns` holds Claude to that many with a flag its help doesn't
+/// list, so `doctor` doesn't ask for it. Codex and Pi have no such cap, and
+/// say so in `initialize`. One stopped at the cap answers what it read, its
+/// last words, and that it was stopped: no failure.
+#[test]
+fn an_ask_holds_claude_to_its_turns() {
+    let f = reading("claude", include_str!("fixtures/claude-capped.jsonl"));
+    f.claude().codex();
+    f.put(
+        "stub/codex/answer.jsonl",
+        include_str!("fixtures/codex-answer.jsonl"),
+    );
+    let (mut session, init) = f.session(None);
+    let turns: Vec<(&str, &Value)> = (init["agents"].as_array().expect("agents").iter())
+        .map(|agent| (agent["name"].as_str().expect("named"), &agent["turns"]))
+        .collect();
+    assert_eq!(turns, [("claude", &json!(true)), ("codex", &Value::Null)]);
+    let ask = |agent: &str| json!({"agent": agent, "prompt": "Why?", "cwd": f.work(), "turns": 20});
+    let (_, answer) = session.call("ask", &ask("claude"));
+    let m = messages(&f.path("bin"));
+    assert_eq!(answer, Ok(m["outOfTurns"]["result"].clone()));
+    let args = f.read("stub/claude/args");
+    assert_eq!(lines(&args)[CLAUDE_ARGS.len()..], ["--max-turns", "20"]);
+    let (_, answer) = session.call("ask", &ask("codex"));
+    assert!(answer.is_ok_and(|said| said.get("stopped").is_none()));
+    assert!(!f.read("stub/codex/args").contains("turns"));
+    let (_, doctor) = session.call("doctor", &json!({}));
+    session.close();
+    let checks = doctor.expect("checks")["checks"].clone();
+    let mut rows = checks.as_array().expect("a list").iter();
+    let recipe = rows.find(|check| check["name"] == "claude recipe");
+    assert_eq!(recipe.expect("a row")["ok"], true, "{checks}");
 }
 
 /// The user's hooks run in an ask too, and dffy's must tell its prompt from
@@ -606,6 +641,74 @@ fn an_agents_words_come_while_it_goes_on() {
         };
         assert_eq!(read, unknown, "{agent}");
     }
+}
+
+/// Of an agent whose stream has the words as they're written, each line is
+/// handed over once it's whole, before its message ends, and the rest at
+/// its end: all of it once, as when it comes whole.
+#[test]
+fn a_line_comes_once_its_written() {
+    let text = "{\"summary\":\"Sums no longer wrap.\"}\n{\"decision\":{\"stake\":\"API\",\"says\":\"Sums that don't fit fail now.\",\"proof\":[{\"path\":\"src/sum.rs\",\"lines\":\"2\"}]}}\n{\"done\":true}";
+    let (first, _) = text.split_at(text.rfind('\n').expect("lines") + 1);
+    for (agent, events, before) in [
+        ("claude", include_str!("fixtures/claude-streamed.jsonl"), 9),
+        ("pi", include_str!("fixtures/pi-streamed.jsonl"), 8),
+    ] {
+        let f = Fixture::new();
+        f.claude().pi();
+        let lines: Vec<&str> = events.split_inclusive('\n').collect();
+        let (now, later) = lines.split_at(before);
+        f.put(&format!("stub/{agent}/answer.jsonl"), &now.concat());
+        f.put(&format!("stub/{agent}/rest.jsonl"), &later.concat());
+        let gate = format!("stub/{agent}/gate");
+        f.put(&gate, "");
+        let (mut session, _) = f.session(None);
+        let id = session.request(
+            "ask",
+            &json!({"agent": agent, "prompt": "Why?", "cwd": f.work()}),
+        );
+        let mut notes = Vec::new();
+        while said(&notes, id).len() < first.len() {
+            notes.push(session.next());
+        }
+        assert_eq!(said(&notes, id), first, "{agent}: mid-message");
+        fs::remove_file(f.path(&gate)).expect("open the gate");
+        let (rest, answer) = session.answer(id);
+        session.close();
+        notes.extend(rest);
+        assert_eq!(said(&notes, id), format!("{text}\n\n"), "{agent}");
+        assert_eq!(answer.expect("answered")["text"], text, "{agent}");
+    }
+    let f = Fixture::new();
+    f.claude();
+    f.put(
+        "stub/claude/answer.jsonl",
+        include_str!("fixtures/claude-streamed.jsonl"),
+    );
+    f.ask("claude", "Why?").1.expect("answered");
+    let args = f.read("stub/claude/args");
+    assert!(
+        lines(&args).contains(&"--include-partial-messages"),
+        "{args}"
+    );
+}
+
+/// A line that breaks off as the agent's stream ends is handed over as it
+/// is, for dffy to count what it can't read rather than miss it.
+#[test]
+fn a_line_that_breaks_off_is_handed_over() {
+    let f = Fixture::new();
+    f.claude();
+    let events = include_str!("fixtures/claude-streamed.jsonl");
+    let cut: Vec<&str> = events.split_inclusive('\n').take(8).collect();
+    f.put("stub/claude/answer.jsonl", &cut.concat());
+    let (notes, answer) = f.ask("claude", "Why?");
+    let said = said(&notes, 2);
+    assert!(
+        said.ends_with("{\"decision\":{\"stake\":\"API\",\n\n"),
+        "{said:?}"
+    );
+    assert!(answer.is_err(), "no answer came");
 }
 
 /// Words past the first MiB aren't handed over. The answer is whole.
@@ -1344,7 +1447,8 @@ fn a_custom_command_is_the_default_and_its_stdout_is_the_reply() {
         init["agents"],
         json!([
             {"name": "custom", "default": true, "mark": "custom", "still": "can do all you can"},
-            {"name": "claude", "default": false, "mark": null, "still": "runs your own hooks"},
+            {"name": "claude", "default": false, "mark": null, "still": "runs your own hooks",
+                "turns": true},
         ])
     );
     let (_, answer) = session.call(
@@ -1383,7 +1487,8 @@ fn a_configured_name_picks_the_default() {
     assert_eq!(
         init["agents"],
         json!([
-            {"name": "claude", "default": false, "mark": null, "still": "runs your own hooks"},
+            {"name": "claude", "default": false, "mark": null, "still": "runs your own hooks",
+                "turns": true},
             {"name": "codex", "default": true, "mark": "read-only sandbox",
                 "still": "can read your other files"},
         ])

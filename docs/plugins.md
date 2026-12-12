@@ -628,7 +628,7 @@ It needs `claude`, `codex` or `pi` on `PATH`, logged in, and nothing else: no SD
 
 The recipes target each CLI's current release. An agent is available when its program is on `PATH`. No version is checked: when a CLI release breaks a recipe, the recipe gets fixed in the plugin. `--version` and `--help` run only for `doctor`, to show what the CLI says and whether it knows the recipe's flags. Every recipe gets the prompt on stdin, never in its arguments, and runs in the directory the ask names: the working tree, [a copy of a change](#a-copy-of-a-change) or an empty one, both outside any repository. None saves a session.
 
-- **Claude**: `claude -p --verbose --output-format stream-json --tools "Read,Grep,Glob" --disallowedTools "mcp__*" --strict-mcp-config --setting-sources user --no-session-persistence --permission-mode dontAsk`. `--tools` leaves only the built-in Read, Grep and Glob, so no edits, no shell and no web. MCP servers' tools are denied separately, and `--strict-mcp-config` loads no server. `--setting-sources user` keeps the reviewed repository's settings, and so its hooks, from loading. Claude reads nothing outside its directory unasked, so `--add-dir` names a directory that an ask has files in beside it. Codex and Pi read those without one.
+- **Claude**: `claude -p --verbose --output-format stream-json --include-partial-messages --tools "Read,Grep,Glob" --disallowedTools "mcp__*" --strict-mcp-config --setting-sources user --no-session-persistence --permission-mode dontAsk`. `--include-partial-messages` has its words come as they're written. `--tools` leaves only the built-in Read, Grep and Glob, so no edits, no shell and no web. MCP servers' tools are denied separately, and `--strict-mcp-config` loads no server. `--setting-sources user` keeps the reviewed repository's settings, and so its hooks, from loading. Claude reads nothing outside its directory unasked, so `--add-dir` names a directory that an ask has files in beside it. Codex and Pi read those without one.
 - **Codex**: `codex exec --json --sandbox read-only --ephemeral -c web_search="disabled" --skip-git-repo-check -C <directory>`. It may run commands to read and search, inside the read-only sandbox, which the operating system holds to no writes and no network. Web search is off. Without `--skip-git-repo-check`, Codex refuses to run outside a git repository. On your own working tree Codex runs with your own Codex setup: your MCP servers, hooks, profiles and trusted project config load as in your normal use. MCP servers and hooks run outside its sandbox. On what may be a stranger's, `--ignore-user-config --ignore-rules --disable hooks --disable apps` turn all that off, the model your own Codex config names included. dffy's `agent-model` still counts.
 - **Pi**: `pi --mode json --no-session --tools read,grep,find,ls --no-mcp --no-approve --offline`. `--tools` leaves only the `read`, `grep`, `find` and `ls` tools, so no edits and no shell. `--no-mcp` connects no MCP server. `--no-approve` ignores the reviewed repository's trust-gated `.pi` config, extensions and skills. `--offline` turns off Pi's own network use, but the model's provider is still reached. Pi has no sandbox: the limit is the tools it's given, not the operating system. With `--offline`, Pi doesn't download the programs its `grep` and `find` tools run, so they work only with `rg` and `fd` installed.
 - **A command of yours**: a configured value with a space. Its first word is a name on `PATH` or an absolute path, and the rest are its arguments, split at spaces with no shell. Nothing is enforced: the command's flags are yours.
@@ -641,11 +641,13 @@ The config's `agent-model` and `agent-effort` go to each of these by its CLI's o
 | Codex | `-m sonnet` | `-c model_reasoning_effort="low"` |
 | Pi | `--model sonnet` | `--thinking low` |
 
+An ask's `turns` holds Claude to that many with `--max-turns`, after the config's flags. Claude's `--help` doesn't list that flag, so `doctor` doesn't look for it. Codex and Pi have no such limit: their asks take no `turns`, and run until they're done.
+
 How each run is read:
 
 | Agent | Replies marked | Answer | Failure | Not logged in |
 |---|---|---|---|---|
-| Claude | nothing | The final `result` event. | A `result` with `is_error`, its `result` the reason. | `claude auth status` exits 1. |
+| Claude | nothing | The final `result` event. One of subtype `error_max_turns` stopped at the ask's `turns`: its last message, and what it said on the way. | A `result` with `is_error`, its `result` the reason. | `claude auth status` exits 1. |
 | Codex | `read-only sandbox` | The last completed item of type `agent_message`. | `turn.failed`, or an `error` event when no answer came. | `codex login status` exits 1. |
 | Pi | `read-only tools` | The last assistant message's text. | That message stopped on an error, an abort or the length limit, its `errorMessage` the reason. | stderr says `No API key found` or `No models available`. |
 | A command of yours | `custom` | Its stdout. | A non-zero exit. | Not checked. |
@@ -660,9 +662,9 @@ What each gives dffy besides its answer:
 
 | Agent | What it says on the way | What it's doing | The files it read |
 |---|---|---|---|
-| Claude | Each message | Yes | Those its Read tool gave |
+| Claude | Each line as it's written | Yes | Those its Read tool gave |
 | Codex | Each message | Yes | Those a command of its printed |
-| Pi | Each message | Yes | Those its `read` tool gave |
+| Pi | Each line as it's written | Yes | Those its `read` tool gave |
 | A command of yours | Each line it prints | Only that it's thinking, then writing | Not known, and dffy says so |
 
 And what it says that it took, besides how long that was:
@@ -722,20 +724,20 @@ The protocol is experimental, and changes in place as the review protocol does.
 | Message | Kind | When |
 |---|---|---|
 | `initialize {protocol, client, agent, model, effort}` | request | First. dffy passes the config's `agent`, `agent-model` and `agent-effort` values as they are, unread, and leaves out those it has none of. An `agent` that's a name picks the default agent. One with a space is a command of yours. |
-| `ask {agent, prompt, cwd, beside, untrusted}` | request | An ask, on a thread, [to group a diff's changes](#grouping-changes) or [to read one and sum it up](#summing-up-a-change). `agent` is a listed agent's `name`. `cwd` is the directory the agent runs in, an absolute path: the working tree, or when the prompt is about files the working tree has in another version, [a copy of a change](#a-copy-of-a-change) or an empty one. `beside`, when there is one, is another directory the agent has to read, by its absolute path. `untrusted` is `true` when what the agent reads may be a stranger's: anything but the working tree. Then the agent runs without what of the user's own setup reaches out of its restrictions, where its CLI can turn that off. `prompt` is complete, up to a few hundred kilobytes. For a thread it's the thread as a prompt ([comments.md](comments.md#as-a-prompt-dffy-comments-prompt)). The plugin sends it to the agent as it is, adding nothing, so the prompt itself ends with what to answer, such as a ```` ```suggestion ```` block. |
+| `ask {agent, prompt, cwd, beside, untrusted, turns}` | request | An ask, on a thread, [to group a diff's changes](#grouping-changes) or [to read one and sum it up](#summing-up-a-change). `agent` is a listed agent's `name`. `turns`, optional, is the most turns the agent may take, each a round trip of its tools. dffy sends it only to an agent listed with `turns`. `cwd` is the directory the agent runs in, an absolute path: the working tree, or when the prompt is about files the working tree has in another version, [a copy of a change](#a-copy-of-a-change) or an empty one. `beside`, when there is one, is another directory the agent has to read, by its absolute path. `untrusted` is `true` when what the agent reads may be a stranger's: anything but the working tree. Then the agent runs without what of the user's own setup reaches out of its restrictions, where its CLI can turn that off. `prompt` is complete, up to a few hundred kilobytes. For a thread it's the thread as a prompt ([comments.md](comments.md#as-a-prompt-dffy-comments-prompt)). The plugin sends it to the agent as it is, adding nothing, so the prompt itself ends with what to answer, such as a ```` ```suggestion ```` block. |
 | `doctor` | request | `dffy doctor`. |
 | `shutdown` | request | On quit. Every running ask is killed, and it answers `null`. |
 | `exit` | notification | After `shutdown`. The plugin exits. |
 | `$/cancelRequest {id}` | notification | Cancels an ask. Its agent is killed, and the ask answers `-32800`. |
 | `progress {request, progress}` | from the plugin | What the agent is doing: `starting…`, `thinking…`, `writing…`, `running a command…`, `reading…`, `searching…`, or `waiting…` before it's asked again. Sent once each time it changes. |
-| `said {request, text}` | from the plugin | What the agent said on its way to the answer, as it says it: whole lines, which put one after the other are all of it. What's said within 200 ms comes together, and the last comes before the answer, which it may be. At most 1 MiB for an ask. Optional: a plugin that sends it for every agent names `said` in its capabilities. |
+| `said {request, text}` | from the plugin | What the agent said on its way to the answer, as it says it: whole lines, each as soon as it's written where the agent's stream has the words as they come, which put one after the other are all of it. A line that breaks off as the stream ends comes as it is. What's said within 200 ms comes together, and the last comes before the answer, which it may be. At most 1 MiB for an ask. Optional: a plugin that sends it for every agent names `said` in its capabilities. |
 
 **Answers.**
 
 `initialize` lists the agents an ask can go to, and the [handoffs](#handoffs):
 
 ```json
-{"protocol":1,"version":"0.7.0","agents":[{"name":"claude","default":true,"mark":null,"still":"runs your own hooks"},{"name":"codex","default":false,"mark":"read-only sandbox","still":"can read your other files"}],"handoffs":[{"name":"claude","program":"/usr/local/bin/claude","args":["{prompt}"]},{"name":"amp","program":"/usr/local/bin/amp","args":[],"prompt":"clipboard"}],"capabilities":{"beside":true,"untrusted":true,"said":true}}
+{"protocol":1,"version":"0.7.0","agents":[{"name":"claude","default":true,"mark":null,"still":"runs your own hooks","turns":true},{"name":"codex","default":false,"mark":"read-only sandbox","still":"can read your other files"}],"handoffs":[{"name":"claude","program":"/usr/local/bin/claude","args":["{prompt}"]},{"name":"amp","program":"/usr/local/bin/amp","args":[],"prompt":"clipboard"}],"capabilities":{"beside":true,"untrusted":true,"said":true}}
 ```
 
 - `version`, optional, is the plugin's own.
@@ -745,6 +747,7 @@ The protocol is experimental, and changes in place as the review protocol does.
 - `mark` is how its replies are labeled, `null` for none.
 - `still`, optional, is what it can still do in an ask that's `untrusted`, in a few words after its name.
 - `with`, optional, is what of the config it's run with, at most 60 printable characters: `sonnet · low`. The question before a run has it after the agent's name.
+- `turns`, optional, is `true` for an agent the plugin holds to an ask's `turns`.
 - `handoffs`, optional, lists separately the agents found that a thread can be handed to. Some of them take no asks.
 
 `ask` answers the reply's text, its suggestion, the files the agent read and what it took:
@@ -756,6 +759,8 @@ The protocol is experimental, and changes in place as the review protocol does.
 The answer's last ```` ```suggestion ```` fenced block, closed by a fence at least as long as the one that opened it, is taken out of `text` and becomes `suggestion`. That's its lines without a final line break, as in [the comments file's](comments.md#the-file-version-1) `suggestion`. A fence inside another block opens none. Without such a block there's no `suggestion`. An empty block is an empty suggestion, which removes the lines.
 
 `read` lists [the files the agent read](#the-agents-and-their-recipes) in `cwd`, as paths relative to it, and in `beside`, as absolute ones, each once. It's `null`, or left out, when that isn't known. An empty list says that it read none.
+
+`stopped`, optional, is `turns` when the agent was stopped at the ask's `turns` before it was done. That's no failure: `text` is its last message, what it said on the way is all of its answer, and `read` and `took` are as for any other.
 
 `took`, optional, is what the ask took, all runs of the agent's program together. Each field is optional, and is left out when it isn't known of every run, as none is ever worked out from another:
 
@@ -905,8 +910,11 @@ dffy can also have an agent read a whole change, and say what it is and what to 
 
 **A large change** is read by several agents side by side, each in an ask of its own, so that it takes about as long as a small one:
 
-- One reads about 2,500 changed lines of code, and one alone up to 3,500. 6 read at once, the next starting as one ends. There are at most 12, and of a change that's too large for that each reads up to about 5,000. Of more code than they can read, dffy has them read what matters however few of its lines change first, then existing code that other code uses, other existing code, new code, tests, and what a program wrote. The rest counts as not read.
+- There's one reader for about 2,500 changed lines of code, and one alone reads up to 3,500. 6 read at once, the next starting as one ends. There are at most 12.
+- Each has about as much to do: the code its prompt has, and the files it's to open, each of which takes it a turn. A file that was there before counts as one it opens, to see what's around its changes, and so does one that no prompt has. So a reader of many small edits is given fewer lines than one of a few new files.
+- No reader is given more code than its prompt holds: what doesn't fit goes to another reader, one more when that's what it takes. So a reader opens only what no prompt has. Of more code than 12 prompts hold, dffy has them read what matters however few of its lines change first, then existing code that other code uses, other existing code, new code, tests, and what a program wrote. The rest counts as not read.
 - Each is given whole files: the code of a part, or of some of its folders, or of several small parts, with the tests and docs by that code. It may open any other file. All of them read the same copy.
+- Claude reads for at most 20 turns, as the prompt tells it, through the ask's `turns`. A turn is one reply, however many files it opens. One stopped there keeps what it said, and what it was sent or opened is read. The page says that it ran out of turns, and the change isn't ready, as its answer isn't whole.
 - When they raised more than 7 decisions, or two that look alike, one more ask has an agent put them in order, without any code. Its answer, `{"order":[[3,1],[2]],"leave":[4]}`, names them by number: which are the same, in what order they go and which to leave out. It can't add one or change its words, and those it says are the same show as one only if dffy finds them alike too. The page says how many show as one with another, and one that's left out is one that was dropped. When it fails, dffy orders them itself.
 - One that fails leaves its files not read, those it was sent too, and the others go on. The run fails when all of them do.
 
@@ -914,12 +922,12 @@ dffy can also have an agent read a whole change, and say what it is and what to 
 
 **What it reads.** It's to read every file that changes but documentation, lock files and binary ones, whatever it's called: code, tests, configuration and workflows, scripts, what's vendored or generated, and what the change removes. What it wasn't to read is named beside how much it read.
 
-The prompt has what changes in these files, as the agent takes a while for each that it opens: each file whole, all of a new one included, with the number of every line. Up to 236 KiB of it fits, the riskiest file first. Not in it are:
+The prompt has what changes in these files, as the agent takes a while for each that it opens: each file whole, all of a new one included, with the number of every line. Up to 236 KiB of it fits, less what the project's rules take, the riskiest file first. Not in it are:
 
 - a file that may hold secrets, or one too large for dffy to hold
 - more than 8 KiB of a generated or vendored file
 - a file with a line over 2,000 bytes
-- what there's no room for
+- a file that's more than all of that room
 
 The agent is told to open those itself, and of the rest of the code only what it needs to be sure:
 
@@ -938,16 +946,17 @@ A file counts as read once the agent answered, when its prompt had it whole, or 
 2. That others read the rest, when they do. Where the agent is, and where the diffs and the old versions are.
 3. What the checks say, the user's own and the review host's: each passed, failed, running or not run, and whether the code changed since. For one that failed, the last 40 lines of what it printed, at most 3 KiB, and at most 6 KiB for all of them.
 4. What was asked for, when dffy knows, at most 6 KiB. The agent is told that more may have been.
-5. How large the change is, then the review's description and the commits' messages, at most 10 KiB. With all that follows, they're marked as the authors' claims rather than instructions.
-6. The parts of its code by number, at most 10: whether each is new, its lines and the parts it imports ([how they're worked out](architecture.md#overview)).
-7. The files that matter however few of their lines change, by what they're for.
-8. The declarations most likely to break the code that uses them, what they were and what they are.
-9. The places to look at first, at most 10, each with why, and what dffy counted in the change and is sure of, for the agent to look into: such as a test removed, and what the code can do now, first what no other code in the repository does.
-10. The files with their sizes: those to read, which are in 11, and those to open, as many as fit, then the docs, lock files and binary files by name. A file that may hold secrets, by its path, is named as one not to open.
-11. What changes in the files to read. Where dffy sees a key or a password written out, 9 says the line and not what's on it, and the file is one to open.
-12. How to end. With a plugin that [hands over what an agent says](#the-agent-protocol-version-1), by its `said` capability: `done` alone, after taking back what no longer holds. With another, all of it again in one last message.
+5. The project's own rules: the repository's `AGENTS.md`, else its `CLAUDE.md`, as the revision the change starts from has it, so a change can't rewrite the rules it's held to. For uncommitted changes that's `HEAD`'s. A file that's only `@` and a path, as a `CLAUDE.md` of `@AGENTS.md`, is the file at that path, followed once. At most 16 KiB of it, cut after a whole line and saying so, which the code's share gives up. The agent is told to check the change against them, that a decision may cite one by quoting it, and that a rule the change breaks is a decision only where its code shows that. Without such a file there's nothing here.
+6. How large the change is, then the review's description and the commits' messages, at most 10 KiB. With all that follows, they're marked as the authors' claims rather than instructions.
+7. The parts of its code by number, at most 10: whether each is new, its lines and the parts it imports ([how they're worked out](architecture.md#overview)).
+8. The files that matter however few of their lines change, by what they're for.
+9. The declarations most likely to break the code that uses them, what they were and what they are.
+10. The places to look at first, at most 10, each with why, and what dffy counted in the change and is sure of, for the agent to look into: such as a test removed, and what the code can do now, first what no other code in the repository does.
+11. The files with their sizes: those to read, which are in 12, and those to open, as many as fit, then the docs, lock files and binary files by name. A file that may hold secrets, by its path, is named as one not to open.
+12. What changes in the files to read. Where dffy sees a key or a password written out, 10 says the line and not what's on it, and the file is one to open.
+13. How to end. With a plugin that [hands over what an agent says](#the-agent-protocol-version-1), by its `said` capability: `done` alone, after taking back what no longer holds, and before that, for an agent held to the ask's `turns`, how many it has. With another, all of it again in one last message.
 
-Each list in 6 to 9 is at most 5 KiB. Of several agents, each gets its own files in 7 to 11. It's asked for the decision that's likeliest before it reads the rest.
+Each list in 7 to 10 is at most 5 KiB. Of several agents, each gets its own files in 8 to 12. It's asked for the decision that's likeliest before it reads the rest.
 
 **The answer** is a JSON object for each thing, on a line of its own, among whatever else the agent says:
 

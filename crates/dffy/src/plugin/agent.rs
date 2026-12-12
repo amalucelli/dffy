@@ -201,6 +201,8 @@ pub(crate) struct Init {
     untrusted: bool,
     /// It hands over all that an agent says, as it says it.
     said: bool,
+    /// The agents it can hold to an ask's turns, by name.
+    turns: Vec<String>,
 }
 
 impl Init {
@@ -251,8 +253,12 @@ impl Init {
         };
         let capabilities = result.get("capabilities");
         let can = |what| capabilities.and_then(|of| of.get(what)) == Some(&Value::Bool(true));
+        let turns = listed
+            .iter()
+            .filter(|agent| agent.get("turns") == Some(&Value::Bool(true)));
         Ok(Self {
             version: text(result, "version").filter(|version| printable(version, 40)),
+            turns: turns.filter_map(|agent| text(agent, "name")).collect(),
             agents,
             handoffs,
             beside: can("beside"),
@@ -397,6 +403,11 @@ pub(crate) enum Request {
 pub(crate) struct Ends {
     pub heard: &'static str,
     pub unheard: &'static str,
+    /// The most turns the agent may take, and what the prompt says of that
+    /// before its end. Only an agent that the plugin can hold to them gets
+    /// them, and only from a plugin that hands over what it says, as one
+    /// stopped there gives no last message.
+    pub turns: Option<(usize, &'static str)>,
 }
 
 impl Request {
@@ -445,6 +456,9 @@ pub(crate) enum Heard {
     /// What it used: once, before its answer or its failure, if the plugin
     /// says.
     Used(Used),
+    /// It was stopped at the ask's turns, before it said all it would: just
+    /// before its answer, which is then what it said until then.
+    OutOfTurns,
 }
 
 /// The most bytes of [`Heard::Said`] taken from one ask.
@@ -501,6 +515,9 @@ impl Ask {
     /// doctor's checks, read from `outcome`'s result.
     fn end(&mut self, outcome: Result<&Value, String>) {
         if let Ok(result) = outcome {
+            if result.get("stopped").and_then(Value::as_str) == Some("turns") {
+                (self.hear)(Heard::OutOfTurns);
+            }
             let files = files_read(result, self.beside.as_deref());
             (self.hear)(Heard::Read(files));
         }
@@ -694,15 +711,18 @@ impl Plugin {
                     let dir = place.dir();
                     let can = (init.beside, init.untrusted);
                     let end = if init.said { ends.heard } else { ends.unheard };
-                    dir.map(|dir| (agent, dir, can, end))
+                    let held = init.said && init.turns.contains(&agent.name);
+                    let turns = ends.turns.filter(|_| held);
+                    dir.map(|dir| (agent, dir, can, (end, turns)))
                         .map_err(|e| format!("no empty directory for the agent: {e}"))
                 });
             match picked {
-                Ok((agent, dir, (takes_beside, takes_untrusted), end)) => {
+                Ok((agent, dir, (takes_beside, takes_untrusted), (end, turns))) => {
                     let mut params = String::from("{\"agent\":");
                     json::string(&mut params, &agent.name);
                     params.push_str(",\"prompt\":");
-                    json::string(&mut params, &format!("{prompt}{end}"));
+                    let said = turns.map_or("", |(_, said)| said);
+                    json::string(&mut params, &format!("{prompt}{said}{end}"));
                     params.push_str(",\"cwd\":");
                     let dir_path = (dir.as_ref()).map(|dir| dir.path().to_string_lossy());
                     json::string(&mut params, dir_path.as_deref().unwrap_or(&inner.kind.cwd));
@@ -713,6 +733,9 @@ impl Plugin {
                     // What isn't the working tree's may be anyone's.
                     if dir.is_some() && takes_untrusted {
                         params.push_str(",\"untrusted\":true");
+                    }
+                    if let Some((turns, _)) = turns {
+                        let _ = write!(params, ",\"turns\":{turns}");
                     }
                     params.push('}');
                     if let Some(pending) = inner.pending.get_mut(&id) {

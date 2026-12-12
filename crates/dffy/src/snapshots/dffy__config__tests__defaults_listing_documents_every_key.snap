@@ -476,7 +476,7 @@ expression: text
 <dim># apply_suggestion: on a thread: put its suggestion, the one last clicked or else its last, in place of the lines it's on in the working tree, refused when they changed since; an unstaged change, which discard undoes. On one applied already, put back the lines it replaced</>
 <hint>keybind</><dim> = </>thread:s=apply_suggestion
 
-<dim># fix_with_agent: on a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it</>
+<dim># fix_with_agent: on a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it. On the overview, a box opens for what to change of the decision selected: enter makes it a thread with what the agent said, to hand over once nothing is left to decide, and esc doesn't</>
 <hint>keybind</><dim> = </>thread:f=fix_with_agent
 <hint>keybind</><dim> = </>overview:f=fix_with_agent
 <hint>keybind</><dim> = </>leader:&=fix_with_agent
@@ -497,7 +497,7 @@ expression: text
 <dim># accept_decision: on the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back</>
 <hint>keybind</><dim> = </>overview:a=accept_decision
 
-<dim># ask_author: on the overview of a review: ask its author about the decision selected, in a draft on its code that posts with your review; again deletes the draft</>
+<dim># ask_author: on the overview of a review: ask its author about the decision selected, in a draft on its code that posts with your review. A box opens with the question first, for you to change: enter drafts it, esc doesn't. Again deletes the draft</>
 <hint>keybind</><dim> = </>overview:c=ask_author
 
 <dim># undo_decision: on the overview: take back what you did about the decision selected</>
@@ -514,6 +514,9 @@ expression: text
 
 <dim># run_checks: on the overview: run your checks, the commands that git's config names as dffy.check, on the code the diff shows. It lists them and asks first when one is new to you: enter runs them. esc stops them</>
 <hint>keybind</><dim> = </>overview:r=run_checks
+
+<dim># copy_map: on the overview: copy the map, the change's parts and which import which, as Markdown with a Mermaid flowchart that code hosts such as GitHub draw, for a pull request's description</>
+<hint>keybind</><dim> = </>overview:y=copy_map
 
 <dim># open_on_host: on a thread: open it on its code host, in the browser</>
 <hint>keybind</><dim> = </>thread:o=open_on_host

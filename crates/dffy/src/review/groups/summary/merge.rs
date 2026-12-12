@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::order::{self, Order};
+use super::request::TURNS;
 use super::{Described, Summary, Telling, unread};
 use crate::review::groups::decisions::raised::{Dropped, Raised};
 use crate::review::groups::readers::Reader;
@@ -164,6 +165,12 @@ fn gaps(readers: &[Reader], left: usize) -> Vec<String> {
     {
         let (n, of) = (failed.len(), readers.len());
         out.push(format!("{n} of {of} readers failed: {why}"));
+    }
+    let out_of_turns = readers.iter().filter(|reader| reader.out_of_turns).count();
+    match (out_of_turns, readers.len()) {
+        (0, _) => {}
+        (_, 1) => out.push(format!("the agent ran out of its {TURNS} turns")),
+        (n, of) => out.push(format!("{n} of {of} readers ran out of its {TURNS} turns")),
     }
     if left > 0 {
         let files = plural(left, "file");

@@ -25,6 +25,7 @@ use crate::term::Grid;
 use crate::theme::{Role, Style, Theme};
 use crate::tui::overview::Part;
 use crate::tui::overview::proof::{MARK, Place, Proof};
+use crate::tui::textbox::TextBox;
 use crate::tui::tree::{fit_left, fit_right};
 
 /// A page this wide has the proof beside the list, so wide at least, as a
@@ -50,6 +51,11 @@ const SAYS: usize = 2;
 /// The most rows of what its author would be asked, which is all of it on a
 /// page that isn't narrow.
 const ASKS: usize = 8;
+
+/// The most rows of the box the user writes in that show, and how far its
+/// text is in from what it asks.
+const WRITES: usize = ASKS;
+const BOXED: usize = 2;
 
 /// A list this narrow has what's at stake on the same line as what happens.
 const NARROW_LIST: usize = 60;
@@ -128,6 +134,23 @@ pub(in crate::tui) struct Decision {
     pub places: Vec<Place>,
 }
 
+/// What a decision is made a thread for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tui) enum Made {
+    Fix,
+    Ask,
+}
+
+/// What the user writes of the decision selected before it becomes a
+/// thread, in its pane in place of its keys.
+#[derive(Debug)]
+pub(in crate::tui) struct Writing {
+    /// [`Decision::id`].
+    pub id: String,
+    pub made: Made,
+    pub text: TextBox,
+}
+
 /// A thing to do next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tui) struct Step {
@@ -180,6 +203,7 @@ pub(super) struct Board {
     /// How the viewer's diff is drawn.
     layout: Option<Layout>,
     at: Areas,
+    writing: Option<Writing>,
 }
 
 #[derive(Debug)]
@@ -273,15 +297,48 @@ impl Page {
         self.board.said.decisions.get(at)
     }
 
+    /// Opens a box under the decision selected, holding `text`, for what
+    /// it's `made` a thread for.
+    pub(in crate::tui) fn write(&mut self, made: Made, text: &str) {
+        let id = self.decision().map(|of| of.id.clone());
+        self.board.writing = id.map(|id| Writing {
+            id,
+            made,
+            text: TextBox::new(text),
+        });
+    }
+
+    /// The box of the decision selected, while it's open.
+    pub(in crate::tui) fn writing(&mut self) -> Option<&mut Writing> {
+        self.board.writing.as_mut()
+    }
+
+    /// Whether the box is open.
+    pub(in crate::tui) fn writes(&self) -> bool {
+        self.board.writing.is_some()
+    }
+
+    /// Closes the box, giving what it held.
+    pub(in crate::tui) fn stop_writing(&mut self) -> Option<Writing> {
+        self.board.writing.take()
+    }
+
+    /// Closes the box of a decision that's no longer the one selected, as
+    /// when an agent took it back. Returns whether it did.
+    pub(in crate::tui) fn lost_writing(&mut self) -> bool {
+        let selected = self.decision().map(|of| of.id.as_str());
+        let writing = self.board.writing.as_ref();
+        let lost = writing.is_some_and(|of| Some(of.id.as_str()) != selected);
+        if lost {
+            self.board.writing = None;
+        }
+        lost
+    }
+
     /// Whether the decision selected is the one that was on screen, saying
     /// the same, or that the user went to since.
     pub(in crate::tui) fn is_as_drawn(&self) -> bool {
         self.board.drawn == self.board.to_draw()
-    }
-
-    /// Whether the proof of what's selected has room on the screen.
-    pub(in crate::tui) fn shows_proof(&self) -> bool {
-        self.board.at.both || self.board.over
     }
 
     /// How the viewer's diff is drawn, which the proofs are drawn as.
@@ -592,7 +649,7 @@ impl Page {
             list.rows.end = at + self.list_rows(width).min((bottom - at) / 2);
             pane.rows.start = (list.rows.end + 2).min(bottom);
             grid.put_str(x, list.rows.end, end, &"─".repeat(width), line);
-        } else if self.board.over {
+        } else if self.board.over || self.board.writing.is_some() {
             list = Area::default();
         } else {
             pane = Area::default();
@@ -946,7 +1003,8 @@ impl Page {
             }
             y += 1;
         }
-        let words = words(decision, room);
+        let writing = (board.writing.as_mut()).filter(|of| of.id == decision.id);
+        let words = words(decision, room, writing);
         let under = words.len() + usize::from(!words.is_empty());
         // The words and the keys stay whatever there is of the code.
         let code = bottom.saturating_sub(y + under);
@@ -1355,8 +1413,9 @@ fn fits(drawing: &Drawing, height: usize) -> bool {
 }
 
 /// What's said of a decision under its code, in `room` columns: what it
-/// means, what goes wrong if it's wrong, and its keys.
-fn words(of: &Decision, room: usize) -> Vec<Row> {
+/// means, what goes wrong if it's wrong, and its keys, or the box the user
+/// writes in.
+fn words(of: &Decision, room: usize, writing: Option<&mut Writing>) -> Vec<Row> {
     let lines = |text: &str, most, role| {
         let lines = cut(text, room, most).into_iter();
         lines.map(move |line| row(0, vec![piece(line, role)]))
@@ -1370,7 +1429,7 @@ fn words(of: &Decision, room: usize) -> Vec<Row> {
     }
     if let Some(wrong) = &of.wrong {
         out.extend((!out.is_empty()).then(Row::new));
-        let lead = "If it's wrong: ";
+        let lead = "If it goes in as is: ";
         let wrong = cut(&format!("{lead}{wrong}"), room, 3).into_iter();
         out.extend(wrong.enumerate().map(|(i, line)| {
             let lead = if i == 0 { lead.len() } else { 0 };
@@ -1379,12 +1438,60 @@ fn words(of: &Decision, room: usize) -> Vec<Row> {
             row(0, pieces)
         }));
     }
+    if let Some(writing) = writing {
+        out.extend((!out.is_empty()).then(Row::new));
+        out.extend(writes(writing, room));
+        return out;
+    }
     if let Some(asks) = &of.asks {
         out.extend((!out.is_empty()).then(Row::new));
         out.extend(lines(asks, ASKS, Role::Dim));
     }
     out.extend((!out.is_empty()).then(Row::new));
     out.extend(keys(of, &of.keys, room));
+    out
+}
+
+/// The box, in `room` columns: what to write in it, the rows of the text up
+/// to the cursor's, as many as [`WRITES`] with how many more there are
+/// above and below, and what the keys do.
+fn writes(writing: &mut Writing, room: usize) -> Vec<Row> {
+    let (asks, does) = match writing.made {
+        Made::Fix => ("what should change?", "enter makes the thread"),
+        Made::Ask => ("what to ask the author?", "enter drafts it"),
+    };
+    let mut out = vec![row(0, vec![strong(asks, Role::Hint)])];
+    // A column for the cursor.
+    let rows = writing.text.rows(room.saturating_sub(BOXED + 1).max(1));
+    let cursor = rows.iter().position(|(_, at)| at.is_some()).unwrap_or(0);
+    let above = (cursor + 1).saturating_sub(WRITES);
+    let below = rows.len().saturating_sub(above + WRITES);
+    let more = |rows: usize, way: &str| {
+        let words = format!("{way} {} more · {way} goes there", plural(rows, "row"));
+        row(BOXED, vec![piece(words, Role::Hint)])
+    };
+    out.extend((above > 0).then(|| more(above, "↑")));
+    out.extend(
+        rows.into_iter()
+            .skip(above)
+            .take(WRITES)
+            .map(|(line, cursor)| {
+                let pieces = match cursor {
+                    Some(at) => vec![
+                        piece(&line[..at], Role::Plain),
+                        piece("▏", Role::Hint),
+                        piece(&line[at..], Role::Plain),
+                    ],
+                    None => vec![piece(line, Role::Plain)],
+                };
+                row(BOXED, pieces)
+            }),
+    );
+    out.extend((below > 0).then(|| more(below, "↓")));
+    out.push(row(
+        0,
+        vec![piece(format!("{does} · esc cancels"), Role::Dim)],
+    ));
     out
 }
 

@@ -4,8 +4,8 @@ use dffy_core::overview::{self, Overview};
 use super::super::decisions::raised::Raised;
 use super::super::decisions::{Around, Headline, Reads};
 use super::super::summary::order::{self, Order};
-use super::super::summary::request::ENDS;
-use super::super::summary::split::{Split, split};
+use super::super::summary::request::{ENDS, MAX_BYTES, MAX_CODE_BYTES, TURNS};
+use super::super::summary::split::{self, Code, Split, split};
 use super::decisions::{DONE, SAYS, opens, passed, says, stakes};
 use super::summary::prompt_of;
 use super::*;
@@ -13,22 +13,48 @@ use crate::plugin::agent::Ends;
 
 /// A change that adds files with these paths, each of so many lines.
 fn overview(files: &[(&str, usize)]) -> Overview {
-    let files = files.iter().map(|&(path, added)| {
+    let files: Vec<(&str, usize, bool)> = files.iter().map(|&(path, n)| (path, n, true)).collect();
+    changed(&files)
+}
+
+/// A change to files with these paths, each of so many lines, and new or
+/// there before.
+fn changed(files: &[(&str, usize, bool)]) -> Overview {
+    let files = files.iter().map(|&(path, added, new)| {
         let stat = Stat {
             added,
             ..Stat::default()
         };
-        overview::File::new(&diff(path, "", "new\n").change, &stat, crate::grammars())
+        let old = if new { "" } else { "old\n" };
+        overview::File::new(&diff(path, old, "new\n").change, &stat, crate::grammars())
     });
     Overview::new(files.collect())
 }
 
-/// What each reader is given, and what none is.
+/// What a line of code takes of a prompt here, in bytes.
+const LINE_BYTES: usize = 40;
+
+/// What each reader is given, and what none is, an image being only named.
 fn given(overview: &Overview, risk: impl Fn(usize) -> usize) -> (Vec<Vec<String>>, Vec<String>) {
-    let Split { readers, left } = split(overview, |_| true, risk);
+    let room = (MAX_CODE_BYTES, |file: usize| {
+        let file = &overview.files()[file];
+        if file.path.ends_with(b".png") {
+            Code::Named
+        } else {
+            Code::Sent(LINE_BYTES * split::lines(file))
+        }
+    });
+    names(overview, &split(overview, |_| true, risk, room))
+}
+
+/// The paths of what each reader of `split` is given, and of what none is.
+fn names(overview: &Overview, split: &Split) -> (Vec<Vec<String>>, Vec<String>) {
     let name = |file: &usize| overview.files()[*file].path.to_string();
     let names = |files: &Vec<usize>| files.iter().map(name).collect::<Vec<_>>();
-    (readers.iter().map(names).collect(), names(&left))
+    (
+        split.readers.iter().map(names).collect(),
+        names(&split.left),
+    )
 }
 
 /// One reads all of a change until that's too much for one. Then each reads
@@ -93,9 +119,9 @@ fn a_large_change_is_split() {
     assert_eq!((one.agents(false), one.agents(true)), (1, 2));
 }
 
-/// Of more code than the most readers take that many lines of, each reads
-/// more, and what's past that isn't read: the least at risk, whatever it's
-/// called.
+/// Of more code than the most readers take, each reads more, as much as its
+/// prompt holds, and what's past that isn't read: the least at risk,
+/// whatever it's called.
 #[test]
 fn the_riskiest_is_read_when_not_all_can_be() {
     let paths: Vec<String> = (0..60).map(|i| format!("p/f{i}.rs")).collect();
@@ -104,40 +130,118 @@ fn the_riskiest_is_read_when_not_all_can_be() {
     assert_eq!((readers.len(), left.len()), (12, 0));
     assert!(readers.iter().all(|files| files.len() == 5), "{readers:?}");
 
+    // Three of these fill a prompt.
     let paths: Vec<String> = (0..50).map(|i| format!("p{}/f{i}.rs", i / 5)).collect();
     let files: Vec<(&str, usize)> = paths.iter().map(|path| (path.as_str(), 2000)).collect();
     let (readers, left) = given(&overview(&files), |file| usize::from(file < 20));
-    assert_eq!(readers.len(), 12);
-    assert_eq!(left.len(), 20);
-    assert!(paths[20..].iter().all(|path| !left.contains(path)));
-    assert!(paths[..20].iter().all(|path| left.contains(path)));
+    assert_eq!((readers.len(), left.len()), (12, 50 - 12 * 3));
+    assert!(
+        left.iter().all(|path| paths[..20].contains(path)),
+        "{left:?}"
+    );
+}
+
+/// Each file that was there before takes its reader a look around its
+/// changes, so many of them weigh more than their lines: a folder of small
+/// edits beside a few large new files is shared out, not one reader's.
+#[test]
+fn a_reader_is_given_what_it_must_open_as_well_as_lines() {
+    let paths: Vec<String> = (0..4)
+        .map(|i| format!("a/new{i}.rs"))
+        .chain((0..40).map(|i| format!("z/edit{i:02}.rs")))
+        .collect();
+    let files: Vec<(&str, usize, bool)> = (paths.iter())
+        .map(|path| {
+            let new = path.starts_with("a/");
+            (path.as_str(), if new { 1500 } else { 25 }, new)
+        })
+        .collect();
+    let (readers, left) = given(&changed(&files), |_| 0);
+    assert_eq!((readers.len(), left.len()), (3, 0), "{readers:?}");
+    for reader in &readers {
+        let edits = reader.iter().filter(|path| path.starts_with("z/")).count();
+        assert!(edits <= 25, "{edits} of 40 edited files: {readers:?}");
+    }
+}
+
+/// A reader is given no more code than its prompt holds: what doesn't fit
+/// goes to another reader, and isn't left to open.
+#[test]
+fn no_reader_is_given_more_than_its_prompt_holds() {
+    let paths: Vec<String> = (0..6).map(|i| format!("p/f{i}.rs")).collect();
+    let files: Vec<(&str, usize)> = paths.iter().map(|path| (path.as_str(), 1000)).collect();
+    let overview = overview(&files);
+    let room = 100_000;
+    let split = split(&overview, |_| true, |_| 0, (room, |_| Code::Sent(60_000)));
+    let (readers, left) = names(&overview, &split);
+    assert_eq!(left, [""; 0]);
+    assert_eq!(readers.len(), 6, "one file fills a prompt: {readers:?}");
+
+    // One that no prompt holds is the only one to open, wherever it is.
+    let code = |file| match file {
+        2 => Code::Open,
+        _ => Code::Sent(30_000),
+    };
+    let split = split::split(&overview, |_| true, |_| 0, (room, code));
+    for reader in &split.readers {
+        let sent = reader.iter().filter(|&&file| file != 2).count();
+        assert!(sent * 30_000 <= room, "{:?}", split.readers);
+    }
+    assert_eq!(split.readers.concat().len(), 6, "each once");
+}
+
+/// A file that's only named, as an image is, takes its reader nothing, so
+/// many of them don't take a reader's place.
+#[test]
+fn what_is_only_named_takes_no_reading() {
+    let paths: Vec<String> = (0..3)
+        .flat_map(|i| [format!("a/f{i}.rs"), format!("b/f{i}.rs")])
+        .chain((0..100).map(|i| format!("z/icons/i{i:03}.png")))
+        .collect();
+    let is_code = |path: &str| !path.starts_with("z/");
+    let files: Vec<(&str, usize)> = (paths.iter())
+        .map(|path| (path.as_str(), if is_code(path) { 1000 } else { 0 }))
+        .collect();
+    let (readers, left) = given(&overview(&files), |_| 0);
+    assert_eq!((readers.len(), left.len()), (2, 0), "{readers:?}");
+    for reader in &readers {
+        let code = reader.iter().filter(|path| is_code(path)).count();
+        assert_eq!(code, 3, "{readers:?}");
+    }
+    assert_eq!(readers.concat().len(), paths.len(), "each once");
 }
 
 /// How this repository's change between `DFFY_SPLIT_REVS`, or else what's
-/// uncommitted, is split, and how long each reader's prompt is. It asks
-/// nobody.
+/// uncommitted, in the paths `DFFY_SPLIT_PATHS` names if any, is split: for
+/// each reader the files it's given, how many of them existed before, their
+/// lines, its prompt's bytes and the files it's to open. It asks nobody.
 #[test]
 #[ignore = "a measure, of this repository"]
 fn how_a_change_is_split() {
     let repo = Repo::discover(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("a repository");
-    let revs = std::env::var("DFFY_SPLIT_REVS").unwrap_or_default();
+    let words = |key| std::env::var(key).unwrap_or_default();
+    let revs = words("DFFY_SPLIT_REVS");
     let revisions = revisions(&revs.split_whitespace().collect::<Vec<_>>());
+    let paths = words("DFFY_SPLIT_PATHS");
+    let paths: Vec<BString> = paths.split_whitespace().map(BString::from).collect();
     let spec = repo.resolve_revisions(&revisions).expect("resolves");
     let mut changes = Vec::new();
-    dffy_core::git::ChangeSet::new(repo.clone(), spec, revisions.clone(), &[], true)
+    dffy_core::git::ChangeSet::new(repo.clone(), spec, revisions.clone(), &paths, false)
         .enumerate(|change| {
             changes.push(change);
             std::ops::ControlFlow::Continue(())
         })
         .expect("lists");
-    let lines: HashMap<String, usize> = (changes.iter())
+    // By path: the lines that change, and whether the file is new.
+    let lines: HashMap<String, (usize, bool)> = (changes.iter())
         .map(|change| {
             let diff = repo.file_diff(change.clone(), &Options::default());
+            let new = diff.as_ref().is_ok_and(|diff| diff.old.is_empty());
             let lines = diff.map_or(0, |diff| {
                 let lines = diff.hunks.iter().flat_map(|hunk| &hunk.lines);
                 lines.filter(|of| of.kind != LineKind::Context).count()
             });
-            (change.path.to_string(), lines)
+            (change.path.to_string(), (lines, new))
         })
         .collect();
     let diff = Diff {
@@ -157,23 +261,26 @@ fn how_a_change_is_split() {
     println!(
         "{} readers, {} files too many, in {took:?}",
         prepared.prompts.len(),
-        described.left
+        described.left,
     );
     let shares = described.shares.iter().zip(&described.sent);
     for (prompt, (share, sent)) in prepared.prompts.iter().zip(shares) {
         let files: Vec<&String> = (share.iter())
             .filter(|path| described.to_read.contains(path))
             .collect();
-        let open = files.iter().filter(|path| !sent.contains(**path));
-        let open: Vec<String> = open
-            .map(|path| format!("{path} ({})", lines[*path]))
+        let open: Vec<&&String> = files.iter().filter(|path| !sent.contains(**path)).collect();
+        let open_lines: usize = open.iter().map(|path| lines[**path].0).sum();
+        let edited = files.iter().filter(|path| !lines[**path].1).count();
+        let total: usize = files.iter().map(|path| lines[*path].0).sum();
+        let named: Vec<String> = (open.iter())
+            .map(|path| format!("{path} ({})", lines[**path].0))
             .collect();
-        let lines: usize = files.iter().map(|path| lines[*path]).sum();
         println!(
-            "{} files, {lines} lines, {} bytes, to open: {}",
+            "{} files, {edited} edited, {total} lines, {} KiB, {} to open ({open_lines} lines) {}",
             files.len(),
-            prompt.len(),
-            open.join(", ")
+            prompt.len() >> 10,
+            open.len(),
+            named.join(", "),
         );
     }
 }
@@ -317,6 +424,54 @@ fn several_read_a_large_change() {
     assert_eq!(sheet.read.expect("known").words(), "8 of 8 files");
     assert!(!sheet.partial && sheet.notes.is_empty(), "{sheet:?}");
     assert!(sheet.sentence.is_some());
+}
+
+/// Through the prompts: of a change whose code is long for its lines, each
+/// reader is sent all of its code, and the only file left to open is one
+/// that no prompt holds, a line of it being too long.
+#[test]
+fn a_reader_opens_only_what_no_prompt_holds() {
+    let f = Fixture::new();
+    let line = format!("    call(\"{}\");\n", "x".repeat(110));
+    for folder in &FOLDERS[..4] {
+        fs::create_dir(f.0.path().join(folder)).expect("mkdir");
+        let code = format!("pub fn f() {{\n{}}}\n", line.repeat(1500));
+        fs::write(f.0.path().join(folder).join("mod.rs"), code).expect("write");
+    }
+    let long = format!("pub const A: &str = \"{}\";\n", "y".repeat(2100));
+    fs::write(f.0.path().join("d/long.rs"), long).expect("write");
+    f.write(SUM[0]);
+    git(f.0.path(), &["add", "-N", "."]);
+    let mut grouping = Grouping::default();
+    let asks = f.readers(&mut grouping, 1);
+    assert_eq!(asks.len(), 4, "a prompt holds one file of these");
+    let mut to_open = Vec::new();
+    for ask in &asks {
+        let prompt = prompt_of(ask);
+        assert!(prompt.len() <= MAX_BYTES, "{}", prompt.len());
+        if let Some((_, list)) = prompt.split_once("\nTo open:\n") {
+            let (list, _) = list.split_once("\n\n").expect("its end");
+            to_open.extend(list.lines().map(str::to_owned));
+        }
+    }
+    assert_eq!(to_open.len(), 1, "{to_open:?}");
+    assert!(to_open[0].contains("d/long.rs"), "{to_open:?}");
+
+    // Its reader runs out of turns before it opens it: that one isn't read.
+    let mut taking = None;
+    for ask in &asks {
+        if !prompt_of(ask).contains("\nTo open:\n") {
+            taking = ends(&mut grouping, ask, &[SAYS, DONE]).or(taking);
+            continue;
+        }
+        grouping.out_of_turns(ask.id);
+        grouping.opened(ask.id, Vec::new());
+        taking = grouping.said(ask.id, answered("")).0.or(taking);
+    }
+    grouping.taken(1, taking.expect("all").take(), None);
+    let sheet = f.sheet(&grouping);
+    assert_eq!(*sheet.unread, ["d/long.rs"], "{sheet:?}");
+    assert_eq!(sheet.read.expect("known").words(), "4 of 5 files");
 }
 
 /// What a run took is of all its agents, and kept: a cost that one of them
@@ -511,6 +666,47 @@ fn one_reader_that_fails_is_said() {
     assert!(fails(&mut none, &asks[1]).is_none() && !none.busy());
     let failed = State::Failed("it has no time left");
     assert_eq!(none.summary_state(), failed);
+}
+
+/// A reader stopped at its turns keeps what it said and doesn't fail: what
+/// it was sent or opened is read, and the page says that it ran out. Its
+/// answer isn't whole, so the change isn't ready.
+#[test]
+fn a_reader_out_of_turns_keeps_what_it_said() {
+    let f = Fixture::large(2);
+    let mut grouping = Grouping::default();
+    let asks = f.readers(&mut grouping, 1);
+    let [first, second] = &asks[..] else {
+        panic!("two");
+    };
+    let ends_of = |ask: &Ask| match ask.request {
+        Request::Ask { ends, .. } => ends.turns,
+        Request::Doctor => panic!("an ask"),
+    };
+    let (turns, said) = ends_of(first).expect("held to some");
+    assert!(
+        turns == TURNS && said.contains(&format!(" {TURNS} turns")),
+        "{said}"
+    );
+    let api = raises(folder(first), "API", 3);
+    ends(&mut grouping, first, &[SAYS, &api, DONE]);
+    let data = raises(folder(second), "customer data", 2);
+    grouping.heard(second.id, &format!("{data}\n"));
+    grouping.out_of_turns(second.id);
+    grouping.opened(second.id, Vec::new());
+    let (taking, _) = grouping.said(second.id, answered(""));
+    grouping.taken(1, taking.expect("all").take(), None);
+    let sheet = f.sheet(&grouping);
+    assert_eq!(stakes(&sheet), ["customer data", "API"]);
+    assert!(sheet.partial, "{sheet:?}");
+    let note = format!("1 of 2 readers ran out of its {TURNS} turns");
+    assert_eq!(sheet.notes, std::slice::from_ref(&note));
+    assert_eq!(sheet.read.expect("known").words(), "2 of 2 files");
+    for decision in &sheet.decisions {
+        f.accept(&mut grouping, decision);
+    }
+    let headline = f.sheet(&grouping).headline;
+    assert_eq!(headline, Headline::YourCall(note));
 }
 
 /// Stopping it stops all that read, and asks no more.

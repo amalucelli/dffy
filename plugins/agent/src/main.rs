@@ -60,9 +60,10 @@ fn handle(
     })
 }
 
-/// `ask {agent, prompt, cwd, beside?, untrusted?}`: `cwd` is the directory
-/// the agent runs in, the worktree, a private copy of a change or an empty
-/// one, and `beside` one for it to read too.
+/// `ask {agent, prompt, cwd, beside?, untrusted?, turns?}`: `cwd` is the
+/// directory the agent runs in, the worktree, a private copy of a change or
+/// an empty one, `beside` one for it to read too, and `turns` the most it
+/// may take.
 fn ask(params: &Value, agents: &Agents, out: &Out) -> Result<Value, Failure> {
     let field = |key: &str| {
         params[key]
@@ -84,6 +85,7 @@ fn ask(params: &Value, agents: &Agents, out: &Out) -> Result<Value, Failure> {
         cwd,
         beside,
         untrusted: params["untrusted"] == true,
+        turns: params["turns"].as_u64(),
     };
     agents.get(name)?.ask(&ask, out)
 }

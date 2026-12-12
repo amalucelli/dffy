@@ -992,8 +992,8 @@ fn commands_hint(k: String, narrow: bool) -> String {
 /// [`hints`] for the overview's page: what opens the entry selected, turns
 /// to the details, or the decisions, and goes on to the outline, and back.
 fn overview_hints(app: &App, narrow: bool) -> [Option<String>; 3] {
-    // A question says what its keys are.
-    if app.confirm.is_some() {
+    // A question says what its keys are, and so does a decision's box.
+    if app.confirm.is_some() || app.writes_decision() {
         return [None, None, None];
     }
     if app.overview.as_ref().is_some_and(|o| o.shows_output()) {

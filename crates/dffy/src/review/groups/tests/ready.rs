@@ -259,6 +259,34 @@ fn what_a_second_run_doesnt_raise_is_said() {
     assert_eq!(f.sheet(&grouping).headline, Headline::Ready);
 }
 
+/// What's said comes as it's written, a line at a time or less: a decision
+/// shows once its line is whole, and one that broke off as the agent's
+/// stream ended is counted, so the change isn't ready.
+#[test]
+fn a_line_that_breaks_off_holds_it_back() {
+    let f = Fixture::alike();
+    let api = raises("API", "2-3");
+    let (head, tail) = api.split_at(api.len() / 2);
+    let mut grouping = Grouping::default();
+    f.summarize(&mut grouping, 1);
+    grouping.said(1, claude());
+    grouping.opened(1, vec!["src/sum.rs".to_owned()]);
+    grouping.heard(1, &format!("{SAYS}\n{head}"));
+    assert_eq!(stakes(&f.sheet(&grouping)), [""; 0]);
+    grouping.heard(1, &format!("{tail}\n"));
+    assert_eq!(stakes(&f.sheet(&grouping)), ["API"]);
+    let cost = raises("cost", "8-9");
+    grouping.heard(1, &format!("{}\n\n", &cost[..40]));
+    let failed = Said::Answered(Err("claude failed: was killed".to_owned()));
+    let (taking, _) = grouping.said(1, failed);
+    grouping.taken(1, taking.expect("what it said").take(), None);
+    f.accept_all(&mut grouping);
+    let sheet = f.sheet(&grouping);
+    assert!(sheet.partial, "{sheet:?}");
+    let why = "claude didn't finish reading it, 1 decision it raised can't be shown";
+    assert_eq!(sheet.headline, Headline::YourCall(why.to_owned()));
+}
+
 /// An answer that was cut short isn't all there is to decide, whatever it
 /// said, and saying that it isn't done is not to be.
 #[test]

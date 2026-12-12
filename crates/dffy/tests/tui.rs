@@ -5680,7 +5680,7 @@ fn a_change_is_decided_on_the_overview() {
     term.wait_for("the first one's code", |t| {
         t.contains("▸ Existing users: A large number")
             && t.contains("sum(x, x).unwrap()")
-            && t.contains("If it's wrong: it stops while someone uses it.")
+            && t.contains("If it goes in as is: it stops while someone uses it.")
     });
     // In the diff, and back.
     term.send("\r");
@@ -5690,6 +5690,10 @@ fn a_change_is_decided_on_the_overview() {
     term.send("\x7f");
     term.wait_for("the decision", |t| t.contains("▸ Existing users"));
     term.send("f");
+    term.wait_for("the box", |t| {
+        t.contains("what should change?") && t.contains("enter makes the thread · esc cancels")
+    });
+    term.send("Say so first\r");
     term.wait_for("the next one", |t| {
         t.contains("1 decision before this") && t.contains("▸ API: Every caller")
     });
@@ -5777,6 +5781,52 @@ fn a_run_is_as_configured_and_says_what_it_took() {
     });
     term.send("\x1b");
     term.wait_for("no", |t| t.status().contains("nothing sent"));
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// A pull request large enough for several readers is read in a copy of
+/// it, each reader held to its turns as a working tree's are.
+#[test]
+fn a_prs_readers_are_held_to_their_turns() {
+    let pull = Pull::new();
+    let d = pull.repo.path();
+    for folder in ["a", "b", "c"] {
+        std::fs::create_dir(d.join(folder)).expect("mkdir");
+        let code = format!("pub fn f() {{\n{}}}\n", "    call();\n".repeat(4998));
+        std::fs::write(d.join(folder).join("mod.rs"), code).expect("write");
+    }
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "large"]);
+    let head = rev_parse(d, "HEAD");
+    pull.verb("prepare", &[&session_note(&pull.session(7, &head)), DONE]);
+    let agents = Agents::new();
+    agents.answer(r#"{"summary":"Calls f.","decisions":[]}"#, false);
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_dffy"));
+    cmd.args(["--review", "test", "pr", "7"]);
+    let path = format!(
+        "{}:{}:{TOOLS}",
+        agents.bin.path().display(),
+        pull.stub.path().display()
+    );
+    let stub = agents.stub.path().to_str().expect("utf-8 path");
+    let env = [("PATH", path.as_str()), ("STUB", stub)];
+    let mut term = Term::spawn_command(cmd, d, 120, 40, &env);
+    term.wait_for("the PR's diff", |t| t.contains("PR #7"));
+    term.send(":");
+    term.wait_for("the overview", |t| t.contains(" R  has claude read it"));
+    term.send("R");
+    term.wait_for("the question", |t| t.status().contains("enter: "));
+    term.send("\r");
+    term.wait_for("a reader for each folder", |_| {
+        agents.read("all-args").lines().count() == 3
+    });
+    let runs = agents.read("all-args");
+    assert!(
+        runs.lines().all(|args| args.ends_with(" --max-turns 20")),
+        "{runs}"
+    );
     term.send("q");
     term.send("q");
     assert!(term.wait_exit().success());

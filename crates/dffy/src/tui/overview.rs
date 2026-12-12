@@ -4,6 +4,7 @@
 //! worker puts that together into a [`Model`], which the page ([`page`])
 //! shows.
 
+pub(super) mod mermaid;
 pub(super) mod output;
 pub(super) mod page;
 mod places;

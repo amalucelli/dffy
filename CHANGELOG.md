@@ -8,6 +8,8 @@ The big changes in each release. Plugins and features marked experimental can st
 
 - **The overview**: `:` shows a change as a whole, for you to decide whether it can go in without reading all of it: what dffy is sure of, such as tests removed, what the code can do now, such as talk to a host that no other code does, what may be worth a look, and a map of its parts. `tab` turns to what you asked for, the few places to read yourself and what could break. See [docs/viewer.md](docs/viewer.md#the-overview).
 - **Decisions by an agent** (experimental): `R` on the overview has your coding agent read the whole change, several side by side when it's large, and list what a person must decide before it goes in, each with its code beside it. A key on each accepts it (`a`), has it fixed (`f`) or asks the author (`c`), and with none left `enter` does what's next. The page says `READY` only when all of the code was read, nothing is left to decide and the checks pass. It asks before it starts, with what the last run took. It needs `dffy-agent`. See [docs/viewer.md](docs/viewer.md#decisions-by-an-agent).
+- **The map for a pull request**: `y` on the overview copies its map, the change's parts and which import which, as Markdown with a Mermaid flowchart that GitHub draws, for a pull request's description. See [docs/viewer.md](docs/viewer.md#the-details).
+- **The project's rules for the agent**: an agent that reads a change is given the repository's `AGENTS.md`, or its `CLAUDE.md`, to check it against, as it was before the change, so a pull request can't rewrite the rules it's held to. See [docs/plugins.md](docs/plugins.md#summing-up-a-change).
 - **Checks**: name a repository's own commands with `git config --add dffy.check 'test: …'`, and `r` on the overview runs them and says whether the change passes. It asks the first time. On a pull request the overview says what GitHub's checks say too, with `dffy-review-github`. See [docs/checks.md](docs/checks.md).
 - **What you asked for**: with the Claude Code plugin, dffy now keeps each prompt you type, to show beside the change. They stay on this machine, in the git directory, for 30 days, and go to an agent only when you have it read the change. `dffy asked rm --all` deletes them, and `keep-prompts = false` in the config turns it off. See [docs/asked.md](docs/asked.md).
 - **The outline**: `:` again turns the file tree into an outline of the change. Each code file opens to the functions and types it adds, removes or changes, with the changed code that uses them, and tests, docs and other files fold away. `K` on one lists its uses in the whole repository. It works in the 18 languages go to definition does. See [docs/viewer.md](docs/viewer.md#the-outline).
@@ -19,6 +21,10 @@ The big changes in each release. Plugins and features marked experimental can st
 
 - Go to definition ranks definitions in `tests.rs` files and in `fixtures/` and `benches/` folders as tests.
 - The MCP server stops answering a request its client cancels.
+- Decisions by an agent show as Claude or Pi writes each one, not once its message ends.
+- Decisions by an agent: the readers of a large change each get about as much to do, counting the files each opens as well as its lines, and none is left to open code that its prompt had no room for.
+- Decisions by an agent: Claude reads for at most 20 turns, and the page says when a reader ran out of them.
+- Decisions by an agent: `f` and `c` open a box to say in your own words what your agent should change, or what to ask the author, before the thread is made. `f` works on decisions that only you can make too.
 
 ### Fixed
 

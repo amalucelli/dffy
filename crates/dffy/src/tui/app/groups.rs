@@ -691,6 +691,7 @@ impl App {
                 }
             }
             Heard::Used(used) => self.grouping.used(id, used),
+            Heard::OutOfTurns => self.grouping.out_of_turns(id),
         }
     }
 

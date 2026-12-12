@@ -45,6 +45,34 @@ pub(in crate::review::groups) struct Raised {
     pub harm: usize,
     /// One or more, some of it in what changes.
     pub proof: Vec<Pinned>,
+    pub agreed: Agreed,
+}
+
+/// Which of a run's two reads raised a decision, and what the other said of
+/// its code.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(in crate::review::groups) struct Agreed {
+    /// A bit for each read that raised it, by its number; none of one that
+    /// a run of one read raised.
+    pub by: u8,
+    /// What the other read said of the same code, when that's the opposite
+    /// of this.
+    pub against: Option<String>,
+    /// What the other read said of it in other words, for the ask that puts
+    /// them in order to tell whether that's the opposite. It isn't kept.
+    pub twin: Option<String>,
+}
+
+impl Agreed {
+    /// Both reads raised it.
+    pub(in crate::review::groups) fn is_both(&self) -> bool {
+        self.by.count_ones() > 1
+    }
+
+    /// Only one of two reads raised it.
+    pub(in crate::review::groups) fn is_one(&self) -> bool {
+        self.by.is_power_of_two() && self.against.is_none()
+    }
 }
 
 /// The most harm one does, and how much one does that its agent didn't say
@@ -127,6 +155,20 @@ impl Dropped {
     }
 }
 
+impl Dropped {
+    /// The most of each of it and `other`.
+    pub(in crate::review::groups) fn most(self, other: Self) -> Self {
+        Self {
+            unfinished: self.unfinished.max(other.unfinished),
+            unproven: self.unproven.max(other.unproven),
+            extra: self.extra.max(other.extra),
+            unread: self.unread.max(other.unread),
+            misplaced: self.misplaced.max(other.misplaced),
+            unclear: self.unclear.max(other.unclear),
+        }
+    }
+}
+
 impl AddAssign for Dropped {
     fn add_assign(&mut self, other: Self) {
         self.unfinished += other.unfinished;
@@ -174,6 +216,7 @@ pub(in crate::review::groups) fn read(
         undo: value.get("undo").and_then(yes),
         harm: harm(value).unwrap_or(UNSAID),
         proof,
+        agreed: Agreed::default(),
     };
     raised.id = format!("{:016x}", hash(raised.named().as_bytes()));
     Some(raised)
@@ -298,10 +341,10 @@ impl Raised {
     }
 
     /// What its place among others goes by, the first first: what can't be
-    /// undone, then what does the most harm.
+    /// undone, then what does the most harm. Of the same, as it was raised.
     pub(in crate::review::groups) fn rank(&self) -> impl Ord + use<> {
         let undone = self.undo != Some(false);
-        (undone, Reverse(self.harm), super::rank(&self.stake))
+        (undone, Reverse(self.harm))
     }
 
     /// The path of the file of the change that the first of its proof is in.
@@ -363,7 +406,18 @@ impl Raised {
         }
         let proof = self.proof.iter().map(Pinned::value);
         fields.push(("proof", Value::Array(proof.collect())));
+        if self.agreed.by != 0 {
+            let reads = (0..8).filter(|read| self.agreed.by >> read & 1 == 1);
+            fields.push(("reads", Value::Array(reads.map(number).collect())));
+        }
+        let against = self.agreed.against.as_deref();
+        fields.extend(against.map(|says| ("against", kept::string(says))));
         kept::object(fields)
+    }
+
+    /// Whether it shows some of the same lines as `other`.
+    pub(in crate::review::groups) fn meets(&self, other: &Self) -> bool {
+        self.any_proof(other, Pinned::meets)
     }
 
     pub(in crate::review::groups) fn decode(value: &Value) -> Option<Self> {
@@ -384,6 +438,19 @@ impl Raised {
             undo: value.get("undo").and_then(yes),
             harm: harm(value).unwrap_or(UNSAID),
             proof,
+            // One kept before a run had two reads says neither.
+            agreed: Agreed {
+                by: (value
+                    .get("reads")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten())
+                .filter_map(Value::as_usize)
+                .filter(|&read| read < 8)
+                .fold(0, |by, read| by | 1u8 << read),
+                against: kept::text(value, "against"),
+                twin: None,
+            },
         })
     }
 }

@@ -161,7 +161,7 @@ impl Subject {
         let Some(dir) = &self.store else {
             return Ok(None);
         };
-        kept::update(&dir.join(Looked::FILE), &self.key, |was| {
+        kept::update(&dir.join(Looked::FILE), self.kept_as(), |was| {
             let mut now: Looked = was.map(|(was, _)| was).unwrap_or_default();
             now.mark(spot, looked);
             now

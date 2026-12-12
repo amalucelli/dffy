@@ -12,8 +12,10 @@ use super::*;
 use crate::plugin::agent::Answer;
 use crate::plugin::json::{self, Value};
 
+mod agreement;
 mod decisions;
 mod looked;
+mod pieces;
 mod readers;
 mod ready;
 mod summary;
@@ -120,31 +122,53 @@ fn a_small_diffs_prompt() {
     assert!(!away.contains("description:"), "{away}");
 }
 
-/// Nothing in a file that may hold secrets is sent, on either side: it's
-/// named among those left out. One that was one before its rename is too.
+/// A key of GitHub's, written out: split here, so that this file isn't one
+/// that holds a key.
+fn github_key() -> String {
+    let key = ["ghp_aB3dE6fG9", "hJ2kL5mN8pQ1rS4tU7vW0xY3zA6"].concat();
+    format!("token: \"{key}\"")
+}
+
+/// Nothing in a file that may hold secrets is sent, on either side: one
+/// that holds a key, or that a tool keeps credentials in by its name. It's
+/// named among those left out. One that held a key before it moved is too,
+/// and a word in a name says nothing.
 #[test]
 fn a_prompt_has_no_secrets() {
     let mut uses = Uses::default();
-    let mut renamed = diff("config/app.yaml", "key: hidden1\n", "key: hidden2\n");
+    let old = format!("# hidden1\n{}\n", github_key());
+    let mut renamed = diff("config/app.yaml", &old, "key: hidden2\n");
     renamed.change.status = Status::Renamed {
-        from: "config/secrets.yaml".into(),
+        from: "config/old.yaml".into(),
         similarity: 50,
     };
     let files = [
         diff("src/secrets.go", "", "package a\n\nfunc Shown() {\n}\n"),
         diff(".env", "KEY=hidden3\n", "KEY=hidden4\n"),
         diff("server.pem", "hidden5\n", ""),
+        diff(
+            "config/database.yml",
+            "",
+            &format!("# hidden6\n{}\n", github_key()),
+        ),
+        diff(".env.sample", "", "API_KEY=hidden7\n"),
         renamed,
     ]
     .map(|diff| file(diff, &mut uses));
     let (text, sent) = prompt(&files, &uses, Cwd::Worktree, &Claims::default());
     assert!(text.contains("func Shown()"), "{text}");
-    assert!(!text.contains("hidden"), "{text}");
-    for path in [".env", "server.pem", "config/app.yaml"] {
+    assert!(!text.contains("hidden") && !text.contains("ghp_"), "{text}");
+    for path in [
+        ".env",
+        "server.pem",
+        "config/app.yaml",
+        "config/database.yml",
+        ".env.sample",
+    ] {
         let line = format!("  {path}: 1 of 1, as it may hold secrets: don't open it\n");
         assert!(text.contains(&line), "{path}: {text}");
     }
-    assert_eq!(sent.iter().filter(|sent| !**sent).count(), 3);
+    assert_eq!(sent.iter().filter(|sent| !**sent).count(), 5);
 }
 
 /// A name in too many places to say who uses it says so.
@@ -697,6 +721,73 @@ fn groups_are_kept_by_diff() {
     assert_eq!(oldest, Ok(None), "the oldest");
 }
 
+/// All the pieces of a change count as one of the changes kept, and go
+/// together, the oldest change first. What keeping another would let go is
+/// known before.
+#[test]
+fn a_changes_pieces_are_kept_as_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("dffy/groups.json");
+    let keep = |key: &str, change: Option<&str>| {
+        kept::put_in(&file, (key, change), &groups(1, Vec::new())).expect("kept");
+    };
+    keep("range old", None);
+    for i in 0..4 {
+        keep(&format!("range piece {i}"), Some("range a..b"));
+    }
+    for i in 0..18 {
+        keep(&format!("range {i}"), None);
+    }
+    // Twenty changes: the four pieces are one.
+    let there = |key: &str| read_kept(&file, key).expect("reads").is_some();
+    assert!(there("range old") && (0..4).all(|i| there(&format!("range piece {i}"))));
+    let dropping = kept::dropping(&file, "range new").expect("reads");
+    let keys: Vec<&str> = dropping
+        .iter()
+        .filter_map(|r| r.get("key")?.as_str())
+        .collect();
+    assert_eq!(keys, ["range old"]);
+    assert!(
+        kept::dropping(&file, "range a..b")
+            .expect("reads")
+            .is_empty(),
+        "kept already"
+    );
+    keep("range new", None);
+    assert!(!there("range old"), "the oldest change");
+    assert!((0..4).all(|i| there(&format!("range piece {i}"))));
+    let dropping = kept::dropping(&file, "range newer").expect("reads");
+    assert_eq!(dropping.len(), 4, "all of a change's pieces");
+    keep("range newer", None);
+    assert!((0..4).all(|i| !there(&format!("range piece {i}"))));
+}
+
+/// The pieces read of a change are its own: another change's pieces over
+/// the same files aren't.
+#[test]
+fn a_changes_pieces_read_are_its_own() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("summaries.json");
+    let result = |key: &str, change: Option<&str>| {
+        let change = change.map_or_else(String::new, |of| format!(r#""change":"{of}","#));
+        format!(r#"{{"key":"{key}",{change}"files":[{{"path":"src/sum.rs","hash":"00"}}]}}"#)
+    };
+    let results = [
+        result("branch b piece 1", Some("branch b")),
+        result("branch a piece 2", Some("branch a")),
+        result("branch a", None),
+    ];
+    let text = format!(
+        r#"{{"version":{},"results":[{}]}}"#,
+        crate::listed::VERSION,
+        results.join(",")
+    );
+    fs::write(&file, text).expect("write");
+    let read = kept::pieces_of(&file, "branch a").expect("reads");
+    let paths = vec!["src/sum.rs".to_owned()];
+    assert_eq!(read, [("branch a piece 2".to_owned(), paths)]);
+}
+
 /// A file that isn't one of these, or can't be read, may hold answers that
 /// were paid for: it's said, and nothing is written over it.
 #[test]
@@ -737,11 +828,13 @@ fn a_file_that_cant_be_read_is_left_as_it_is() {
 /// that can't be alone isn't.
 #[test]
 fn whats_kept_can_be_read_back() {
-    let results: Vec<Value> = (0..30).map(|i| Value::String(format!("r{i}"))).collect();
+    let results: Vec<Value> = (0..30)
+        .map(|i| kept::object(vec![("key", kept::string(&format!("r{i}")))]))
+        .collect();
     let most = |most: usize| {
-        move |out: &str| match out.matches('r').count() {
-            // Of `version` and `results`.
-            n if n - 2 > most => Err("too many values".to_owned()),
+        move |out: &str| match out.matches("\"r").count() {
+            // Of `results`.
+            n if n - 1 > most => Err("too many values".to_owned()),
             _ => Ok(()),
         }
     };
@@ -951,10 +1044,35 @@ fn taken(
     text: &str,
     comments: Option<&mut Comments>,
 ) -> Vec<Effect> {
-    let (taking, effects) = grouping.said(id, answered(text));
+    let (mut taking, effects) = grouping.said(id, answered(text));
     assert_eq!(effects, [Effect::Redraw]);
+    // A summary's other read says the same of the same files.
+    if taking.is_none() {
+        let (said, effects) = grouping.said(twin(id), answered(text));
+        assert_eq!(effects, [Effect::Redraw]);
+        taking = said;
+    }
     let taken = taking.expect("an answer").take();
     grouping.taken(id, taken, comments)
+}
+
+/// The ask of the second read of what ask `id` reads.
+fn twin(id: u64) -> u64 {
+    id + (1 << 32)
+}
+
+/// Ask `id` and its [`twin`] are both said `said`: what the last of them
+/// gives.
+fn both_said(
+    grouping: &mut Grouping,
+    id: u64,
+    said: impl Fn() -> Said,
+) -> (Option<Taking>, Vec<Effect>) {
+    let (taking, effects) = grouping.said(id, said());
+    if taking.is_some() {
+        return (taking, effects);
+    }
+    grouping.said(twin(id), said())
 }
 
 fn answered(text: &str) -> Said {

@@ -52,7 +52,9 @@ impl Fixture {
     pub(super) fn reads(&self, grouping: &mut Grouping, id: u64, lines: &[&str]) -> Vec<Effect> {
         self.summarize(grouping, id);
         grouping.said(id, claude());
-        grouping.opened(id, vec!["src/sum.rs".to_owned()]);
+        for id in [id, twin(id)] {
+            grouping.opened(id, vec!["src/sum.rs".to_owned()]);
+        }
         taken(grouping, id, &lines.join("\n"), None)
     }
 
@@ -190,7 +192,11 @@ fn a_decision_is_read() {
         (by.agent.as_str(), by.mark.as_deref()),
         ("claude", Some("read-only"))
     );
-    assert_eq!(sheet.read.expect("known").words(), "1 of 1 file");
+    // In its prompt, and opened too.
+    assert_eq!(
+        sheet.read.expect("known").words(),
+        "1 file given · 1 opened"
+    );
 }
 
 /// Each thing shows as it's said, while the agent reads: never as ready,
@@ -373,14 +379,20 @@ fn whats_said_comes_through_the_plugin() {
     let ask = f.summarize(&mut grouping, 1);
     grouping.said(1, claude());
     let prompt = prompt_of(&ask).to_owned();
+    let [other] = grouping.take_asks().try_into().expect("the other read");
+    assert_eq!(prompt_of(&other), prompt, "the same files");
     let heard = |grouping: &Grouping| stakes(&f.sheet(grouping)).join(" ");
-    let (shown, taking, sent) = f.through_the_plugin(&mut grouping, &[ask], &events, heard);
+    let asks = [ask, other];
+    let (shown, taking, sent) = f.through_the_plugin(&mut grouping, &asks, &events, heard);
     assert_eq!(sent, prompt, "as it is");
     assert_eq!(shown.last().map(String::as_str), Some("API"), "{shown:?}");
     grouping.taken(1, taking.expect("an answer").take(), None);
     let sheet = f.sheet(&grouping);
     assert_eq!(stakes(&sheet), ["API"]);
-    assert_eq!(sheet.read.expect("known").words(), "1 of 1 file");
+    assert_eq!(
+        sheet.read.expect("known").words(),
+        "1 file given · 1 opened"
+    );
     assert!(!sheet.partial && sheet.notes.is_empty(), "{sheet:?}");
 }
 
@@ -621,7 +633,8 @@ fn your_call_says_why() {
     assert_eq!(unsettled.headline, call(why));
 
     // What changed since, and what it didn't read, as that isn't sent.
-    f.changes("vendor/a.rs", b"", "fn a() {}\n".repeat(1000).as_bytes());
+    let long = format!("const A: &str = \"{}\";\n", "y".repeat(2100));
+    f.changes("vendor/a.rs", b"", long.as_bytes());
     let sheet = f.sheet(&grouping);
     assert_eq!(
         (sheet.headline, sheet.since),
@@ -908,7 +921,7 @@ fn a_decision_to_fix_becomes_a_thread() {
         |grouping: &Grouping, comments: &Comments| f.sheet_of(grouping, Some(comments), &checks);
     for grouping in [&grouping, &f.opens()] {
         let sheet = sheet(grouping, &comments);
-        assert_eq!(states(&sheet), [("API", State::Fixing(root.clone()))]);
+        assert_eq!(states(&sheet), [("API", State::Fixing(root.clone(), None))]);
         let why = "1 fix isn't in yet";
         assert_eq!(sheet.headline, Headline::YourCall(why.to_owned()));
         assert_eq!(sheet.next, Next::SendFixes(vec![root.clone()]));
@@ -920,7 +933,7 @@ fn a_decision_to_fix_becomes_a_thread() {
     assert!(!threads(&comments)[0].2, "open");
     f.reads(&mut grouping, 4, &[SAYS, &raised, DONE]);
     let again = sheet(&grouping, &comments);
-    assert_eq!(states(&again), [("API", State::Fixing(root.clone()))]);
+    assert_eq!(states(&again), [("API", State::Fixing(root.clone(), None))]);
 
     // Resolved with its code as it was, it isn't in; without the thread, the
     // decision is left.
@@ -1029,19 +1042,20 @@ fn a_question_for_the_author_is_a_draft() {
     let file = super::super::super::read(comments.file()).expect("reads");
     let drafts: Vec<&Comment> = file.drafts().collect();
     let texts: Vec<&str> = drafts.iter().map(|c| c.text.as_str()).collect();
+    // In the order they were raised, as they do as much harm.
     assert_eq!(
         texts,
         [
-            "Of cost. Is that meant? If it isn't: It wraps.",
-            "Is it meant?"
+            "Is it meant?",
+            "Of cost. Is that meant? If it isn't: It wraps."
         ]
     );
     let sheet = f.sheet_of(&grouping, Some(&comments), &[passed("lint")]);
     assert_eq!(
         states(&sheet),
         [
-            ("cost", State::Asked(drafts[0].id.clone())),
-            ("API", State::Asked(drafts[1].id.clone()))
+            ("API", State::Asked(drafts[0].id.clone())),
+            ("cost", State::Asked(drafts[1].id.clone()))
         ]
     );
     assert_eq!((sheet.left, sheet.next), (0, Next::PostReview));
@@ -1190,16 +1204,20 @@ fn a_run_cut_short_keeps_what_it_said() {
         let taking = if stopped {
             let (taking, effects) = grouping.stop();
             let said = Effect::Say("stopped asking claude".to_owned());
-            assert_eq!(effects, [Effect::StopAgents(vec![2]), said, Effect::Redraw]);
+            let stopped = Effect::StopAgents(vec![2, twin(2)]);
+            assert_eq!(effects, [stopped, said, Effect::Redraw]);
             let (id, taking) = taking.expect("something to take");
             assert_eq!(id, 2);
             taking
         } else {
-            let (taking, _) = grouping.said(2, Said::Answered(Err("claude failed".to_owned())));
+            let failed = || Said::Answered(Err("claude failed".to_owned()));
+            let (taking, _) = both_said(&mut grouping, 2, failed);
             taking.expect("something to take")
         };
-        let cancelled = grouping.said(2, Said::Answered(Err("cancelled".to_owned())));
-        assert!(cancelled.0.is_none() && cancelled.1.is_empty());
+        for id in [2, twin(2)] {
+            let cancelled = grouping.said(id, Said::Answered(Err("cancelled".to_owned())));
+            assert!(cancelled.0.is_none() && cancelled.1.is_empty());
+        }
         assert!(grouping.busy(), "until it's taken");
         let effects = grouping.taken(2, taking.take(), None);
         let failed = Effect::Fail("claude failed".to_owned());
@@ -1214,6 +1232,7 @@ fn a_run_cut_short_keeps_what_it_said() {
         for grouping in [&grouping, &f.opens()] {
             let sheet = f.sheet(grouping);
             assert!(sheet.partial);
+            // Of reads cut short, which raised it isn't said.
             assert_eq!(stakes(&sheet), ["customer data", "API"]);
             let sentence = sheet.sentence.unwrap_or_default();
             assert!(sentence.starts_with("Counting"), "{sentence}");
@@ -1221,7 +1240,11 @@ fn a_run_cut_short_keeps_what_it_said() {
         for decision in f.sheet(&grouping).decisions {
             f.accept(&mut grouping, &decision);
         }
-        let why = "claude didn't finish reading it";
+        let why = if stopped {
+            "claude didn't finish reading it"
+        } else {
+            "2 of 2 readers failed: claude failed"
+        };
         assert_eq!(
             f.sheet(&grouping).headline,
             Headline::YourCall(why.to_owned())

@@ -44,6 +44,7 @@ mod answer;
 pub(crate) mod decisions;
 mod kept;
 pub(crate) mod looked;
+pub(crate) mod pieces;
 mod readers;
 pub(crate) mod request;
 pub(crate) mod summary;
@@ -80,6 +81,7 @@ use crate::copy::ChangeCopy;
 use crate::encode;
 use crate::ours::Ours;
 use crate::plugin::agent::{self, Agent, Cwd, Request, Said, Used};
+use crate::plugin::json::Value;
 
 /// One of a diff's changes, which a group holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,10 +307,20 @@ pub(crate) struct Subject {
     store: Option<PathBuf>,
     /// Which of what's kept there is dffy's own.
     ours: Ours,
+    /// Of a piece, the change it's of, with which what's kept of it goes.
+    change: Option<String>,
+    /// What names the change it's of from one commit to the next: its key,
+    /// but of a diff between two trees, the revisions as they were given,
+    /// as the trees are others after a commit.
+    lineage: String,
 }
 
 /// What a review's [`Subject::key`] starts with.
 const REVIEW: &str = "review ";
+
+/// And that of a diff between two trees, and its lineage's.
+const RANGE: &str = "range ";
+const REVISIONS: &str = "revisions ";
 
 impl Subject {
     /// The diff of `listing` in `repo`, or of the review that `reviewing`
@@ -319,11 +331,19 @@ impl Subject {
         reviewing: &Reviewing,
         state: Option<&Path>,
     ) -> Self {
+        let key = key(listing, reviewing.reviewed().as_deref(), || checkout(repo));
         Self {
-            key: key(listing, reviewing.reviewed().as_deref(), || checkout(repo)),
+            lineage: lineage(listing, &key),
+            key,
             store: super::shared_dir(repo),
             ours: Ours::of(repo, state),
+            change: None,
         }
+    }
+
+    /// What's kept of it is kept as: its key, and of a piece, its change's.
+    fn kept_as(&self) -> (&str, Option<&str>) {
+        (&self.key, self.change.as_deref())
     }
 
     /// Whether it's a review's, which has an author to ask.
@@ -351,8 +371,18 @@ impl Subject {
     /// one to keep it in.
     fn keep<T: Kept>(&self, result: &T) -> Result<Option<String>, String> {
         let dir = self.store.as_deref();
-        dir.map(|dir| kept::put(&dir.join(T::FILE), &self.key, result))
+        dir.map(|dir| kept::put_in(&dir.join(T::FILE), self.kept_as(), result))
             .transpose()
+    }
+
+    /// The results that keeping one of `T` of it would let go, as more
+    /// changes would be kept than are: none outside git.
+    fn dropping_of<T: Kept>(&self) -> Result<Vec<Value>, String> {
+        let change = self.change.as_deref().unwrap_or(&self.key);
+        let dir = self.store.as_deref();
+        dir.map_or(Ok(Vec::new()), |dir| {
+            kept::dropping(&dir.join(T::FILE), change)
+        })
     }
 }
 
@@ -386,7 +416,7 @@ fn key(listing: &Listing, review: Option<&str>, checkout: impl FnOnce() -> Strin
     } = listing;
     let mut key = match (review, snapshots) {
         (Some(review), _) => format!("{REVIEW}{review}"),
-        (None, Some([Snapshot::Tree(old), Snapshot::Tree(new)])) => format!("range {old}..{new}"),
+        (None, Some([Snapshot::Tree(old), Snapshot::Tree(new)])) => format!("{RANGE}{old}..{new}"),
         _ => {
             let mut key = checkout();
             let uncommitted = revisions.revs.is_empty() && revisions.since_checkpoint.is_none();
@@ -420,6 +450,29 @@ fn key(listing: &Listing, review: Option<&str>, checkout: impl FnOnce() -> Strin
         let _ = write!(key, " {path:?}");
     }
     key
+}
+
+/// What names the change of `listing`, whose diff `key` names, from one
+/// commit to the next: a diff between two trees by the revisions as given,
+/// so that `main..topic` is the same change after a push, and `v1..v2`
+/// another than `v3..v4`. Any other's key does already, as does one of
+/// two trees that no revision was given for.
+fn lineage(listing: &Listing, key: &str) -> String {
+    let revisions = listing.revisions;
+    if !key.starts_with(RANGE) || revisions.revs.is_empty() {
+        return key.to_owned();
+    }
+    let mut out = format!("{REVISIONS}{}", revisions.revs.join(" "));
+    if revisions.merge_base {
+        out.push_str(" --merge-base");
+    }
+    if !listing.paths.is_empty() {
+        out.push_str(" --");
+    }
+    for path in listing.paths {
+        let _ = write!(out, " {path:?}");
+    }
+    out
 }
 
 /// Whether `revs` name two commits to compare, as `a..b`, `a b` and `a^!`
@@ -562,7 +615,7 @@ impl Run {
                 let opened = said.and_then(Summary::read_files);
                 let raised = said.and_then(Summary::raised).unwrap_or_default();
                 let agent = self.agent.as_ref().map(|agent| agent.name.as_str());
-                asks.words(agent, opened.map(decisions::Read::words), raised.len())
+                asks.words(agent, opened.map(decisions::Read::so_far), raised.len())
             }
         }
     }
@@ -799,7 +852,8 @@ impl Grouping {
             let at = run.at.clone();
             let (said, _) = told(asks, described, ("", None), at, run.earlier.as_deref());
             let raised = said.raised().unwrap_or_default();
-            let several = asks.readers.len() > 1 || described.again.is_some();
+            let shares = asks.readers.iter().any(|reader| reader.share > 0);
+            let several = shares || described.again.is_some();
             if order::is_needed(raised, several) {
                 let ask = asks.order(id, raised);
                 self.asks.push(ask);

@@ -280,9 +280,28 @@ pub(crate) enum Handed {
     Thread(String),
     /// The threads with these first comments, of one comments file.
     Threads(Vec<String>),
-    /// Every open thread of yours in one comments file, `count` of them;
-    /// `left` more of yours are in the other one the viewer reads.
-    Open { count: usize, left: usize },
+    /// Every open thread of yours in one comments file, by its first
+    /// comment; `left` more of yours are in the other one the viewer reads.
+    Open { roots: Vec<String>, left: usize },
+}
+
+impl Handed {
+    /// The first comments of the threads it is.
+    pub(crate) fn roots(&self) -> Vec<String> {
+        match self {
+            Self::Thread(root) => vec![root.clone()],
+            Self::Threads(roots) | Self::Open { roots, .. } => roots.clone(),
+        }
+    }
+}
+
+/// Whom the threads of a hand-over reached, and which, by their first
+/// comments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reached {
+    /// A session's or an agent's name.
+    pub to: String,
+    pub roots: Vec<String>,
 }
 
 /// Threads handed to the user's own coding agent: a session of it that
@@ -1745,7 +1764,8 @@ impl App {
                 started,
                 left,
                 unmarked,
-            } => self.handed_off(started, left, unmarked.as_deref()),
+                reached,
+            } => self.handed_off(started, left, unmarked.as_deref(), reached),
             Event::HandedBack(handoff) => self.handed_back(*handoff),
             Event::Terminal { dir, opened } => return self.terminal_opened(&dir, opened),
             // The loop handles these: they need the terminal, or may start
@@ -2622,7 +2642,8 @@ impl App {
             | Act::UndoDecision
             | Act::ShowDetails
             | Act::ScrollProofDown
-            | Act::ScrollProofUp => self.overview_shown(),
+            | Act::ScrollProofUp
+            | Act::SendFixes => self.overview_shown(),
             Act::ToggleAllFiles => self.snapshot(Side::New).is_ok(),
             Act::SendOpenThreads | Act::ConfirmSendOpenThreads => {
                 !self.piped && self.open_threads() > 0
@@ -2690,6 +2711,7 @@ impl App {
             | Act::ShowDetails
             | Act::ScrollProofDown
             | Act::ScrollProofUp => self.decide(action),
+            Act::SendFixes => self.send_fixes_now(),
             // The all-files tree's version, from the tree.
             Act::CycleLayout if tree && self.all_files.is_some() && self.panel.is_none() => {
                 self.all_files_other_side();

@@ -7,9 +7,9 @@ expression: "shown(page, size).join(\"\\n\")"
 ▸ Uncommitted changes
 
   SURE
+  1 table changed
   CI            ✓ passed
   Checks        not run · r runs them
-  Database      1 migration  migrations/0042_parcels.sql
   Dependencies  3 files
   Size          +26,217 -2,339 in 144 files
 

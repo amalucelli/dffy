@@ -1014,7 +1014,6 @@ fn a_files_group_is_known_from_its_path() {
         "docs/usage.md",
         "docs/viewer.md",
         "Documentation/admin-guide/acpi.rst",
-        "LICENSE",
     ] {
         assert_eq!(of(path), Group::Docs, "{path}");
     }
@@ -1022,6 +1021,10 @@ fn a_files_group_is_known_from_its_path() {
         "crates/dffy/src/snapshots/dffy__config__tests__defaults.snap",
         "Cargo.lock",
         "package.json",
+        // Its format says nothing, and neither does a name.
+        "LICENSE",
+        "requirements.txt",
+        "docs/Makefile.template",
         // Only its `#!` line would say it's code.
         "bin/release",
     ] {

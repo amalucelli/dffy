@@ -5,9 +5,20 @@ use std::collections::{HashMap, HashSet};
 use super::order::{self, Order};
 use super::request::TURNS;
 use super::{Described, Summary, Telling, unread};
-use crate::review::groups::decisions::raised::{Dropped, Raised};
+use crate::review::groups::decisions::raised::{Agreed, Dropped, Raised};
 use crate::review::groups::readers::Reader;
 use crate::review::session::plural;
+
+/// What one read of a change couldn't use.
+#[derive(Clone, Default)]
+struct Counted {
+    dropped: Dropped,
+    /// Parts not in the change, and with words missing.
+    unfit: [usize; 2],
+    /// Decisions said again in other words, and taken back.
+    merged: usize,
+    back: usize,
+}
 
 impl Reader {
     /// Whether it said all it was to.
@@ -26,18 +37,31 @@ impl Summary {
         at: String,
     ) -> Self {
         let tellings = || readers.iter().map(|reader| &reader.telling);
-        let mut dropped = Dropped::default();
-        let (mut unknown, mut unfinished) = (0, 0);
+        // Each read counts what it couldn't use, and two reads of the same
+        // files likely miss the same: the one that counts the most is taken.
+        let reads = readers
+            .iter()
+            .map(|reader| reader.read + 1)
+            .max()
+            .unwrap_or(1);
+        let mut counted = vec![Counted::default(); reads];
         let mut parts = HashMap::new();
-        for telling in tellings() {
-            dropped += telling.dropped;
-            unknown += telling.unfit[0];
-            unfinished += telling.unfit[1];
+        for reader in readers {
+            let counted = &mut counted[reader.read];
+            let telling = &reader.telling;
+            counted.dropped += telling.dropped;
+            counted.unfit[0] += telling.unfit[0];
+            counted.unfit[1] += telling.unfit[1];
+            counted.merged += telling.merged;
+            counted.back += telling.back.len();
             for (&part, words) in &telling.parts {
                 let part = described.parts[part].clone();
                 parts.entry(part).or_insert_with(|| words.clone());
             }
         }
+        let most = |of: fn(&Counted) -> usize| counted.iter().map(of).max().unwrap_or(0);
+        let (unknown, unfinished) = (most(|of| of.unfit[0]), most(|of| of.unfit[1]));
+        let dropped = (counted.iter()).fold(Dropped::default(), |most, of| most.most(of.dropped));
         let unfit = [
             (unknown, "not in the change"),
             (unfinished, "with words missing"),
@@ -45,20 +69,9 @@ impl Summary {
         let unfit = unfit.into_iter().filter(|(n, _)| *n > 0);
         let unfit = unfit.map(|(n, why)| format!("{} {why}", plural(n, "part")));
 
-        let mut decisions: Vec<Raised> = Vec::new();
-        let mut merged: usize = tellings().map(|telling| telling.merged).sum();
-        for raised in tellings().flat_map(|telling| &telling.decisions) {
-            match decisions.iter().find(|of| of.repeats(raised)) {
-                Some(of) => merged += usize::from(of.words() != raised.words()),
-                None => decisions.push(Raised {
-                    agent: agent.to_owned(),
-                    mark: mark.map(str::to_owned),
-                    ..raised.clone()
-                }),
-            }
-        }
-        let back: usize = tellings().map(|telling| telling.back.len()).sum();
-        let others = [back_words(back), merged_words(merged)];
+        let (decisions, merged) = raised(readers, (agent, mark));
+        let merged = merged + most(|of| of.merged);
+        let others = [back_words(most(|of| of.back)), merged_words(merged)];
         let dropped_words = dropped
             .words()
             .into_iter()
@@ -68,8 +81,9 @@ impl Summary {
         let decided = !going && tellings().any(Telling::is_decided);
 
         let opened = described.read(readers);
-        let given = || readers.iter().zip(&described.shares);
-        let whole = given().filter(|(reader, _)| reader.is_whole());
+        let [given, seen] = described.given(readers);
+        let whole = (readers.iter().filter(|reader| reader.is_whole()))
+            .filter_map(|reader| Some((reader, described.shares.get(reader.share)?)));
         Self {
             agent: agent.to_owned(),
             mark: mark.map(str::to_owned),
@@ -90,6 +104,8 @@ impl Summary {
             to_read: described.to_read.clone(),
             left_out: described.left_out.clone(),
             unread: unread(&described.to_read, opened.as_deref()),
+            given: opened.as_ref().map(|_| given),
+            seen: opened.as_ref().map(|_| seen),
             opened,
             covered: whole.flat_map(|(_, files)| files.iter().cloned()).collect(),
         }
@@ -113,6 +129,18 @@ impl Summary {
             _ => None,
         };
         self.unread = unread(&self.to_read, self.opened.as_deref());
+        for (now, before) in [
+            (&mut self.given, &before.given),
+            (&mut self.seen, &before.seen),
+        ] {
+            *now = match (now.take(), before) {
+                (Some(mut now), Some(before)) => {
+                    now.extend(before.iter().filter(rest).cloned());
+                    Some(now)
+                }
+                _ => None,
+            };
+        }
         self.covered.extend(covered);
         if self.text.is_empty() {
             self.text.clone_from(&before.text);
@@ -137,6 +165,62 @@ impl Summary {
         self.dropped.extend(merged_words(merged));
         self.lost += lost;
     }
+}
+
+/// What `readers` raised, as one list, `by` being whose it is: each with
+/// which of two reads raised it. With how many one read said again in other
+/// words.
+fn raised(readers: &[Reader], (agent, mark): (&str, Option<&str>)) -> (Vec<Raised>, usize) {
+    let mut decisions: Vec<Raised> = Vec::new();
+    let mut merged = 0;
+    // Of one read only, it says nothing which raised it.
+    let two = readers.iter().any(|reader| reader.read > 0);
+    let all = readers.iter().flat_map(|reader| {
+        let read = 1u8 << reader.read.min(7);
+        let of = reader.telling.decisions.iter();
+        of.map(move |raised| (read, reader.share, raised))
+    });
+    // The share of each, as the first that raised it was given.
+    let mut shares = Vec::new();
+    for (read, share, raised) in all {
+        // Two reads agree only of what both were given: the same share's.
+        let repeated = (0..decisions.len()).filter(|&at| decisions[at].repeats(raised));
+        let at =
+            (repeated.clone().find(|&at| shares[at] == share)).or_else(|| repeated.clone().next());
+        match at.map(|at| (&mut decisions[at], shares[at] == share)) {
+            Some((of, true)) if two && of.agreed.by & read == 0 => {
+                of.agreed.by |= read;
+                if of.words() != raised.words() {
+                    of.agreed.twin = Some(raised.says.clone());
+                }
+            }
+            Some((of, _)) => merged += usize::from(of.words() != raised.words()),
+            None => {
+                shares.push(share);
+                decisions.push(Raised {
+                    agent: agent.to_owned(),
+                    mark: mark.map(str::to_owned),
+                    agreed: Agreed {
+                        by: if two { read } else { 0 },
+                        ..Agreed::default()
+                    },
+                    ..raised.clone()
+                });
+            }
+        }
+    }
+    // Which read raised it says nothing until both reads of its share said
+    // all they would: the other may raise it still, or never got to.
+    let whole = |share: usize| {
+        let mut of = readers.iter().filter(|reader| reader.share == share);
+        of.clone().count() > 1 && of.all(Reader::is_whole)
+    };
+    for (raised, &share) in decisions.iter_mut().zip(&shares) {
+        if !whole(share) {
+            raised.agreed = Agreed::default();
+        }
+    }
+    (decisions, merged)
 }
 
 /// What's said of decisions that show as one with another.
@@ -165,6 +249,24 @@ fn gaps(readers: &[Reader], left: usize) -> Vec<String> {
     {
         let (n, of) = (failed.len(), readers.len());
         out.push(format!("{n} of {of} readers failed: {why}"));
+    }
+    // Of what one read alone said, nothing says whether the other agrees.
+    let shares = readers
+        .iter()
+        .map(|reader| reader.share + 1)
+        .max()
+        .unwrap_or(0);
+    let once = (0..shares).filter(|&share| {
+        let of = readers.iter().filter(|reader| reader.share == share);
+        let failed = of
+            .clone()
+            .filter(|reader| matches!(reader.end, Some(Err(_))));
+        of.count() > 1 && failed.count() == 1
+    });
+    match (once.count(), shares) {
+        (0, _) => {}
+        (_, 1) => out.push("read once, as the other read failed".to_owned()),
+        _ => out.push("some of it read once, as its other read failed".to_owned()),
     }
     let out_of_turns = readers.iter().filter(|reader| reader.out_of_turns).count();
     match (out_of_turns, readers.len()) {

@@ -10,7 +10,7 @@ use dffy_core::document::Side;
 use dffy_core::git::{MAX_DIFF_BYTES, Repo, Snapshot};
 
 use super::raised::{Pinned, Raised, digest};
-use super::{Decision, Proof, State};
+use super::{Agreement, Decision, Proof, State};
 use crate::review::groups::summary::{Now, Summary};
 
 /// The diff as it is now, for [`Settled::read`].
@@ -116,6 +116,7 @@ fn decision(raised: &Raised, proof: Vec<Proof>, digest: u64) -> Decision {
         changed: digest != raised.digest(),
         state: State::Open,
         before: None,
+        reads: Agreement::of(&raised.agreed),
         unsaid: false,
         digest,
         words: raised.words(),

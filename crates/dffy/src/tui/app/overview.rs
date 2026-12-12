@@ -9,13 +9,18 @@ use std::time::{Duration, Instant};
 
 use dffy_core::document::Source;
 use dffy_core::git::Revisions;
+use dffy_core::overview::Size;
 
+use super::deciding::PiecesSaid;
+use super::groups::{Sorting, Then};
 use super::jumps::Place;
 use super::{Action, App, Errand, Pane};
 use crate::asked;
 use crate::keys::Action as Act;
 use crate::render::{escape, thousands};
+use crate::review::groups::Subject;
 use crate::review::groups::decisions::{Reads, Settled, Sheet};
+use crate::review::groups::pieces::{self, Dropping, Piece};
 use crate::review::groups::summary::Summary;
 use crate::term::{Input, Key, Mods};
 use crate::tui::overview::output::Output;
@@ -114,6 +119,21 @@ pub(super) struct Overview {
     pub(super) asked: Option<asked::Asked>,
     pub(super) first_asked: FirstAsked,
     drawn: Instant,
+    /// The diff as a whole, which its pieces are kept by, once that's known.
+    pub(super) subject: Option<Subject>,
+    /// Its pieces, once every file is read: none of a change one run reads.
+    pub(super) pieces: Option<Vec<pieces::Made>>,
+    /// How many times it was given `pieces`.
+    pub(super) pieces_made: u64,
+    /// What the page lists of them, and which are ready, as of when what
+    /// that's made of last changed.
+    pub(super) pieces_said: Option<PiecesSaid>,
+    /// The piece whose page shows; with none the page lists them.
+    pub(super) piece: Option<Piece>,
+    /// How large the change is, as the pieces were found.
+    pub(super) size: Size,
+    /// What a run of the diff shown would let go of what's kept of others.
+    pub(super) dropping: Option<Dropping>,
 }
 
 /// Whether the user sees for the first time that what they ask for is kept.
@@ -170,6 +190,7 @@ fn on_page(action: Act) -> On {
         | Act::AcceptDecision
         | Act::AskAuthor
         | Act::UndoDecision
+        | Act::SendFixes
         | Act::ShowDetails
         | Act::ScrollProofDown
         | Act::ScrollProofUp
@@ -253,7 +274,54 @@ impl Overview {
             asked: None,
             first_asked: FirstAsked::No,
             drawn: Instant::now(),
+            subject: None,
+            pieces: None,
+            pieces_made: 0,
+            pieces_said: None,
+            piece: None,
+            size: Size::default(),
+            dropping: None,
         }
+    }
+
+    /// What was found of what shows is of another piece, or of the list:
+    /// it's found again.
+    fn forget_said(&mut self) {
+        self.told = 0;
+        (self.settled, self.sheet) = (None, None);
+        self.kept = false;
+        self.came.clear();
+    }
+
+    /// What's kept may be other now: it's read again.
+    pub(super) fn find_again(&mut self) {
+        self.told = 0;
+    }
+
+    /// The diff as a whole is `subject`: its pieces are found again.
+    pub(super) fn is_of(&mut self, subject: &Subject) {
+        if self.subject.as_ref() != Some(subject) {
+            self.subject = Some(subject.clone());
+            self.told = 0;
+        }
+    }
+
+    /// Whether the page lists the pieces, and not one's decisions.
+    pub(super) fn lists_pieces(&self) -> bool {
+        self.piece.is_none()
+            && self
+                .pieces
+                .as_ref()
+                .is_some_and(|pieces| !pieces.is_empty())
+    }
+
+    /// The piece shown, by its place among them, and how many there are.
+    fn piece_at(&self) -> Option<(usize, usize)> {
+        let (piece, pieces) = (self.piece.as_ref()?, self.pieces.as_ref()?);
+        let at = pieces
+            .iter()
+            .position(|made| made.piece.files == piece.files)?;
+        Some((at, pieces.len()))
     }
 
     /// When the page was last drawn.
@@ -270,6 +338,11 @@ impl Overview {
     /// of it.
     pub(super) fn note(&self) -> Option<String> {
         let details = !self.page.decides();
+        let piece = self.piece.as_ref().zip(self.piece_at());
+        if let Some((piece, (at, of))) = piece.filter(|_| !details) {
+            let name = escape(piece.name.as_bytes());
+            return Some(format!("piece {} of {of} · {name}", at + 1));
+        }
         match self.page.reading() {
             Some(reading) => Some(escape(reading.as_bytes())),
             None if !details => None,
@@ -391,7 +464,47 @@ impl App {
     /// What an agent asked to would read of the change, once its lines are
     /// counted.
     pub(super) fn overview_reads(&self) -> Option<Reads> {
-        self.overview.as_ref()?.reads
+        let overview = self.overview.as_ref()?;
+        let piece = overview.piece.as_ref().map(|piece| piece.reads);
+        piece.or(overview.reads)
+    }
+
+    /// Shows the page of the piece at `at` of the list.
+    pub(super) fn open_piece(&mut self, at: usize) {
+        let Some(overview) = &mut self.overview else {
+            return;
+        };
+        let piece = overview.pieces.as_ref().and_then(|pieces| pieces.get(at));
+        let Some(piece) = piece.map(|made| made.piece.clone()) else {
+            return;
+        };
+        overview.piece = Some(piece);
+        overview.forget_said();
+        self.sorting.push(Sorting::Kept(Then::Opened));
+        self.dirty = true;
+    }
+
+    /// Back from a piece's page to the list of them.
+    pub(super) fn back_to_pieces(&mut self) {
+        if let Some(overview) = &mut self.overview {
+            overview.piece = None;
+            overview.forget_said();
+            overview.page.turn(true);
+        }
+        // What shows is the change as a whole again, not the piece left.
+        self.sorting.push(Sorting::Kept(Then::Opened));
+        self.dirty = true;
+    }
+
+    /// The piece whose page shows, from 1, and how many there are.
+    pub(super) fn piece_shown(&self) -> Option<(usize, usize)> {
+        let (at, of) = self.overview.as_ref()?.piece_at()?;
+        Some((at + 1, of))
+    }
+
+    /// Whether a piece's page shows.
+    pub(super) fn shows_piece(&self) -> bool {
+        self.overview.as_ref().is_some_and(|o| o.piece.is_some())
     }
 
     /// Whether the page is on screen, under whatever is open over it.
@@ -577,6 +690,9 @@ impl App {
         // What's read is put together once it all is, and the list at once.
         let whole = counted && left.is_some_and(|(left, _)| left == 0);
         let summary = self.grouping.summary();
+        // The list says nothing of the piece last shown, but a run of it may
+        // have changed what's kept of it.
+        let said = summary.filter(|_| !overview.lists_pieces());
         let due = if whole {
             overview.given > overview.told || !same(overview.summary.as_ref(), summary)
         } else {
@@ -605,8 +721,11 @@ impl App {
                 links: Arc::clone(links),
                 whole: whole.then(|| Arc::clone(&overview.sides)),
                 places,
-                summary: summary.cloned(),
+                summary: said.cloned(),
                 now: Arc::new(now),
+                subject: overview.subject.clone(),
+                only: (overview.piece.as_ref())
+                    .map(|piece| Arc::new(piece.files.iter().cloned().collect())),
             });
         }
         let files = listed().count();
@@ -635,17 +754,23 @@ impl App {
         let (asked, checks) = (self.page_asked(), self.page_checks());
         let (sheet, said) = self.page_says();
         let summed = self.page_summed(&sheet);
+        let made = self.sync_pieces();
         let layout = self.doc.layout;
         let Some(overview) = &mut self.overview else {
             return;
         };
         overview.sheet = Some(sheet);
+        let listing = overview.lists_pieces();
         let page = &mut overview.page;
         page.set_unsettled(!overview.places_settled);
         page.set_summed(summed);
         page.set_asked(asked);
         page.set_checks(checks);
         page.say(said);
+        if made || page.lists_pieces() != listing {
+            let said = overview.pieces_said.as_ref().filter(|_| listing);
+            page.set_pieces(said.map(|said| said.listed.clone()));
+        }
         let lost = page.lost_writing();
         page.set_layout(layout);
         if page.looked() != self.grouping.looked() {
@@ -773,6 +898,16 @@ impl App {
         overview.is_settled |= current && model.settled.is_some();
         overview.settled = (model.settled.take()).or_else(|| overview.settled.take());
         overview.places_settled |= current && placed;
+        if let Some(pieces) = model.pieces.take() {
+            // A piece whose files are others now is another piece.
+            let shown = |piece: &Piece| pieces.iter().any(|made| made.piece.files == piece.files);
+            if overview.piece.as_ref().is_some_and(|piece| !shown(piece)) {
+                overview.piece = None;
+            }
+            overview.pieces = Some(pieces);
+            overview.pieces_made += 1;
+            overview.size = model.sure.size;
+        }
         overview.page.set_model(model, counted);
         self.dirty |= overview.shown;
         // One asked for before how much it sends was known.
@@ -886,6 +1021,7 @@ impl App {
                 self.stop_sorting();
             }
             Act::Cancel if self.stop_checks() => {}
+            Act::Cancel | Act::JumpBack if self.shows_piece() => self.back_to_pieces(),
             Act::Cancel | Act::JumpBack => self.close_overview(),
             Act::Quit if !mods.contains(Mods::CTRL) => self.close_overview(),
             action => return self.act(action),
@@ -897,7 +1033,13 @@ impl App {
     /// selected: the decision's code where that doesn't show, then its file;
     /// for the change itself what's next, or the map.
     fn open_selected(&mut self, enter: bool) -> Option<Action> {
-        let page = self.overview.as_mut()?.page();
+        let overview = self.overview.as_mut()?;
+        if overview.page.decides() && overview.lists_pieces() {
+            let at = overview.page.piece();
+            self.open_piece(at);
+            return None;
+        }
+        let page = overview.page();
         if page.decides() && page.on_change() {
             if enter && page.said().done {
                 return self.next_step();
@@ -966,6 +1108,14 @@ impl App {
 
     /// `enter` on the page: the outline, on what the selected entry is.
     fn open_entry(&mut self) {
+        let listed = self
+            .overview
+            .as_ref()
+            .filter(|o| o.page.decides() && o.lists_pieces());
+        if let Some(at) = listed.map(|overview| overview.page.piece()) {
+            self.open_piece(at);
+            return;
+        }
         let goes = self.overview.as_mut().and_then(|o| o.page().goes());
         let Some(goes) = goes else {
             return;

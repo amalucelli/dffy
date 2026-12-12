@@ -20,9 +20,10 @@
 //! after the rounds the instructions per iteration of each divan benchmark
 //! whose timing failed or that `--instructions` names. A count fails when
 //! B's median is more than 0.5% above A's. Divan's allocation counts and
-//! bytes fail on any increase, or, when A has a `noise.tsv` from
-//! `bench-noise`, on one past its band there: the largest difference between
-//! the two sides of one round when A was compared with itself. `count_pass`
+//! bytes fail when B's median is above both A's largest value of a round and,
+//! when A has a `noise.tsv` from `bench-noise`, A's median plus its band
+//! there: the largest difference between the two sides of one round when A
+//! was compared with itself. `count_pass`
 //! finding a file whose count differs from its diff fails.
 //!
 //! The quick tier keeps only the deterministic metrics: instruction and
@@ -1508,11 +1509,22 @@ fn table(
                     if m.name.ends_with(" alloc count") || m.name.ends_with(" alloc bytes") =>
                 {
                     let band = bands.get(&m.name).copied().unwrap_or(0.0);
-                    let result = if b > a + band { "FAIL" } else { "PASS" };
-                    if band > 0.0 && !measuring {
-                        format!("{result} (band {})", show(band, m.unit))
+                    // A benchmark that allocates on threads moves between
+                    // rounds of one build; a single-threaded one doesn't, so
+                    // for it this is A's median and any increase still fails.
+                    let reached = m.values[0].iter().copied().fold(a, f64::max);
+                    if b <= a + band {
+                        if band > 0.0 && !measuring {
+                            format!("PASS (band {})", show(band, m.unit))
+                        } else {
+                            "PASS".to_owned()
+                        }
+                    } else if b <= reached && !measuring {
+                        "PASS (within A's rounds)".to_owned()
+                    } else if b <= reached {
+                        "PASS".to_owned()
                     } else {
-                        result.to_owned()
+                        "FAIL".to_owned()
                     }
                 }
                 (Some(_), Some(_)) => timing_result(m, metrics, layout),
@@ -1844,6 +1856,34 @@ frame                       fastest       │ slowest       │ median        �
             .map(|row| row.rsplit('|').nth(1).unwrap_or_default().trim())
             .collect();
         assert_eq!(results, ["PASS", "FAIL", "FAIL", "PASS (band 1)", "PASS"]);
+    }
+
+    /// Some benchmarks allocate on threads, so their count moves between
+    /// rounds of one build: B within what A itself reached isn't more.
+    #[test]
+    fn allocations_within_what_a_reached_pass() {
+        let metrics = [
+            metric(
+                "frame/a alloc count",
+                Unit::Count,
+                &[1524.0, 1529.0, 1530.0],
+                &[1530.0; 3],
+            ),
+            metric(
+                "frame/b alloc count",
+                Unit::Count,
+                &[1524.0, 1529.0, 1530.0],
+                &[1531.0; 3],
+            ),
+        ];
+        let (out, _, _) = table(&metrics, &HashMap::new(), &HashMap::new(), false);
+        let results: Vec<&str> = out
+            .lines()
+            .skip(2)
+            .take(metrics.len())
+            .map(|row| row.rsplit('|').nth(1).unwrap_or_default().trim())
+            .collect();
+        assert_eq!(results, ["PASS (within A's rounds)", "FAIL"]);
     }
 
     #[test]

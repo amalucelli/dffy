@@ -55,36 +55,50 @@ fn text_of(result: &Value) -> String {
 
 /// Keeps `result` as the diff `key`'s, and gives it as the file has it.
 /// `Err`, the file as it was, when it's one [`read_as`] can't read.
+#[cfg(test)]
 pub(super) fn put<T: Kept>(path: &Path, key: &str, result: &T) -> Result<String, String> {
-    let _lock = review::lock(path)?;
-    write(path, results(path)?, key, result)
+    put_in(path, (key, None), result)
 }
 
-/// Keeps what `change` makes of the diff `key`'s, which another dffy may
-/// have changed since it was read, and gives it. What there was and what
-/// there is come as the file has them too. `Err` as [`put`] does.
+/// [`put`] of a diff that's a piece of `change`, with which it's kept and
+/// let go.
+pub(super) fn put_in<T: Kept>(
+    path: &Path,
+    of: (&str, Option<&str>),
+    result: &T,
+) -> Result<String, String> {
+    let _lock = review::lock(path)?;
+    write(path, results(path)?, of, result)
+}
+
+/// Keeps what `change` makes of the diff `key`'s, a piece of the change
+/// `whole` if it's one, which another dffy may have changed since it was
+/// read, and gives it. What there was and what there is come as the file
+/// has them too. `Err` as [`put`] does.
 pub(super) fn update<T: Kept>(
     path: &Path,
-    key: &str,
+    (key, whole): (&str, Option<&str>),
     change: impl FnOnce(Option<(T, String)>) -> T,
 ) -> Result<(T, String), String> {
     let _lock = review::lock(path)?;
     let results = results(path)?;
     let result = change(find(path, &results, key)?);
-    let text = write(path, results, key, &result)?;
+    let text = write(path, results, (key, whole), &result)?;
     Ok((result, text))
 }
 
 /// Writes `results` with `result` as the diff `key`'s, the last, and gives
-/// that as it's written. The caller holds the file's lock.
+/// that as it's written, a piece being kept with its `change`. The caller
+/// holds the file's lock.
 fn write<T: Kept>(
     path: &Path,
     mut results: Vec<Value>,
-    key: &str,
+    (key, change): (&str, Option<&str>),
     result: &T,
 ) -> Result<String, String> {
     results.retain(|r| !names(r, key));
     let mut fields = vec![("key", string(key))];
+    fields.extend(change.map(|change| ("change", string(change))));
     fields.extend(result.fields());
     let result = object(fields);
     let text = text_of(&result);
@@ -96,25 +110,77 @@ fn write<T: Kept>(
     Ok(text)
 }
 
-/// The file of the last of `results` that `readable` takes it with, at most
-/// [`MOST`]. `Err` when that's none.
+/// The file of the results of the last changes that `readable` takes it
+/// with, at most [`MOST`], all of a change's pieces counting as one. `Err`
+/// when that's none.
 pub(super) fn document(
     results: &[Value],
     readable: impl Fn(&str) -> Result<(), String>,
 ) -> Result<String, String> {
-    let mut start = results.len().saturating_sub(MOST);
+    let changes = changes(results);
+    let mut gone = changes.len().saturating_sub(MOST);
     loop {
+        let dropped = &changes[..gone];
+        let kept = results.iter().filter(|r| !dropped.contains(&change_of(r)));
         let mut out = format!("{{\"version\":{VERSION},\"results\":[");
-        for (i, result) in results[start..].iter().enumerate() {
+        for (i, result) in kept.enumerate() {
             out.push_str(if i == 0 { "\n" } else { ",\n" });
             json::write(&mut out, result);
         }
         out.push_str("\n]}\n");
         match readable(&out) {
-            Err(_) if start + 1 < results.len() => start += 1,
+            Err(_) if gone + 1 < changes.len() => gone += 1,
             read => return read.map(|()| out),
         }
     }
+}
+
+/// The change that `result` is of: its own key's, or the one a piece is
+/// kept with.
+fn change_of(result: &Value) -> &str {
+    let of = |key| result.get(key).and_then(Value::as_str);
+    of("change").or_else(|| of("key")).unwrap_or_default()
+}
+
+/// The changes that `results` are of, each once, the one whose last result
+/// is oldest first.
+fn changes(results: &[Value]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for result in results {
+        let change = change_of(result);
+        out.retain(|of| *of != change);
+        out.push(change);
+    }
+    out
+}
+
+/// The results of the file at `path` that keeping one more of the change
+/// `change` would let go, as more changes than [`MOST`] would be kept: none
+/// of a change kept already.
+pub(super) fn dropping(path: &Path, change: &str) -> Result<Vec<Value>, String> {
+    let results = results(path)?;
+    let changes = changes(&results);
+    if changes.contains(&change) {
+        return Ok(Vec::new());
+    }
+    let dropped = &changes[..(changes.len() + 1).saturating_sub(MOST)];
+    let of = results.iter().filter(|r| dropped.contains(&change_of(r)));
+    Ok(of.cloned().collect())
+}
+
+/// Of each result of the file at `path` that's a piece of `change`'s, the
+/// oldest first, its key and the paths of the files it's of.
+pub(super) fn pieces_of(path: &Path, change: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    let results = results(path)?;
+    let pieces =
+        (results.iter()).filter(|r| r.get("change").and_then(Value::as_str) == Some(change));
+    let piece = |r: &Value| {
+        Some((
+            text(r, "key")?,
+            list(r, "files", |file| text(file, "path"))?,
+        ))
+    };
+    Ok(pieces.filter_map(piece).collect())
 }
 
 /// The results in the file, the oldest first; none without one.

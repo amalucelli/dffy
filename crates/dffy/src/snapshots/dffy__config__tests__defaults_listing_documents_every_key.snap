@@ -476,7 +476,7 @@ expression: text
 <dim># apply_suggestion: on a thread: put its suggestion, the one last clicked or else its last, in place of the lines it's on in the working tree, refused when they changed since; an unstaged change, which discard undoes. On one applied already, put back the lines it replaced</>
 <hint>keybind</><dim> = </>thread:s=apply_suggestion
 
-<dim># fix_with_agent: on a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it. On the overview, a box opens for what to change of the decision selected: enter makes it a thread with what the agent said, to hand over once nothing is left to decide, and esc doesn't</>
+<dim># fix_with_agent: on a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it. On the overview, a box opens for what to change of the decision selected: enter makes it a thread with what the agent said, to hand over once nothing is left to decide or with send_fixes before, and esc doesn't</>
 <hint>keybind</><dim> = </>thread:f=fix_with_agent
 <hint>keybind</><dim> = </>overview:f=fix_with_agent
 <hint>keybind</><dim> = </>leader:&=fix_with_agent
@@ -502,6 +502,9 @@ expression: text
 
 <dim># undo_decision: on the overview: take back what you did about the decision selected</>
 <hint>keybind</><dim> = </>overview:u=undo_decision
+
+<dim># send_fixes: on the overview: hand over every fix you made that isn't yet, as enter does once nothing is left to decide: to the coding agent's session listening in this working tree, else your coding agent. Each decision then says to whom and when</>
+<hint>keybind</><dim> = </>overview:S=send_fixes
 
 <dim># show_details: on the overview: its details, such as the places to look at, what could break and what its authors say, or what's to decide again</>
 <hint>keybind</><dim> = </>overview:tab=show_details

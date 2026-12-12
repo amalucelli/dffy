@@ -22,7 +22,7 @@ use dffy_core::document::Counts;
 use dffy_core::git::{FileChange, FileDiff, Repo, Snapshot, Stat};
 use dffy_core::highlight::{DefinitionKind, Registry, TagsError};
 use dffy_core::navigate::{self, Navigator, Shared, changes_between};
-use dffy_core::outline::{Codebase, Group, Id, Outline, Unlisted, Uses};
+use dffy_core::outline::{Codebase, Id, Outline, Unlisted, Uses};
 use dffy_core::overview::{
     Arrow, Break, Evidence, File, Imports, Overview, Reading, Spot, State, Sure, Why,
 };
@@ -34,7 +34,9 @@ pub(crate) use purpose::{Purpose, Summed};
 use super::uses::Links;
 use super::worker::Changed;
 use crate::render::{escape, thousands};
+use crate::review::groups::Subject;
 use crate::review::groups::decisions::{self, Basis, Reads, Settled};
+use crate::review::groups::pieces;
 use crate::review::groups::summary::{Now, Summary, Words};
 use crate::review::session::plural;
 use crate::theme::Role;
@@ -115,7 +117,7 @@ impl Sides {
             reading,
             imports,
             evidence: Evidence::of(diff, registry),
-            unread: unread && outline.group == Group::Code,
+            unread,
         };
         Ok((outline, facts))
     }
@@ -127,7 +129,7 @@ pub(crate) struct Facts {
     reading: Reading,
     imports: Imports,
     evidence: Evidence,
-    /// It's code whose definitions aren't known.
+    /// Its definitions aren't known, as it couldn't be read.
     unread: bool,
 }
 
@@ -172,6 +174,10 @@ pub(crate) struct Whole<'a> {
     /// And the code it leaves alone is to be read too, for the places to
     /// look at.
     pub places: bool,
+    /// The diff, whose pieces are kept by it when it has pieces.
+    pub subject: Option<&'a Subject>,
+    /// The files of the piece shown, which what there's to decide is of.
+    pub only: Option<&'a HashSet<BString>>,
 }
 
 enum Change {
@@ -246,12 +252,15 @@ impl Gather {
                 ..Told::new(overview, uses)
             })
         });
-        let settled = whole.zip(repo).zip(said).map(|((whole, repo), said)| {
-            let now = now.iter().flat_map(|file| {
+        let now: Vec<Now> = (now.iter())
+            .flat_map(|file| {
                 let outline = file.outline.as_deref();
                 (file.entries.iter()).map(move |entry| Now::of(entry, outline))
-            });
-            let now: Vec<Now> = now.collect();
+            })
+            .collect();
+        let settled = whole.zip(repo).zip(said).map(|((whole, repo), said)| {
+            let only = |now: &&Now| whole.only.is_none_or(|only| only.contains(&now.entry.path));
+            let now: Vec<Now> = now.iter().filter(only).copied().collect();
             let basis = Basis {
                 repo,
                 snapshots: whole.sides.snapshots,
@@ -259,12 +268,26 @@ impl Gather {
             };
             Settled::read(&basis, Some(said))
         });
+        let reads = Reads::of(overview.files());
+        let pieced = whole.zip(repo).and_then(|(whole, repo)| {
+            let subject = whole.subject?;
+            let earlier = if reads.is_pieced() {
+                subject.earlier()
+            } else {
+                Vec::new()
+            };
+            let arrows = overview.arrows();
+            let list = links.told(|uses| pieces::pieces(overview, &arrows, Some(uses), &earlier));
+            let sides = (repo, whole.sides.snapshots);
+            Some(pieces::kept(subject, (list, &earlier), sides, &now))
+        });
         Model {
             sure: decisions::Facts::of(overview),
             parts: parts(overview, said),
-            reads: Some(Reads::of(overview.files())),
+            reads: Some(reads),
             settled,
             told,
+            pieces: pieced,
         }
     }
 }
@@ -360,6 +383,9 @@ pub(crate) struct Model {
     pub settled: Option<Settled>,
     /// `None` until every file is read.
     pub told: Option<Told>,
+    /// Those of a change that one run doesn't read, none of one that it
+    /// does; `None` until every file is read and the diff is known.
+    pub pieces: Option<Vec<pieces::Made>>,
 }
 
 /// A part of the change, as [`dffy_core::overview::Part`] is.

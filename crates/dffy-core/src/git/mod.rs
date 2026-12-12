@@ -50,6 +50,14 @@ pub const MAX_DIFF_BYTES: u64 = 64 << 20;
 /// `FIRST_FEW_BYTES`).
 pub const BINARY_SNIFF_BYTES: usize = 8000;
 
+/// The time now as RFC 3339 in this machine's offset, as git stamps a
+/// commit: `2026-12-12T18:14:05+01:00`. UTC where the offset can't be read.
+#[must_use]
+pub fn local_now() -> String {
+    let now = gix::date::Time::now_local_or_utc();
+    now.format_or_unix(gix::date::time::format::ISO8601_STRICT)
+}
+
 /// Why a repository operation failed. Every message names what went wrong
 /// in the words git would use, so frontends can print it as is.
 #[derive(Debug, thiserror::Error)]

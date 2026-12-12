@@ -491,13 +491,13 @@ fn every_language_has_its_own_answers() {
             ("says", "says more"),
         ),
         (
-            "ATests.cs",
+            "tests/ATests.cs",
             "class ATests {\n  [Fact]\n  public void A() {\n    Assert.Equal(2, B(x));\n  }\n}\n",
             ("(2,", "(3,"),
             ("B(x)", "B(y)"),
         ),
         (
-            "ATests.swift",
+            "Tests/ATests.swift",
             "class ATests {\n  func testA() {\n    XCTAssertEqual(b(x), 2)\n  }\n}\n",
             (", 2)", ", 3)"),
             ("b(x)", "b(y)"),
@@ -888,7 +888,7 @@ fn every_language_has_tests_of_its_own() {
             ("@Test\n  fun a", "@Test\n  @Ignore\n  fun a"),
         ),
         (
-            "ATests.cs",
+            "tests/ATests.cs",
             "class ATests {\n  [Fact]\n  public void A() {\n    B(1);\n    C(2);\n  }\n",
             "  [Test]\n  public void D() {\n    E();\n    F(3);\n  }\n}\n",
             ("[Fact]", "[Fact(Skip = \"slow\")]"),
@@ -1063,9 +1063,9 @@ fn generated_code_says_nothing() {
     assert_eq!(seen(&[("src/a.rs", "fn a() {}\n", &generated)]).len(), 1);
     let licensed = "// Licensed.\n".repeat(30) + &generated;
     assert_eq!(seen(&[("src/a.rs", "", &licensed)]), [""; 0]);
-    // What another file's compiled to, and what a test reads.
+    // What another file's compiled to, and what a Go test reads.
     let todo = "# TODO: this\n";
-    for path in [".github/workflows/a.lock.yml", "tests/data/a.py"] {
+    for path in [".github/workflows/a.lock.yml", "a/testdata/a.py"] {
         assert_eq!(kinds(path, todo), [""; 0], "{path}");
     }
     assert_eq!(kinds("src/data/a.py", todo).len(), 1);
@@ -1263,17 +1263,37 @@ DELETE FROM a WHERE b = 1;
 -- +goose Down
 DROP TABLE a;
 ";
-    assert_eq!(
-        kinds("db/migrations/1.sql", text),
-        [
-            "Dropped ALTER TABLE a DROP COLUMN b;",
-            "Dropped DROP TABLE c;",
-            "RowsDeleted DELETE FROM a WHERE b = 1;",
-            "TableChanged ALTER TABLE a ADD COLUMN b TEXT;",
-            "TableAdded CREATE TABLE a (id INT);",
-        ]
-    );
-    for path in ["queries/a.sql", "db/migrations/1.down.sql"] {
+    // Where a migration tool runs it from, or what it says it is.
+    for (path, text) in [
+        ("db/migrations/1_more.up.sql", text.to_owned()),
+        ("sql/V1__init.sql", text.to_owned()),
+        (
+            "prisma/migrations/20240101_init/migration.sql",
+            text.to_owned(),
+        ),
+        ("migrations/2024_init/up.sql", text.to_owned()),
+        ("migrations/20240101_init.sql", text.to_owned()),
+        ("db/0001_init.sql", format!("-- +goose Up\n{text}")),
+        ("db/schema/1.sql", format!("-- migrate:up\n{text}")),
+    ] {
+        assert_eq!(
+            kinds(path, &text),
+            [
+                "Dropped ALTER TABLE a DROP COLUMN b;",
+                "Dropped DROP TABLE c;",
+                "RowsDeleted DELETE FROM a WHERE b = 1;",
+                "TableChanged ALTER TABLE a ADD COLUMN b TEXT;",
+                "TableAdded CREATE TABLE a (id INT);",
+            ],
+            "{path}"
+        );
+    }
+    // A fixture's seed, a query, a way back.
+    for path in [
+        "tests/fixtures/seed.sql",
+        "queries/a.sql",
+        "db/migrations/1.down.sql",
+    ] {
         assert_eq!(kinds(path, text), [""; 0], "{path}");
     }
 }
@@ -1329,10 +1349,12 @@ fn what_all_the_code_says_is_seen() {
     assert_eq!(
         all,
         [
+            "ContractExported src/lib.rs pub fn gone() {} -",
             "Copied src/copy.rs pub fn copy(a: &mut Vec<u8>) { src/long.rs:1",
             "DependencyAdded Cargo.toml d = \"2\" d 2",
             "DependencyRemoved Cargo.toml b = \"1\" b",
             "PublicRemoved src/lib.rs pub fn gone() -",
+            "Untested src/copy.rs pub fn copy(a: &mut Vec<u8>) { -",
             "Unused src/copy.rs fn lonely() {} -",
             "Unused src/copy.rs pub fn copy(a: &mut Vec<u8>) { -",
         ]
@@ -1383,6 +1405,7 @@ fn what_may_be_nothing_is_apart_from_the_facts() {
     assert_eq!(
         look,
         [
+            "Untested src/used.rs used_one -",
             "ChangedSilently src/used.rs used_one -",
             "Moved src/here.rs pub fn long(a: &mut Vec<u8>) { src/long.rs",
         ]
@@ -1503,6 +1526,7 @@ fn every_language_has_its_own_shortcuts() {
         ),
     ] {
         let found: Vec<String> = (all(&[(path, "", text)]).iter())
+            .filter(|fact| fact.kind != Kind::ContractExported)
             .map(|fact| format!("{:?} {}", fact.kind, fact.places.len()))
             .collect();
         assert_eq!(found, want, "{path}");
@@ -1517,5 +1541,215 @@ fn what_prints_for_who_writes_it_is_seen() {
             "fn a() {\n    dbg!(b);\n    println!(\"dbg!(c)\");\n}\n"
         ),
         ["DebugPrint dbg!(b);"]
+    );
+}
+
+/// A description in a format made for one is seen once a file, where it
+/// first changes, by what it is and not by what it's called.
+#[test]
+fn a_description_is_told_by_its_format() {
+    let swagger = "{\n  \"consumes\": [\n    \"application/json\"\n  ],\n  \"swagger\": \"2.0\",\n  \"info\": {}\n}\n";
+    let schema = "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"object\"\n}\n";
+    let openapi = "openapi: 3.1.0\ninfo:\n  title: a\n";
+    let sdl = "type Query {\n  a: Int\n}\n";
+    assert_eq!(
+        seen(&[
+            ("a/store.proto", "", "syntax = \"proto3\";\n"),
+            ("b/v1-swagger.generated.json", "", swagger),
+            ("c/user.json", "", schema),
+            ("d/spec.yaml", "", openapi),
+            ("e/schema.graphqls", "", sdl),
+        ]),
+        [
+            "ContractDescribed a/store.proto:1 syntax = \"proto3\";",
+            "ContractDescribed b/v1-swagger.generated.json:1 {",
+            "ContractDescribed c/user.json:1 {",
+            "ContractDescribed d/spec.yaml:1 openapi: 3.1.0",
+            "ContractDescribed e/schema.graphqls:1 type Query {",
+        ]
+    );
+    // A config that names its schema, a key that's deeper, a query, another
+    // project's copy.
+    let config =
+        "{\n  \"$schema\": \"https://json.schemastore.org/tsconfig\",\n  \"strict\": true\n}\n";
+    let deeper = "{\n  \"paths\": {\n    \"openapi\": \"3\"\n  }\n}\n";
+    let icons = "{\n  \"swagger\": \"<svg/>\"\n}\n";
+    assert_eq!(
+        seen(&[
+            ("tsconfig.json", "", config),
+            ("openapi.json", "", deeper),
+            ("icons.json", "", icons),
+            ("packages/openapi/test/app.openapi.json", "", swagger),
+            ("a.graphql", "", "query A {\n  a\n}\n"),
+            ("vendor/x/api.proto", "", "syntax = \"proto3\";\n"),
+        ]),
+        [""; 0]
+    );
+}
+
+/// A Go package's names that start with a capital are what others see,
+/// but for a program's, a test's and an internal package's.
+#[test]
+fn what_a_go_package_exports_is_seen() {
+    let old = "package a\n\nfunc Run() {}\n\nfunc run() {}\n";
+    let new =
+        "package a\n\nfunc Run(b int) {}\n\nfunc run(c int) {}\n\nfunc (s *server) Serve() {}\n";
+    assert_eq!(
+        seen(&[("a/a.go", old, new)]),
+        ["ContractExported a/a.go:3 func Run(b int) {}"]
+    );
+    let one = "package a\n\nconst (\n\tOne = 1\n)\n";
+    let two = "package a\n\nconst (\n\tOne = 1\n\tTwo = 2\n)\n";
+    assert_eq!(
+        seen(&[("a/b.go", one, two)]),
+        ["ContractExported a/b.go:5 Two = 2"]
+    );
+    for path in ["internal/a/a.go", "a/a_test.go"] {
+        assert_eq!(seen(&[(path, old, new)]), [""; 0], "{path}");
+    }
+    let program = new.replace("package a", "package main");
+    assert_eq!(
+        seen(&[(
+            "cmd/a.go",
+            &old.replace("package a", "package main"),
+            &program
+        )]),
+        [""; 0]
+    );
+    let hidden = "package a\n\nfunc run(c int) {}\n\nfunc (s *server) Serve() {}\n";
+    assert_eq!(
+        seen(&[("a/c.go", "package a\n\nfunc run() {}\n", hidden)]),
+        [""; 0]
+    );
+}
+
+/// JSON that a file of tests names by its path, where tests are kept, is
+/// what a test reads. A name alone may be any file's, and a manifest that a
+/// test reads is still the package's.
+#[test]
+fn data_a_test_reads_is_seen() {
+    let test = "#[test]\nfn replays() {\n    let all = include_str!(\"data/messages.json\");\n    let other = read(\"other.json\");\n    let package = read(\"../pkg/package.json\");\n}\n";
+    let files = |text: &'static str| {
+        [
+            ("tests/a.rs", test),
+            ("tests/data/messages.json", text),
+            ("tests/data/other.json", text),
+            ("pkg/package.json", text),
+        ]
+    };
+    let [facts, look] = in_all(&files("[]\n"), &files("[1]\n"));
+    let all = [facts, look].concat();
+    let pinned: Vec<&String> = (all.iter())
+        .filter(|seen| seen.starts_with("Contract"))
+        .collect();
+    assert_eq!(pinned, ["ContractPinned tests/data/messages.json [1] -"]);
+}
+
+/// What a published package's entry exports is seen where it changes, and
+/// nowhere else.
+#[test]
+fn what_a_published_package_exports_is_seen() {
+    let lib = "pub use a::B;\n\npub fn c() {\n    1;\n}\n";
+    let more = "pub use a::{B, D};\n\npub fn c() {\n    1;\n}\n";
+    let body = "pub use a::B;\n\npub fn c() {\n    2;\n}\n";
+    let index = "export { a } from \"./a\";\n";
+    let both = "export { a } from \"./a\";\nexport { b } from \"./b\";\n";
+    let exported = |manifest: (&str, &str), entry: (&str, &str, &str)| {
+        let (path, old, new) = entry;
+        let [facts, look] = in_all(&[manifest, (path, old)], &[manifest, (path, new)]);
+        let all = [facts, look].concat();
+        let all = all.into_iter().filter(|seen| seen.starts_with("Contract"));
+        all.collect::<Vec<_>>()
+    };
+    let crate_ = ("Cargo.toml", "[package]\nname = \"a\"\n");
+    assert_eq!(
+        exported(crate_, ("src/lib.rs", lib, more)),
+        ["ContractExported src/lib.rs pub use a::{B, D}; -"]
+    );
+    assert_eq!(exported(crate_, ("src/lib.rs", lib, body)), [""; 0]);
+    let closed = ("Cargo.toml", "[package]\nname = \"a\"\npublish = false\n");
+    assert_eq!(exported(closed, ("src/lib.rs", lib, more)), [""; 0]);
+    // What a public module of the crate's root declares public too.
+    let module = ("src/m.rs", "pub fn d() {}\n", "pub fn d(e: u8) {}\n");
+    let rooted = |manifest| {
+        let old = [
+            manifest,
+            ("src/lib.rs", "pub mod m;\n"),
+            (module.0, module.1),
+        ];
+        let new = [
+            manifest,
+            ("src/lib.rs", "pub mod m;\n"),
+            (module.0, module.2),
+        ];
+        let [facts, look] = in_all(&old, &new);
+        let all = [facts, look].concat();
+        all.into_iter()
+            .filter(|seen| seen.starts_with("Contract"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rooted(crate_),
+        ["ContractExported src/m.rs pub fn d(e: u8) {} -"]
+    );
+    assert_eq!(rooted(closed), [""; 0]);
+    let named = (
+        "package.json",
+        "{\n  \"name\": \"a\",\n  \"exports\": \"./src/index.ts\"\n}\n",
+    );
+    assert_eq!(
+        exported(named, ("src/index.ts", index, both)),
+        ["ContractExported src/index.ts export { b } from \"./b\"; -"]
+    );
+    // What it names is built, and isn't in the repository.
+    let built = (
+        "package.json",
+        "{\n  \"name\": \"a\",\n  \"main\": \"dist/index.js\"\n}\n",
+    );
+    assert_eq!(exported(built, ("src/index.ts", index, both)), [""; 0]);
+    let private = (
+        "package.json",
+        "{\n  \"name\": \"a\",\n  \"private\": true,\n  \"exports\": \"./src/index.ts\"\n}\n",
+    );
+    assert_eq!(exported(private, ("src/index.ts", index, both)), [""; 0]);
+}
+
+/// A new or changed function that no test names, of all the tests there
+/// are, those the change leaves alone among them. What a test reaches
+/// through its own file isn't, and what's run unnamed can't be told.
+#[test]
+fn what_no_test_names_is_worth_a_look() {
+    let test = "#[test]\nfn it_works() {\n    a::tested();\n    b::caller();\n}\n\n#[test]\nfn it_draws() {\n    draw();\n}\n";
+    let lib = "pub mod a;\npub mod b;\npub mod c;\n";
+    // Of two by one name, a test may call either.
+    let c = "pub fn draw() {\n    crate::b::caller();\n    10;\n}\n";
+    let a = "pub fn tested() {\n    helper();\n    crate::b::draw();\n}\n\nfn helper() {\n    2;\n    3;\n}\n\npub fn shared() {\n    4;\n    5;\n}\n\npub fn untested() {\n    6;\n    7;\n}\n\npub struct S;\n\nimpl Default for S {\n    fn default() -> Self {\n        8;\n        S\n    }\n}\n";
+    let b = "pub fn caller() {\n    crate::a::shared();\n    9;\n}\n\npub fn draw() {\n    11;\n    12;\n}\n";
+    let old = [
+        ("src/lib.rs", lib),
+        ("tests/a.rs", test),
+        ("src/b.rs", "\n"),
+        ("src/c.rs", c),
+    ];
+    let new = [
+        ("src/lib.rs", lib),
+        ("tests/a.rs", test),
+        ("src/a.rs", a),
+        ("src/b.rs", b),
+        ("src/c.rs", c),
+    ];
+    let [facts, look] = in_all(&old, &new);
+    let untested = |all: Vec<String>| -> Vec<String> {
+        all.into_iter()
+            .filter(|seen| seen.starts_with("Untested"))
+            .collect()
+    };
+    assert_eq!(untested(facts), [""; 0]);
+    assert_eq!(
+        untested(look),
+        [
+            "Untested src/a.rs pub fn shared() { -",
+            "Untested src/a.rs pub fn untested() { -",
+        ]
     );
 }

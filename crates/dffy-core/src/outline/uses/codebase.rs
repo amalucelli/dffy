@@ -17,7 +17,7 @@ use crate::diff::{Options, Text};
 use crate::git::{FileChange, Repo, Side, Status};
 use crate::highlight::{Language, Registry, is_type};
 use crate::navigate::{Manifest, Navigator, is_manifest, kept_out};
-use crate::outline::{Facts, Outline};
+use crate::outline::{Facts, Group, Outline};
 
 /// The most files of code, and bytes of them, that a side has for it to be
 /// read.
@@ -39,6 +39,10 @@ pub struct Codebase {
     /// By the [`super::hash`] of a name that it defines nowhere, how many
     /// files have it, tests left out.
     undefined: FxHashMap<u32, usize>,
+    /// The [`super::hash`]es of the names that tests use, however they do.
+    tested: FxHashSet<u32>,
+    /// The [`super::hash`]es of the file names that files with tests have.
+    read_by_tests: FxHashSet<u32>,
     pub(super) twins: Twins,
     words: Words,
     /// [`Codebase::words`] has those of every file, and not of code alone.
@@ -104,13 +108,15 @@ impl Codebase {
         let read = |repo: &Repo| {
             let mut out = Vec::new();
             let mut words = Words::default();
+            let mut read = FxHashSet::default();
             loop {
                 let at = next.fetch_add(1, Ordering::Relaxed);
                 if stop() {
                     return None;
                 }
                 if let Some((path, side)) = files.get(at) {
-                    out.push(whole_file(repo, path, **side, registry, &mut words)?);
+                    let file = whole_file(repo, path, **side, registry, &mut words, &mut read)?;
+                    out.push(file);
                 } else if let Some((path, side)) = rest.get(at - files.len()) {
                     let text = repo.load(path, side).unwrap_or_default();
                     count(&text, &mut words, false);
@@ -118,11 +124,12 @@ impl Codebase {
                     break;
                 }
             }
-            Some((out, words))
+            Some((out, words, read))
         };
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         let mut uses = Uses::default();
         let mut words = Words::default();
+        let mut read_by_tests = FxHashSet::default();
         std::thread::scope(|scope| {
             let workers: Vec<_> = (0..threads.div_ceil(2).min(MOST_THREADS))
                 .map(|_| {
@@ -140,11 +147,12 @@ impl Codebase {
                     let of = words.entry(word).or_default();
                     *of = [of[0] + code, of[1] + rest];
                 }
+                read_by_tests.extend(read.2);
             }
             Some(())
         })?;
         let mut out = Self::of(&uses);
-        (out.words, out.whole) = (words, readable);
+        (out.words, out.whole, out.read_by_tests) = (words, readable, read_by_tests);
         for (path, side) in navigator
             .files_at(b"")
             .filter(|(path, _)| is_manifest(path))
@@ -173,9 +181,12 @@ impl Codebase {
             Some((file.path.clone(), known.collect()))
         });
         let mut named: FxHashMap<u32, FxHashSet<u32>> = FxHashMap::default();
+        let mut tested = FxHashSet::default();
         let defined: FxHashSet<u32> = uses.names.iter().map(|(name, ..)| *name).collect();
         for &(name, file, by) in &uses.mentions {
-            if by.is(Mention::CALLED) && !defined.contains(&name) && !uses.is_tests(file, by) {
+            if uses.is_tests(file, by) {
+                tested.insert(name);
+            } else if by.is(Mention::CALLED) && !defined.contains(&name) {
                 named.entry(name).or_default().insert(file);
             }
         }
@@ -199,6 +210,8 @@ impl Codebase {
             undefined: (named.into_iter())
                 .map(|(name, files)| (name, files.len()))
                 .collect(),
+            tested,
+            read_by_tests: FxHashSet::default(),
             twins,
             words: Words::default(),
             whole: false,
@@ -218,6 +231,26 @@ impl Codebase {
     /// its tests and comments among it. `None` where that has none.
     pub(crate) fn times(&self, word: &[u8]) -> Option<u32> {
         self.words.get(&hash(word)).map(|[code, _]| *code)
+    }
+
+    /// Whether a test of the side names `name`, as anything: a call, a
+    /// value's member, a path's end.
+    #[must_use]
+    pub fn is_named_in_tests(&self, name: &str) -> bool {
+        self.tested.contains(&hash(name.as_bytes()))
+    }
+
+    /// Whether a file of the side that has tests names the file at `path`
+    /// by a path of a folder and more, as one that reads it does: a name
+    /// alone may be any file's.
+    #[must_use]
+    pub fn is_read_by_tests(&self, path: &BStr) -> bool {
+        let starts = std::iter::once(0).chain(path.find_iter("/").map(|at| at + 1));
+        let ends = starts
+            .map(|at| &path[at..])
+            .filter(|end| end.contains(&b'/'));
+        ends.into_iter()
+            .any(|end| self.read_by_tests.contains(&hash(end)))
     }
 
     /// Whether a package of the side that isn't of one of the manifests
@@ -254,6 +287,30 @@ impl Codebase {
             .is_some_and(|package| package.publishes(path))
     }
 
+    /// Whether the file at `path` is where a package that code outside the
+    /// side may use says what's public: a Rust library's root or the root
+    /// of one of the modules it makes public, or a file of the repository
+    /// that a JavaScript package's manifest names as its entry.
+    #[must_use]
+    pub fn is_entry(&self, path: &BStr) -> bool {
+        let Some(package) = self.package(path) else {
+            return false;
+        };
+        let inside = &path[package.folder.len()..];
+        match &package.shows {
+            Shows::Nothing => false,
+            Shows::Everything => package.entries.iter().any(|entry| entry == path),
+            Shows::Modules(modules) => {
+                let Some(inside) = inside.strip_prefix(b"src/") else {
+                    return false;
+                };
+                let module =
+                    (inside.strip_suffix(b"/mod.rs")).or_else(|| inside.strip_suffix(b".rs"));
+                inside == b"lib.rs" || module.is_some_and(|of| modules.iter().any(|m| m == of))
+            }
+        }
+    }
+
     /// The package that the file at `path` is in.
     fn package(&self, path: &BStr) -> Option<&Package> {
         let packages = self.packages.iter();
@@ -268,6 +325,9 @@ struct Package {
     /// Where it is, with the slash after it, if it's in a folder.
     folder: BString,
     shows: Shows,
+    /// The files of the side that a JavaScript package's manifest names as
+    /// what it gives: its `main`, `module`, `types` and `exports`.
+    entries: Vec<BString>,
 }
 
 /// What of a package other packages may use.
@@ -311,9 +371,21 @@ impl Package {
                 });
             Shows::Modules(modules.collect())
         };
+        let entries = if cargo.is_none() && !private {
+            let named = entries(&text).into_iter().map(|entry| {
+                let entry = entry.strip_prefix("./").unwrap_or(&entry);
+                [folder, entry.as_bytes()].concat()
+            });
+            // One that's built isn't in the repository.
+            let there = |entry: &Vec<u8>| navigator.files_at(entry).any(|(path, _)| path == entry);
+            named.filter(there).map(BString::from).collect()
+        } else {
+            Vec::new()
+        };
         Some(Self {
             folder: folder.into(),
             shows,
+            entries,
         })
     }
 
@@ -381,14 +453,16 @@ impl Relied {
     }
 }
 
-/// The file at `path` that `side` has, as if a diff added it; `None` when it
-/// can't be read.
+/// The file at `path` that `side` has, as if a diff added it, with its words
+/// added to `words` and, if it has tests, the names of files it has to
+/// `read`; `None` when it can't be read.
 fn whole_file(
     repo: &Repo,
     path: &BStr,
     side: Side,
     registry: &Registry,
     words: &mut Words,
+    read: &mut FxHashSet<u32>,
 ) -> Option<(BString, Outline, Mentions)> {
     let change = FileChange {
         path: path.to_owned(),
@@ -400,8 +474,47 @@ fn whole_file(
     let diff = repo.file_diff(change, &Options::default()).ok()?;
     let outline = Outline::of(&diff, registry).ok()?;
     let mentions = Mentions::of(&diff, &outline, registry);
-    count(diff.new.bytes(), words, true);
+    let text = diff.new.bytes();
+    count(text, words, true);
+    if outline.group == Group::Tests || outline.items.iter().any(|item| item.test) {
+        let is_part = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/');
+        let paths = text.split(|b| !is_part(b)).map(|mut path| {
+            // Where it's from doesn't change where it ends.
+            while let Some(rest) = (path.strip_prefix(b"../"))
+                .or_else(|| path.strip_prefix(b"./"))
+                .or_else(|| path.strip_prefix(b"/"))
+            {
+                path = rest;
+            }
+            path
+        });
+        let named = paths.filter(|path| path.contains(&b'/') && path.contains(&b'.'));
+        read.extend(named.map(hash));
+    }
     Some((diff.change.path, outline, mentions))
+}
+
+/// The files that the npm manifest `text` names as what its package gives,
+/// as written there.
+fn entries(text: &[u8]) -> Vec<String> {
+    fn strings(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(path) => out.push(path.clone()),
+            serde_json::Value::Object(map) => map.values().for_each(|of| strings(of, out)),
+            serde_json::Value::Array(all) => all.iter().for_each(|of| strings(of, out)),
+            _ => {}
+        }
+    }
+    let Ok(serde_json::Value::Object(manifest)) = serde_json::from_slice(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for key in ["main", "module", "types", "typings", "exports"] {
+        if let Some(value) = manifest.get(key) {
+            strings(value, &mut out);
+        }
+    }
+    out
 }
 
 /// Adds the words of `text`, which is code or isn't, to `words`.

@@ -3,7 +3,8 @@
 //! that's safe.
 //!
 //! It's told by names, as the code writes them, so what's called through
-//! another name isn't seen. Tests, examples and docs say nothing, and
+//! another name isn't seen. Tests, Cargo's examples, Jest's mocks,
+//! Storybook's stories and Cypress's specs say nothing, and Rust's build
 //! scripts only what they keep no secret of.
 //!
 //! To add something that code can do: match it in its language's function,
@@ -19,6 +20,7 @@ use crate::view::Side;
 
 mod secrets;
 
+pub(in super::super) use secrets::has_secret;
 pub(super) use secrets::masked;
 
 /// Whether each place of `kind` is told by its name alone. It's new only
@@ -26,12 +28,7 @@ pub(super) use secrets::masked;
 pub(super) fn is_named(kind: Kind) -> bool {
     matches!(
         kind,
-        Kind::Host
-            | Kind::Program
-            | Kind::RouteAdded
-            | Kind::Secret
-            | Kind::SecretLike
-            | Kind::Setting
+        Kind::Host | Kind::Program | Kind::RouteAdded | Kind::Secret | Kind::Setting
     )
 }
 
@@ -73,42 +70,18 @@ fn is_switch(name: &str) -> bool {
     SWITCHES.contains(&name)
 }
 
-/// Whether the file at `path` is for who reads or tests the rest.
+/// Whether the file at `path` is for who reads or tests the rest, by where
+/// the tool that runs it looks for it: a test's ([`crate::navigate::is_test`]),
+/// Cargo's examples, Jest's `__mocks__`, Storybook's `.stories.` and
+/// Cypress's `cypress` folder.
 pub(super) fn is_apart(path: &BStr) -> bool {
-    const WORDS: [&[u8]; 25] = [
-        b"bench",
-        b"benchmark",
-        b"benchmarks",
-        b"demo",
-        b"demos",
-        b"doc",
-        b"docs",
-        b"e2e",
-        b"example",
-        b"examples",
-        b"fake",
-        b"fixture",
-        b"fixtures",
-        b"mock",
-        b"mocks",
-        b"playground",
-        b"playgrounds",
-        b"playwright",
-        b"sample",
-        b"samples",
-        b"smoke",
-        b"spec",
-        b"specs",
-        b"stories",
-        b"storybook",
-    ];
-    let mut words = path.split(|b| matches!(b, b'/' | b'.' | b'_' | b'-'));
-    // `testenv` and `migrationtest`, but not `attest` and the like.
-    let tests = |word: &[u8]| {
-        let ends = [&b"attest"[..], b"contest", b"latest"];
-        word.starts_with(b"test") || word.ends_with(b"test") && !ends.contains(&word)
-    };
-    words.any(|word| WORDS.contains(&word) || tests(word))
+    let mut folders = path.split(|&b| b == b'/');
+    let name = folders.next_back().unwrap_or_default();
+    let stories = name.split(|&b| b == b'.').any(|part| part == b"stories");
+    crate::navigate::is_test(path)
+        || stories
+        || folders.any(|of| matches!(of, b"__mocks__" | b"cypress"))
+        || (name.ends_with(b".rs") && path.split(|&b| b == b'/').any(|of| of == b"examples"))
 }
 
 /// Whether what code in `language` can do is told by its syntax.

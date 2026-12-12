@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use dffy_core::bstr::{BString, ByteSlice as _};
+use dffy_core::bstr::BString;
 use dffy_core::document::Side;
 use dffy_core::overview::{self, Kind, Lines, Seen, Touch};
 
@@ -85,6 +85,13 @@ impl Page {
             goes: ran.command.clone().map(Goes::Output),
             ..Fact::default()
         }));
+        let contracts = sure.map(|sure| {
+            [
+                contract(&sure.facts, Under::Sure),
+                contract(&sure.look, Under::Look),
+            ]
+        });
+        let [sure_contract, look_contract] = contracts.unwrap_or_default();
         for (what, paths) in &self.model.sure.touches {
             let touched = touched(*what, paths);
             // What changes in them says more.
@@ -92,10 +99,12 @@ impl Page {
                 facts.push(touched);
             }
         }
+        facts.extend(sure_contract);
         facts.extend(self.size_fact());
         if let Some(sure) = sure {
             plain(&sure.facts, Under::Powers, &mut facts);
             plain(&sure.look, Under::Look, &mut facts);
+            facts.extend(look_contract);
             facts.extend((!sure.apart.is_empty()).then(|| {
                 let changes = plural(sure.apart.len(), "separate change");
                 let says = format!("could have been {changes}");
@@ -153,6 +162,14 @@ const WARNINGS: Of = Of("Warnings", ["warning", "warnings"]);
 /// What the files of these kinds are listed under too.
 const DATABASE: &str = "Database";
 const DEPENDENCIES: &str = "Dependencies";
+const CONTRACT: &str = "Contract";
+
+fn is_contract(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::ContractDescribed | Kind::ContractPinned | Kind::ContractExported
+    )
+}
 
 /// How a fact is said.
 #[derive(Clone, Copy)]
@@ -294,7 +311,6 @@ fn words(kind: Kind, places: &[&Seen]) -> Words {
                 ..Power::does("Secrets", each(one, "keys or passwords are written out"))
             })
         }
-        Kind::SecretLike => does("Secrets", "has text that may be a secret"),
         Kind::HostFirst | Kind::Host => first(Power::names("Hosts", "talks to")),
         Kind::SettingFirst | Kind::Setting => {
             let reads = each("reads the setting", "reads the settings");
@@ -330,6 +346,10 @@ fn words(kind: Kind, places: &[&Seen]) -> Words {
             let of = ["public name", "public names"];
             counts(Of("Public names", of), "removed")
         }
+        // Said in a row of their own, by [`contract`].
+        Kind::ContractDescribed | Kind::ContractPinned | Kind::ContractExported => {
+            counts(Of(CONTRACT, ["file", "files"]), "changed")
+        }
         Kind::DependencyAdded => counts(PACKAGES, "added"),
         Kind::DependencyRemoved => counts(PACKAGES, "removed"),
         Kind::DependencyMoved => counts(PACKAGES, "at a new version"),
@@ -338,6 +358,10 @@ fn words(kind: Kind, places: &[&Seen]) -> Words {
         Kind::Unused => {
             let of = ["piece of new code", "pieces of new code"];
             counts(Of("Unused", of), "that nothing uses")
+        }
+        Kind::Untested => {
+            let of = ["new function", "new functions"];
+            counts(Of("Untested", of), "no test calls directly")
         }
         Kind::ErrorDropped => counts(Of("Errors", ["error", "errors"]), "thrown away"),
         Kind::Crash => counts(Of("Crashes", ["place", "places"]), "that can crash"),
@@ -367,7 +391,8 @@ fn words(kind: Kind, places: &[&Seen]) -> Words {
 /// Adds what of `sure` is listed `under` that, what's of the same thing in a
 /// line.
 fn plain(sure: &[overview::Fact], under: Under, out: &mut Vec<Fact>) {
-    let parts = sure.iter().flat_map(|fact| {
+    let facts = sure.iter().filter(|fact| !is_contract(fact.kind));
+    let parts = facts.flat_map(|fact| {
         let all = fact.places.iter();
         let (code, rest): (Vec<&Seen>, Vec<&Seen>) =
             all.partition(|seen| is_unsafe_code(fact.kind, seen));
@@ -448,16 +473,8 @@ fn plain(sure: &[overview::Fact], under: Under, out: &mut Vec<Fact>) {
 
 /// That files of a kind change, the ones at `paths`.
 fn touched(what: Touch, paths: &[BString]) -> Fact {
-    let migrations = || (paths.iter()).all(|path| path.find(b"migrat").is_some());
     let (what, one) = match what {
-        Touch::Database if migrations() => (DATABASE, "migration"),
-        Touch::Database => (DATABASE, "file"),
-        Touch::Api => ("API", "file"),
-        Touch::Access => ("Access", "file"),
-        Touch::Deploy => ("Deployment", "file"),
-        Touch::Infrastructure => ("Infrastructure", "file"),
         Touch::Dependencies => (DEPENDENCIES, "file"),
-        Touch::Configuration => ("Configuration", "file"),
     };
     let goes = Goes::Part {
         name: what.to_owned(),
@@ -480,6 +497,52 @@ fn touched(what: Touch, paths: &[BString]) -> Fact {
         goes: Some(goes),
         ..Fact::default()
     }
+}
+
+/// The files of `sure` that pin a contract, in a row listed `under` that,
+/// each at the line where it first changes.
+fn contract(sure: &[overview::Fact], under: Under) -> Option<Fact> {
+    let mut places: Vec<&Seen> = Vec::new();
+    let all = sure.iter().filter(|fact| is_contract(fact.kind));
+    for seen in all.flat_map(|fact| &fact.places) {
+        if places.iter().all(|place| place.path != seen.path) {
+            places.push(seen);
+        }
+    }
+    let paths: Vec<BString> = places.iter().map(|seen| seen.path.clone()).collect();
+    // Two are said by their folder and name.
+    let short = |path: &BString| {
+        let parts: Vec<&[u8]> = path.split(|&b| b == b'/').collect();
+        match parts.len() {
+            0..=2 => escape(path),
+            n => format!("…/{}", escape(&parts[n - 2..].join(&b'/'))),
+        }
+    };
+    let path = match &paths[..] {
+        [] => return None,
+        [one] => escape(one),
+        [one, two] => format!("{}, {}", short(one), short(two)),
+        _ => String::new(),
+    };
+    Some(Fact {
+        what: CONTRACT.to_owned(),
+        says: vec![piece(plural(paths.len(), "file"), Role::Plain)],
+        path: Some(path).filter(|path| !path.is_empty()),
+        places: (places.iter())
+            .map(|seen| Place {
+                path: seen.path.clone(),
+                side: seen.side,
+                lines: Some(seen.lines.clone()),
+            })
+            .collect(),
+        about: places.iter().map(|_| String::new()).collect(),
+        goes: Some(Goes::Part {
+            name: CONTRACT.to_owned(),
+            paths: Arc::new(paths.into_iter().collect()),
+        }),
+        under,
+        ..Fact::default()
+    })
 }
 
 /// Each of `facts` in `width` columns, in a row where it fits.

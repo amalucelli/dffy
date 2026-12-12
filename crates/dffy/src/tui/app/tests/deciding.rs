@@ -255,16 +255,17 @@ fn bad_news_goes_with_what_it_is_of() {
     f.lacks("1 test removed");
 }
 
-/// The question before an agent runs says that it reads all of it, what goes
-/// with that and how long it takes, and names the agent once the plugin
-/// has.
+/// The question before an agent runs says what leaves the machine: all of
+/// the change, what goes with it, and how long it takes; and names the
+/// agent once the plugin has.
 #[test]
 fn the_question_names_who_reads_the_change() {
     let f = Fixture::with_checks(&["test: true"]);
     f.prompt("Make flags take a number");
     let mut f = Fixture::open(f.dir, &[], (80, 24));
     f.keys(":R");
-    f.has("enter: an agent reads 6 files, your checks and prompts · a few minutes");
+    // What's sent first, and how long it takes as the width lets it.
+    f.has("enter: sends 6 files twice to an agent, your checks and prompts · a few");
     let agent = Agent {
         name: "claude".to_owned(),
         default: true,
@@ -278,9 +279,9 @@ fn the_question_names_who_reads_the_change() {
     f.has("nothing sent");
     f.app.entered = None;
     f.keys("R");
-    f.has("enter: claude reads 6 files, your checks and prompts · a few minutes");
+    f.has("enter: sends 6 files twice to claude, your checks and prompts · a few");
     f.press(Key::Enter);
-    let [(_, prompt)] = f.asks().try_into().expect("one ask");
+    let [(_, prompt), _] = f.asks().try_into().expect("two reads");
     assert!(prompt.contains("Make flags take a number"), "{prompt}");
     assert!(prompt.contains("test"), "{prompt}");
 }
@@ -300,11 +301,11 @@ fn the_question_says_what_a_run_may_do() {
     f.keys(":");
     f.app.event(Event::Agents(Ok(vec![agent()].into())));
     f.keys("R");
-    f.has("claude reads 5 files, runs your own hooks");
+    f.has("sends 5 files twice to claude, runs your own hooks");
     let mut f = Fixture::judged(&[]);
     f.app.event(Event::Agents(Ok(vec![agent()].into())));
     f.keys("R");
-    f.has("up to 2 agents");
+    f.has("sends the change's ");
     f.lacks("runs your own hooks");
 }
 
@@ -326,39 +327,42 @@ fn a_run_that_was_says_what_it_took() {
         still: None,
         with: Some("sonnet · low".to_owned()),
     };
+    // Of both reads of the change.
     for (cost, words, last) in [
         (
-            Some(840_000),
-            "61 turns · $0.84 · first decision after 38s",
+            Some(420_000),
+            "122 turns · $0.84 · first decision after 38s",
             "last time: 2m 10s, $0.84",
         ),
         (
             Some(1_234_567),
-            "61 turns · $1.23 · ",
-            "last time: 2m 10s, $1.23",
+            "122 turns · $2.47 · ",
+            "last time: 2m 10s, $2.47",
         ),
         (
             Some(900),
-            "61 turns · under $0.01 · ",
+            "122 turns · under $0.01 · ",
             "2m 10s, under $0.01",
         ),
         (
             None,
-            "61 turns · 421,100 tokens · ",
+            "122 turns · 842,200 tokens · ",
             "last time: 2m 10s · up to",
         ),
     ] {
         let mut f = Fixture::with_checks(&[]);
         f.keys(":");
         let id = f.ask();
-        let heard = Heard::Used(used(cost));
-        f.app.event(Event::AgentHeard { id, heard });
+        for id in [id, super::summary::twin(id)] {
+            let heard = Heard::Used(used(cost));
+            f.app.event(Event::AgentHeard { id, heard });
+        }
         f.app
             .grouping
             .ran_for(id, [130, 38].map(Duration::from_secs));
         f.answered(id, DECISIONS);
         f.press(Key::Tab);
-        f.has("took 2m 10s · 1 agent · ");
+        f.has("took 2m 10s · 2 agents · ");
         f.has(words);
         let ready = Ready {
             agents: vec![agent.clone()],
@@ -366,7 +370,7 @@ fn a_run_that_was_says_what_it_took() {
         };
         f.app.event(Event::Agents(Ok(ready)));
         f.keys("R");
-        f.has("enter: claude · sonnet · low reads 6 files · ");
+        f.has("enter: sends 6 files twice to claude · sonnet · low · ");
         f.has(last);
         // Where not all of it has room, what's sent goes first.
         git(f.dir.path(), &["config", "dffy.check", "test: true"]);
@@ -378,7 +382,7 @@ fn a_run_that_was_says_what_it_took() {
         }];
         f.app.event(Event::Agents(Ok(agents.into())));
         f.keys("R");
-        f.has(" reads 6 files, your checks · last time: 2m 10s");
+        f.has(" · sonnet · low, your checks · last time: 2m 10s");
     }
 }
 
@@ -564,6 +568,171 @@ fn at_none_left_it_says_whats_next() {
     );
 }
 
+/// A fix says where it goes and that `S` sends it now, the end going first
+/// where there's no room; the top of the page counts those waiting, while an
+/// agent reads too.
+#[test]
+fn a_fix_says_how_it_reaches_your_agent() {
+    let mut f = Fixture::judged(&[]);
+    f.lacks("to send");
+    f.keys("jf");
+    f.press(Key::Enter);
+    f.has("1 fix to send · S sends now");
+    f.keys("G");
+    assert_eq!(f.stake(), "Customer data");
+    f.has("● to be fixed · S sends it now");
+    f.lacks("goes to your agent");
+    f.app.resize(160, 40);
+    f.has("● to be fixed · goes to your agent once you're done here · S sends it now");
+    f.keys("gjfKeep flags under 256");
+    f.press(Key::Enter);
+    f.has("2 fixes to send · S sends now");
+    f.ask();
+    f.has(" READING ");
+    f.has("2 fixes to send · S sends now");
+}
+
+/// `S` sends every fix waiting now, as `enter` does once nothing is left;
+/// once they're taken each says by whom and when, in the next viewer too,
+/// and `u` says it's too late.
+#[test]
+fn s_sends_the_fixes_now() {
+    let mut f = Fixture::judged(&[]);
+    f.keys("S");
+    let status = f.status();
+    assert!(status.contains("no fix waits to be sent"), "{status}");
+    f.did_nothing();
+    f.keys("jf");
+    f.press(Key::Enter);
+    f.keys("fKeep flags under 256");
+    f.press(Key::Enter);
+    f.keys("S");
+    let handoff = f.app.take_handoff().expect("handed over");
+    let Handed::Threads(roots) = handoff.what else {
+        panic!("{:?}", handoff.what);
+    };
+    assert_eq!((roots.len(), handoff.to), (2, To::Anyone));
+    f.has("2 fixes to send");
+    // Threads other than these reaching it say nothing of them.
+    for roots in [vec!["another".to_owned()], roots] {
+        f.app.event(Event::HandedOff {
+            started: Ok("sent 2 threads to claude".to_owned()),
+            left: None,
+            unmarked: None,
+            reached: Some(Reached {
+                to: "claude".to_owned(),
+                roots,
+            }),
+        });
+        f.settle();
+    }
+    f.lacks("to send");
+    f.keys("G");
+    f.sent_to_claude();
+    f.keys("u");
+    let status = f.status();
+    assert!(status.contains("it was sent to claude already"), "{status}");
+    f.sent_to_claude();
+    assert_eq!(f.threads(), 2);
+
+    let mut f = Fixture::open(f.dir, &[], (120, 40));
+    let comments = review::local_file(&f.repo).expect("a file");
+    f.app.set_comments(comments.expect("in a repository"));
+    f.keys(":G");
+    f.sent_to_claude();
+    f.lacks("to send");
+}
+
+/// Fixes reaching an agent once the page is closed are sent all the same,
+/// in the next viewer too.
+#[test]
+fn a_fix_is_sent_with_the_page_closed() {
+    let mut f = Fixture::judged(&[]);
+    f.keys("jf");
+    f.press(Key::Enter);
+    f.keys("S");
+    let handoff = f.app.take_handoff().expect("handed over");
+    f.press(Key::Esc);
+    assert!(f.app.overview.is_none(), "closed");
+    f.reached(handoff.what.roots());
+    f.keys(":G");
+    f.sent_to_claude();
+    f.lacks("to send");
+
+    let mut f = Fixture::open(f.dir, &[], (120, 40));
+    let comments = review::local_file(&f.repo).expect("a file");
+    f.app.set_comments(comments.expect("in a repository"));
+    f.keys(":G");
+    f.sent_to_claude();
+}
+
+/// `h` in the diff sends every open thread of yours, which counts for the
+/// fixes among them: those with your words. One of the agent's words alone
+/// isn't yours, so it isn't sent.
+#[test]
+fn sending_your_open_threads_sends_your_fixes() {
+    let mut f = Fixture::judged(&[]);
+    f.keys("jf");
+    f.press(Key::Enter);
+    f.keys("fKeep flags under 256");
+    f.press(Key::Enter);
+    let (agents, yours) = (f.root_of("customer data"), f.root_of("existing users"));
+    f.press(Key::Esc);
+    f.keys("h");
+    f.press(Key::Enter);
+    let handoff = f.app.take_handoff().expect("handed over");
+    let roots = handoff.what.roots();
+    assert_eq!(roots, [yours], "not {agents}");
+    f.reached(roots);
+    f.keys(":");
+    f.has("1 fix to send · S sends now");
+    f.keys("G");
+    f.sent_to_claude();
+}
+
+impl Fixture {
+    /// The threads with these first comments reached claude.
+    fn reached(&mut self, roots: Vec<String>) {
+        self.app.event(Event::HandedOff {
+            started: Ok("sent to claude".to_owned()),
+            left: None,
+            unmarked: None,
+            reached: Some(Reached {
+                to: "claude".to_owned(),
+                roots,
+            }),
+        });
+        self.settle();
+    }
+
+    /// The first comment of the thread the decision at `stake` became.
+    fn root_of(&self, stake: &str) -> String {
+        use crate::review::groups::decisions::State;
+        let overview = self.app.overview.as_ref().expect("open");
+        let sheet = overview.sheet.as_ref().expect("said");
+        let mut decisions = sheet.decisions.iter();
+        let decision = decisions.find(|of| of.stake.eq_ignore_ascii_case(stake));
+        match &decision.expect("there").state {
+            State::Fixing(root, _) => root.clone(),
+            made => panic!("{stake}: {made:?}"),
+        }
+    }
+
+    /// The decision selected says it was sent to claude, at the hour and
+    /// minute it was, which are the machine's.
+    fn sent_to_claude(&mut self) {
+        let screen = self.screen();
+        let said = "● sent to claude · ";
+        let at = screen.find(said).expect(&screen) + said.len();
+        let digit = u8::is_ascii_digit;
+        let time = matches!(
+            screen.as_bytes()[at..at + 5],
+            [h, hh, b':', m, mm] if [h, hh, m, mm].iter().all(digit)
+        );
+        assert!(time, "{screen}");
+    }
+}
+
 /// What an agent said before its run was stopped stays, and is said to be
 /// less than it all.
 #[test]
@@ -611,7 +780,10 @@ fn the_details_are_a_key_away() {
 fn a_change_not_read_has_what_dffy_is_sure_of() {
     let f = Fixture::with_checks(&["test: make test"]);
     for (path, text) in [
-        ("db/migrations/1.sql", "alter table a add b text;\n"),
+        (
+            "db/migrations/1_add_b.up.sql",
+            "alter table a add b text;\n",
+        ),
         ("package.json", "{}\n"),
         ("web/package.json", "{\"a\": 1}\n"),
     ] {
@@ -750,20 +922,24 @@ fn it_is_ready_once_all_of_it_was_read() {
         f.keys(":");
         let id = f.ask();
         let files = all.then(|| "src/fresh/more.rs".to_owned());
-        let heard = Heard::Read(Some(files.into_iter().collect()));
-        f.app.event(Event::AgentHeard { id, heard });
+        for id in [id, super::summary::twin(id)] {
+            let heard = Heard::Read(Some(files.iter().cloned().collect()));
+            f.app.event(Event::AgentHeard { id, heard });
+        }
         f.answered(id, READY);
         f.has("Nothing left to decide");
         if all {
             f.has(" READY ");
-            f.has("the agent read all but 1 doc");
+            f.has("4 files given · 1 opened");
             f.lacks("not read");
+            f.app.resize(160, 40);
+            f.has("4 files given · 1 opened · 1 doc left out");
         } else {
             f.has(" YOUR CALL ");
             f.has("didn't see the agent open 1");
             f.has("1 file not read");
             f.app.resize(160, 40);
-            f.has("the agent read 4 of 5 files, and not 1 doc");
+            f.has("4 files given · 0 opened · 1 unread · 1 doc left out");
         }
     }
 }
@@ -1047,7 +1223,7 @@ impl Fixture {
         let mut decisions = sheet.decisions.iter();
         let decision = decisions.find(|of| of.stake.eq_ignore_ascii_case(stake));
         let made = &decision.expect("there").state;
-        let (State::Fixing(root) | State::Asked(root)) = made else {
+        let (State::Fixing(root, _) | State::Asked(root)) = made else {
             panic!("{stake}: {made:?}");
         };
         let comments = self.app.comments.as_ref().expect("there");

@@ -1,6 +1,8 @@
 //! The asks that a run makes of agents: one, or when several read a change,
 //! one for each of these readers, some of them at once, and a last one that
-//! puts what they raised in order.
+//! puts what they raised in order. A change is read twice, by readers given
+//! the same files that know nothing of each other: what one read raises is
+//! a sample, and what both do is more likely so.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -16,6 +18,10 @@ use crate::review::session::plural;
 
 /// How many readers read at once.
 const AT_ONCE: usize = 6;
+
+/// How many times a change is read, each share of it by a reader of its
+/// own.
+const READS: usize = 2;
 
 /// The asks of a run have its id, each with its number from 0 above this
 /// many bits, which no run's id comes to.
@@ -61,6 +67,10 @@ pub(super) struct Reader {
     pub(super) end: Option<Result<String, String>>,
     /// It was stopped at its turns, before it said all it would.
     pub(super) out_of_turns: bool,
+    /// Which of the files it's given, by [`super::summary::Described::shares`],
+    /// and of which read it's one.
+    pub(super) share: usize,
+    pub(super) read: usize,
 }
 
 impl Reader {
@@ -81,9 +91,20 @@ enum Last {
 
 impl Asks {
     pub(super) fn new(prepared: Prepared) -> Self {
-        let readers = prepared.prompts.into_iter().map(|prompt| Reader {
-            prompt: Some(prompt),
-            ..Reader::default()
+        let reads = match prepared.asked {
+            Asked::Summary(_) => READS,
+            Asked::Groups(_) => 1,
+        };
+        // The reads of a share side by side, so that both have said what
+        // they raise of it about as early.
+        let shares = prepared.prompts.into_iter().enumerate();
+        let readers = shares.flat_map(|(share, prompt)| {
+            (0..reads).map(move |read| Reader {
+                prompt: Some(prompt.clone()),
+                share,
+                read,
+                ..Reader::default()
+            })
         });
         Self {
             asked: prepared.asked,
@@ -267,8 +288,9 @@ impl Asks {
             Some(agent) => format!("asking {agent}…"),
             None => "asking…".to_owned(),
         };
-        if let [only] = &self.readers[..] {
-            if let Some(progress) = &only.progress {
+        // Of one share, read twice, what the first read does says it.
+        if self.readers.iter().all(|reader| reader.share == 0) {
+            if let Some(progress) = self.readers.iter().find_map(|r| r.progress.as_ref()) {
                 words.push(' ');
                 words.push_str(progress);
             }
@@ -279,7 +301,7 @@ impl Asks {
         let done = self.readers.iter().filter(|r| r.end.is_some()).count();
         let _ = write!(words, " {going} readers at it, {done} of {of} done");
         if let Some(opened) = opened {
-            let _ = write!(words, " · {opened} read");
+            let _ = write!(words, " · {opened}");
         }
         let _ = write!(words, " · {} so far", plural(raised, "decision"));
         words

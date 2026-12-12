@@ -584,9 +584,9 @@ fn outline_repo() -> tempfile::TempDir {
     dir
 }
 
-/// `outline` lists the definitions each code file changes, as `dffy --json
-/// --outline` does, and counts the files of the other groups, which
-/// `groups` lists instead.
+/// `outline` lists the definitions each file changes, of every group unless
+/// `groups` narrows them, as `dffy --json --outline` does, and counts the
+/// files of the groups it leaves out.
 #[test]
 fn outline_lists_the_definitions_each_file_changes() {
     let repo = outline_repo();
@@ -594,6 +594,12 @@ fn outline_lists_the_definitions_each_file_changes() {
     let mut server = Server::start(d);
     initialize(&mut server);
     let code = server.call("outline", r#"{"range":"main~1 main"}"#);
+    assert!(
+        code.text()
+            .starts_with("5 files (code, tests, docs, other) changed"),
+        "every group by default: {}",
+        code.text()
+    );
     let rest = server.call(
         "outline",
         r#"{"range":"main~1 main","groups":["tests","docs","other"]}"#,
@@ -1887,7 +1893,10 @@ fn outline_says_who_uses_what_it_lists() {
     let d = repo.path();
     let mut server = Server::start(d);
     initialize(&mut server);
-    let call = server.call("outline", r#"{"range":"main~1 main","uses":true}"#);
+    let call = server.call(
+        "outline",
+        r#"{"range":"main~1 main","uses":true,"groups":"code"}"#,
+    );
     insta::assert_snapshot!(call.text(), @r"
     3 files (code) changed in main~1 main; in other groups: tests 1
     M src/a.rs +4 -9
@@ -1964,7 +1973,7 @@ impl {name} {{
     write(d, "src/zed.rs", &with_methods("Zed"));
     let mut server = Server::start(d);
     initialize(&mut server);
-    let call = server.call("outline", r#"{"uses":true}"#);
+    let call = server.call("outline", r#"{"uses":true,"groups":"code"}"#);
     insta::assert_snapshot!(call.text(), @r"
     3 files (code) changed in the uncommitted changes
     M src/text.rs +0 -6

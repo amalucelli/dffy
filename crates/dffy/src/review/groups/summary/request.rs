@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use dffy_core::bstr::{BStr, BString, ByteSlice as _};
 use dffy_core::diff::{LineKind, Options};
-use dffy_core::git::{DiffSpec, FileChange, FileDiff, Mode, Repo, Snapshot, Stat};
+use dffy_core::git::{DiffSpec, FileChange, FileDiff, Mode, Repo, Snapshot, Stat, Status};
 use dffy_core::highlight::{DefinitionKind, Registry};
 use dffy_core::navigate::{self, Navigator, Shared, changes_between};
 use dffy_core::outline::{
@@ -28,8 +28,7 @@ use super::{Described, Held, Summary, hashes};
 use crate::plugin::agent::{Cwd, Ends};
 use crate::review::groups::decisions::{Came, Check, LeftOut, is_read};
 use crate::review::groups::request::{
-    Asked, Claims, Diff, KEPT_SECRET, MAX_HELD_BYTES, Prepared, STOPPED, claim, each, going,
-    keeps_secrets, rank,
+    Asked, Claims, Diff, KEPT_SECRET, MAX_HELD_BYTES, Prepared, STOPPED, claim, each, going, rank,
 };
 use crate::review::groups::{Entry, entries, unread};
 use crate::review::model::text::one_line;
@@ -192,7 +191,7 @@ The parts of its code, each with its number, the lines it adds and removes, and 
 ";
 
 const TOUCHED: &str = "\
-Files that matter however few of their lines change, by what they're for.
+Files that matter however few of their lines change, by the tool that reads them.
 
 ";
 
@@ -293,7 +292,8 @@ impl Rules {
     /// CLAUDE.md. A file that's only `@` and a path is the file at that
     /// path, followed once. What's uncommitted starts from HEAD, never the
     /// index or the working tree, so a change can't write the rules it's
-    /// held to. `None` without such a file, or one with nothing in it.
+    /// held to. `None` without such a file, or one with nothing in it, or
+    /// one that may hold secrets.
     fn of(repo: &Repo, spec: DiffSpec) -> Option<Self> {
         let tree = match spec {
             DiffSpec::Uncommitted { head: tree }
@@ -312,6 +312,7 @@ impl Rules {
             // A link's blob is where it points.
             matches!(side.mode(), Mode::File | Mode::Executable).then_some(())?;
             let text = repo.load(path, &side).ok()?;
+            (!overview::keeps_secrets(path, Some(&text))).then_some(())?;
             Some(String::from_utf8_lossy(&text).into_owned())
         };
         let (mut file, mut text) =
@@ -421,24 +422,9 @@ pub(in crate::review::groups) fn prepare(
     let snapshots = spec.and_then(|spec| spec.snapshots(diff.reverse));
     // Of the diff as typed: under `-R` the side it starts from is the other.
     let rules = spec.and_then(|spec| Rules::of(repo, spec));
-    let sides = navigators(repo, &diff, snapshots, registry);
-    // Code is held first.
-    (diff.changes).sort_by_key(|change| rank(Group::of(change.path.as_bstr(), registry)));
-    let mut uses = Uses::default();
-    let mut files = Vec::with_capacity(diff.changes.len());
-    each(
-        repo,
-        diff.changes.clone(),
-        stop,
-        |repo, change| Read::file(repo, &change, &diff.options, sides.as_ref()),
-        |read| files.push(read.put(&mut uses)),
-    )
-    .ok_or(STOPPED)?;
-    let mut change = Change::new(files, uses);
+    let (mut change, sides) = Change::read(repo, &mut diff, snapshots, stop)?;
     let mut codebase = None;
-    if let Some([old, new]) = &sides {
-        change.overview.settle(repo, old, registry);
-        going(stop).ok_or(STOPPED)?;
+    if let Some([_, new]) = &sides {
         codebase = Codebase::read(repo, new, registry, || going(stop).is_none());
         going(stop).ok_or(STOPPED)?;
     }
@@ -520,6 +506,9 @@ impl Read {
         let registry = crate::grammars();
         let Ok(mut diff) = repo.file_diff(change.clone(), options) else {
             let entries = vec![unread(change.path.clone())];
+            let secret = [change.path.as_bstr(), change.old_path()]
+                .into_iter()
+                .any(|path| overview::keeps_secrets(path, None));
             return Self {
                 file: File {
                     hashes: hashes(&entries),
@@ -528,6 +517,8 @@ impl Read {
                     entries,
                     binary: false,
                     diff: None,
+                    secret,
+                    old_secret: false,
                 },
                 mentions: Mentions::default(),
                 reading: Reading::default(),
@@ -559,16 +550,25 @@ impl Read {
             binary: None,
         };
         let entries = entries(&diff, &outline);
-        // Declarations are code: none of one that may hold secrets is told.
-        let secret = keeps_secrets(&diff.change);
-        let evidence = if secret {
+        // Declarations are code: none of one that may hold secrets is told,
+        // nor its diff, whichever version may.
+        // A tool's credentials file holds them by any name it's moved to,
+        // and of one removed there's nothing now to open.
+        let change = &diff.change;
+        let old = overview::keeps_secrets(change.old_path(), Some(diff.old.bytes()));
+        let secret = overview::keeps_secrets(change.path.as_bstr(), Some(diff.new.bytes()))
+            || overview::keeps_secrets(change.old_path(), None)
+            || (old && change.status == Status::Deleted);
+        let old_secret = !secret && old;
+        let held = secret || old_secret;
+        let evidence = if held {
             Evidence::default()
         } else {
             Evidence::of(&diff, registry)
         };
         Self {
             mentions: Mentions::of(&diff, &outline, registry),
-            reading: if secret { Reading::default() } else { reading },
+            reading: if held { Reading::default() } else { reading },
             evidence,
             imports: Imports::default(),
             file: File {
@@ -577,7 +577,9 @@ impl Read {
                 outline,
                 entries,
                 binary: diff.binary,
-                diff: (!secret).then_some(diff),
+                diff: (!held).then_some(diff),
+                secret,
+                old_secret,
             },
         }
     }
@@ -615,13 +617,17 @@ pub(in crate::review::groups) struct File {
     binary: bool,
     /// `None` for one that can't be read, isn't held, or may hold secrets.
     diff: Option<FileDiff>,
+    /// It may hold secrets, by its name or what it holds, and so isn't to
+    /// be read or opened.
+    secret: bool,
+    /// Only its old version may: it's to be opened as it is now, which the
+    /// agent's copy has, without its diff.
+    old_secret: bool,
 }
 
 impl File {
-    /// Whether it may hold secrets on either side.
     fn keeps_secrets(&self) -> bool {
-        let mut paths = self.listed.from.iter().chain([&self.listed.path]);
-        paths.any(|path| overview::keeps_secrets(path.as_bstr()))
+        self.secret
     }
 
     /// What it is, if an agent isn't to read it.
@@ -641,7 +647,7 @@ impl File {
     fn code(&self) -> Option<String> {
         self.is_to_read().then_some(())?;
         let lines = written(self.diff.as_ref()?)?;
-        let long = self.listed.generated && lines.len() > MAX_GENERATED_BYTES;
+        let long = self.listed.marked && lines.len() > MAX_GENERATED_BYTES;
         if long || lines.lines().any(|line| line.len() > MAX_LINE_BYTES) {
             return None;
         }
@@ -662,7 +668,7 @@ fn clip(text: &str, most: usize) -> String {
 /// A change, to make a prompt of.
 pub(in crate::review::groups) struct Change {
     pub overview: Overview,
-    uses: Uses,
+    pub(in crate::review::groups) uses: Uses,
     /// As [`Overview::files`] has them.
     files: Vec<File>,
     hashes: HashMap<String, u64>,
@@ -672,13 +678,41 @@ pub(in crate::review::groups) struct Change {
     facts: Vec<String>,
     /// What its code can do now, as [`Self::facts`] are.
     powers: Vec<String>,
-    /// The files that a key or a password may be written out in.
-    keyed: HashSet<BString>,
     /// By file, the order to read them in, the first at 0.
     risks: Vec<usize>,
 }
 
 impl Change {
+    /// The change of `diff` of `repo` between `snapshots`, its files read
+    /// and which part imports which told: the code first, as it's held
+    /// first. With the sides it was read between, outside git none.
+    pub(in crate::review::groups) fn read(
+        repo: &Repo,
+        diff: &mut Diff,
+        snapshots: Option<[Snapshot; 2]>,
+        stop: &AtomicBool,
+    ) -> Result<(Self, Option<[Navigator; 2]>), String> {
+        let registry = crate::grammars();
+        let sides = navigators(repo, diff, snapshots, registry);
+        (diff.changes).sort_by_key(|change| rank(Group::of(change.path.as_bstr(), registry)));
+        let mut uses = Uses::default();
+        let mut files = Vec::with_capacity(diff.changes.len());
+        each(
+            repo,
+            diff.changes.clone(),
+            stop,
+            |repo, change| Read::file(repo, &change, &diff.options, sides.as_ref()),
+            |read| files.push(read.put(&mut uses)),
+        )
+        .ok_or(STOPPED)?;
+        let mut change = Self::new(files, uses);
+        if let Some([old, _]) = &sides {
+            change.overview.settle(repo, old, registry);
+            going(stop).ok_or(STOPPED)?;
+        }
+        Ok((change, sides))
+    }
+
     /// The change of `files`, which `uses` took in.
     pub(in crate::review::groups) fn new(read: Vec<Put>, uses: Uses) -> Self {
         let listed = read.iter().map(|(file, ..)| file.listed.clone());
@@ -712,7 +746,6 @@ impl Change {
             places: Vec::new(),
             facts: Vec::new(),
             powers: Vec::new(),
-            keyed: HashSet::new(),
             risks: Vec::new(),
         }
     }
@@ -724,20 +757,35 @@ impl Change {
         let sure = self.overview.sure(&self.uses, codebase);
         self.facts = sure.facts.iter().filter_map(fact_line).collect();
         self.powers = power_lines(&sure.facts);
+        // What a key or a password is seen in isn't read or opened, whatever
+        // else said of it.
         let keys = sure.facts.iter().chain(&sure.look);
-        let keys = keys.filter(|fact| matches!(fact.kind, Kind::Secret | Kind::SecretLike));
-        let places = keys.flat_map(|fact| &fact.places);
-        self.keyed = places.map(|seen| seen.path.clone()).collect();
-        self.risks = self.risks();
+        let keys = keys.filter(|fact| fact.kind == Kind::Secret);
+        let keyed: HashSet<&BString> = keys
+            .flat_map(|fact| &fact.places)
+            .map(|seen| &seen.path)
+            .collect();
+        for file in self
+            .files
+            .iter_mut()
+            .filter(|file| keyed.contains(&file.listed.path))
+        {
+            (file.secret, file.old_secret, file.diff) = (true, false, None);
+        }
+        let weighty = sure.facts.iter().filter(|fact| weighs(fact.kind));
+        let weighty: HashSet<&BString> = weighty
+            .flat_map(|fact| &fact.places)
+            .map(|seen| &seen.path)
+            .collect();
+        self.risks = self.risks(&weighty);
     }
 
     /// By file, the order to read them in when that's not all of them: what
-    /// matters however few of its lines change, then existing code that other
-    /// code uses, other existing code, new code, tests and what a program
-    /// wrote.
-    fn risks(&self) -> Vec<usize> {
+    /// matters however few of its lines change, as what it holds or the tool
+    /// that reads it says, then existing code that other code uses, other
+    /// existing code, new code, tests and what says that a program wrote it.
+    fn risks(&self, weighty: &HashSet<&BString>) -> Vec<usize> {
         let kinds = self.overview.touches().into_iter();
-        let kinds = kinds.filter(|of| of.what != Touch::Configuration);
         let touched: HashSet<usize> = kinds.flat_map(|of| of.files).collect();
         let mut used: HashSet<&BStr> = HashSet::new();
         for spot in &self.places {
@@ -749,8 +797,8 @@ impl Change {
         used.extend(breaks.iter().map(|of| of.path));
         let files = self.overview.files().iter().enumerate();
         let risk = |(i, file): (usize, &overview::File)| match file.state {
-            _ if touched.contains(&i) => 0,
-            _ if file.generated && !file.marked => 5,
+            _ if touched.contains(&i) || weighty.contains(&file.path) => 0,
+            _ if file.marked => 5,
             _ if file.group == Group::Tests => 4,
             State::New => 3,
             _ if used.contains(file.path.as_bstr()) => 1,
@@ -802,12 +850,12 @@ impl Change {
         let sizes: Vec<Code> = (self.files.iter())
             .map(|file| match file.code() {
                 _ if !file.is_to_read() => Code::Named,
-                Some(code) if !self.keyed.contains(&file.listed.path) => Code::Sent(code.len()),
-                _ => Code::Open,
+                Some(code) => Code::Sent(code.len()),
+                None => Code::Open,
             })
             .collect();
         split::split(
-            &self.overview,
+            (&self.overview, Some(&self.uses)),
             wanted,
             |i| self.risks[i],
             (room, |i| sizes[i]),
@@ -849,11 +897,10 @@ impl Change {
     }
 
     /// What changes in the files of `share`, as much as `room` bytes hold:
-    /// the riskiest file first, and each of them whole. None of one that a
-    /// key may be written out in.
+    /// the riskiest file first, and each of them whole. None of one that may
+    /// hold secrets.
     fn code(&self, share: Share, room: usize) -> Vec<(usize, String)> {
         let mut files = share.files.to_vec();
-        files.retain(|&file| !self.keyed.contains(&self.files[file].listed.path));
         files.sort_by_key(|&file| self.risks[file]);
         let mut left = room;
         let fits = files.into_iter().filter_map(|file| {
@@ -1006,9 +1053,10 @@ impl Change {
                 if what == "code" && size.new.files > 0 {
                     let _ = write!(out, ", {} of them new", size.new.files);
                 }
-                let generated = self.overview.generated();
-                if what == "other files" && generated.files > 0 {
-                    let _ = write!(out, ", {} of them generated", generated.files);
+                // As the files themselves say.
+                let marked = self.files.iter().filter(|file| file.listed.marked).count();
+                if what == "code" && marked > 0 {
+                    let _ = write!(out, ", {marked} saying that a program wrote them");
                 }
                 out
             })
@@ -1134,15 +1182,21 @@ impl Change {
         out.push_str("\n\n");
     }
 
-    /// The files that aren't to be opened.
+    /// The files that aren't to be opened, and those to open only as they
+    /// are now.
     fn secrets(&self, out: &mut String) {
-        let files = self.files.iter().filter(|file| file.keeps_secrets());
+        let files = (self.files.iter()).filter(|file| file.keeps_secrets() || file.old_secret);
         for (i, file) in files.enumerate() {
             if i == 0 {
                 out.push_str("Files that may hold secrets:\n");
             }
             let path = clip(&file.listed.path.to_str_lossy(), LONGEST);
-            let line = format!("  {path}{KEPT_SECRET}\n");
+            let why = if file.old_secret {
+                OLD_SECRET
+            } else {
+                KEPT_SECRET
+            };
+            let line = format!("  {path}{why}\n");
             if out.len() + line.len() > 4 * MAX_NAMES_BYTES {
                 out.push_str("  and any other like these\n");
                 break;
@@ -1188,8 +1242,6 @@ fn files_list(
         }
         if file.marked {
             line.push_str(", says that a program wrote it");
-        } else if file.generated {
-            line.push_str(", generated or copied in");
         }
         let _ = writeln!(line, " {}", counts(file.added, file.removed));
         if out.len() - start + line.len() > room {
@@ -1234,6 +1286,14 @@ fn cut(mut text: String, most: usize) -> String {
     text
 }
 
+/// Of a file whose old version may hold secrets and whose new one doesn't.
+const OLD_SECRET: &str = ", as its old version may hold secrets: open it only as it is now";
+
+/// In place of a line a check printed that may hold a secret, and of all
+/// it printed when a secret is on several lines.
+const HIDDEN_LINE: &str = "[a line that may hold a secret isn't here]";
+const HIDDEN_LINES: &str = "[what it printed may hold a secret, so it isn't here]";
+
 /// What `checks` say, and the end of what those that failed printed.
 fn checked(out: &mut String, checks: &[Check]) {
     if checks.is_empty() {
@@ -1257,19 +1317,32 @@ fn checked(out: &mut String, checks: &[Check]) {
         }
         piece.push('\n');
         let mut room = FAILED_BYTES;
-        let mut printed: Vec<String> = (end.lines().rev())
+        let holds = |text: &str| overview::keeps_secrets(BStr::new(""), Some(text.as_bytes()));
+        let mut last: Vec<&str> = (end.lines().rev())
             .filter(|line| !line.trim().is_empty())
             .take(FAILED_LINES)
-            .map(|line| {
-                let end = line.char_indices().nth(LONGEST + 1);
-                clip(&line[..end.map_or(line.len(), |(end, _)| end)], LONGEST)
-            })
-            .take_while(|line| {
-                let left = room.checked_sub(line.len());
-                room = left.unwrap_or_default();
-                left.is_some()
-            })
             .collect();
+        last.reverse();
+        // A key's block is on several lines, none of which shows it alone.
+        let rest: Vec<&str> = last.iter().copied().filter(|line| !holds(line)).collect();
+        let mut printed: Vec<String> = if holds(&rest.join("\n")) {
+            vec![HIDDEN_LINES.to_owned()]
+        } else {
+            (last.into_iter().rev())
+                .map(|line| {
+                    if holds(line) {
+                        return HIDDEN_LINE.to_owned();
+                    }
+                    let end = line.char_indices().nth(LONGEST + 1);
+                    clip(&line[..end.map_or(line.len(), |(end, _)| end)], LONGEST)
+                })
+                .take_while(|line| {
+                    let left = room.checked_sub(line.len());
+                    room = left.unwrap_or_default();
+                    left.is_some()
+                })
+                .collect()
+        };
         printed.reverse();
         for line in printed {
             let _ = writeln!(piece, "  {line}");
@@ -1349,6 +1422,25 @@ fn break_line(of: &Break) -> String {
     out
 }
 
+/// Whether what's seen of `kind` makes its file one to read first: what the
+/// code can do now, a contract, SQL that changes what's stored, and what a
+/// package manager reads.
+fn weighs(kind: Kind) -> bool {
+    power(kind).is_some()
+        || matches!(
+            kind,
+            Kind::ContractDescribed
+                | Kind::ContractPinned
+                | Kind::ContractExported
+                | Kind::Dropped
+                | Kind::RowsDeleted
+                | Kind::TableChanged
+                | Kind::DependencyAdded
+                | Kind::DependencyRemoved
+                | Kind::DependencyMoved
+        )
+}
+
 /// What dffy is sure of, when that's worth looking into.
 fn fact_line(fact: &Fact) -> Option<String> {
     let (one, how) = match fact.kind {
@@ -1381,32 +1473,8 @@ fn fact_line(fact: &Fact) -> Option<String> {
 fn power_lines(facts: &[Fact]) -> Vec<String> {
     let mut lines: Vec<(bool, String)> = Vec::new();
     for fact in facts {
-        let (one, how) = match fact.kind {
-            Kind::Secret => ("place", "with a key or password written out"),
-            Kind::SecretLike => ("place", "with what may be a secret"),
-            Kind::HostFirst => ("host", "talked to that no other code talks to"),
-            Kind::Host => ("host", "talked to"),
-            Kind::SettingFirst => ("setting", "read that no other code reads"),
-            Kind::Setting => ("setting", "read from the environment"),
-            Kind::ProgramFirst => ("program", "started that no other code starts"),
-            Kind::Program => ("program", "started"),
-            Kind::ProgramBuilt => ("program", "started that the code doesn't name"),
-            Kind::Shell => ("command", "run by a shell"),
-            Kind::FileWritten => ("place", "that writes files"),
-            Kind::FileDeleted => ("place", "that deletes files"),
-            Kind::PermissionChanged => ("place", "that changes who may use a file"),
-            Kind::TextRun => ("place", "that runs text as code"),
-            Kind::HtmlUnescaped => ("place", "that puts text in a page as HTML"),
-            Kind::SafetyOffFirst => ("safety check", "turned off that's off nowhere else"),
-            Kind::SafetyOff => ("safety check", "turned off"),
-            Kind::WeakSecret => ("secret", "made with what others can guess"),
-            Kind::SqlJoined => ("place", "that joins SQL from pieces of text"),
-            Kind::RouteAdded => ("new route", "that requests come in by"),
-            Kind::Listens => ("place", "that takes connections"),
-            Kind::CookieSet => ("cookie", "set"),
-            Kind::Background => ("task", "started in the background"),
-            Kind::Timed => ("timer", "started"),
-            _ => continue,
+        let Some((one, how)) = power(fact.kind) else {
+            continue;
         };
         let first = matches!(
             fact.kind,
@@ -1435,6 +1503,36 @@ fn power_lines(facts: &[Fact]) -> Vec<String> {
     lines.into_iter().map(|(_, line)| line).collect()
 }
 
+/// What the code can do now that's of `kind`, as a count of what and how.
+fn power(kind: Kind) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
+        Kind::Secret => ("place", "with a key or password written out"),
+        Kind::HostFirst => ("host", "talked to that no other code talks to"),
+        Kind::Host => ("host", "talked to"),
+        Kind::SettingFirst => ("setting", "read that no other code reads"),
+        Kind::Setting => ("setting", "read from the environment"),
+        Kind::ProgramFirst => ("program", "started that no other code starts"),
+        Kind::Program => ("program", "started"),
+        Kind::ProgramBuilt => ("program", "started that the code doesn't name"),
+        Kind::Shell => ("command", "run by a shell"),
+        Kind::FileWritten => ("place", "that writes files"),
+        Kind::FileDeleted => ("place", "that deletes files"),
+        Kind::PermissionChanged => ("place", "that changes who may use a file"),
+        Kind::TextRun => ("place", "that runs text as code"),
+        Kind::HtmlUnescaped => ("place", "that puts text in a page as HTML"),
+        Kind::SafetyOffFirst => ("safety check", "turned off that's off nowhere else"),
+        Kind::SafetyOff => ("safety check", "turned off"),
+        Kind::WeakSecret => ("secret", "made with what others can guess"),
+        Kind::SqlJoined => ("place", "that joins SQL from pieces of text"),
+        Kind::RouteAdded => ("new route", "that requests come in by"),
+        Kind::Listens => ("place", "that takes connections"),
+        Kind::CookieSet => ("cookie", "set"),
+        Kind::Background => ("task", "started in the background"),
+        Kind::Timed => ("timer", "started"),
+        _ => return None,
+    })
+}
+
 /// How many of `one` there are and where, each with what it's called, if
 /// anything.
 fn places_line(places: &[(&Seen, Option<&str>)], one: &str, how: &str) -> String {
@@ -1458,13 +1556,7 @@ fn places_line(places: &[(&Seen, Option<&str>)], one: &str, how: &str) -> String
 
 fn touching(what: Touch) -> &'static str {
     match what {
-        Touch::Database => "Database migrations and schemas",
-        Touch::Api => "API descriptions",
-        Touch::Access => "Permissions, logging in and secrets",
-        Touch::Deploy => "CI and deployment",
-        Touch::Infrastructure => "Infrastructure",
-        Touch::Dependencies => "Dependencies",
-        Touch::Configuration => "Configuration and its examples",
+        Touch::Dependencies => "What a package manager reads, by the names it reads",
     }
 }
 

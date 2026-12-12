@@ -46,20 +46,23 @@ pub struct Reached<'a> {
     pub place: Place,
     /// Whether one does.
     pub reach: Reach,
+    /// Code of other files uses it, tests left out, as all the code there
+    /// is says. False when that isn't read.
+    pub elsewhere: bool,
 }
 
 /// Whether the tests in a test's file at `path` fail when what they use
-/// doesn't work: benchmarks and fixtures don't.
+/// doesn't work: Cargo's benchmarks, in `benches`, don't.
 pub(super) fn checks(path: &BStr) -> bool {
     let mut folders = path.split(|&b| b == b'/');
-    !folders.any(|folder| matches!(folder, b"benches" | b"fixtures"))
+    !folders.any(|folder| folder == b"benches")
 }
 
 /// Whether the file at `path` shows how to use a package, which no test is
-/// for.
+/// for: Cargo's `examples`.
 pub(super) fn is_example(path: &BStr) -> bool {
     let mut folders = path.split(|&b| b == b'/').rev().skip(1);
-    folders.any(|folder| folder == b"examples")
+    path.ends_with(b".rs") && folders.any(|folder| folder == b"examples")
 }
 
 /// The folder of the package that the file at `path` is in, as Cargo lays
@@ -178,7 +181,9 @@ impl Uses {
                 let Some(id) = (def.id.as_deref()).filter(|_| self.is_worth_a_test(at, def)) else {
                     continue;
                 };
+                let known = codebase.and_then(|codebase| codebase.known(path, def));
                 out.push(Reached {
+                    elsewhere: known.is_some_and(|known| known.files > 0),
                     path,
                     item,
                     id,
@@ -186,11 +191,9 @@ impl Uses {
                         side: Side::New,
                         lines: def.lines.0 as usize..def.lines.1 as usize,
                     },
-                    reach: match codebase {
-                        Some(codebase) => {
-                            (codebase.known(path, def)).map_or(Reach::Unknown, |known| known.reach)
-                        }
-                        None => how.get(&at).copied().unwrap_or(Reach::No),
+                    reach: match (codebase, known) {
+                        (Some(_), known) => known.map_or(Reach::Unknown, |known| known.reach),
+                        (None, _) => how.get(&at).copied().unwrap_or(Reach::No),
                     },
                 });
             }

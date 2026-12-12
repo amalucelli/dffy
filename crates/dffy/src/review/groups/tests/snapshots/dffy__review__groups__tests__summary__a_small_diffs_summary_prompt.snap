@@ -82,11 +82,6 @@ The parts of its code, each with its number, the lines it adds and removes, and 
   3. report: +1 -1 in 1 file, 1 edit to what was there
   4. migrations/2_tax, new: +1 in 1 file
 
-Files that matter however few of their lines change, by what they're for.
-
-  Database migrations and schemas: db/migrations/2_tax.sql
-  Configuration and its examples: .env
-
 What could break the code that uses it, the most likely first. Uses are matched by name, in the changed code alone.
 
   pub fn twice(x: u32) -> u32 => pub fn twice(x: u32) -> Option<u32> (src/sum.rs, used in 2 other changed files)

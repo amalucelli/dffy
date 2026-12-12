@@ -249,14 +249,14 @@ fn what_an_agent_opened_says_what_it_read() {
         ("b.rs", b"b"),
         ("gone.rs", b"gone"),
         ("long.rs", b""),
-        ("prod.env", b"KEY=1"),
+        (".env.prod", b"KEY=1"),
     ]);
     let new = f.files(&[
         ("CLAUDE.md", b"New."),
         ("a.rs", b"aa"),
         ("b.rs", b"bb"),
         ("long.rs", long.as_bytes()),
-        ("prod.env", b"KEY=2"),
+        (".env.prod", b"KEY=2"),
     ]);
     let copy = f.copy(&old, &new);
     let contents = copy.contents();
@@ -264,7 +264,11 @@ fn what_an_agent_opened_says_what_it_read() {
         let read = contents.read(opened.iter().copied());
         (read.iter().map(|&i| contents.changed()[i].path.as_bstr())).collect()
     };
-    let parts = &contents.changed()[4].diff;
+    let mut changed = contents.changed().iter();
+    let parts = &changed
+        .find(|file| file.path == "long.rs")
+        .expect("there")
+        .diff;
     assert!(parts.len() > 1, "{parts:?}");
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     assert_eq!(read(&["a.rs", "dffy/diff/b.rs.diff"]), ["a.rs", "b.rs"]);
@@ -275,11 +279,11 @@ fn what_an_agent_opened_says_what_it_read() {
     assert_eq!(read(&["dffy/old/a.rs"]), [""; 0], "what it was");
     assert_eq!(read(&["CLAUDE.md", "dffy/changed.txt"]), [""; 0]);
     // The line in its place says nothing.
-    assert_eq!(read(&["prod.env", "dffy/old/prod.env"]), [""; 0]);
+    assert_eq!(read(&[".env.prod", "dffy/old/.env.prod"]), [""; 0]);
     let unreadable = contents.changed().iter().filter(|file| !file.readable());
     assert_eq!(
         unreadable.map(|f| &f.path).collect::<Vec<_>>(),
-        ["prod.env"]
+        [".env.prod"]
     );
 }
 
@@ -436,33 +440,59 @@ fn a_file_named_as_dffys_is_another() {
 }
 
 /// None of what a file that may hold secrets holds, in whichever of its
-/// versions and wherever it moved, is in a copy.
+/// versions and wherever it moved, is in a copy: one that holds a key by
+/// what's in it, or that a tool keeps credentials in by its name, of the
+/// files the change leaves alone too. A word in a name says nothing.
 #[test]
 fn secrets_are_in_no_copy() {
     let f = Fixture::new();
-    let key = |n: u8| -> Vec<u8> {
-        let lines = (0..20).map(|i| format!("HUSH_{i}={n}\n"));
-        lines.collect::<String>().into_bytes()
+    // Lines that HUSH marks, with a key of GitHub's after them or not.
+    let hush = |n: u8, key: bool| -> Vec<u8> {
+        let mut text = format!("# HUSH={n}\n").repeat(20);
+        if key {
+            // Split, so that this file isn't one that holds a key.
+            let key = ["ghp_aB3dE6fG9", "hJ2kL5mN8pQ1rS4tU7vW0xY3zA6"].concat();
+            text.push_str("token: \"");
+            text.push_str(&key);
+            text.push_str("\"\n");
+        }
+        text.into_bytes()
     };
     let old = f.files(&[
-        (".env", &key(1)),
-        ("certs/server.key", &key(2)),
-        ("config/secrets.yml", &key(3)),
-        ("plain.txt", &key(4)),
+        (".env", &hush(1, false)),
+        ("certs/server.key", &hush(2, false)),
+        ("config/database.yml", &hush(3, true)),
+        ("config/kept.yml", &hush(7, true)),
+        ("src/conf.rs", &hush(9, true)),
+        (".npmrc", &hush(4, false)),
     ]);
     let new = f.files(&[
-        (".env", &key(5)),
-        ("config/moved.txt", &key(3)),
-        ("deploy/prod.env", &key(4)),
-        ("certs/CLIENT.PEM", &key(6)),
+        ("src/conf.rs", b"fn clean() {}\n"),
+        // What a tool kept credentials in, by a name of no tool's now.
+        ("config/settings.txt", &hush(4, false)),
+        (".env", &hush(5, false)),
+        (".env.sample", &hush(8, true)),
+        ("config/moved.txt", &hush(3, true)),
+        ("config/kept.yml", &hush(7, true)),
+        ("deploy/secrets.toml", b"port = 8080\n"),
+        ("certs/CLIENT.PEM", &hush(6, true)),
         ("src/secrets.rs", b"fn kept() {}\n"),
     ]);
     let copy = f.copy(&old, &new);
     let files = files(&copy);
     for (name, text) in &files {
-        assert!(!text.contains("HUSH"), "{name}: {text}");
+        assert!(
+            !text.contains("HUSH") && !text.contains("ghp_"),
+            "{name}: {text}"
+        );
     }
+    // A name of no tool's, of a file without a key in it.
+    assert_eq!(files["deploy/secrets.toml"], "port = 8080\n");
     assert_eq!(files["src/secrets.rs"], "fn kept() {}\n");
+    let withheld = "dffy: it may hold secrets, so what's in it isn't here.\n";
+    for name in [".env.sample", "config/kept.yml", "certs/CLIENT.PEM"] {
+        assert_eq!(files[name], withheld, "{name}");
+    }
     assert_eq!(
         files[".env"],
         "dffy: it may hold secrets, so what's in it isn't here.\n"
@@ -470,6 +500,18 @@ fn secrets_are_in_no_copy() {
     assert!(
         files["dffy/changed.txt"]
             .starts_with("changed .env  (it may hold secrets, so what's in it isn't here)\n")
+    );
+    // A key taken out: what was there isn't here, and what's there now is.
+    assert_eq!(files["src/conf.rs"], "fn clean() {}\n");
+    assert_eq!(files["dffy/old/src/conf.rs"], withheld);
+    let diff = &files["dffy/diff/src/conf.rs.diff"];
+    assert!(diff.contains("+fn clean() {}\n"), "{diff}");
+    let notes = &files["dffy/not-as-is.txt"];
+    assert!(
+        notes.contains(
+            "src/conf.rs: its diff's removed lines may hold secrets, so they aren't here\n"
+        ),
+        "{notes}"
     );
 }
 
@@ -497,6 +539,8 @@ fn what_instructs_an_agent_is_there_by_another_name() {
         "CLAUDE.local.md",
         "CLAUDE.md",
         "GEMINI.md",
+        "GEMINI.local.md",
+        "CRUSH.local.md",
         "a/b/Claude.md",
         "a/b/aGENTS.mD",
         "a/.CLAUDE/commands/x.md",
@@ -517,6 +561,8 @@ fn what_instructs_an_agent_is_there_by_another_name() {
             "claude.local.md",
             "claude.md",
             "gemini.md",
+            "gemini.local.md",
+            "crush.local.md",
             "skill.md",
             "copilot-instructions.md",
             ".mcp.json",

@@ -1,6 +1,6 @@
-//! What looks like a key or a password on a line of any file: by the shape
-//! that those who give it out give it, or by its name and how little of it
-//! reads as words. It's never told whole.
+//! What a key is on a line of any file, by the shape that those who give it
+//! out give it: a token's documented start, or a private key's block. It's
+//! never told whole.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -10,7 +10,7 @@ use tree_sitter::Node;
 
 use super::super::reader::Reader;
 use super::super::{Kind, hash};
-use super::{reads, words_of};
+use super::reads;
 
 /// What keys open with, with how many follow at least.
 const OPENS: [(&[u8], usize); 20] = [
@@ -78,18 +78,27 @@ impl Reader<'_> {
             from = found.end;
             let text = &line[found];
             let next = (at + 1 < self.text.len()).then(|| self.text.line(at + 1));
-            let kind = if text.starts_with(BEGINS.as_bytes()) {
-                has_body(text, next).then_some(Kind::Secret)
-            } else if is_key(text) {
-                Some(Kind::Secret)
-            } else {
-                Some(Kind::SecretLike)
-            };
-            if let Some(kind) = kind {
-                self.put(kind, at..at + 1, hash(text));
+            if !text.starts_with(BEGINS.as_bytes()) || has_body(text, next) {
+                self.put(Kind::Secret, at..at + 1, hash(text));
             }
         }
     }
+}
+
+/// Whether any line of `text` has what [`Kind::Secret`] is seen at.
+pub(in super::super::super) fn has_secret(text: &[u8]) -> bool {
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let mut from = 0;
+        while let Some(found) = secret(line, from) {
+            from = found.end;
+            let found = &line[found];
+            if !found.starts_with(BEGINS.as_bytes()) || has_body(found, lines.peek().copied()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Whether the key that `text` opens is there, on its line or on the `next`,
@@ -151,7 +160,7 @@ fn secret(line: &[u8], from: usize) -> Option<Range<usize>> {
         {
             return Some(start..line.trim_ascii_end().len());
         }
-        if is_key(&line[start..end]) || is_random(&line[start..end]) && is_named(line, start..end) {
+        if is_key(&line[start..end]) {
             return Some(start..end);
         }
     }
@@ -183,7 +192,8 @@ fn varied(text: &[u8]) -> usize {
     seen.iter().filter(|seen| **seen).count()
 }
 
-/// Whether `text` is there in place of a secret.
+/// Whether `text`, what follows a key's start, is there in place of one, as
+/// docs and samples write them.
 fn is_made_up(text: &[u8]) -> bool {
     const SAYS: [&str; 11] = [
         "1234567",
@@ -200,69 +210,4 @@ fn is_made_up(text: &[u8]) -> bool {
     ];
     let text = text.to_ascii_lowercase();
     SAYS.iter().any(|of| text.contains_str(of))
-}
-
-/// Whether `text` reads as no words.
-fn is_random(text: &[u8]) -> bool {
-    const LEAST: usize = 20;
-    let class = |b: &u8| match b {
-        b'a'..=b'z' => 0,
-        b'A'..=b'Z' => 1,
-        b'0'..=b'9' => 2,
-        _ => 3,
-    };
-    let turns = text.windows(2).filter(|pair| {
-        let [a, b] = [class(&pair[0]), class(&pair[1])];
-        a != b && a < 3 && b < 3
-    });
-    text.len() >= LEAST
-        && text.iter().any(u8::is_ascii_digit)
-        && turns.count() * 4 >= text.len()
-        && varied(text) >= 10
-        && !is_made_up(text)
-}
-
-/// Whether what's quoted at `at` of `line` is all of what's kept under a
-/// name that says it's secret.
-fn is_named(line: &[u8], at: Range<usize>) -> bool {
-    const IS: [&[u8]; 6] = [
-        b"apikey",
-        b"passwd",
-        b"password",
-        b"secret",
-        b"token",
-        b"accesskey",
-    ];
-    let (before, after) = (&line[..at.start], &line[at.end..]);
-    let Some(&quote) = before.last().filter(|b| b"\"'`".contains(b)) else {
-        return false;
-    };
-    // It may be padded.
-    if after.trim_start_with(|c| c == '=').first() != Some(&quote) {
-        return false;
-    }
-    let before = before[..before.len() - 1].trim_ascii_end();
-    if before.contains_str("example") {
-        return false;
-    }
-    let Some(before) = before
-        .strip_suffix(b"=")
-        .or_else(|| before.strip_suffix(b":"))
-    else {
-        return false;
-    };
-    let before = before.strip_suffix(b":").unwrap_or(before).trim_ascii_end();
-    let before = before.trim_end_with(|c| matches!(c, '"' | '\'' | '[' | ']'));
-    let start = before
-        .iter()
-        .rposition(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')));
-    let words = words_of(&before[start.map_or(0, |at| at + 1)..]);
-    let has = |of: &[&[u8]]| words.iter().any(|word| of.contains(&&**word));
-    let pair = |a: &[u8], b: &[u8]| words.windows(2).any(|of| of[0] == a && of[1] == b);
-    let is =
-        has(&IS) || pair(b"api", b"key") || pair(b"private", b"key") || pair(b"access", b"key");
-    // What's of one, for all to know.
-    is && !has(&[
-        b"address", b"hash", b"id", b"name", b"public", b"type", b"url",
-    ])
 }

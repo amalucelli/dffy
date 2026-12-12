@@ -70,6 +70,8 @@ fn model(files: &[FileDiff], read: bool) -> Model {
         sides: &sides,
         options: &options,
         places: true,
+        subject: None,
+        only: None,
     };
     gather.model(&links, read.then_some(&whole), (None, &[]), None, registry)
 }
@@ -125,6 +127,8 @@ fn the_places_wait_for_the_rest_of_the_code() {
             sides: &sides,
             options: &options,
             places,
+            subject: None,
+            only: None,
         };
         let model = gather.model(&links, Some(&whole), (None, &[]), None, crate::grammars());
         model.told.expect("every file's read").places.is_some()
@@ -151,6 +155,8 @@ fn a_file_may_be_read_before_it_is_listed() {
             sides: &sides,
             options: &options,
             places: false,
+            subject: None,
+            only: None,
         };
         let model = gather.model(&links, Some(&whole), (None, &[]), None, crate::grammars());
         model.told.expect("told").edits
@@ -161,7 +167,7 @@ fn a_file_may_be_read_before_it_is_listed() {
         ..Facts::default()
     };
     gather.read("src/a.rs".into(), facts);
-    assert_eq!(edits(), []);
+    assert_eq!(edits(), Vec::<usize>::new());
     gather.list(vec![(file.change, Counts::default())]);
     assert_eq!(edits(), [1]);
 }
@@ -184,6 +190,8 @@ fn files_that_could_not_be_read_are_counted() {
             sides: &sides,
             options: &options,
             places: false,
+            subject: None,
+            only: None,
         };
         let model = gather.model(&links, Some(&whole), (None, &[]), None, crate::grammars());
         model.told.expect("told").unread

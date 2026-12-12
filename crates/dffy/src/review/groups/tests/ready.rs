@@ -277,13 +277,14 @@ fn a_line_that_breaks_off_holds_it_back() {
     assert_eq!(stakes(&f.sheet(&grouping)), ["API"]);
     let cost = raises("cost", "8-9");
     grouping.heard(1, &format!("{}\n\n", &cost[..40]));
-    let failed = Said::Answered(Err("claude failed: was killed".to_owned()));
-    let (taking, _) = grouping.said(1, failed);
+    let failed = || Said::Answered(Err("claude failed: was killed".to_owned()));
+    let (taking, _) = both_said(&mut grouping, 1, failed);
     grouping.taken(1, taking.expect("what it said").take(), None);
     f.accept_all(&mut grouping);
     let sheet = f.sheet(&grouping);
     assert!(sheet.partial, "{sheet:?}");
-    let why = "claude didn't finish reading it, 1 decision it raised can't be shown";
+    let why =
+        "2 of 2 readers failed: claude failed: was killed, 1 decision it raised can't be shown";
     assert_eq!(sheet.headline, Headline::YourCall(why.to_owned()));
 }
 
@@ -388,7 +389,8 @@ fn what_nobody_read_isnt_ready() {
         ("tests/helper.rs", b"", b"fn sends() {}\n", As::Sent),
         ("src/gone.rs", b"fn checks() {}\n", b"", As::Sent),
         ("vendor/lib/a.js", b"", b"steal();\n", As::Sent),
-        ("vendor/lib/a.rs", b"", much.as_bytes(), As::Opened),
+        // What a path says of it is no reason not to send it.
+        ("vendor/lib/a.rs", b"", much.as_bytes(), As::Sent),
         ("web/app.min.js", b"", min.as_bytes(), As::Opened),
         ("src/app.js", b"", min.as_bytes(), As::Opened),
         ("src/gen.rs", b"", generated.as_bytes(), As::Opened),
@@ -415,14 +417,15 @@ fn what_nobody_read_isnt_ready() {
         let sheet = f.sheet(&grouping);
         let read = sheet.read.expect("known").words();
         let expected = match how {
+            // What's in the prompt is given, and only sum.rs is opened.
             As::Opened => {
                 let why = "dffy didn't see claude open 1 file";
                 assert_eq!(*sheet.unread, [path]);
-                assert_eq!(read, "1 of 2 files", "{path}");
+                assert_eq!(read, "1 file given · 1 opened · 1 unread", "{path}");
                 Headline::YourCall(why.to_owned())
             }
             As::Sent => {
-                assert_eq!(read, "2 of 2 files", "{path}");
+                assert_eq!(read, "2 files given · 1 opened", "{path}");
                 Headline::Ready
             }
             As::LeftOut(left_out) => {
@@ -442,7 +445,8 @@ fn what_an_agent_was_sent_it_read() {
     for (extra, read) in [(None, Some((1, 1))), (Some("vendor/a.js"), None)] {
         let f = Fixture::new();
         if let Some(extra) = extra {
-            f.changes(extra, b"", "copied();\n".repeat(1000).as_bytes());
+            let long = format!("copied(\"{}\");\n", "y".repeat(2100));
+            f.changes(extra, b"", long.as_bytes());
         }
         let mut grouping = Grouping::default();
         f.summarize(&mut grouping, 1);
@@ -458,8 +462,8 @@ fn what_an_agent_was_sent_it_read() {
     let mut grouping = Grouping::default();
     f.summarize(&mut grouping, 1);
     grouping.heard(1, &format!("{SAYS}\n"));
-    let failed = Said::Answered(Err("no".to_owned()));
-    let taking = grouping.said(1, failed).0.expect("what it said");
+    let failed = || Said::Answered(Err("no".to_owned()));
+    let taking = both_said(&mut grouping, 1, failed).0.expect("what it said");
     grouping.taken(1, taking.take(), None);
     assert_eq!(f.sheet(&grouping).read, None, "it failed");
 }

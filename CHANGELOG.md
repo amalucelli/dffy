@@ -16,18 +16,27 @@ The big changes in each release. Plugins and features marked experimental can st
 - **Groups by an agent** (experimental): `` ` `` in the outline has your coding agent sort the outline into groups by what they do, the riskiest first, explain each, and leave the problems it found as threads only you see. It asks before sending your code. It needs `dffy-agent`. See [docs/viewer.md](docs/viewer.md#groups-by-an-agent).
 - **`agent-model` and `agent-effort`** in the config pick the model your agent answers with, and how hard it thinks, such as a faster one to read a change. See [docs/config.md](docs/config.md).
 - The MCP tool `outline` and `dffy --json --outline` give agents the same outline. See [docs/mcp.md](docs/mcp.md) and [docs/json.md](docs/json.md).
+- The overview says when a change touches a contract: a description in a format made for one, such as a `.proto` or an OpenAPI file, JSON that a test reads, or what a package exports by its language's rules. It lists, as worth a look, the new or changed functions that no test names. See [docs/viewer.md](docs/viewer.md#the-overview).
 
 ### Changed
 
-- Go to definition ranks definitions in `tests.rs` files and in `fixtures/` and `benches/` folders as tests.
+- What's held back from an agent as it may hold secrets is a file with a provider's token or a private key in it, or one a tool keeps credentials in by its own name, such as `.env` or `id_rsa`, case aside. A word such as `secret` or `password` in a path or a key no longer holds a file back. See [docs/plugins.md](docs/plugins.md#summing-up-a-change).
+- Go to definition, the outline and the overview tell tests, generated and vendored code apart by the rules of the tools that run or write them, such as Go's `_test.go`, Jest's `.test.` and Cargo's `tests/` and `benches/`, and lock files by the names package managers write, rather than by words in a path. Rust's `tests.rs` counts as a test's too.
 - The MCP server stops answering a request its client cancels.
 - Decisions by an agent show as Claude or Pi writes each one, not once its message ends.
 - Decisions by an agent: the readers of a large change each get about as much to do, counting the files each opens as well as its lines, and none is left to open code that its prompt had no room for.
 - Decisions by an agent: Claude reads for at most 20 turns, and the page says when a reader ran out of them.
 - Decisions by an agent: `f` and `c` open a box to say in your own words what your agent should change, or what to ask the author, before the thread is made. `f` works on decisions that only you can make too.
+- Decisions by an agent: a fix says it goes to your agent once you're done, and `S` sends every fix waiting now, as `enter` does at the end, the top of the page counting them. Once sent, each says to whom and when, `● sent to claude · 18:14`, and `u` no longer takes it back.
+- Decisions by an agent: a change too large for one run is read in pieces along its map, each after the parts it imports, with its tests and docs. The overview lists them with their lines and whether each is ready, `enter` opens one's decisions and `R` reads the next one not read. The list's headline sums the pieces up: `FAILING`, `HOLD` with the decisions left, `READY` once every piece is, or `YOUR CALL`. After new commits, a piece that was read keeps its files and its decisions while they still fit, and one whose files changed says `changed since read`. A range is kept by its revisions as typed, so `main..topic` keeps its pieces after a push. All of a change's pieces count as one of the 20 diffs kept, and the question before a run says what kept results of older changes it would let go, and what they cost.
+- Decisions by an agent: each change, or piece of one, is read twice, by readers that know nothing of each other. A decision says whether both reads raised it or one did, which goes after, and where the two say the opposite of the same code it's one decision, `the reads disagree`, with both, which no ordering leaves out. Only two reads of the same files agree, and a change whose other read failed says it was read once. The question before a run says what leaves your machine: `sends the change's 148 files twice to claude, apart from 2 credential files`.
+- Decisions by an agent: the page counts the files an agent was given in its prompt apart from those it opened, `146 files given · 31 opened`, and no longer calls what it was given read.
+- Decisions by an agent: what's withheld from an agent as it may hold secrets is a version of a file with a provider's token or a private key in it, the change's files and those around them in its copy, or what a tool keeps credentials in by its own name for it, such as `.env.*` and `.netrc`, and no longer a file whose name has a word like `secrets`. Of a change that takes a key out, only the old version and the lines removed are withheld; the project's rules and what a check printed are checked too. A `README` or `LICENSE` without an extension is read like any file, decisions are ordered by what can't be undone and the harm they do alone, and a test goes to the reader of the code it uses.
+- The MCP tool `outline` lists every group of files when none is named, not only code.
 
 ### Fixed
 
+- Opening a terminal tab works in Rex's panes, which set `REX_BLOCK` and not `REX_SESSION`.
 - Searching for a name's uses no longer crashes on a multi-line string with a line ending in a backslash, as shell scripts have.
 
 ## 0.7.0 (2026-12-09)

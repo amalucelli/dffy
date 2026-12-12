@@ -5,6 +5,7 @@
 //! that says the change isn't read, ask for a run, and only `enter` to the
 //! question that follows starts it: each costs money.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -13,15 +14,16 @@ use dffy_core::diff::Options;
 use dffy_core::document::{Counts, Source};
 use dffy_core::git::{Repo, Revisions, Snapshot};
 
-use super::deciding::{Errand, last_time};
+use super::deciding::{Errand, dollars, last_time};
 use super::listeners::NOTHING_SENT;
 use super::{App, Confirmed, Pane};
 use crate::columns::Columns as _;
 use crate::keys::Action as Act;
 use crate::plugin::agent::{Heard, Place, Said};
 use crate::render::escape;
-use crate::review::groups::decisions::Marks;
+use crate::review::groups::decisions::{Marks, Reads};
 use crate::review::groups::looked::Looked;
+use crate::review::groups::pieces::Dropping;
 use crate::review::groups::request::{Diff, Prepared, Reading};
 use crate::review::groups::summary::Summary;
 use crate::review::groups::{Ask, Groups, Job, Listing, Sorted, State, Subject, Taken, Taking};
@@ -100,6 +102,8 @@ pub(crate) struct Kept {
     looked: Option<Result<Looked, String>>,
     /// What the user decided of it.
     marks: Option<Result<Marks, String>>,
+    /// What a run of it would let go of what's kept of other changes.
+    dropping: Option<Dropping>,
 }
 
 impl Kept {
@@ -111,6 +115,10 @@ impl Kept {
             summary: overview.then(|| subject.kept_summary().map(|kept| kept.map(Box::new))),
             looked: overview.then(|| subject.kept_looked()),
             marks: overview.then(|| subject.kept_marks()),
+            // One that can't be read is said so as the summary isn't.
+            dropping: overview
+                .then(|| subject.dropping().ok().flatten())
+                .flatten(),
         }
     }
 }
@@ -152,9 +160,29 @@ impl App {
             self.message("that's on the overview");
         } else if self.grouping.busy() {
             self.still_running();
+        } else if let Some(why) = self.unpieced() {
+            self.message(why);
         } else {
+            if self.overview.as_ref().is_some_and(|o| o.lists_pieces()) {
+                let Some(next) = self.next_piece() else {
+                    let words = "every piece was read: enter opens one, and R there reads it again";
+                    self.message(words);
+                    return;
+                };
+                self.open_piece(next);
+            }
             self.want_run(Then::SumUp, Job::Summary);
         }
+    }
+
+    /// Why the change can't be read yet, being too large for one run: its
+    /// pieces aren't known until every file is read.
+    fn unpieced(&self) -> Option<&'static str> {
+        let overview = self.overview.as_ref()?;
+        let large = self.overview_reads().is_some_and(Reads::is_pieced);
+        (large && overview.pieces.is_none()).then_some(
+            "it's too large to read at once: it's read in pieces, which show once every file is read",
+        )
     }
 
     /// `` ` ``: asks to have an agent sort the outline's changes into
@@ -169,6 +197,13 @@ impl App {
         let on = self.tree.outlined();
         let opened = self.show_outline();
         if self.piped {
+            return;
+        }
+        if self.shows_piece() {
+            // What's kept and asked would be of the piece, not of the outline.
+            self.message(
+                "the outline is sorted as a whole: go back to the overview's pieces first",
+            );
             return;
         }
         if self.grouping.busy() {
@@ -368,7 +403,12 @@ impl App {
             paths,
         };
         let state = self.state.as_deref();
-        Some(Subject::new(repo, &listing, &self.reviewing, state))
+        let subject = Subject::new(repo, &listing, &self.reviewing, state);
+        let piece = self.overview.as_ref().and_then(|o| o.piece.as_ref());
+        Some(match piece {
+            Some(piece) => subject.piece(&piece.files),
+            None => subject,
+        })
     }
 
     /// Whether what's kept of `subject` shows already, what the overview
@@ -409,6 +449,12 @@ impl App {
         let wanted = job.and_then(|_| self.sort_wanted.take());
         let (groups, unsorted) = parted(kept.groups);
         self.grouping.show(subject.clone(), groups);
+        if let Some(overview) = self.overview.as_mut().filter(|o| o.piece.is_none()) {
+            overview.is_of(&subject);
+        }
+        if let Some(overview) = self.overview.as_mut() {
+            overview.dropping = kept.dropping;
+        }
         let sorted = self.grouping.groups().is_some();
         let had = self.grouping.summary().is_some();
         let unlooked = match kept.looked {
@@ -551,12 +597,11 @@ impl App {
                 let more = |lead: &str| more.map_or(String::new(), |more| format!("{lead}{more}"));
                 let agent = agent("an agent");
                 let before = self.grouping.summary();
-                let again = before.is_some();
                 let last = before
                     .and_then(|before| before.took.as_ref())
                     .map(last_time);
                 // Of what isn't the working tree's, which may be a
-                // stranger's.
+                // stranger's, and which the agent reads a copy of.
                 let theirs = self
                     .snapshots
                     .is_some_and(|of| !of.contains(&Snapshot::Worktree));
@@ -564,28 +609,43 @@ impl App {
                 let still = still.map_or(String::new(), |still| {
                     format!(", {}", escape(still.as_bytes()))
                 });
-                let words = reads.words(&agent, again);
+                let piece = self
+                    .piece_shown()
+                    .map(|(at, of)| format!("piece {at} of {of}"));
+                let words = reads.words(&agent, piece.as_deref(), theirs);
                 let time = last.as_deref().unwrap_or("in a few minutes");
                 let words = format!("{words}, {time}{}{still}", more(", with "));
-                let files = plural(reads.files, "file");
-                let agents = match reads.agents(again) {
-                    1 => String::new(),
-                    n => format!(" · up to {n} agents"),
-                };
+                let agents = format!(" · up to {} agents", reads.agents());
                 let time = match &last {
                     Some(last) => format!(" · {last}"),
-                    None if agents.is_empty() => " · a few minutes".to_owned(),
-                    None => String::new(),
+                    None => " · a few minutes".to_owned(),
                 };
-                let short = format!("enter: {agent} reads {files}");
+                // What leaves the machine is said however short it gets.
+                let files = plural(reads.files, "file");
+                let apart = reads.apart(theirs);
+                let short = match &piece {
+                    Some(piece) => {
+                        format!("enter: sends {piece}, {files}, twice to {agent}{apart}")
+                    }
+                    None => format!("enter: sends {files} twice to {agent}{apart}"),
+                };
+                // What's kept of older changes isn't let go unsaid.
+                let dropping = self.overview.as_ref().and_then(|o| o.dropping);
+                let drops = dropping.map_or(String::new(), |of| {
+                    let changes = plural(of.changes, "older change");
+                    let cost = of
+                        .cost
+                        .map_or(String::new(), |cost| format!(" ({})", dollars(&cost)));
+                    format!(" · drops kept results of {changes}{cost}")
+                });
                 let fits = [
-                    format!("enter: {words} · esc: no"),
-                    format!("enter: {words}"),
-                    format!("{short}{}{still}{agents}{time}", more(", ")),
+                    format!("enter: {words}{drops} · esc: no"),
+                    format!("enter: {words}{drops}"),
+                    format!("{short}{drops}{}{still}{agents}{time}", more(", ")),
                 ];
                 // To be read whole in 80 columns, or else what's sent.
                 let fits = fits.into_iter().find(|of| of.width() <= MOST_ASKED);
-                fits.unwrap_or_else(|| format!("{short}{still}{}{time}{agents}", more(", ")))
+                fits.unwrap_or_else(|| format!("{short}{drops}{still}{}{time}{agents}", more(", ")))
             }
         })
     }
@@ -609,8 +669,15 @@ impl App {
 
     /// The diff shown, to read it as it's shown.
     pub(super) fn diff_shown(&self) -> Diff {
+        let piece = self.overview.as_ref().and_then(|o| o.piece.as_ref());
+        let files: Option<HashSet<&BString>> = piece.map(|piece| piece.files.iter().collect());
         let changes = (self.doc.document.files().iter())
             .filter(|entry| matches!(entry.source(), Source::Repo))
+            .filter(|entry| {
+                files
+                    .as_ref()
+                    .is_none_or(|of| of.contains(&entry.change().path))
+            })
             .map(|entry| entry.change().clone());
         Diff {
             changes: changes.collect(),
@@ -726,6 +793,10 @@ impl App {
         let sorted = self.grouping.shared().cloned();
         let summed = self.grouping.summary().cloned();
         let effects = self.grouping.taken(id, taken, self.comments.as_mut());
+        // What's kept of a piece changed, which the list may show.
+        if let Some(overview) = &mut self.overview {
+            overview.find_again();
+        }
         let found = effects.iter().any(|e| matches!(e, Effect::NewThreads(_)));
         let failed = effects.iter().any(|e| matches!(e, Effect::Fail(_)));
         self.sort_effects(effects);

@@ -5626,7 +5626,7 @@ fn a_change_is_decided_on_the_overview() {
     let repo = repo_to_sort();
     let agents = Agents::new();
     let [users, api] = [
-        r#"{"stake":"existing users","says":"A large number still ends the program","wrong":"it stops while someone uses it.","needs":"fix","proof":[{"path":"src/sum.rs","lines":"7-9"}]}"#,
+        r#"{"stake":"existing users","says":"A large number still ends the program","wrong":"it stops while someone uses it.","harm":4,"needs":"fix","proof":[{"path":"src/sum.rs","lines":"7-9"}]}"#,
         r#"{"stake":"API","says":"Every caller has to expect no sum now","wrong":"other code doesn't build.","proof":[{"path":"src/sum.rs","lines":"3"}]}"#,
     ];
     agents.touch(
@@ -5650,7 +5650,7 @@ fn a_change_is_decided_on_the_overview() {
         t.contains("NOT READ YET") && t.contains(" R  has claude read it")
     });
     let asks = |t: &Term| {
-        let question = "enter: claude reads this whole change, 2 files, in a few minutes";
+        let question = "enter: sends the change's 2 files twice to claude, in a few minutes";
         t.status().contains(question)
     };
     // Held down, the `enter` that asks isn't the answer.
@@ -5728,6 +5728,62 @@ fn a_change_is_decided_on_the_overview() {
     assert_eq!(agents.read("stdin"), "", "asked nothing");
 }
 
+/// A change more than one run reads lists its pieces. `R` has Claude read
+/// the first, twice, of its files alone; `esc` goes back to the list, which
+/// says what came of it.
+#[test]
+fn a_large_change_is_read_in_pieces() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let d = repo.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::write(d.join("README.md"), "# demo\n").expect("write");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "first"]);
+    for (folder, lines) in [("core", 17_000), ("web", 16_000)] {
+        std::fs::create_dir(d.join(folder)).expect("mkdir");
+        let code = "pub fn f() {}\n".repeat(lines);
+        std::fs::write(d.join(folder).join("mod.rs"), code).expect("write");
+    }
+    let agents = Agents::new();
+    agents.answer(r#"{"summary":"Adds functions.","decisions":[]}"#, false);
+    let mut term = agents.spawn(d, 120, 40);
+    term.wait_for("the diffs", |t| t.contains("pub fn f()"));
+    term.send(":");
+    term.wait_for("the pieces", |t| {
+        t.contains("2 PIECES")
+            && t.contains("33,000 lines, too big to review as one")
+            && t.contains("1  core      17,000   not read yet")
+            && t.contains("2  web       16,000   not read yet")
+    });
+    term.send("R");
+    term.wait_for("the question", |t| {
+        t.status()
+            .contains("enter: sends piece 1 of 2, 1 file, twice to claude")
+    });
+    assert_eq!(agents.read("stdin"), "", "asked nothing yet");
+    term.send("\r");
+    // With the other piece not read, what's next is the list.
+    term.wait_for("both reads", |t| {
+        t.contains("piece 1 of 2 · core")
+            && t.contains("Adds functions.")
+            && t.contains("back to the pieces, 1 other not ready")
+            && t.status().contains("claude read the change")
+    });
+    assert!(!term.contains("commit it"), "the change isn't ready");
+    let prompt = agents.read("stdin");
+    assert!(prompt.contains("core/mod.rs") && !prompt.contains("web/mod.rs"));
+    let runs = agents.read("all-args");
+    assert_eq!(runs.lines().count(), 2, "read twice: {runs}");
+    term.send("\r");
+    term.wait_for("the list", |t| {
+        t.contains("1  core      17,000   YOUR CALL")
+            && t.contains("web       16,000   not read yet")
+    });
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
 /// Claude reads a change with the model and the effort the config names,
 /// which the question says, and what that took is in the overview's details
 /// and in the next question.
@@ -5761,7 +5817,7 @@ fn a_run_is_as_configured_and_says_what_it_took() {
     term.wait_for("the agent", |t| t.contains(" R  has claude read it"));
     term.send("R");
     term.wait_for("the question", |t| {
-        let question = "enter: claude · sonnet · low reads 2 files · a few minutes";
+        let question = "enter: sends 2 files twice to claude · sonnet · low · a few minutes";
         t.status().contains(question)
     });
     term.send("\r");
@@ -5772,12 +5828,13 @@ fn a_run_is_as_configured_and_says_what_it_took() {
         "{args}"
     );
     term.send("\t");
+    // Of both reads.
     term.wait_for("what it took", |t| {
-        t.contains(" · took ") && t.contains(" · 1 agent · 61 turns · $0.84")
+        t.contains(" · took ") && t.contains(" · 2 agents · 122 turns · $1.68")
     });
     term.send("\tR");
     term.wait_for("the next question", |t| {
-        t.status().contains(" · last time: ") && t.status().contains(", $0.84")
+        t.status().contains(" · last time: ") && t.status().contains(", $1.68")
     });
     term.send("\x1b");
     term.wait_for("no", |t| t.status().contains("nothing sent"));
@@ -5819,8 +5876,8 @@ fn a_prs_readers_are_held_to_their_turns() {
     term.send("R");
     term.wait_for("the question", |t| t.status().contains("enter: "));
     term.send("\r");
-    term.wait_for("a reader for each folder", |_| {
-        agents.read("all-args").lines().count() == 3
+    term.wait_for("two readers for each folder", |_| {
+        agents.read("all-args").lines().count() == 6
     });
     let runs = agents.read("all-args");
     assert!(

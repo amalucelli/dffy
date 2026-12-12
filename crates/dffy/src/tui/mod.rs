@@ -49,8 +49,8 @@ use dffy_core::git::{
 use dffy_core::watch::{Change, Notice, Plain, Root, Watcher};
 
 pub(crate) use app::{
-    Action, App, Checkout, Errand, FoundAsked, HandTo, Handed, Handoff, Kept, Listening, Sorting,
-    Suggestion, Then, To, Uncommitted, Wrote,
+    Action, App, Checkout, Errand, FoundAsked, HandTo, Handed, Handoff, Kept, Listening, Reached,
+    Sorting, Suggestion, Then, To, Uncommitted, Wrote,
 };
 pub(crate) use tree::bench_all_files;
 pub(crate) use worker::Done;
@@ -229,12 +229,13 @@ pub(crate) enum Event {
     /// The agent plugin said which agent takes a thread and how to start
     /// it, or why none: on `seed`, the thread's prompt, in `dir`, the
     /// working tree; `open` your open threads, how many and how many more
-    /// stay in the other comments file.
+    /// stay in the other comments file, else `roots` the threads it names.
     Handoff {
         seed: String,
         dir: PathBuf,
         to: Result<agent::Handoff, String>,
         open: Option<(usize, usize)>,
+        roots: Vec<String>,
     },
     /// The agent plugin hasn't initialized, so a thread handed to it waits
     /// for it.
@@ -248,6 +249,8 @@ pub(crate) enum Event {
         left: Option<usize>,
         /// Why a session's hand-over has no checkpoint to show its turn.
         unmarked: Option<String>,
+        /// Whom the threads it named reached, once they did.
+        reached: Option<Reached>,
     },
     /// The session it was handed to was called away as its checkpoint was
     /// taken.
@@ -317,9 +320,8 @@ fn deliver(
     }
     reply.send(Ok(object(vec![("prompt", text(seed))])));
     let what = match &handoff.what {
-        Handed::Open { count: 1, .. } => "1 thread".to_owned(),
-        Handed::Open { count, .. } => format!("{count} threads"),
-        Handed::Threads(roots) => format!("{} threads", roots.len()),
+        Handed::Open { roots, .. } if roots.len() == 1 => "1 thread".to_owned(),
+        Handed::Threads(roots) | Handed::Open { roots, .. } => format!("{} threads", roots.len()),
         Handed::Thread(_) => "the thread".to_owned(),
     };
     let handed = Event::HandedOff {
@@ -329,6 +331,10 @@ fn deliver(
         )),
         left: left_of(&handoff),
         unmarked,
+        reached: Some(Reached {
+            to: session.name.clone(),
+            roots: handoff.what.roots(),
+        }),
     };
     events.send(handed).ok();
 }
@@ -1412,7 +1418,8 @@ impl Session<'_> {
                         dir,
                         to,
                         open,
-                    } => self.start_agent(app, (&seed, open), &dir, to)?,
+                        roots,
+                    } => self.start_agent(app, (&seed, open, roots), &dir, to)?,
                     // The files opened outside the diff are looked up again
                     // at the sides the new list was taken from.
                     Event::Refreshed(update) => {
@@ -1881,9 +1888,9 @@ impl Session<'_> {
     /// [`Event::Handoff`].
     fn hand_to_agent(&mut self, app: &mut App, handoff: &Handoff) {
         // Through the channel: the frame is out, and the loop waits next.
-        let open = match handoff.what {
+        let open = match &handoff.what {
             Handed::Thread(_) | Handed::Threads(_) => None,
-            Handed::Open { count, left } => Some((count, left)),
+            Handed::Open { roots, left } => Some((roots.len(), *left)),
         };
         let refuse = |events: &mpsc::Sender<Event>, why: String| {
             let started = Err(why);
@@ -1894,6 +1901,7 @@ impl Session<'_> {
                     started,
                     left,
                     unmarked,
+                    reached: None,
                 })
                 .ok();
         };
@@ -1938,6 +1946,7 @@ impl Session<'_> {
         }
         let dir = std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
         let (config, events) = (self.agent_config.agent.clone(), self.events.clone());
+        let roots = handoff.what.roots();
         match self.agent() {
             Ok(plugin) => {
                 // Before the handoff can come, so it can't be said after.
@@ -1950,6 +1959,7 @@ impl Session<'_> {
                         dir,
                         to,
                         open,
+                        roots,
                     };
                     events.send(handoff).ok();
                 });
@@ -1988,6 +1998,7 @@ impl Session<'_> {
                 started: Err(format!("couldn't send to {name}: {e}")),
                 left,
                 unmarked: None,
+                reached: None,
             };
             self.events.send(handed).ok();
         }
@@ -1998,18 +2009,19 @@ impl Session<'_> {
     /// terminal at `dir`, the working tree, or where it can't open one
     /// running a program, here, the viewer suspended until the agent exits,
     /// as for the editor. `open`, when `seed` points to your open threads,
-    /// is how many, and how many stay in the other comments file.
+    /// is how many, and how many stay in the other comments file; else
+    /// `roots` are the threads it points to.
     fn start_agent(
         &self,
         app: &mut App,
-        (seed, open): (&str, Option<(usize, usize)>),
+        (seed, open, roots): (&str, Option<(usize, usize)>, Vec<String>),
         dir: &Path,
         to: Result<agent::Handoff, String>,
     ) -> io::Result<()> {
         let handoff = match to {
             Ok(handoff) => handoff,
             Err(why) => {
-                app.handed_off(Err(why), open.map(|(_, left)| left), None);
+                app.handed_off(Err(why), open.map(|(_, left)| left), None, None);
                 return Ok(());
             }
         };
@@ -2037,7 +2049,8 @@ impl Session<'_> {
                 // The viewer gives the agent the terminal next, and draws
                 // nothing until it exits.
                 self.events.send(checkpoint(repo.as_ref(), true)).ok();
-                return self.agent_here(app, (&name, &command), dir, (&why, &note));
+                let reached = Reached { to: name, roots };
+                return self.agent_here(app, (reached, &command), dir, (&why, &note));
             }
         };
         let events = self.events.clone();
@@ -2046,6 +2059,10 @@ impl Session<'_> {
             .spawn({
                 let name = name.clone();
                 move || {
+                    let reached = Reached {
+                        to: name.clone(),
+                        roots,
+                    };
                     events.send(checkpoint(repo.as_ref(), true)).ok();
                     let program = Path::new(&opener.program)
                         .file_name()
@@ -2071,6 +2088,7 @@ impl Session<'_> {
                         (Err(e), _) => Err(format!("couldn't run {program}: {e}")),
                     };
                     let handed = Event::HandedOff {
+                        reached: started.is_ok().then_some(reached),
                         started,
                         left: open.map(|(_, left)| left),
                         unmarked: None,
@@ -2080,21 +2098,23 @@ impl Session<'_> {
             });
         if let Err(e) = started {
             let left = open.map(|(_, left)| left);
-            app.handed_off(Err(format!("couldn't start {name}: {e}")), left, None);
+            app.handed_off(Err(format!("couldn't start {name}: {e}")), left, None, None);
         }
         Ok(())
     }
 
     /// Runs the agent `command` names in `dir` on this terminal, as the
     /// editor runs, `why` no tab could, and says `note` after; then the
-    /// list is read again.
+    /// list is read again. Once it ran, the threads it's started on count
+    /// as having `reached` it.
     fn agent_here(
         &self,
         app: &mut App,
-        (name, command): (&str, &[OsString]),
+        (reached, command): (Reached, &[OsString]),
         dir: &Path,
         (why, note): (&str, &str),
     ) -> io::Result<()> {
+        let name = reached.to.as_str();
         let Some(reader) = &self.reader else {
             let why = format!("{why}, and there's no terminal to run {name} on here");
             let started = Err(why);
@@ -2102,6 +2122,7 @@ impl Session<'_> {
                 started,
                 left: None,
                 unmarked: None,
+                reached: None,
             };
             self.events.send(handed).ok();
             return Ok(());
@@ -2120,6 +2141,7 @@ impl Session<'_> {
         match status {
             Ok(status) if status.success() => {
                 app.message(format!("{name} exited; it ran here, as {why}{note}"));
+                app.fixes_reached(&reached);
             }
             Ok(status) => app.message(format!("{name} exited with {status}")),
             Err(e) => app.message(format!("couldn't start {name}: {e}")),
@@ -2773,7 +2795,10 @@ mod tests {
             told_apart: " · edited 3h ago".to_owned(),
         };
         let handoff = Handoff {
-            what: Handed::Open { count: 2, left: 3 },
+            what: Handed::Open {
+                roots: vec!["a".to_owned(), "b".to_owned()],
+                left: 3,
+            },
             file: PathBuf::new(),
             checkout: None,
             to: To::Anyone,
@@ -2802,8 +2827,15 @@ mod tests {
                         taken: Ok(_),
                         handoff: true
                     },
-                    Event::HandedOff { started: Ok(note), left: Some(3), unmarked: None }
+                    Event::HandedOff {
+                        started: Ok(note),
+                        left: Some(3),
+                        unmarked: None,
+                        reached: Some(Reached { to, roots }),
+                    }
                 ] if note == "sent 2 threads to claude · edited 3h ago"
+                    && to == "claude"
+                    && *roots == ["a", "b"]
             ),
             "{} events",
             events.len()

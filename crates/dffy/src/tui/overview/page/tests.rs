@@ -193,6 +193,7 @@ pub(super) fn model() -> Model {
             places: Some(places),
             ..Told::default()
         }),
+        pieces: None,
     }
 }
 
@@ -810,15 +811,12 @@ fn what_else_it_changes_is_under_the_size() {
     use dffy_core::overview::Touch;
     let mut changed = model();
     let paths = |paths: &[&str]| paths.iter().map(|&path| path.into()).collect();
-    changed.sure.touches = vec![
-        (Touch::Database, paths(&["migrations/0014.sql"])),
-        (Touch::Api, paths(&["api/a.proto", "api/b.proto"])),
-    ];
+    changed.sure.touches = vec![(Touch::Dependencies, paths(&["Cargo.toml", "Cargo.lock"]))];
     let rows = shown(&mut page(changed), SIZES[0]);
     let size = rows.iter().position(|row| row.starts_with("Code "));
     assert_eq!(
         rows[size.expect("there") + 1],
-        "Also changes 1 database file · 2 API descriptions"
+        "Also changes 2 package manifest or lock files"
     );
 }
 

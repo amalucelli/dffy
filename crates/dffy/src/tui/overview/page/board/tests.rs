@@ -131,7 +131,9 @@ fn decision(stake: &str, says: &str, wrong: &str, (path, lines): (&str, Range<us
         wrong: Some(wrong.to_owned()),
         asks: None,
         made: None,
+        after: Vec::new(),
         doubt: None,
+        reads: Vec::new(),
         keys: keys.map(own).to_vec(),
         places: vec![Place {
             path: path.into(),
@@ -276,13 +278,21 @@ fn page(said: Said) -> Page {
     let mut page = Page::default();
     let mut model = model();
     let paths = |paths: &[&str]| paths.iter().map(|&path| path.into()).collect();
-    model.sure.touches = vec![
-        (Touch::Database, paths(&["migrations/0042_parcels.sql"])),
-        (
-            Touch::Dependencies,
-            paths(&["go.mod", "go.sum", "web/package.json"]),
-        ),
-    ];
+    model.sure.touches = vec![(
+        Touch::Dependencies,
+        paths(&["go.mod", "go.sum", "web/package.json"]),
+    )];
+    // What the migration's statements say.
+    model.told.as_mut().expect("told").sure.facts = vec![Plain {
+        kind: Kind::TableChanged,
+        places: vec![Seen {
+            path: "migrations/0042_parcels.sql".into(),
+            side: Side::New,
+            lines: 0..3,
+            text: "ALTER TABLE orders ADD COLUMN parcel_id text NOT NULL DEFAULT '';".into(),
+            about: None,
+        }],
+    }];
     page.set_model(model, true);
     page.set_purpose(Purpose::Nothing);
     page.set_layout(layout());
@@ -448,9 +458,9 @@ fn deciding_moves_nothing_under_the_list() {
 fn a_run_moves_nothing() {
     for size in [NARROW, HIGH_ONE, WIDE, LARGE] {
         let mut page = page(not_read());
-        let before = find(&mut page, size, "Database");
+        let before = find(&mut page, size, "Dependencies");
         page.say(reading());
-        assert_eq!(find(&mut page, size, "Database"), before);
+        assert_eq!(find(&mut page, size, "Dependencies"), before);
     }
 }
 
@@ -460,7 +470,9 @@ fn a_fact_has_its_places() {
     let mut page = page(not_read());
     page.step(1);
     assert!(has(&mut page, WIDE, "CREATE INDEX orders_parcel"));
-    assert!(matches!(page.goes(), Some(Goes::File(path)) if path == "migrations/0042_parcels.sql"));
+    assert!(
+        matches!(page.goes(), Some(Goes::Line { path, line: 1, .. }) if path == "migrations/0042_parcels.sql")
+    );
     assert!(!page.deeper(), "it's one place, which shows");
     page.step(1);
     assert!(has(&mut page, WIDE, "▸ go.mod"));
@@ -630,16 +642,62 @@ fn the_map_says_what_was_read() {
         ..reading()
     });
     under(&mut page, "1 file left");
-    assert!(has(&mut page, LARGE, "  read  "));
+    assert!(has(&mut page, LARGE, "  done  "));
     page.say(Said {
         unread: Some(unread),
         ..said(decisions())
     });
     under(&mut page, "1 file not read");
-    assert!(!has(&mut page, LARGE, "  read  "));
+    assert!(!has(&mut page, LARGE, "  done  "));
     page.say(Said {
         unread: Some(Arc::default()),
         ..said(decisions())
     });
     assert!(!has(&mut page, LARGE, "not read"));
+}
+
+/// What pins a contract is a row of its own, under what's proven or what's
+/// worth a look. What no test names is worth a look.
+#[test]
+fn a_contract_has_a_row_of_its_own() {
+    let at = |kind, paths: &[&str]| Plain {
+        kind,
+        places: (paths.iter())
+            .map(|path| Seen {
+                path: (*path).into(),
+                side: Side::New,
+                lines: 2..3,
+                text: "".into(),
+                about: None,
+            })
+            .collect(),
+    };
+    let mut model = model();
+    let sure = &mut model.told.as_mut().expect("told").sure;
+    sure.facts = vec![at(Kind::ContractDescribed, &["api/store.proto"])];
+    sure.look = vec![
+        at(
+            Kind::ContractPinned,
+            &["crates/dffy/tests/fixtures/agent-protocol/messages.json"],
+        ),
+        at(Kind::ContractExported, &["src/lib.rs"]),
+        at(Kind::Untested, &["src/a.rs", "src/b.rs"]),
+    ];
+    let mut page = page(not_read());
+    page.set_model(model, true);
+    page.say(not_read());
+    let in_order = [
+        "SURE",
+        "Contract  1 file  api/store.proto",
+        "WORTH A LOOK",
+        "2 new functions no test calls directly",
+        "Contract  2 files  …/agent-protocol/messages.json, src/lib.rs",
+        "NOT KNOWN",
+    ];
+    let rows = |page: &mut Page| in_order.map(|text| find(page, LARGE, text).1);
+    assert!(
+        rows(&mut page).is_sorted(),
+        "{:#?}",
+        shown(&mut page, LARGE)
+    );
 }

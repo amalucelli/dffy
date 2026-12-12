@@ -47,6 +47,7 @@ use super::view;
 use crate::navigator::client::{self, Cancel, Helper, Helpers, Opened, Pushed, Refused};
 use crate::plugin::{self, Program};
 use crate::print;
+use crate::review::groups::Subject;
 use crate::review::groups::summary::Summary;
 use crate::review::groups::{Entry, Groups, Sorted, entries};
 use crate::review::model::{self, Thread};
@@ -372,6 +373,10 @@ pub(crate) struct OverviewJob {
     pub summary: Option<Arc<Summary>>,
     /// All that changes, once every file is read.
     pub now: Arc<Vec<Changed>>,
+    /// The diff, by which its pieces are kept, once that's known.
+    pub subject: Option<Subject>,
+    /// The files of the piece shown, if one is.
+    pub only: Option<Arc<HashSet<BString>>>,
 }
 
 /// Sorts the changes of `files` as `groups` has them, as `id`.
@@ -1557,6 +1562,8 @@ pub(crate) fn run_pushing(
                 sides,
                 options: &settings.options,
                 places: job.places,
+                subject: job.subject.as_ref(),
+                only: job.only.as_deref(),
             });
             let said = (job.summary.as_deref(), &job.now[..]);
             let gather = job.gather;

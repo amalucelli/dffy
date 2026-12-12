@@ -662,9 +662,10 @@ fn tests_come_after_the_code_they_test() {
     );
 }
 
-/// So do those in a Rust `tests.rs`, a fixture and a benchmark.
+/// So do those in a Rust `tests.rs` and in Cargo's `benches`, and not those
+/// in a folder no tool looks for tests in.
 #[test]
-fn a_tests_module_fixtures_and_benches_come_after_the_code() {
+fn a_tests_module_and_benches_come_after_the_code() {
     let files = [
         ("a/tests.rs", "fn helper() {}\n"),
         ("b/benches/x.rs", "fn helper() {}\n"),
@@ -673,15 +674,13 @@ fn a_tests_module_fixtures_and_benches_come_after_the_code() {
         ("main.rs", "fn main() {}\n"),
     ];
     let mut found = looked_up(&files, "main.rs", "helper", None);
-    assert_eq!(found.remove(0), "z/x.rs:1 function");
+    let mut code: Vec<String> = found.drain(..2).collect();
+    code.sort();
+    assert_eq!(code, ["c/fixtures/x.rs:1 function", "z/x.rs:1 function"]);
     found.sort();
     assert_eq!(
         found,
-        [
-            "a/tests.rs:1 function",
-            "b/benches/x.rs:1 function",
-            "c/fixtures/x.rs:1 function"
-        ]
+        ["a/tests.rs:1 function", "b/benches/x.rs:1 function"]
     );
 }
 

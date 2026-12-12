@@ -921,14 +921,19 @@ fn send_open_threads_hands_every_open_thread_of_yours_over() {
     let handoff = app.take_handoff().expect("handed");
     // d1 and its reply, the whole-file f1, g1 and m1: not octocat's p1 or
     // the resolved r1.
+    let Handed::Open { mut roots, left: 0 } = handoff.what else {
+        panic!("{:?}", handoff.what);
+    };
+    roots.sort();
     assert_eq!(
-        (handoff.what, handoff.file),
-        (Handed::Open { count: 4, left: 0 }, path)
+        (roots, handoff.file),
+        (["d1", "f1", "g1", "m1"].map(str::to_owned).to_vec(), path)
     );
     app.event(Event::HandedOff {
         started: Ok("sent 4 threads to claude".to_owned()),
         left: Some(0),
         unmarked: None,
+        reached: None,
     });
     assert!(
         status(&mut app).contains("sent 4 threads to claude · ' shows its turn"),

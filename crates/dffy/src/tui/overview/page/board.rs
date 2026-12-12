@@ -6,6 +6,7 @@
 //! details, which this turns to and back.
 
 pub(super) mod facts;
+mod pieces;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -17,6 +18,7 @@ use dffy_graph::Drawing;
 
 use self::facts::Fact;
 pub(in crate::tui) use self::facts::Ran;
+pub(in crate::tui) use self::pieces::{Listed, Listing};
 use super::{Block, Goes, Laid, Page, Piece, Purpose, Row, Way, bold, piece, row, strong};
 use crate::columns::Columns as _;
 use crate::render::{Layout, escape};
@@ -127,8 +129,14 @@ pub(in crate::tui) struct Decision {
     pub asks: Option<String>,
     /// What was decided: `✓`, in its color, and `accepted`.
     pub made: Option<(&'static str, Role, String)>,
+    /// Said after that under its code, the last kept where there's no room
+    /// for all: what comes of it.
+    pub after: Vec<String>,
     /// What there's to say of its code as it is now.
     pub doubt: Option<String>,
+    /// Which of its run's two reads raised it: `raised by both reads`, or
+    /// what each said where they disagree.
+    pub reads: Vec<(String, Role)>,
     /// Its keys, and what each does.
     pub keys: Vec<(String, String)>,
     pub places: Vec<Place>,
@@ -204,6 +212,10 @@ pub(super) struct Board {
     layout: Option<Layout>,
     at: Areas,
     writing: Option<Writing>,
+    /// The pieces of a change too large to read at once, while the page
+    /// lists them, and the one selected.
+    pieces: Option<Listed>,
+    piece: usize,
 }
 
 #[derive(Debug)]
@@ -293,6 +305,10 @@ impl Page {
 
     /// The decision selected, if one is.
     pub(in crate::tui) fn decision(&self) -> Option<&Decision> {
+        // The list of pieces has none.
+        if self.board.pieces.is_some() {
+            return None;
+        }
         let at = self.board.decision()?;
         self.board.said.decisions.get(at)
     }
@@ -415,6 +431,14 @@ impl Page {
 
     /// Goes `way` on the decisions' page, as an arrow does.
     pub(super) fn decisions_go(&mut self, way: Way) {
+        if self.board.pieces.is_some() {
+            match way {
+                Way::Up => self.pieces_step(-1),
+                Way::Down => self.pieces_step(1),
+                Way::Left | Way::Right => {}
+            }
+            return;
+        }
         match (self.board.boxed, way) {
             (Some(_), _) => self.box_go(way),
             (None, Way::Up) => self.board.step(-1),
@@ -431,6 +455,9 @@ impl Page {
     /// Selects what's `by` further in the list, the change itself before
     /// the first; with the map's keys, the box.
     pub(super) fn decisions_step(&mut self, by: isize) {
+        if self.board.pieces.is_some() {
+            return self.pieces_step(by);
+        }
         match self.board.boxed {
             Some(at) => {
                 let last = self.boxes().saturating_sub(1);
@@ -491,6 +518,9 @@ impl Page {
     /// Where `enter` goes from the decisions' page.
     pub(super) fn decision_goes(&self) -> Option<Goes> {
         let board = &self.board;
+        if board.pieces.is_some() {
+            return None;
+        }
         if let Some(at) = board.boxed {
             let map = board.map.as_ref()?;
             return Some(map.laid.entries.get(at)?.goes.clone());
@@ -514,6 +544,9 @@ impl Page {
     /// Selects what's at column `x` of the page's row `y`. Returns whether
     /// it was selected already.
     pub(super) fn click_decisions(&mut self, x: usize, y: usize) -> bool {
+        if self.board.pieces.is_some() {
+            return self.click_pieces(y);
+        }
         let at = &self.board.at;
         if at.top.contains(&y) {
             let again = self.on_change();
@@ -621,6 +654,9 @@ impl Page {
         (width, height): (usize, usize),
         theme: &Theme,
     ) {
+        if self.board.pieces.is_some() {
+            return self.draw_pieces(grid, (x, y), (width, height), theme);
+        }
         let end = x + width;
         let high = height >= HIGH;
         let bottom = y + height;
@@ -772,11 +808,21 @@ impl Page {
     fn draw_headline(
         &mut self,
         grid: &mut Grid,
+        at: (usize, usize, usize),
+        high: bool,
+        theme: &Theme,
+    ) -> usize {
+        Self::headline(grid, &self.board.said.headline, at, high, theme)
+    }
+
+    /// Draws `headline`. Returns the row after it.
+    fn headline(
+        grid: &mut Grid,
+        headline: &Headline,
         (x, y, end): (usize, usize, usize),
         high: bool,
         theme: &Theme,
     ) -> usize {
-        let headline = &self.board.said.headline;
         let mut at = x;
         // As high whatever it says, so what's under it stays put.
         let line = if high { y + 1 } else { y };
@@ -1171,7 +1217,8 @@ impl Board {
         let unread = self.said.unread.as_ref();
         let unread = unread.map(|unread| unread.iter().filter(of).count());
         match (self.said.reading, unread) {
-            (true, Some(0)) => Some("read".to_owned()),
+            // Given or opened, which isn't to say read.
+            (true, Some(0)) => Some("done".to_owned()),
             (true, unread) => {
                 let left = unread.unwrap_or(part.paths.len());
                 Some(format!("{} left", plural(left, "file")))
@@ -1421,6 +1468,9 @@ fn words(of: &Decision, room: usize, writing: Option<&mut Writing>) -> Vec<Row> 
         lines.map(move |line| row(0, vec![piece(line, role)]))
     };
     let mut out: Vec<Row> = Vec::new();
+    for (text, role) in &of.reads {
+        out.extend(lines(text, SAYS, *role));
+    }
     if let Some(doubt) = &of.doubt {
         out.extend(lines(doubt, SAYS, Role::Warn));
     }
@@ -1500,7 +1550,16 @@ fn writes(writing: &mut Writing, room: usize) -> Vec<Row> {
 fn keys(of: &Decision, keys: &[(String, String)], width: usize) -> Vec<Row> {
     let mut pieces: Vec<Vec<Piece>> = Vec::new();
     if let Some((sign, role, made)) = &of.made {
-        pieces.push(vec![strong(format!("{sign} {made}"), *role)]);
+        let made = format!("{sign} {made}");
+        let mut after = &of.after[..];
+        let tail =
+            |after: &[String]| -> String { after.iter().flat_map(|text| [" · ", text]).collect() };
+        let mut said = tail(after);
+        while after.len() > 1 && made.width() + said.width() > width {
+            after = &after[1..];
+            said = tail(after);
+        }
+        pieces.push(vec![strong(made, *role), piece(said, Role::Hint)]);
     }
     let caps = keys.iter();
     pieces.extend(caps.map(|(key, does)| vec![cap(key), piece(format!(" {does}"), Role::Plain)]));

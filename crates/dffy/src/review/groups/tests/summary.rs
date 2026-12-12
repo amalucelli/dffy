@@ -89,28 +89,54 @@ fn a_small_diffs_summary_prompt() {
     assert!(bare.contains("\n  src/report.rs +1 -1\n"), "{bare}");
 }
 
-/// A file that may hold secrets is named as one not to open, and one that
-/// was one before its rename is too. Code called as one isn't.
+/// A file that may hold secrets is named as one not to open: one that holds
+/// a key, or that a tool keeps credentials in by its name. One that held a
+/// key before it moved is to be opened only as it is now. Code called as
+/// one isn't, nor is a file whose name has the word.
 #[test]
 fn a_prompt_has_no_secrets() {
-    let mut renamed = diff("config/app.yaml", "key: hidden1\n", "key: hidden2\n");
+    // Split, so that this file isn't one that holds a key.
+    let key = ["ghp_aB3dE6fG9", "hJ2kL5mN8pQ1rS4tU7vW0xY3zA6"].concat();
+    let key = format!("token: \"{key}\"");
+    let mut renamed = diff(
+        "config/app.yaml",
+        &format!("# hidden1\n{key}\n"),
+        "key: hidden2\n",
+    );
     renamed.change.status = Status::Renamed {
-        from: "config/secrets.yaml".into(),
+        from: "config/old.yaml".into(),
         similarity: 50,
     };
     let diffs = [
         diff("src/secrets.go", "", "package a\n\nfunc Shown() {\n}\n"),
         diff(".env", "KEY=hidden3\n", "KEY=hidden4\n"),
-        diff("infra/secrets.hcl", "", "hidden7 = \"hidden8\"\n"),
+        diff(
+            "config/database.yml",
+            "",
+            &format!("password: hidden5\n{key}\n"),
+        ),
+        diff(".env.sample", "", "API_KEY=hidden6\n"),
+        diff("infra/secrets.hcl", "", "region = \"eu\"\n"),
         renamed,
     ];
     let text = summary_prompt(&diffs, &Claims::default());
-    assert!(!text.contains("hidden"), "{text}");
-    for path in [".env", "infra/secrets.hcl", "config/app.yaml"] {
-        let line = format!("  {path}, as it may hold secrets: don't open it\n");
+    assert!(!text.contains("hidden") && !text.contains("ghp_"), "{text}");
+    for path in [".env", "config/database.yml", ".env.sample"] {
+        let line = format!("  {path}, as it may hold secrets: don't open it");
         assert!(text.contains(&line), "{path}: {text}");
     }
-    assert!(!text.contains("secrets.go, as it may"), "{text}");
+    // A key taken out: the file is read as it is now, without its diff.
+    let now = "  config/app.yaml, as its old version may hold secrets: open it only as it is now\n";
+    assert!(text.contains(now), "{text}");
+    // Nothing else of it, nor where a key is in it.
+    let only = "  config/database.yml, as it may hold secrets: don't open it\n";
+    assert!(
+        text.contains(only) && !text.contains("written out on"),
+        "{text}"
+    );
+    for path in ["secrets.go", "secrets.hcl"] {
+        assert!(!text.contains(&format!("{path}, as it may")), "{text}");
+    }
 }
 
 /// A file of new functions, each a line of about 100 bytes.
@@ -172,9 +198,9 @@ fn a_prompt_of_any_size_fits() {
 }
 
 /// A prompt has what changes in each file to read, whole and by the lines'
-/// numbers, so that nothing has to be opened to see that: but for much that
-/// a program wrote, what's too long, and what there's no room for once the
-/// riskiest is in. Those are listed as ones to open.
+/// numbers, so that nothing has to be opened to see that: but for much of
+/// what says a program wrote it, what's too long, and what there's no room
+/// for once the riskiest is in. Those are listed as ones to open.
 #[test]
 fn a_prompt_has_the_code_that_fits() {
     let long = format!("let a = \"{}\";\n", "x".repeat(2000));
@@ -202,15 +228,16 @@ fn a_prompt_has_the_code_that_fits() {
     let new = code("src/new1001.rs").expect("there");
     assert!(sum < new && gone < new, "the riskiest first");
     assert!(code("src/new1002.rs").is_some());
-    assert!(code("vendor/b.js") > Some(new), "what a program wrote last");
+    // A path says nothing of who wrote it: only what says so is held back.
+    assert!(code("vendor/a.js").is_some() && code("vendor/b.js").is_some());
     let (read, open) = text.split_once("\nTo open:\n").expect("a list");
     let (open, _) = open.split_once("\n\n").expect("its end");
-    for path in ["vendor/a.js", "src/gen.rs", "src/long.rs", "src/new1003.rs"] {
+    for path in ["src/gen.rs", "src/long.rs", "src/new1003.rs"] {
         assert_eq!(code(path), None, "{path}");
         assert!(open.contains(&format!("  {path}, ")), "{path}: {open}");
         assert!(!read.contains(&format!("\n  {path}")), "{path}: {read}");
     }
-    assert_eq!(open.lines().count(), 4, "{open}");
+    assert_eq!(open.lines().count(), 3, "{open}");
     let end = text.rfind("\n=== ").expect("some");
     assert!(text[end..].contains("\n\nRead the change now"), "after it");
 }
@@ -326,14 +353,14 @@ fn a_prompt_has_what_the_code_can_do() {
             "1 setting read that no other code reads: SUM_TOKEN at src/send.rs:4",
             "1 program started that no other code starts: ssh at src/send.rs:6",
             "1 place with unsafe code, which no other code has: src/send.rs:7",
-            "1 place with a key or password written out: src/key.rs:2",
             "1 place that writes files: src/send.rs:5",
         ],
         "{text}"
     );
     assert!(text.contains("\n=== src/send.rs\n"), "{text}");
-    let (_, open) = text.split_once("\nTo open:\n").expect("a list");
-    assert!(open.contains("src/key.rs, new"), "{open}");
+    // Of what holds a key only that it's one not to open is told.
+    let secret = "  src/key.rs, as it may hold secrets: don't open it\n";
+    assert!(text.contains(secret), "{text}");
     assert!(!text.contains("sk_l"), "{text}");
     grouping.stop();
 }
@@ -353,6 +380,48 @@ fn a_run_is_given_the_checks_and_what_was_asked() {
     for words in ["\nlint: passed\n", "\n  Make sums safe.\n"] {
         assert!(prompt.contains(words), "{words}: {prompt}");
     }
+
+    // Of what a check printed, no line that may hold a secret.
+    let key = ["ghp_aB3dE6fG9", "hJ2kL5mN8pQ1rS4tU7vW0xY3zA6"].concat();
+    let test = check(
+        "test",
+        Came::Failed {
+            how: "failed".to_owned(),
+            end: format!("auth with {key}\nsum wrapped\n"),
+        },
+        false,
+    );
+    let reading = Grouping::default()
+        .summarize(1, f.subject(), None)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .with(vec![test], None);
+    let prompt = only_prompt(reading.prepare(&f.repo(), f.diff()));
+    assert!(!prompt.contains("ghp_"), "{prompt}");
+    assert!(prompt.contains("\n  sum wrapped\n"), "{prompt}");
+
+    // Nor a key's block, which no line of shows alone.
+    let begin = ["-----BEGIN RSA ", "PRIVATE KEY-----"].concat();
+    let block = format!(
+        "{begin}\n{}\n-----END RSA PRIVATE KEY-----\n",
+        "M".repeat(64)
+    );
+    let test = check(
+        "test",
+        Came::Failed {
+            how: "failed".to_owned(),
+            end: format!("sum wrapped\n{block}"),
+        },
+        false,
+    );
+    let reading = Grouping::default()
+        .summarize(1, f.subject(), None)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .with(vec![test], None);
+    let prompt = only_prompt(reading.prepare(&f.repo(), f.diff()));
+    assert!(
+        !prompt.contains("MMMM") && !prompt.contains("BEGIN RSA"),
+        "{prompt}"
+    );
 }
 
 /// The prompt of `diff` of `f`'s repository, as a run prepares it.
@@ -422,6 +491,13 @@ fn rules_a_change_brings_arent_any() {
     let rules = rules_in(&prompt).unwrap_or_else(|| panic!("{prompt}"));
     assert!(rules.contains("its docs/rules.md"), "{rules}");
     assert!(rules.contains("\n  Sums never wrap.\n"), "{rules}");
+
+    // Nor is a file that may hold secrets, whatever leads to it.
+    let f = Fixture::new();
+    commit(&f, ".npmrc", "registry=https://example.com/\n");
+    commit(&f, "CLAUDE.md", "@.npmrc\n");
+    let prompt = prepared_prompt(&f, f.diff());
+    assert_eq!(rules_in(&prompt), None, "{prompt}");
 }
 
 /// Rules longer than a prompt has room for are cut after a whole line, and
@@ -660,7 +736,8 @@ fn one_run_goes_whatever_it_makes() {
     assert_eq!(grouping.job(), Some(Job::Summary));
     let sorting = grouping.start(2, f.subject(), Some(&comments)).err();
     assert_eq!(sorting, already("claude is reading a change already"));
-    let (_, effects) = grouping.said(1, Said::Answered(Err("claude failed".to_owned())));
+    let failed = || Said::Answered(Err("claude failed".to_owned()));
+    let (_, effects) = both_said(&mut grouping, 1, failed);
     assert_eq!(
         effects,
         [Effect::Fail("claude failed".to_owned()), Effect::Redraw]

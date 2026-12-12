@@ -986,13 +986,19 @@ impl Fixture {
         serde_json::from_slice(&out.stdout).expect("JSON")
     }
 
-    /// The `gh` stub's log, `gh <operation> after <lines printed>`, in order.
-    fn events(&self) -> Vec<String> {
-        fs::read_to_string(self.path("stub/events"))
-            .unwrap_or_default()
-            .lines()
+    /// The lines of the stub's log `name` that were written whole: a stub
+    /// may be writing the last one still.
+    fn logged(&self, name: &str) -> Vec<String> {
+        let text = fs::read_to_string(self.path(name)).unwrap_or_default();
+        (text.split_inclusive('\n'))
+            .filter_map(|line| line.strip_suffix('\n'))
             .map(str::to_owned)
             .collect()
+    }
+
+    /// The `gh` stub's log, `gh <operation> after <lines printed>`, in order.
+    fn events(&self) -> Vec<String> {
+        self.logged("stub/events")
     }
 
     fn reset_events(&self) {
@@ -1001,9 +1007,7 @@ impl Fixture {
 
     /// Every GraphQL request sent, in order.
     fn requests(&self) -> Vec<Value> {
-        fs::read_to_string(self.path("stub/requests"))
-            .unwrap_or_default()
-            .lines()
+        (self.logged("stub/requests").iter())
             .map(|l| serde_json::from_str(l).expect("a request is JSON"))
             .collect()
     }
@@ -1011,11 +1015,7 @@ impl Fixture {
     /// Every REST request, `<gh's arguments> after <lines printed>`, as
     /// answered.
     fn rest(&self) -> Vec<String> {
-        fs::read_to_string(self.path("stub/rest"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        self.logged("stub/rest")
     }
 
     fn operations(&self) -> Vec<String> {
@@ -1645,9 +1645,13 @@ fn checks_are_pushed_as_they_change_and_not_asked_for_unwatched() {
     checks
         .session
         .notify("idle/changed", &json!({"idle": false}));
-    std::thread::sleep(Duration::from_millis(200));
+    // Watched again, its next ask comes after any it made unwatched, from
+    // the one thread that asks.
+    checks.session.notify("checks/watch", &json!({"id": PR}));
+    checks.look(4);
+    assert_eq!(checks.pushed()["checks"].as_array().map(Vec::len), Some(4));
+    assert_eq!(f.operations().len(), 4, "none while unwatched");
     checks.session.close();
-    assert_eq!(f.operations().len(), 3);
 }
 
 /// A matrix of more checks than a page holds takes a request a page, the

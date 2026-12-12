@@ -839,7 +839,8 @@ It's written from what git has stored. Nothing is checked out, the repository is
 | In the repository | In the copy |
 |---|---|
 | A symbolic link | A line saying where it leads. |
-| A file that [may hold secrets](#summing-up-a-change), in its old version or its new one | A line saying so, and no diff. |
+| A file that [may hold secrets](#summing-up-a-change), of the change or one it leaves alone | A line saying so, and no diff. |
+| A changed file whose old version may hold secrets, and its new one doesn't | The new version, a line saying so in place of the old one, and the diff without the lines it removes. |
 | A binary file, or one over 1 MiB | A line saying so, and no diff. |
 | An executable | A plain file. |
 | What instructs a coding agent or sets it up, such as `CLAUDE.md`, `AGENTS.md`, `.claude/` or `.github/copilot-instructions.md`, at any depth and in any case | The same text under a name that starts with `text-of`. |
@@ -910,13 +911,17 @@ dffy can also have an agent read a whole change, and say what it is and what to 
 
 **A large change** is read by several agents side by side, each in an ask of its own, so that it takes about as long as a small one:
 
-- There's one reader for about 2,500 changed lines of code, and one alone reads up to 3,500. 6 read at once, the next starting as one ends. There are at most 12.
+- There's one reader for about 2,500 changed lines of code, and one alone reads up to 3,500. There are at most 12.
+- Each reader's share is read twice, by two asks with the same prompt that know nothing of each other, the two side by side. 6 asks run at once, the next starting as one ends.
 - Each has about as much to do: the code its prompt has, and the files it's to open, each of which takes it a turn. A file that was there before counts as one it opens, to see what's around its changes, and so does one that no prompt has. So a reader of many small edits is given fewer lines than one of a few new files.
-- No reader is given more code than its prompt holds: what doesn't fit goes to another reader, one more when that's what it takes. So a reader opens only what no prompt has. Of more code than 12 prompts hold, dffy has them read what matters however few of its lines change first, then existing code that other code uses, other existing code, new code, tests, and what a program wrote. The rest counts as not read.
-- Each is given whole files: the code of a part, or of some of its folders, or of several small parts, with the tests and docs by that code. It may open any other file. All of them read the same copy.
+- No reader is given more code than its prompt holds: what doesn't fit goes to another reader, one more when that's what it takes. So a reader opens only what no prompt has. Of more code than 12 prompts hold, dffy has them read first what it's sure matters however few of its lines change: code that does something to the outside world, a contract, SQL that changes what's stored, and what a package manager reads. Then existing code that other code uses, other existing code, new code, tests, and what says that a program wrote it. The rest counts as not read.
+- Each is given whole files: the code of a part, or of some of its folders, or of several small parts, with the tests and docs by that code: a test, or another file, with the code whose definitions it uses, else with code in its folder or the nearest around it. It may open any other file. All of them read the same copy.
 - Claude reads for at most 20 turns, as the prompt tells it, through the ask's `turns`. A turn is one reply, however many files it opens. One stopped there keeps what it said, and what it was sent or opened is read. The page says that it ran out of turns, and the change isn't ready, as its answer isn't whole.
-- When they raised more than 7 decisions, or two that look alike, one more ask has an agent put them in order, without any code. Its answer, `{"order":[[3,1],[2]],"leave":[4]}`, names them by number: which are the same, in what order they go and which to leave out. It can't add one or change its words, and those it says are the same show as one only if dffy finds them alike too. The page says how many show as one with another, and one that's left out is one that was dropped. When it fails, dffy orders them itself.
+- When they raised more than 7 decisions, two that look alike, or the two reads said one in other words, one more ask has an agent put them in order, without any code. Its answer, `{"order":[[3,1],[2]],"leave":[4],"opposite":[[2,5],[3]]}`, names them by number: which are the same, in what order they go and which to leave out, and in `opposite` what the two reads say the opposite of: two numbers for two decisions of the same code, or one for a decision whose two reads said it in other words. It can't add one or change its words, and those it says are the same show as one only if dffy finds them alike too. A pair is taken as opposite only where each is of one read, another's, and they show some of the same lines; it's then one decision with both sentences. The page says how many show as one with another, and one that's left out is one that was dropped. When it fails, dffy orders them itself.
+- A decision that both reads raise, the same at stake on some of the same lines of what changes, is raised by both. One that only one raises goes after those, before what's past the seventh is left out.
 - One that fails leaves its files not read, those it was sent too, and the others go on. The run fails when all of them do.
+
+**A change too large for one run**, more than 31,000 changed lines to read, the most that 12 readers read, is read in pieces. They're the parts of the overview's map, each after the parts it imports, the imports that the change removes aside, and of parts that import each other the one that waits for the fewest first. Parts next to each other in that order join while their lines fit in one run, and a part that doesn't fit is cut along its folders. Tests, docs and other files go with the code whose definitions they use, else with the code in their folder or the nearest around it. No agent says what they are. Each piece is a diff of its own: one run, of its files alone, with its own decisions and whether it's ready. It's kept by the paths of its files, whatever else changes: after new commits too, also of a diff between two revisions. The hashes of what changes in each file, kept with it, say whether that's still what was read: a piece whose files are as they were keeps its decisions and whether it's ready, and one whose files changed, or whose files the split moved from other pieces, is `changed since read` and is read again first. All the pieces of a change count as one of the 20 diffs kept, and go together. The change is ready once every piece is.
 
 **Run again** on a change that it read before, an agent reads only the files that changed since, and the code in their folders. The decisions in the other files stay, and may take one more ask to put all in order. When that's more than half of the code, or nothing changed, all of it is read again. A decision that was left, in what it read again, and that it doesn't raise stays as one that's left, and says so: it goes once it's accepted, or once the code it's about changes.
 
@@ -925,7 +930,7 @@ dffy can also have an agent read a whole change, and say what it is and what to 
 The prompt has what changes in these files, as the agent takes a while for each that it opens: each file whole, all of a new one included, with the number of every line. Up to 236 KiB of it fits, less what the project's rules take, the riskiest file first. Not in it are:
 
 - a file that may hold secrets, or one too large for dffy to hold
-- more than 8 KiB of a generated or vendored file
+- more than 8 KiB of a file that says a program wrote it
 - a file with a line over 2,000 bytes
 - a file that's more than all of that room
 
@@ -938,7 +943,18 @@ The agent is told to open those itself, and of the rest of the code only what it
 
 Two paths compared outside git aren't read.
 
-A file counts as read once the agent answered, when its prompt had it whole, or dffy saw it open the file, or the diff of, by the `read` of its answer. There may be more ([what counts](#the-agents-and-their-recipes)). A file that may hold secrets counts as not read. An agent whose reads aren't known counts as having read all of them only when it was sent all of them.
+A file may hold secrets, and is held back, in two cases, and dffy looks for nothing else:
+
+- Its old version or its new one has a token in a provider's documented shape, by the start the provider gives its tokens (GitHub's `ghp_`, AWS's `AKIA`, Stripe's `sk_live_`, Slack's `xoxb-` and the like) and their length, or a private key's block, `-----BEGIN … PRIVATE KEY-----` with its body. A token whose rest has a word that samples use, such as `example` or `test`, is taken for a sample.
+- It's where a tool keeps credentials, by the tool's own name for it, case aside: dotenv's `.env` and `.env.*`, direnv's `.envrc`, `.netrc` and `_netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `.htpasswd`, an SSH private key's default names (not its `.pub`), a kubeconfig, Docker's `config.json`, `.dockercfg` and `.dockerconfigjson`, the AWS CLI's `credentials`, and keys, key stores, age's and OpenVPN's files, and Terraform's states and variables by their extensions.
+
+Each version of a file is checked by itself, but a tool's credentials file holds them by any name it's moved to. A file whose new version may hold secrets is named as one not to open, as is one removed whose old version may. Of one whose old version may and whose new one doesn't, the prompt has no diff, and names it as one to open only as it is now; the copy has its new version, and holds back the old one and the lines the change removes.
+
+A password written under a key, in a URL or in a file of settings is sent as any other text: neither a key's name nor how a value looks is read for it.
+
+The copy also renames any file whose name starts with a dot and ends with `ignore`, beside the agents' own files, as an agent's tool may read one to know what to leave out. That's the one name it takes by a word.
+
+Once the agent answered, a file is given when its prompt had it whole, and opened when dffy saw it open the file, or the diff of, by the `read` of its answer. There may be more ([what counts](#the-agents-and-their-recipes)). The page counts the two apart, as a prompt that has a file doesn't say that it was read. Each file to read has to be one or the other for a change to be ready. A file that may hold secrets is neither. An agent whose reads aren't known counts as having opened all of them only when it was given all of them.
 
 **The prompt** is at most 300 KiB. It holds, in order:
 
@@ -949,11 +965,11 @@ A file counts as read once the agent answered, when its prompt had it whole, or 
 5. The project's own rules: the repository's `AGENTS.md`, else its `CLAUDE.md`, as the revision the change starts from has it, so a change can't rewrite the rules it's held to. For uncommitted changes that's `HEAD`'s. A file that's only `@` and a path, as a `CLAUDE.md` of `@AGENTS.md`, is the file at that path, followed once. At most 16 KiB of it, cut after a whole line and saying so, which the code's share gives up. The agent is told to check the change against them, that a decision may cite one by quoting it, and that a rule the change breaks is a decision only where its code shows that. Without such a file there's nothing here.
 6. How large the change is, then the review's description and the commits' messages, at most 10 KiB. With all that follows, they're marked as the authors' claims rather than instructions.
 7. The parts of its code by number, at most 10: whether each is new, its lines and the parts it imports ([how they're worked out](architecture.md#overview)).
-8. The files that matter however few of their lines change, by what they're for.
+8. The files that a package manager reads, by the names it reads, however few of their lines change.
 9. The declarations most likely to break the code that uses them, what they were and what they are.
 10. The places to look at first, at most 10, each with why, and what dffy counted in the change and is sure of, for the agent to look into: such as a test removed, and what the code can do now, first what no other code in the repository does.
-11. The files with their sizes: those to read, which are in 12, and those to open, as many as fit, then the docs, lock files and binary files by name. A file that may hold secrets, by its path, is named as one not to open.
-12. What changes in the files to read. Where dffy sees a key or a password written out, 10 says the line and not what's on it, and the file is one to open.
+11. The files with their sizes: those to read, which are in 12, and those to open, as many as fit, then the docs, lock files and binary files by name. A file that may hold secrets is named as one not to open, and nothing else of it is told.
+12. What changes in the files to read.
 13. How to end. With a plugin that [hands over what an agent says](#the-agent-protocol-version-1), by its `said` capability: `done` alone, after taking back what no longer holds, and before that, for an agent held to the ask's `turns`, how many it has. With another, all of it again in one last message.
 
 Each list in 7 to 10 is at most 5 KiB. Of several agents, each gets its own files in 8 to 12. It's asked for the decision that's likeliest before it reads the rest.
@@ -987,7 +1003,7 @@ Each list in 7 to 10 is at most 5 KiB. Of several agents, each gets its own file
 | `question` | Optional. What to ask the change's author. Without one, dffy makes it of `says` and `wrong`. |
 | `proof` | The code that shows it, 1 to 3 pieces: a `path`, `old` or `new` as its `side` (`new` when left out), its `lines` there as `12-14`, and optionally a `note` on what to see. |
 
-The plugin hands over what the agent says as it says it (`said`), and dffy shows each thing as soon as it's whole. All of that is the answer. With a plugin that doesn't, its last message is, taken the same way. Until the run ends, the decisions aren't put in order. Then what can't be undone comes first, then what does the most harm, then as dffy ranks the words in `stake`.
+The plugin hands over what the agent says as it says it (`said`), and dffy shows each thing as soon as it's whole. All of that is the answer. With a plugin that doesn't, its last message is, taken the same way. Until the run ends, the decisions aren't put in order. Then what can't be undone comes first, then what does the most harm, and of the same, in the order they were raised.
 
 dffy takes what's whole and passes over the rest:
 
@@ -1021,7 +1037,7 @@ A run on the same diff finds the decisions of the one before again: with the sam
 
 **Without an agent** there are no decisions. What dffy can tell from the code by itself doesn't say what's at stake.
 
-**What's kept.** The last summary of each of the last 20 diffs is in `dffy/summaries.json`, by the same rules as the groups, until it's asked for again. It has the decisions with the lines that prove them, the files the agents were given and those they read, what the run took, and a hash of each file's changes, which says how many files changed since. What the user decided is in `dffy/decided.json`, with a digest of the code it was decided on. Digests of both are in `$XDG_STATE_HOME/dffy/made.json` under the repository's path. They tell them from what came with the repository: what's decided there isn't taken for the user's, and what's said there never makes a change ready, nor spares an agent any reading.
+**What's kept.** The last summary of each of the last 20 diffs is in `dffy/summaries.json`, by the same rules as the groups, until it's asked for again. A piece's is kept with its change's key as `change`, and the pieces of one change count as one of the 20. Nothing that a run paid for goes unsaid: when a run would let go of what's kept of older changes, the question before it says how many and what their runs cost, as `drops kept results of 2 older changes ($14.00)`, or the count alone where no cost is known. It has the decisions with the lines that prove them and which of the two reads raised each, the files the agents were given, those they opened and those they read either way, what the run took, and a hash of each file's changes, which says how many files changed since. What the user decided is in `dffy/decided.json`, with a digest of the code it was decided on. Digests of both are in `$XDG_STATE_HOME/dffy/made.json` under the repository's path. They tell them from what came with the repository: what's decided there isn't taken for the user's, and what's said there never makes a change ready, nor spares an agent any reading.
 
 #### Handoffs
 

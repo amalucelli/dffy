@@ -1033,7 +1033,8 @@ fn by(
 /// Whether a file of the likes of `path` is what a test's answer is held
 /// to.
 pub(super) fn is_answer(path: &BStr) -> bool {
-    let ends = [&b".snap"[..], b".ambr", b".golden", b".approved.txt"];
+    // insta's, syrupy's and ApprovalTests'.
+    let ends = [&b".snap"[..], b".ambr", b".approved.txt"];
     ends.iter().any(|end| path.ends_with(end))
 }
 

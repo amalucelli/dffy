@@ -93,6 +93,11 @@ pub(crate) struct Summary {
     to_read: Vec<String>,
     opened: Option<Vec<String>>,
     unread: Option<Arc<Vec<String>>>,
+    /// Of the files to read, those given whole in a prompt and those the
+    /// plugin saw opened, counted apart; `None` of one kept before they
+    /// were.
+    given: Option<Vec<String>>,
+    seen: Option<Vec<String>>,
     /// What else changed: `2 docs`.
     pub(super) left_out: Vec<String>,
     /// The files, by path, given to someone who said all there is to say of
@@ -211,23 +216,43 @@ impl Described {
         let place = self.place.as_ref()?;
         let mut read: HashSet<String> = HashSet::new();
         let mut any = false;
-        for (i, reader) in readers.iter().enumerate() {
+        for reader in readers {
             if !matches!(reader.end, Some(Ok(_))) {
                 continue;
             }
             any = true;
-            let sent = self.sent.get(i)?;
+            let sent = self.sent.get(reader.share)?;
             read.extend(sent.iter().cloned());
             if let Some(files) = &reader.opened {
                 read.extend(place.opened(files, &self.to_read));
             } else {
-                let mut given = self.shares.get(i)?.iter();
+                let mut given = self.shares.get(reader.share)?.iter();
                 let all = given.all(|path| sent.contains(path) || !self.to_read.contains(path));
                 all.then_some(())?;
             }
         }
         let to_read = self.to_read.iter().filter(|path| read.contains(*path));
         any.then(|| to_read.cloned().collect())
+    }
+
+    /// Of the files to read, those that `readers` that answered were given
+    /// whole in their prompts, and those they were seen to open.
+    fn given(&self, readers: &[Reader]) -> [Vec<String>; 2] {
+        let (mut given, mut opened) = (HashSet::new(), HashSet::new());
+        for reader in readers.iter().filter(|r| matches!(r.end, Some(Ok(_)))) {
+            given.extend(self.sent.get(reader.share).into_iter().flatten());
+            if let (Some(place), Some(files)) = (&self.place, &reader.opened) {
+                opened.extend(place.opened(files, &self.to_read));
+            }
+        }
+        let of = |set: &dyn Fn(&String) -> bool| {
+            let paths = self.to_read.iter().filter(|path| set(path));
+            paths.cloned().collect()
+        };
+        [
+            of(&|path| given.contains(path)),
+            of(&|path| opened.contains(path)),
+        ]
     }
 }
 
@@ -373,6 +398,12 @@ impl Grouping {
         run.is_some_and(|run| self.shows(&run.subject))
     }
 
+    /// Whether an agent reads `subject`, shown or not.
+    pub(crate) fn reads(&self, subject: &Subject) -> bool {
+        let run = self.run.as_ref().filter(|run| run.job == Job::Summary);
+        run.is_some_and(|run| run.subject == *subject)
+    }
+
     /// What the run that's going makes.
     pub(crate) fn job(&self) -> Option<Job> {
         self.run.as_ref().map(|run| run.job)
@@ -407,9 +438,11 @@ impl Summary {
     /// was seen, when it was.
     pub(super) fn read_files(&self) -> Option<Read> {
         let unread = self.unread.as_ref()?;
+        let apart = (self.given.as_ref()).zip(self.seen.as_ref());
         Some(Read {
             opened: self.to_read.len() - unread.len(),
             of: self.to_read.len(),
+            apart: apart.map(|(given, seen)| [given.len(), seen.len()]),
         })
     }
 
@@ -596,6 +629,8 @@ impl Kept for Summary {
                 .as_deref()
                 .map(|opened| ("opened", list(opened))),
         );
+        fields.extend(self.given.as_deref().map(|given| ("given", list(given))));
+        fields.extend(self.seen.as_deref().map(|seen| ("seen", list(seen))));
         fields
     }
 
@@ -634,6 +669,8 @@ impl Kept for Summary {
             gaps: paths("gaps").unwrap_or_default(),
             covered: whole(paths("covered")).unwrap_or_default(),
             unread: unread(&to_read, opened.as_deref()),
+            given: paths("given"),
+            seen: paths("seen"),
             to_read,
             opened,
             left_out: left_out.unwrap_or_default(),

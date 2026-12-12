@@ -421,6 +421,8 @@ pub(super) struct File {
     /// `None` for one that can't be read, isn't held, or may hold secrets.
     diff: Option<FileDiff>,
     entries: Vec<Entry>,
+    /// It may hold secrets, which aren't to be read.
+    secret: bool,
 }
 
 impl File {
@@ -448,12 +450,14 @@ impl File {
             parse_errors: [false; 2],
         });
         let mentions = Mentions::of(&diff, &outline, registry);
+        let secret = keeps_secrets(&diff);
         let file = Self {
             change: diff.change.clone(),
             group,
             entries: entries(&diff, &outline),
             outline: Some(outline),
-            diff: (!keeps_secrets(&diff.change)).then_some(diff),
+            diff: (!secret).then_some(diff),
+            secret,
         };
         (file, mentions)
     }
@@ -466,11 +470,16 @@ impl File {
     }
 
     fn unread(change: FileChange) -> Self {
+        let paths = [change.old_path(), change.path.as_bstr()];
+        let secret = paths
+            .into_iter()
+            .any(|path| overview::keeps_secrets(path, None));
         Self {
             group: Group::of(change.path.as_bstr(), crate::grammars()),
             entries: vec![unread(change.path.clone())],
             outline: None,
             diff: None,
+            secret,
             change,
         }
     }
@@ -511,10 +520,15 @@ impl File {
     }
 }
 
-/// Whether the file of `change` may hold secrets on either side.
-pub(super) fn keeps_secrets(change: &FileChange) -> bool {
-    let sides = [change.old_path(), change.path.as_bstr()];
-    sides.into_iter().any(overview::keeps_secrets)
+/// Whether the file of `diff` may hold secrets on either side, by its name
+/// there or what it holds: a secret the change removes is one still.
+pub(super) fn keeps_secrets(diff: &FileDiff) -> bool {
+    let change = &diff.change;
+    let sides = [
+        (change.old_path(), &diff.old),
+        (change.path.as_bstr(), &diff.new),
+    ];
+    (sides.into_iter()).any(|(path, text)| overview::keeps_secrets(path, Some(text.bytes())))
 }
 
 /// The order files' code is sent in.
@@ -769,7 +783,7 @@ fn fitting(
 /// How many of each file's `changes` have no number, up to
 /// [`MAX_LEFT_OUT_BYTES`].
 fn left_out(out: &mut String, changes: &[Listed], numbers: &Numbers) {
-    let secret = |file: &[Listed]| keeps_secrets(&file[0].file.change);
+    let secret = |file: &[Listed]| file[0].file.secret;
     let mut counts: Vec<(usize, &[Listed])> = (changes
         .chunk_by(|a, b| a.file.path() == b.file.path()))
     .map(|file| {

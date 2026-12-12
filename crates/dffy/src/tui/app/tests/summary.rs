@@ -1,10 +1,10 @@
 //! An agent's summary on the overview's page.
 
-use super::overview::{FILES, Fixture};
+use super::overview::{FILES, Fixture, git};
 use super::support::*;
 use crate::plugin::agent::{Agent, Answer, Request, Said};
 
-const QUESTION: &str = "enter: an agent reads this whole change, 6 files, in a few minutes";
+const QUESTION: &str = "enter: sends the change's 6 files twice to an agent, in a few minutes";
 
 const ANSWER: &str = r#"{"summary":"Flags take a number now, so that a start can count them. A new module starts things.","decisions":[],"parts":[{"part":1,"name":"Command line","does":"Reads its flags as numbers."},{"part":2,"name":"Starting up","does":"Turns things on."}]}"#;
 
@@ -32,11 +32,20 @@ impl Fixture {
         assert!(status.contains("enter: "), "{status}");
         assert_eq!(self.asks(), [], "nothing's sent before the answer");
         self.press(Key::Enter);
-        let [(id, _)] = self.asks().try_into().expect("one ask");
+        let [(id, one), (other, two)] = self.asks().try_into().expect("two reads");
+        assert_eq!((other, one), (twin(id), two), "the same files");
         id
     }
 
+    /// Ask `id` says `said`. What ends it ends its [`twin`] the same way:
+    /// each read of the change says it.
     pub(super) fn said(&mut self, id: u64, said: Said) {
+        if matches!(said, Said::Answered(_)) && id >> 32 == 0 {
+            self.app.event(Event::Agent {
+                id: twin(id),
+                said: said.clone(),
+            });
+        }
         self.app.event(Event::Agent { id, said });
         self.settle();
     }
@@ -69,6 +78,11 @@ impl Fixture {
     }
 }
 
+/// The ask of the second read of what ask `id` reads.
+pub(super) fn twin(id: u64) -> u64 {
+    id + (1 << 32)
+}
+
 fn claude() -> Agent {
     Agent {
         name: "claude".to_owned(),
@@ -89,7 +103,7 @@ fn the_key_has_an_agent_read_the_change() {
     assert!(status.contains(QUESTION), "{status}");
     assert!(f.app.overview_shown());
     f.press(Key::Enter);
-    let [(id, _)] = f.asks().try_into().expect("one ask");
+    let [(id, _), _] = f.asks().try_into().expect("two reads");
     assert!(f.says().contains(" asking…"), "{}", f.says());
     f.said(id, Said::Asking(claude()));
     f.said(id, Said::Progress("thinking…".to_owned()));
@@ -153,12 +167,290 @@ fn enter_has_a_change_read_that_isnt() {
     let last = f.app.entered.as_mut().expect("pressed");
     *last -= Duration::from_secs(2);
     f.press(Key::Enter);
-    let [(id, _)] = f.asks().try_into().expect("one ask");
+    let [(id, _), _] = f.asks().try_into().expect("two reads");
     f.press(Key::Enter);
     assert!(f.app.confirm.is_none(), "{}", f.status());
     f.answered(id, ANSWER);
     f.press(Key::Enter);
     assert!(f.app.confirm.is_none(), "{}", f.status());
+}
+
+/// What the first read of the change says.
+const FIRST_READ: &str = r#"{"summary":"Flags take a number now.","decisions":[
+{"stake":"customer data","says":"Starting anew forgets what was there","proof":[{"path":"src/fresh/mod.rs","lines":"3-5"}]},
+{"stake":"existing users","says":"A flag above 255 wraps","proof":[{"path":"src/flags.rs","lines":"2"}]}]}"#;
+
+/// What the other says: the first decision in other words, and another.
+const OTHER_READ: &str = r#"{"summary":"Flags take a number now.","decisions":[
+{"stake":"customer data","says":"Starting anew keeps what was there","proof":[{"path":"src/fresh/mod.rs","lines":"3-5"}]},
+{"stake":"API","says":"Every caller has to pass a number now","proof":[{"path":"src/main.rs","lines":"5"}]}]}"#;
+
+/// Each decision says which of the two reads raised it, and where they say
+/// the opposite of the same code it's one decision with what each says: on
+/// a page with the code beside the list, and one without room for that.
+#[test]
+fn a_decision_says_which_reads_raised_it() {
+    for size in [(120, 40), (80, 24)] {
+        let mut f = Fixture::of(&[], size);
+        f.keys(":");
+        let id = f.ask();
+        f.said(id, Said::Asking(claude()));
+        let other = Answer {
+            text: OTHER_READ.to_owned(),
+            suggestion: None,
+        };
+        let said = Said::Answered(Ok(other));
+        f.app.event(Event::Agent { id: twin(id), said });
+        f.answered(id, FIRST_READ);
+        let [(order, prompt)] = f.asks().try_into().expect("an ask that orders them");
+        let words = "  The other read says: Starting anew keeps what was there";
+        assert!(prompt.contains(words), "{prompt}");
+        f.answered(order, r#"{"order":[[1],[2],[3]],"opposite":[[1]]}"#);
+        let shown = |f: &mut Fixture, texts: &[&str]| {
+            if size.0 < 100 {
+                f.press(Key::Enter);
+            }
+            let screen = f.screen();
+            for text in texts {
+                assert!(screen.contains(text), "{size:?} {text}:\n{screen}");
+            }
+            if size.0 < 100 {
+                f.keys("h");
+            }
+        };
+        f.keys("j");
+        let disagree = [
+            "the reads disagree",
+            "one says: Starting anew forgets what was there",
+            "the other: Starting anew keeps what was there",
+        ];
+        shown(&mut f, &disagree);
+        f.keys("j");
+        shown(&mut f, &["raised by one read"]);
+        assert!(f.screen().contains("3 decisions before this can go in"));
+    }
+}
+
+/// Of uncommitted code in two folders, `core` and `web`, of so many lines
+/// each.
+fn large(lines: [usize; 2]) -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    git(dir.path(), &["config", "dffy.check", ""]);
+    std::fs::write(dir.path().join("README.md"), "# demo\n").expect("write");
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-q", "-m", "first"]);
+    for (folder, lines) in ["core", "web"].into_iter().zip(lines) {
+        std::fs::create_dir(dir.path().join(folder)).expect("mkdir");
+        let code = "pub fn f() {}\n".repeat(lines);
+        std::fs::write(dir.path().join(folder).join("mod.rs"), code).expect("write");
+    }
+    Fixture::open(std::rc::Rc::new(dir), &[], (120, 40))
+}
+
+/// A change that's more than one run reads lists its pieces, each in the
+/// order to read it with its lines and whether it's read. `R` reads the
+/// first that isn't, on its own page, and `esc` goes back to the list.
+#[test]
+fn a_large_change_is_read_in_pieces() {
+    let mut f = large([17_000, 16_000]);
+    f.keys(":");
+    let shown = f.screen();
+    for text in [
+        "2 PIECES",
+        "33,000 lines, too big to review as one · in order, the first first",
+        "1  core  ",
+        "2  web  ",
+        "17,000   not read yet",
+    ] {
+        assert!(shown.contains(text), "{text}:\n{shown}");
+    }
+    f.keys("R");
+    let status = f.status();
+    let question = "enter: sends piece 1 of 2, 1 file, twice to an agent";
+    assert!(status.contains(question), "{status}");
+    f.press(Key::Enter);
+    let [(id, prompt), _] = f.asks().try_into().expect("two reads");
+    assert!(prompt.contains("core/mod.rs") && !prompt.contains("web/mod.rs"));
+    f.said(id, Said::Asking(claude()));
+    f.answered(id, ANSWER);
+    let shown = f.screen();
+    for text in ["piece 1 of 2 · core", "Flags take a number now"] {
+        assert!(shown.contains(text), "{text}:\n{shown}");
+    }
+    f.press(Key::Esc);
+    let shown = f.screen();
+    for text in ["1  core", "YOUR CALL", "16,000   not read yet"] {
+        assert!(shown.contains(text), "{text}:\n{shown}");
+    }
+    // And again it opens, with what it said.
+    f.press(Key::Enter);
+    assert!(
+        f.screen().contains("Flags take a number now"),
+        "{}",
+        f.screen()
+    );
+    // There, `R` asks to read it again, and `esc` goes back out.
+    f.keys("jR");
+    assert!(f.status().contains("enter: "), "{}", f.status());
+    for shown in [true, true, false] {
+        f.press(Key::Esc);
+        assert_eq!(f.app.overview_shown(), shown);
+    }
+    assert_eq!(f.asks(), []);
+}
+
+/// Of a diff between two revisions, a new commit leaves what was read of a
+/// piece whose files are as they were. Of one whose files changed it says
+/// so, and `R` reads that one first.
+#[test]
+fn a_piece_keeps_its_reading_after_new_commits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    git(d, &["config", "dffy.check", ""]);
+    std::fs::write(d.join("README.md"), "# demo\n").expect("write");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "first"]);
+    git(d, &["tag", "base"]);
+    for (folder, lines) in [("core", 17_000), ("web", 16_000)] {
+        std::fs::create_dir(d.join(folder)).expect("mkdir");
+        std::fs::write(
+            d.join(folder).join("mod.rs"),
+            "pub fn f() {}\n".repeat(lines),
+        )
+        .expect("write");
+    }
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "large"]);
+    let dir = std::rc::Rc::new(dir);
+    let mut f = Fixture::open(std::rc::Rc::clone(&dir), &["base", "main"], (120, 40));
+    f.keys(":");
+    for _ in 0..2 {
+        f.keys("R");
+        f.press(Key::Enter);
+        let [(id, _), _] = f.asks().try_into().expect("two reads");
+        f.said(id, Said::Asking(claude()));
+        f.answered(id, ANSWER);
+        f.press(Key::Esc);
+    }
+    let shown = f.screen();
+    for text in [
+        "core      17,000   YOUR CALL",
+        "web       16,000   YOUR CALL",
+    ] {
+        assert!(shown.contains(text), "{text}:\n{shown}");
+    }
+
+    let d = dir.path();
+    let web = d.join("web/mod.rs");
+    let more = format!("{}pub fn g() {{}}\n", "pub fn f() {}\n".repeat(16_000));
+    std::fs::write(web, more).expect("write");
+    git(d, &["commit", "-q", "-am", "more"]);
+    let mut f = Fixture::open(dir, &["base", "main"], (120, 40));
+    f.keys(":");
+    let shown = f.screen();
+    for text in [
+        "33,001 lines, too big to review as one · 1 of 2 pieces changed since read",
+        "core      17,000   YOUR CALL",
+        "web       16,001   changed since read",
+    ] {
+        assert!(shown.contains(text), "{text}:\n{shown}");
+    }
+    f.keys("R");
+    let status = f.status();
+    assert!(status.contains("sends piece 2 of 2"), "{status}");
+}
+
+/// The list's headline sums its pieces up: what's worst of them, else that
+/// some aren't read, else that every piece is ready or is the user's call.
+#[test]
+fn the_pieces_headline_sums_them_up() {
+    use crate::plugin::agent::Heard;
+    let answer = |file: &str, decides: bool| {
+        let decision = format!(
+            r#"{{"stake":"API","says":"It breaks.","proof":[{{"path":"{file}","lines":"1"}}]}}"#
+        );
+        let decisions = if decides { decision } else { String::new() };
+        format!(r#"{{"summary":"Adds functions.","decisions":[{decisions}]}}"#)
+    };
+    for (passed, decides, word, says) in [
+        (true, false, " READY ", "all 2 pieces are ready"),
+        (
+            false,
+            false,
+            " YOUR CALL ",
+            "all 2 pieces are read, and some are your call",
+        ),
+        (
+            true,
+            true,
+            " HOLD ",
+            "2 decisions before this can go in, in 2 pieces",
+        ),
+    ] {
+        let f = large([17_000, 16_000]);
+        git(f.dir.path(), &["config", "dffy.check", "test: make test"]);
+        let mut f = Fixture::open(f.dir, &[], (120, 40));
+        if passed {
+            checks::pass_in(f.dir.path(), &f.dir.path().join(".git/state"));
+        }
+        f.keys(":");
+        assert!(f.screen().contains(" 2 PIECES "), "{}", f.screen());
+        for file in ["core/mod.rs", "web/mod.rs"] {
+            f.keys("R");
+            f.press(Key::Enter);
+            let [(id, _), _] = f.asks().try_into().expect("two reads");
+            for id in [id, twin(id)] {
+                let heard = Heard::Read(Some(vec![file.to_owned()]));
+                f.app.event(Event::AgentHeard { id, heard });
+            }
+            f.answered(id, &answer(file, decides));
+            f.press(Key::Esc);
+        }
+        let shown = f.screen();
+        assert!(
+            shown.contains(word) && shown.contains(says) && !shown.contains("2 PIECES"),
+            "{word}:\n{shown}"
+        );
+    }
+}
+
+/// A run that would let go of what's kept of older changes, as no more than
+/// twenty are, says so, and what those cost.
+#[test]
+fn the_question_says_what_a_run_would_drop() {
+    let mut f = large([17_000, 16_000]);
+    let kept: Vec<String> = (0..20)
+        .map(|i| {
+            format!(
+                r#"{{"key":"range {i}","took":{{"ms":1000,"agents":2,"cost":700000,"whole_cost":true}}}}"#
+            )
+        })
+        .collect();
+    let file = format!(
+        "{{\"version\":{},\"results\":[{}]}}\n",
+        crate::listed::VERSION,
+        kept.join(",")
+    );
+    std::fs::create_dir_all(f.dir.path().join(".git/dffy")).expect("mkdir");
+    std::fs::write(f.dir.path().join(".git/dffy/summaries.json"), file).expect("write");
+    f.keys(":R");
+    let status = f.status();
+    let drops = "drops kept results of 1 older change ($0.70)";
+    assert!(status.contains(drops), "{status}");
+}
+
+/// What one run reads has no pieces: the page is as it always was.
+#[test]
+fn a_change_one_run_reads_has_no_pieces() {
+    let mut f = large([16_000, 14_000]);
+    f.keys(":");
+    let shown = f.screen();
+    assert!(
+        !shown.contains("PIECES") && shown.contains("NOT READ YET"),
+        "{shown}"
+    );
 }
 
 /// Pressed before the lines are counted, the key waits until it can say how
@@ -231,7 +523,7 @@ fn esc_on_the_page_stops_the_run() {
     assert!(status.contains("· esc stops it ·"), "{status}");
     f.press(Key::Esc);
     assert!(f.status().contains("stopped asking claude"));
-    assert_eq!(f.app.take_agent_work(), (vec![], vec![id]));
+    assert_eq!(f.app.take_agent_work(), (vec![], vec![id, twin(id)]));
     assert!(f.app.overview_shown());
     f.answered(id, ANSWER);
     assert!(f.says().contains("NOT READ YET"), "{}", f.says());

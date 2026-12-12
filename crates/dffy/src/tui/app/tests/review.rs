@@ -1484,14 +1484,17 @@ fn on_a_detected_review_new_comments_go_to_the_local_file() {
     key(&mut app, ' ');
     key(&mut app, '^');
     let handoff = app.take_handoff().expect("handed");
-    assert_eq!(
-        (handoff.what, handoff.file),
-        (Handed::Open { count: 1, left: 1 }, local)
+    assert!(
+        matches!(&handoff.what, Handed::Open { roots, left: 1 } if roots.len() == 1),
+        "{:?}",
+        handoff.what
     );
+    assert_eq!(handoff.file, local);
     app.event(Event::HandedOff {
         started: Ok("sent 1 thread to claude".to_owned()),
         left: Some(1),
         unmarked: None,
+        reached: None,
     });
     app.resize(200, 30);
     assert!(

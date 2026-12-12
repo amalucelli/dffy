@@ -283,6 +283,8 @@ struct Diffed {
     parts: usize,
     /// Why there are none.
     instead: Option<Instead>,
+    /// The lines it removes aren't there, as they may hold secrets.
+    secret_removed: bool,
 }
 
 impl From<Instead> for Diffed {
@@ -312,16 +314,6 @@ fn take(room: &Mutex<Room>, files: usize, bytes: usize) -> bool {
     fits
 }
 
-/// The paths, old and new, of the files of `changes` that may hold secrets:
-/// as either tells, since one that moved holds what it held.
-fn secrets(changes: &[FileChange]) -> HashSet<&BStr> {
-    let paths = changes.iter().map(|c| [c.old_path(), c.path.as_bstr()]);
-    paths
-        .filter(|paths| paths.iter().any(|path| keeps_secrets(path)))
-        .flatten()
-        .collect()
-}
-
 struct Making<'a> {
     dir: &'a Path,
     changes: &'a [FileChange],
@@ -333,7 +325,7 @@ impl Making<'_> {
     fn make(&self, repo: &Repo, new: Snapshot) -> Result<Contents, Unmade> {
         let (files, total) = self.list(repo, new)?;
         let changes = &self.changes[..self.changes.len().min(self.limits.changed)];
-        let secret = secrets(self.changes);
+        let renamed = self.credentials();
 
         let mut names = Names::new(&[FOLDER, OLD, DIFF]);
         let mut notes = Notes::default();
@@ -379,7 +371,8 @@ impl Making<'_> {
             if merged.contains(folder(&put.to)) {
                 return Ok(Some(Instead::Name));
             }
-            let instead = content(repo, put, secret.contains(put.path), bytes);
+            let new = i < new_files && renamed.contains(put.path);
+            let instead = content(repo, put, new, bytes);
             if i >= new_files && !take(&room, 1, bytes.len()) {
                 return Ok(Some(Instead::Room));
             }
@@ -387,13 +380,17 @@ impl Making<'_> {
         })?;
         let diffed = self.on_threads(repo, &diffs, |repo, (change, to), _| {
             let to = to.as_ref().filter(|to| !merged.contains(folder(to)));
-            let instead = match to {
-                _ if secret.contains(change.path.as_bstr()) => Instead::Secret,
-                None => Instead::Name,
-                Some(to) => return self.diff(repo, change, to, &room),
-            };
-            Ok(instead.into())
+            match to {
+                None => Ok(Instead::Name.into()),
+                Some(to) => self.diff(repo, change, to, &room),
+            }
         })?;
+        for ((change, _), diffed) in diffs.iter().zip(&diffed) {
+            if diffed.secret_removed {
+                let why = "its diff's removed lines may hold secrets, so they aren't here";
+                notes.add(change.path.as_bstr(), &why);
+            }
+        }
 
         let as_is = |i: usize| wrote[i].is_none().then(|| puts[i].to.clone());
         for (i, (put, instead)) in puts.iter().zip(&wrote).enumerate() {
@@ -432,6 +429,15 @@ impl Making<'_> {
             says,
             changed: touched,
         })
+    }
+
+    /// The paths of the change's files that were a tool's credentials file
+    /// by name, which holds them by any name it's moved to.
+    fn credentials(&self) -> HashSet<&BStr> {
+        (self.changes.iter())
+            .filter(|change| keeps_secrets(change.old_path(), None))
+            .map(|change| change.path.as_bstr())
+            .collect()
     }
 
     /// The list of the files that the change touches.
@@ -601,7 +607,12 @@ impl Making<'_> {
         Ok(())
     }
 
-    /// Writes the diff of `change` at `to`.
+    /// Writes the diff of `change` at `to`. Each version is checked for
+    /// secrets as each file of the copy is: by its own name and content,
+    /// but that a tool's credentials file is one by any name it's moved to.
+    /// A diff whose new version may hold one isn't there, and of one whose
+    /// old version may, the lines it removes aren't, so that the change that
+    /// takes a key out is still read.
     fn diff(
         &self,
         repo: &Repo,
@@ -621,7 +632,7 @@ impl Making<'_> {
                 Ok(repo.file_diff_sized(change.clone(), sizes, &Options::default())?)
             })
         });
-        let diff = match read {
+        let mut diff = match read {
             Ok(Ok(diff)) => diff,
             Ok(Err(bytes)) => return Ok(Instead::Long(bytes).into()),
             Err(e) => return Ok(Instead::Missing(one_line(&e.to_string())).into()),
@@ -629,6 +640,21 @@ impl Making<'_> {
         if diff.binary {
             let [old, new] = repo.sizes(change).unwrap_or_default();
             return Ok(Instead::Binary(old.max(new)).into());
+        }
+        // Of a tool's credentials file, its new version too, by any name.
+        let named = keeps_secrets(change.old_path(), None);
+        if named || keeps_secrets(change.path.as_bstr(), Some(diff.new.bytes())) {
+            return Ok(Instead::Secret.into());
+        }
+        let lines = diff.hunks.iter().flat_map(|hunk| &hunk.lines);
+        let count = |kind| lines.clone().filter(|line| line.kind == kind).count();
+        let (added, removed) = (count(LineKind::Added), count(LineKind::Removed));
+        let secret_removed = keeps_secrets(change.old_path(), Some(diff.old.bytes()));
+        if secret_removed {
+            for hunk in &mut diff.hunks {
+                hunk.lines.retain(|line| line.kind != LineKind::Removed);
+            }
+            diff.hunks.retain(|hunk| !hunk.lines.is_empty());
         }
         let parts = parts::of(&diff);
         let bytes = parts.iter().map(Vec::len).sum();
@@ -641,13 +667,12 @@ impl Making<'_> {
                 return Ok(why.into());
             }
         }
-        let lines = || diff.hunks.iter().flat_map(|hunk| &hunk.lines);
-        let count = |kind| lines().filter(|line| line.kind == kind).count();
         Ok(Diffed {
-            added: count(LineKind::Added),
-            removed: count(LineKind::Removed),
+            added,
+            removed,
             parts: parts.len(),
             instead: None,
+            secret_removed,
         })
     }
 
@@ -691,16 +716,17 @@ fn part(to: &str, n: usize) -> String {
 }
 
 /// Fills `bytes` with what the copy has of the file of `put`, and returns
-/// why that's a line of dffy's.
+/// why that's a line of dffy's: it may hold secrets, when `secret` says so
+/// already.
 fn content(repo: &Repo, put: &Put, secret: bool, bytes: &mut Vec<u8>) -> Option<Instead> {
-    let instead = read(repo, put, secret, bytes).err()?;
+    let instead = (secret.then_some(Instead::Secret)).or_else(|| read(repo, put, bytes).err())?;
     bytes.clear();
     bytes.extend_from_slice(format!("dffy: {instead}.\n").as_bytes());
     Some(instead)
 }
 
-fn read(repo: &Repo, put: &Put, secret: bool, bytes: &mut Vec<u8>) -> Result<(), Instead> {
-    if secret || keeps_secrets(put.path) {
+fn read(repo: &Repo, put: &Put, bytes: &mut Vec<u8>) -> Result<(), Instead> {
+    if keeps_secrets(put.path, None) {
         return Err(Instead::Secret);
     }
     // Anything else is read from the disk, through git's filters.
@@ -719,6 +745,10 @@ fn read(repo: &Repo, put: &Put, secret: bool, bytes: &mut Vec<u8>) -> Result<(),
     }
     if is_binary(bytes) {
         return Err(Instead::Binary(size));
+    }
+    // Of the files the change leaves alone too, as an agent may open them.
+    if keeps_secrets(put.path, Some(bytes)) {
+        return Err(Instead::Secret);
     }
     Ok(())
 }

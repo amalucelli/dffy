@@ -418,7 +418,7 @@ impl App {
     /// with nothing to send there's none.
     pub(super) fn ask_to_send(&mut self) {
         let Some(count) = self.open_to_send().and_then(|handoff| match handoff.what {
-            Handed::Open { count, .. } => Some(count),
+            Handed::Open { roots, .. } => Some(roots.len()),
             Handed::Thread(_) | Handed::Threads(_) => None,
         }) else {
             self.send_open_threads();

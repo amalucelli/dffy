@@ -104,13 +104,13 @@ These inputs work the same across the diff tools:
 | `range` | uncommitted changes | What to compare. |
 | `since_checkpoint` | | As for `changed_files`. |
 | `paths` | all | Only files under these paths. |
-| `groups` | `code` | Which files: any of `code`, `tests`, `docs` and `other` ([json.md](json.md#outlines)). One string split at spaces, or an array. A script that only its `#!` line says is code is in `other`. |
+| `groups` | all | Which files: any of `code`, `tests`, `docs` and `other` ([json.md](json.md#outlines)). One string split at spaces, or an array. A script that only its `#!` line says is code is in `other`. |
 | `uses` | `false` | Add to each item who uses it by name in the changed code, and where it moved ([below](#uses)). |
 | `limit` | 50 | Files per page, 1 to 200. |
 | `cursor` | | The previous page's `next_cursor`. |
 
 ```json
-{"header":{…},"files":[{"type":"file","path":"src/cli.rs",…,"outline":{"group":"code","unlisted":null,"parse_errors":[],"items":[{"id":"function:early_flags","mark":"declaration_changed",…},…],"outside":[]},"hunks":null},…],"total_files":11,"groups":{"code":11,"tests":8,"docs":8,"other":1},"remaining":0,"next_cursor":null}
+{"header":{…},"files":[{"type":"file","path":"src/cli.rs",…,"outline":{"group":"code","unlisted":null,"parse_errors":[],"items":[{"id":"function:early_flags","mark":"declaration_changed",…},…],"outside":[]},"hunks":null},…],"total_files":28,"groups":{"code":11,"tests":8,"docs":8,"other":1},"remaining":0,"next_cursor":null}
 ```
 
 | Field | Meaning |

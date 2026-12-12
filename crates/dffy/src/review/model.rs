@@ -615,6 +615,16 @@ impl Comments {
         (threads.len() - local, local)
     }
 
+    /// The first comments of the open threads of yours that
+    /// [`Comments::open_threads_of_yours`] counts in [`Comments::file`], or
+    /// with `local` in [`Comments::local_file`].
+    pub(crate) fn open_roots_of_yours(&self, local: bool) -> Vec<String> {
+        let threads = self.review.open_threads_of_yours(review::Branches::All);
+        let roots = threads.into_iter().map(|thread| &thread[0].id);
+        let of = |root: &&String| self.from_local.contains(*root) == local;
+        roots.filter(of).cloned().collect()
+    }
+
     /// Whether `root` starts a thread on another branch.
     pub(crate) fn elsewhere(&self, root: &str) -> bool {
         self.others.iter().any(|c| c.id == root)
@@ -1076,6 +1086,12 @@ impl Comments {
     pub(crate) fn counts(&self) -> (usize, usize) {
         let [threads, drafts, _] = self.count();
         (threads, drafts)
+    }
+
+    /// Changes whenever the threads listed or placed may have, so that what's
+    /// made of them is made again only then.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Whether posting has drafts to send.

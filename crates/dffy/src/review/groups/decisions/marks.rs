@@ -13,7 +13,7 @@ use dffy_core::git::{FileChange, Repo};
 use super::super::kept::{self, Kept};
 use super::super::request::Diff;
 use super::super::{Grouping, Subject};
-use super::{Decision, Proof, State};
+use super::{Decision, Proof, Sent, State};
 use crate::plugin::json::Value;
 use crate::review::model::{Comments, compose};
 use crate::review::session::{Effect, read_back};
@@ -34,6 +34,8 @@ struct Mark {
     accepted: bool,
     /// The thread it became, by its first comment.
     thread: Option<(Raise, String)>,
+    /// That thread, of a fix, was handed over.
+    sent: Option<Sent>,
 }
 
 /// What a decision says: [`Decision::words`], and the line that tells what
@@ -83,7 +85,7 @@ impl Marks {
                     comments.map_or(Some(root.as_str()), |c| c.now_at(root)),
                 ) {
                     (_, None) => State::Open,
-                    (Raise::Fix, Some(root)) => State::Fixing(root.to_owned()),
+                    (Raise::Fix, Some(root)) => State::Fixing(root.to_owned(), mark.sent.clone()),
                     (Raise::Ask, Some(root)) => State::Asked(root.to_owned()),
                 }
             }
@@ -114,12 +116,13 @@ impl Marks {
                 said: None,
                 accepted: false,
                 thread: None,
+                sent: None,
             });
             self.0.len() - 1
         });
         let mark = &mut self.0[at];
         if mark.said.as_ref().map(|said| said.digest) != Some(said.digest) {
-            (mark.accepted, mark.thread) = (false, None);
+            (mark.accepted, mark.thread, mark.sent) = (false, None, None);
         }
         mark.said = Some(said.clone());
         mark
@@ -128,6 +131,18 @@ impl Marks {
     fn accept(&mut self, id: &str, digest: u64, said: &Words, accepted: bool) {
         self.of(id, digest, said).accepted = accepted;
         (self.0).retain(|mark| mark.accepted || mark.thread.is_some());
+    }
+
+    /// The thread of the fix of decision `id`, whose code has `digest`, was
+    /// handed over.
+    fn send(&mut self, id: &str, digest: u64, sent: &Sent) {
+        let mut marks = self.0.iter_mut();
+        let fix = |mark: &&mut Mark| {
+            mark.id == id && mark.digest == digest && matches!(mark.thread, Some((Raise::Fix, _)))
+        };
+        if let Some(mark) = marks.find(fix) {
+            mark.sent = Some(sent.clone());
+        }
     }
 
     /// The decision `id`, whose code has `digest` now, was raised as
@@ -158,6 +173,7 @@ pub(crate) struct Deciding {
 enum Act {
     Accept(bool),
     Raise(Box<Raising>),
+    Send(Sent),
 }
 
 /// A thread to start for a decision.
@@ -200,6 +216,7 @@ impl Deciding {
     pub(crate) fn keep(&self, repo: &Repo, diff: &Diff) -> Result<Done, String> {
         let (thread, unkept) = match &self.act {
             Act::Accept(_) => (None, "it isn't kept"),
+            Act::Send(_) => (None, "that it's sent isn't kept"),
             Act::Raise(raising) => {
                 let root = raising.start(repo, diff)?;
                 (Some(root), "that it's started isn't kept")
@@ -227,8 +244,10 @@ impl Deciding {
                 let mark = marks.of(&self.id, self.digest, &self.said);
                 mark.accepted = false;
                 mark.thread = Some((raising.how, root.to_owned()));
+                mark.sent = None;
             }
             (Act::Raise(_), None) => {}
+            (Act::Send(sent), _) => marks.send(&self.id, self.digest, sent),
         }
     }
 }
@@ -343,6 +362,28 @@ impl Grouping {
         self.raise(decision, Raise::Fix, comment, comments.file())
     }
 
+    /// The threads of fixes on the diff shown that `names` takes, by the
+    /// first comment each had as it was started, were handed over as `sent`
+    /// says: whether the page shows or not. What to keep now, unless
+    /// something else is being kept.
+    pub(crate) fn sent(&mut self, names: impl Fn(&str) -> bool, sent: &Sent) -> Option<Deciding> {
+        let unsent = |mark: &&Mark| {
+            let fix = matches!(&mark.thread, Some((Raise::Fix, root)) if names(root));
+            fix && mark.sent.is_none()
+        };
+        let marks: Vec<(String, u64, Words)> = (self.marks.0.iter())
+            .filter(unsent)
+            .filter_map(|mark| Some((mark.id.clone(), mark.digest, mark.said.clone()?)))
+            .collect();
+        let mut first = None;
+        for (id, digest, said) in marks {
+            self.marks.send(&id, digest, sent);
+            let keep = self.keep_of(id, digest, said, Act::Send(sent.clone()));
+            first = first.or_else(|| keep.ok().flatten());
+        }
+        first
+    }
+
     /// Asks the author of the change about `decision` of the diff shown, in
     /// a draft of the user's that says `question`, which posts with their
     /// review. `Err` with why not, as for a change that's no review's.
@@ -385,11 +426,24 @@ impl Grouping {
     }
 
     fn keep(&mut self, decision: &Decision, act: Act) -> Result<Option<Deciding>, String> {
+        let id = decision.id.clone();
+        self.keep_of(id, decision.digest, Words::of(decision), act)
+    }
+
+    /// [`Grouping::keep`] of decision `id`, whose code has `digest`, saying
+    /// `said`.
+    fn keep_of(
+        &mut self,
+        id: String,
+        digest: u64,
+        said: Words,
+        act: Act,
+    ) -> Result<Option<Deciding>, String> {
         let deciding = Deciding {
             subject: self.shown().cloned().ok_or("no change is shown")?,
-            id: decision.id.clone(),
-            digest: decision.digest,
-            said: Words::of(decision),
+            id,
+            digest,
+            said,
             act,
         };
         self.deciding.push_back(deciding);
@@ -531,7 +585,7 @@ impl Subject {
             return Ok(None);
         };
         let mut was = None;
-        let updated = kept::update(&dir.join(Marks::FILE), &self.key, |kept| {
+        let updated = kept::update(&dir.join(Marks::FILE), self.kept_as(), |kept| {
             let (marks, text) = kept.map_or((None, None), |(m, t)| (Some(m), Some(t)));
             let ours = (text.as_deref()).is_some_and(|text| self.ours.read().has(text));
             let mut marks = marks.filter(|_| ours).unwrap_or_default();
@@ -569,6 +623,13 @@ impl Kept for Marks {
                 };
                 fields.push((key, kept::string(root)));
             }
+            if let Some(sent) = &mark.sent {
+                let of = vec![
+                    ("to", kept::string(&sent.to)),
+                    ("at", kept::string(&sent.at)),
+                ];
+                fields.push(("sent", kept::object(of)));
+            }
             kept::object(fields)
         });
         vec![("decisions", Value::Array(marks.collect()))]
@@ -583,12 +644,19 @@ impl Kept for Marks {
                     says: kept::text(said, "says")?,
                 })
             });
+            let sent = mark.get("sent").and_then(|sent| {
+                Some(Sent {
+                    to: kept::text(sent, "to")?,
+                    at: kept::text(sent, "at")?,
+                })
+            });
             Some(Mark {
                 id: kept::text(mark, "id")?,
                 digest: kept::read_hash(mark)?,
                 said,
                 accepted: mark.get("accepted")? == &Value::Bool(true),
                 thread: thread(Raise::Fix, "fix").or_else(|| thread(Raise::Ask, "ask")),
+                sent,
             })
         })?;
         Some(Self(marks))

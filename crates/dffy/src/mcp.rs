@@ -131,14 +131,14 @@ const TOOLS: &str = r#"[
 {
   "name": "outline",
   "title": "Outline of a change",
-  "description": "List what a diff does to the code's definitions, file by file: the functions, methods, types, fields and constants that are new, removed or changed, without their code. Use it instead of file_diff to see what a large change touches before reading any of it, then file_diff for the files that matter. Each item has an id (kind:name, or kind:container:name for a member), the lines it's on (1-based, on the new side, or for a removed one the old) and a mark: new, removed, declaration_changed (its signature or type: callers may be affected), body_only (the inside of a function, nothing else), changed (it did, or it moved within its file, and no more is known), or null for a type listed only to hold the members under it. outside is the changed lines in no item, each on its side: imports, but also any change there's no item for, such as a top-level statement or a macro call, so read them before saying what a file changes. Only code files are listed unless groups says otherwise, and groups in the result counts the files of each. unlisted says why a file has no items. parse_errors names the sides whose code didn't parse whole, where a definition may be missing. With uses: true, each item's uses says by_name who in the changed code uses it (path item-id, or the path for lines outside every item; none, and more: true, when its name is too common to say), whether that's ambiguous (another changed item has the name), whether what's removed is still_used, and where it moved from or to: names are matched, not resolved, so check a use in the code before relying on it. Paged: when next_cursor isn't null, call again with it as cursor and the same arguments; a file with remaining items goes on there.",
+  "description": "List what a diff does to the code's definitions, file by file: the functions, methods, types, fields and constants that are new, removed or changed, without their code. Use it instead of file_diff to see what a large change touches before reading any of it, then file_diff for the files that matter. Each item has an id (kind:name, or kind:container:name for a member), the lines it's on (1-based, on the new side, or for a removed one the old) and a mark: new, removed, declaration_changed (its signature or type: callers may be affected), body_only (the inside of a function, nothing else), changed (it did, or it moved within its file, and no more is known), or null for a type listed only to hold the members under it. outside is the changed lines in no item, each on its side: imports, but also any change there's no item for, such as a top-level statement or a macro call, so read them before saying what a file changes. Every file is listed unless groups narrows them, and groups in the result counts the files of each. unlisted says why a file has no items. parse_errors names the sides whose code didn't parse whole, where a definition may be missing. With uses: true, each item's uses says by_name who in the changed code uses it (path item-id, or the path for lines outside every item; none, and more: true, when its name is too common to say), whether that's ambiguous (another changed item has the name), whether what's removed is still_used, and where it moved from or to: names are matched, not resolved, so check a use in the code before relying on it. Paged: when next_cursor isn't null, call again with it as cursor and the same arguments; a file with remaining items goes on there.",
   "inputSchema": {
     "type": "object",
     "properties": {
       "range": {"type": ["string", "array"], "items": {"type": "string"}, "description": "The same range as for changed_files. Omit for uncommitted changes."},
       "since_checkpoint": {"type": ["string", "integer"], "description": "As for changed_files, instead of range."},
       "paths": {"type": ["string", "array"], "items": {"type": "string"}, "description": "Only files under these paths, relative to the repository root. No globs."},
-      "groups": {"type": ["string", "array"], "items": {"type": "string", "enum": ["code", "tests", "docs", "other"]}, "default": ["code"], "description": "Which files: code, tests (with their fixtures and benchmarks), docs, or other (configuration, data, unknown languages, and scripts whose name doesn't say they're code)."},
+      "groups": {"type": ["string", "array"], "items": {"type": "string", "enum": ["code", "tests", "docs", "other"]}, "default": ["code", "tests", "docs", "other"], "description": "Which files, by their paths alone: code, tests (with their fixtures and benchmarks), docs (Markdown, reStructuredText, AsciiDoc, Org), or other (JSON, TOML, XML and YAML, and any file whose name says no language dffy knows, such as a script without an extension)."},
       "uses": {"type": "boolean", "default": false, "description": "Add to each item who uses it by name in the changed code, and where it moved. Reads every code file of the diff, whatever paths says, so it's refused over 3000 of them; later calls on the same diff are quick."},
       "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50, "description": "Files per page."},
       "cursor": {"type": "string", "description": "next_cursor from the previous page."}
@@ -980,11 +980,13 @@ impl Args<'_> {
         }
     }
 
-    /// `outline`'s `groups`, each once, in [`GROUPS`]' order.
+    /// `outline`'s `groups`, each once, in [`GROUPS`]' order: all of them
+    /// without any named, as a file's group says nothing of whether it
+    /// matters.
     fn groups(&self) -> Result<Vec<Group>, String> {
         let named = self.strings("groups", true)?;
         if named.is_empty() {
-            return Ok(vec![Group::Code]);
+            return Ok(GROUPS.to_vec());
         }
         let known = |name: &String| GROUPS.iter().any(|&g| encode::group(g) == name);
         if !named.iter().all(known) {

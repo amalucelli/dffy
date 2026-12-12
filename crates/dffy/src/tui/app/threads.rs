@@ -14,7 +14,7 @@ use dffy_core::document::{Side, Source, State};
 use dffy_core::git::ObjectId;
 
 use super::{
-    Action, App, Applying, Checkout, Confirmed, Handed, Handoff, OnSave, POSTING, Pane,
+    Action, App, Applying, Checkout, Confirmed, Handed, Handoff, OnSave, POSTING, Pane, Reached,
     STILL_EDITING, Seek, Suggestion, To, WHEEL_ROWS, Watch,
 };
 use crate::control::Fault;
@@ -1057,12 +1057,15 @@ impl App {
         let comments = self.comments.as_ref().filter(|_| self.open_threads() > 0)?;
         let (in_file, in_local) = comments.open_threads_of_yours();
         let local_first = in_local > in_file || (in_local == in_file && comments.branched());
-        let (file, count, left) = match comments.local_file() {
-            Some(local) if local_first => (local, in_local, in_file),
-            _ => (comments.file(), in_file, in_local),
+        let (file, local, left) = match comments.local_file() {
+            Some(local) if local_first => (local, true, in_file),
+            _ => (comments.file(), false, in_local),
         };
         Some(Handoff {
-            what: Handed::Open { count, left },
+            what: Handed::Open {
+                roots: comments.open_roots_of_yours(local),
+                left,
+            },
             file: file.to_owned(),
             checkout: self.checkout(),
             to: To::Anyone,
@@ -1079,14 +1082,19 @@ impl App {
     /// started on them, or why not; `left`, when it was handed your open
     /// threads, is how many of yours in the other comments file it wasn't.
     /// The checkpoint taken before it shows its turn, unless it's `unmarked`,
-    /// which is why.
+    /// which is why. The threads it named that it `reached` count as handed
+    /// over.
     pub(crate) fn handed_off(
         &mut self,
         started: Result<String, String>,
         left: Option<usize>,
         unmarked: Option<&str>,
+        reached: Option<Reached>,
     ) {
         self.listeners_settled();
+        if let Some(reached) = reached.filter(|_| started.is_ok()) {
+            self.fixes_reached(&reached);
+        }
         let started = match (started, unmarked) {
             (Ok(note), Some(why)) => Ok(format!("{note}, but couldn't take a checkpoint: {why}")),
             (started, _) => started,

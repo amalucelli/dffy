@@ -214,12 +214,11 @@ fn is_obeyed(name: &str, above: &str) -> bool {
         "warp.md",
         "mcp.json",
     ];
-    // Also as `CLAUDE.local.md` and `AGENTS.override.md`.
-    const GUIDES: [&str; 8] = [
-        "agent", "agents", "claude", "codex", "copilot", "crush", "gemini", "qwen",
-    ];
+    // `CLAUDE.md`, and as some read their own beside it, `CLAUDE.local.md`
+    // and `AGENTS.override.md`: any `<stem>.<word>.md` is renamed, as
+    // renaming a file that's nothing costs less than missing one.
     let guide = (name.strip_suffix(".md"))
-        .and_then(|name| name.split('.').next())
+        .map(|stem| stem.split_once('.').map_or(stem, |(stem, _)| stem))
         .is_some_and(|stem| GUIDES.contains(&stem));
     // GitHub Copilot's, in a folder that has others' files too.
     let copilot = above == ".github"
@@ -232,8 +231,9 @@ fn is_obeyed(name: &str, above: &str) -> bool {
             "skills",
         ]
         .contains(&name);
-    // `.gitignore`, `.rgignore` and the agents' own.
-    let hides = name.starts_with('.') && name.ends_with("ignore");
+    // Beside the names known, any that a tool may yet read the same way:
+    // renaming a file that's nothing costs less than missing one.
+    let hides = HIDES.contains(&name) || (name.starts_with('.') && name.ends_with("ignore"));
     NAMES.contains(&name)
         || guide
         || copilot
@@ -242,6 +242,51 @@ fn is_obeyed(name: &str, above: &str) -> bool {
             .iter()
             .any(|end| name.ends_with(end))
 }
+
+/// The stems of the Markdown files of instructions that each coding agent
+/// reads by its own name for them, in lower case: more of them than any one
+/// reads, as missing one lets a change steer an agent.
+const GUIDES: [&str; 12] = [
+    "agent",
+    "agents",
+    "claude",
+    "codex",
+    "conventions",
+    "copilot",
+    "crush",
+    "gemini",
+    "junie",
+    "opencode",
+    "qwen",
+    "replit",
+];
+
+/// What each tool that searches files, or an agent, reads for what to leave
+/// out, by its own name for it.
+const HIDES: [&str; 22] = [
+    ".agignore",
+    ".aiderignore",
+    ".aiexclude",
+    ".augmentignore",
+    ".clineignore",
+    ".codeiumignore",
+    ".continueignore",
+    ".copilotignore",
+    ".cursorignore",
+    ".cursorindexingignore",
+    ".fdignore",
+    ".geminiignore",
+    ".gitignore",
+    ".hgignore",
+    ".ignore",
+    ".kiloignore",
+    ".kilocodeignore",
+    ".qwenignore",
+    ".rgignore",
+    ".rooignore",
+    ".windsurfignore",
+    ".codexignore",
+];
 
 /// The folders of `path`, the nearest first, up to the repository's own.
 pub(super) fn above(path: &[u8]) -> impl Iterator<Item = &[u8]> {

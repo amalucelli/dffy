@@ -685,16 +685,10 @@ impl Page {
 
 /// `files` files of a kind, in words.
 fn touched(what: Touch, files: usize) -> String {
-    let (kind, of) = match what {
-        Touch::Database => ("database file", ""),
-        Touch::Api => ("API description", ""),
-        Touch::Access => ("file", " on logging in, permissions or secrets"),
-        Touch::Deploy => ("CI or deployment file", ""),
-        Touch::Infrastructure => ("infrastructure file", ""),
-        Touch::Dependencies => ("dependency file", ""),
-        Touch::Configuration => ("configuration file", ""),
+    let kind = match what {
+        Touch::Dependencies => "package manifest or lock file",
     };
-    format!("{}{of}", plural(files, kind))
+    plural(files, kind)
 }
 
 /// What `part` is called: by an agent, or else by its folder.

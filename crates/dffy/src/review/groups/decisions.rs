@@ -27,6 +27,8 @@
 //!    a [`Deciding`] to do on another thread ([`Deciding::keep`]), unless one
 //!    is being done. What came of it goes to [`super::Grouping::decided`],
 //!    which gives the next one, and the thread to hand to an agent for a fix.
+//!    Once that thread reached a session or an agent,
+//!    [`super::Grouping::sent`], which is kept the same way.
 //!    For a decision that's [`State::Fixing`] or [`State::Asked`] already,
 //!    the page goes to its thread, or hands that over again.
 //! 6. As it ends: [`super::Grouping::take_deciding`], to keep what isn't yet.
@@ -40,6 +42,7 @@ pub(super) mod marks;
 pub(super) mod raised;
 pub(super) mod settle;
 
+use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -90,6 +93,8 @@ pub(crate) struct Decision {
     /// What it said when the user decided it, if that was something else:
     /// it's open again.
     pub before: Option<String>,
+    /// Which of its run's two reads raised it.
+    pub reads: Agreement,
     /// Of its code now, and of what it says: what the user decides is of
     /// both.
     digest: u64,
@@ -114,6 +119,29 @@ pub(crate) struct Proof {
     code: Anchor,
 }
 
+/// What a run's two reads say of a decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Agreement {
+    /// Its run had one read, before a change was read twice.
+    Unknown,
+    Both,
+    /// One raised it, and the other didn't.
+    One,
+    /// The other read said this of the same code, which is the opposite.
+    Disagree(String),
+}
+
+impl Agreement {
+    pub(super) fn of(agreed: &raised::Agreed) -> Self {
+        match &agreed.against {
+            Some(says) => Self::Disagree(says.clone()),
+            None if agreed.is_both() => Self::Both,
+            None if agreed.is_one() => Self::One,
+            None => Self::Unknown,
+        }
+    }
+}
+
 /// What a decision takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Needs {
@@ -128,10 +156,20 @@ pub(crate) enum Needs {
 pub(crate) enum State {
     Open,
     Accepted,
-    /// It's to be fixed, as the thread with this first comment says.
-    Fixing(String),
+    /// It's to be fixed, as the thread with this first comment says, and
+    /// was handed over to be, unless `None`.
+    Fixing(String, Option<Sent>),
     /// Its author is asked, by the comment with this id.
     Asked(String),
+}
+
+/// Whom the thread of a fix was handed to, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sent {
+    /// A session's or an agent's name, as dffy shows it.
+    pub to: String,
+    /// RFC 3339, in the offset of the machine that sent it.
+    pub at: String,
 }
 
 /// Whether the change can go in.
@@ -169,16 +207,46 @@ pub(crate) struct By {
 /// it open. It may have opened more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Read {
+    /// Either.
     pub opened: usize,
     pub of: usize,
+    /// How many it was given whole in a prompt, and how many dffy saw it
+    /// open, whether given or not; `None` of an answer kept before they
+    /// were counted apart.
+    pub apart: Option<[usize; 2]>,
 }
 
 impl Read {
-    /// `61 of 95 files`.
+    /// `146 files given · 31 opened`, and how many were neither: what's in
+    /// a prompt is given, which isn't to say it's read.
     pub(crate) fn words(self) -> String {
-        let of = thousands(self.of);
+        let Some([given, opened]) = self.apart else {
+            let of = thousands(self.of);
+            let s = if self.of == 1 { "" } else { "s" };
+            return format!("{} of {of} file{s} given or opened", thousands(self.opened));
+        };
+        let given = match given {
+            1 => "1 file given".to_owned(),
+            n => format!("{} files given", thousands(n)),
+        };
+        let mut out = format!("{given} · {} opened", thousands(opened));
+        if self.opened < self.of {
+            let _ = write!(out, " · {} unread", thousands(self.of - self.opened));
+        }
+        out
+    }
+
+    /// While agents read: `12 given · 3 opened of 95 files`.
+    pub(crate) fn so_far(self) -> String {
         let s = if self.of == 1 { "" } else { "s" };
-        format!("{} of {of} file{s}", thousands(self.opened))
+        let of = format!("of {} file{s}", thousands(self.of));
+        match self.apart {
+            Some([given, opened]) => {
+                let [given, opened] = [given, opened].map(thousands);
+                format!("{given} given · {opened} opened {of}")
+            }
+            None => format!("{} given or opened {of}", thousands(self.opened)),
+        }
     }
 }
 
@@ -226,6 +294,9 @@ pub(crate) struct Sheet {
     /// decisions went with their code.
     pub notes: Vec<String>,
     pub next: Next,
+    /// The threads of the fixes not handed over yet, by their first
+    /// comments, of those that aren't resolved.
+    pub to_send: Vec<String>,
 }
 
 /// What the page knows besides the decisions.
@@ -249,35 +320,73 @@ pub(crate) struct Around<'a> {
 /// Which agent is [`crate::review::ask::Asking::default_agent`]'s to say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Reads {
+    /// Those sent to the agent: all but the credential files.
     pub files: usize,
+    /// The files a tool keeps credentials in by its name for them, which
+    /// aren't sent. Those found holding a key are known only as a run
+    /// starts, and aren't sent either.
+    pub credentials: usize,
     /// How many read it side by side, at most: what one read before and
     /// stayed as it was takes none.
     pub readers: usize,
+    /// The lines that change in what's to read.
+    pub lines: usize,
 }
 
 impl Reads {
     pub(crate) fn of(files: &[overview::File]) -> Self {
         let read = || files.iter().filter(|file| is_read(file));
         let lines = read().map(split::lines).sum();
+        let credentials = (files.iter())
+            .filter(|file| overview::keeps_secrets(file.path.as_bstr(), None))
+            .count();
         Self {
-            files: files.len(),
+            files: files.len() - credentials,
+            credentials,
             readers: split::readers(lines, read().count()),
+            lines,
         }
     }
 
-    /// How many agents that takes at most, `again` after one read it: what
-    /// several raise, or one beside what there was, another puts in order.
-    pub(crate) fn agents(self, again: bool) -> usize {
-        self.readers + usize::from(again || self.readers > 1)
+    /// Whether it's more than one run reads, and so read in pieces.
+    pub(crate) fn is_pieced(self) -> bool {
+        self.lines > split::MOST_LINES
     }
 
-    /// `claude reads this whole change, 61 files`, or `claude reads all 117
-    /// files, as up to 9 agents`.
-    pub(crate) fn words(self, agent: &str, again: bool) -> String {
+    /// How many agents that takes at most: each reader twice, as a change is
+    /// read twice, and another that puts what they raise in order.
+    pub(crate) fn agents(self) -> usize {
+        2 * self.readers + 1
+    }
+
+    /// What leaves the machine, as a change is read twice: `sends the
+    /// change's 61 files twice to claude`, or `sends the change's 115 files
+    /// twice to claude, apart from 2 credential files, as up to 9 agents`;
+    /// of a `piece`, such as `piece 2 of 5`, `sends piece 2 of 5, 78 files,
+    /// twice to claude`. What [`Self::apart`] says depends on `copied`.
+    pub(crate) fn words(self, agent: &str, piece: Option<&str>, copied: bool) -> String {
         let files = plural(self.files, "file");
-        match self.agents(again) {
-            1 => format!("{agent} reads this whole change, {files}"),
-            n => format!("{agent} reads all {files}, as up to {n} agents"),
+        let sent = match piece {
+            None => format!("sends the change's {files} twice to {agent}"),
+            Some(piece) => format!("sends {piece}, {files}, twice to {agent}"),
+        };
+        let apart = self.apart(copied);
+        match self.readers {
+            1 => format!("{sent}{apart}"),
+            _ => format!("{sent}{apart}, as up to {} agents", self.agents()),
+        }
+    }
+
+    /// What's said of the credential files, when there are any: `, apart
+    /// from 2 credential files` where the agent reads a copy, which hasn't
+    /// them, and else, in the working tree, which has, `, asked not to open
+    /// 2 credential files`.
+    pub(crate) fn apart(self, copied: bool) -> String {
+        let files = plural(self.credentials, "credential file");
+        match self.credentials {
+            0 => String::new(),
+            _ if copied => format!(", apart from {files}"),
+            _ => format!(", asked not to open {files}"),
         }
     }
 }
@@ -291,17 +400,16 @@ pub(super) enum LeftOut {
 }
 
 impl LeftOut {
-    /// What `file` is by its name, if it's one of these. A folder of
-    /// documentation may have anything in it.
+    /// What `file` is by the extension of its format, or the name its package
+    /// manager gives a lock file, if it's one of these. A folder of
+    /// documentation may have anything in it, and a file named as a README
+    /// is often, without an extension, anything else.
     pub(super) fn of(file: &overview::File) -> Option<Self> {
         const DOCS: [&str; 6] = ["md", "markdown", "rst", "adoc", "asciidoc", "org"];
-        const NAMES: [&str; 5] = ["README", "LICENSE", "COPYING", "CHANGELOG", "CONTRIBUTING"];
         let path = file.path.to_str_lossy();
         let name = path.rsplit('/').next().unwrap_or(&path);
-        let doc = match name.rsplit_once('.') {
-            Some((_, extension)) => DOCS.contains(&&*extension.to_lowercase()),
-            None => NAMES.contains(&name),
-        };
+        let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+        let doc = extension.is_some_and(|of| DOCS.contains(&&*of.to_lowercase()));
         if overview::is_lock(file.path.as_bstr()) {
             Some(Self::Lock)
         } else {
@@ -331,92 +439,105 @@ impl Grouping {
     /// All that's shown of what's to decide on the diff shown.
     pub(crate) fn sheet(&self, around: &Around) -> Sheet {
         let summary = self.summary().map(|summary| &**summary);
-        let raised = summary.and_then(Summary::raised);
-        // What's settled of another answer says nothing of this one.
-        let settled = (around.settled).filter(|settled| settled.is_of(summary));
-        let mut decisions = match (settled, summary.filter(|_| raised.is_some())) {
-            (Some(settled), _) => settled.decisions.clone(),
-            (None, Some(summary)) => summary.all().map(settle::as_raised).collect(),
-            (None, None) => Vec::new(),
-        };
-        for decision in &mut decisions {
-            (decision.state, decision.before) = self.marks().state(decision, around.comments);
-        }
-        // What was accepted, and isn't raised any more, is done with.
-        decisions.retain(|of| !(of.unsaid && of.state == State::Accepted));
-        decisions.sort_by_key(|decision| decision.state != State::Open);
-        let count = |is: &dyn Fn(&State) -> bool| {
-            let mut states = decisions.iter().map(|decision| &decision.state);
-            states.by_ref().filter(|state| is(state)).count()
-        };
-        let left = count(&|state| *state == State::Open);
-        let fixes = count(&|state| matches!(state, State::Fixing(_)));
-        let asked = count(
-            &|state| matches!(state, State::Asked(root) if !is_answered(root, around.comments)),
-        );
-        let unfixed = unresolved(&decisions, around.comments);
-        let since = raised.and(settled).map(|settled| settled.files);
-        let gone = settled.map_or(0, |settled| settled.gone);
-        let read = summary.and_then(Summary::read_files);
+        let review = self.shown().is_some_and(Subject::is_review);
+        sheet(summary, self.marks(), (self.is_reading(), review), around)
+    }
+}
 
-        let mut why = doubts(around.checks);
-        if self.is_reading() {
-            why = vec!["it's being read".to_owned()];
-        } else if let Some(summary) = summary {
-            why.extend(summary.held_back(since));
+/// All that's shown of what's to decide on a diff that `summary` says
+/// what's to decide of, the user having done `marks` about it, while it's
+/// `reading` or not and of a `review` or not.
+pub(super) fn sheet(
+    summary: Option<&Summary>,
+    marks: &Marks,
+    (reading, review): (bool, bool),
+    around: &Around,
+) -> Sheet {
+    let raised = summary.and_then(Summary::raised);
+    // What's settled of another answer says nothing of this one.
+    let settled = (around.settled).filter(|settled| settled.is_of(summary));
+    let mut decisions = match (settled, summary.filter(|_| raised.is_some())) {
+        (Some(settled), _) => settled.decisions.clone(),
+        (None, Some(summary)) => summary.all().map(settle::as_raised).collect(),
+        (None, None) => Vec::new(),
+    };
+    for decision in &mut decisions {
+        (decision.state, decision.before) = marks.state(decision, around.comments);
+    }
+    // What was accepted, and isn't raised any more, is done with.
+    decisions.retain(|of| !(of.unsaid && of.state == State::Accepted));
+    decisions.sort_by_key(|decision| decision.state != State::Open);
+    let count = |is: &dyn Fn(&State) -> bool| {
+        let mut states = decisions.iter().map(|decision| &decision.state);
+        states.by_ref().filter(|state| is(state)).count()
+    };
+    let left = count(&|state| *state == State::Open);
+    let fixes = count(&|state| matches!(state, State::Fixing(..)));
+    let asked =
+        count(&|state| matches!(state, State::Asked(root) if !is_answered(root, around.comments)));
+    let to_send = unsent(&decisions, around.comments);
+    let since = raised.and(settled).map(|settled| settled.files);
+    let gone = settled.map_or(0, |settled| settled.gone);
+    let read = summary.and_then(Summary::read_files);
+
+    let mut why = doubts(around.checks);
+    if reading {
+        why = vec!["it's being read".to_owned()];
+    } else if let Some(summary) = summary {
+        why.extend(summary.held_back(since));
+    }
+    why.extend(around.held.iter().cloned());
+    // However its thread stands: a decision whose code changed is open.
+    if fixes > 0 {
+        let s = if fixes == 1 { " isn't" } else { "es aren't" };
+        why.push(format!("{fixes} fix{s} in yet"));
+    }
+    if asked > 0 {
+        let s = if asked == 1 { " isn't" } else { "s aren't" };
+        why.push(format!("{asked} question{s} answered yet"));
+    }
+    let mut notes: Vec<String> = (summary.iter())
+        .flat_map(|summary| summary.gaps().iter().chain(&summary.dropped).cloned())
+        .collect();
+    notes.extend(gone_words(gone));
+    let (sentence, more) = match summary.filter(|summary| !summary.text.is_empty()) {
+        Some(summary) => {
+            let (first, rest) = first_sentence(&summary.text);
+            let rest = (!rest.is_empty()).then(|| rest.to_owned());
+            (Some(first.to_owned()), rest)
         }
-        why.extend(around.held.iter().cloned());
-        // However its thread stands: a decision whose code changed is open.
-        if fixes > 0 {
-            let s = if fixes == 1 { " isn't" } else { "es aren't" };
-            why.push(format!("{fixes} fix{s} in yet"));
-        }
-        if asked > 0 {
-            let s = if asked == 1 { " isn't" } else { "s aren't" };
-            why.push(format!("{asked} question{s} answered yet"));
-        }
-        let mut notes: Vec<String> = (summary.iter())
-            .flat_map(|summary| summary.gaps().iter().chain(&summary.dropped).cloned())
-            .collect();
-        notes.extend(gone_words(gone));
-        let (sentence, more) = match summary.filter(|summary| !summary.text.is_empty()) {
-            Some(summary) => {
-                let (first, rest) = first_sentence(&summary.text);
-                let rest = (!rest.is_empty()).then(|| rest.to_owned());
-                (Some(first.to_owned()), rest)
-            }
-            None => (None, None),
-        };
-        Sheet {
-            headline: headline(raised.map(|_| left), around.checks, &why),
-            sentence,
-            more,
-            left,
-            partial: summary.is_some_and(Summary::is_partial),
-            by: summary.map(|summary| By {
-                agent: summary.agent.clone(),
-                mark: summary.mark.clone(),
-                at: summary.at.clone(),
-                took: summary.took,
-            }),
-            read,
-            unread: summary.and_then(Summary::unread).unwrap_or_default(),
-            left_out: summary.map_or_else(Vec::new, |summary| summary.left_out.clone()),
-            since,
-            notes,
-            next: if left > 0 {
-                Next::Decide
-            } else if !unfixed.is_empty() {
-                Next::SendFixes(unfixed)
-            } else if self.shown().is_some_and(Subject::is_review) {
-                Next::PostReview
-            } else if around.uncommitted {
-                Next::Commit
-            } else {
-                Next::Nothing
-            },
-            decisions,
-        }
+        None => (None, None),
+    };
+    Sheet {
+        headline: headline(raised.map(|_| left), around.checks, &why),
+        sentence,
+        more,
+        left,
+        partial: summary.is_some_and(Summary::is_partial),
+        by: summary.map(|summary| By {
+            agent: summary.agent.clone(),
+            mark: summary.mark.clone(),
+            at: summary.at.clone(),
+            took: summary.took,
+        }),
+        read,
+        unread: summary.and_then(Summary::unread).unwrap_or_default(),
+        left_out: summary.map_or_else(Vec::new, |summary| summary.left_out.clone()),
+        since,
+        notes,
+        next: if left > 0 {
+            Next::Decide
+        } else if !to_send.is_empty() {
+            Next::SendFixes(to_send.clone())
+        } else if review {
+            Next::PostReview
+        } else if around.uncommitted {
+            Next::Commit
+        } else {
+            Next::Nothing
+        },
+        decisions,
+        to_send,
     }
 }
 
@@ -437,15 +558,15 @@ fn is_answered(root: &str, comments: Option<&Comments>) -> bool {
     resolved || replies.any(|of| !of.author.is_empty() && of.reference.is_some())
 }
 
-/// The threads of `decisions` to fix that aren't resolved.
-fn unresolved(decisions: &[Decision], comments: Option<&Comments>) -> Vec<String> {
+/// The threads of `decisions` to fix that aren't handed over or resolved.
+fn unsent(decisions: &[Decision], comments: Option<&Comments>) -> Vec<String> {
     let open = |root: &str| {
         let thread = comments.map(|comments| comments.thread(root));
         thread.is_none_or(|thread| thread.first().is_some_and(|first| !first.resolved))
     };
     (decisions.iter())
         .filter_map(|decision| match &decision.state {
-            State::Fixing(root) if open(root) => Some(root.clone()),
+            State::Fixing(root, None) if open(root) => Some(root.clone()),
             _ => None,
         })
         .collect()
@@ -491,23 +612,6 @@ impl Facts {
             touches: touches.collect(),
         }
     }
-}
-
-/// How much is at stake when `stake` is, the most first.
-pub(super) fn rank(stake: &str) -> usize {
-    const RANKS: [&[&str]; 8] = [
-        &["data", "privacy", "loss"],
-        &["users", "user", "behavior", "behaviour", "customers"],
-        &["security", "secrets", "access", "permissions", "abuse"],
-        &["legal", "compliance", "licensing", "consent"],
-        &["money", "billing", "payments", "cost", "costs", "spending"],
-        &["database", "migration", "schema"],
-        &["api", "integrations", "compatibility"],
-        &["reliability", "performance", "outage", "operations"],
-    ];
-    let stake = stake.to_lowercase();
-    let has = |words: &&[&str]| stake.split_whitespace().any(|of| words.contains(&of));
-    RANKS.iter().position(has).unwrap_or(RANKS.len())
 }
 
 /// The sentence that `text` starts with, and the rest of it.

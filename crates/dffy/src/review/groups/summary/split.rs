@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use dffy_core::bstr::{BStr, ByteSlice as _};
-use dffy_core::outline::Group;
+use dffy_core::outline::Uses;
 use dffy_core::overview::{File, Overview, State};
 
 use crate::review::groups::decisions::is_read;
@@ -23,6 +23,10 @@ const SPARE: usize = 1_000;
 
 /// How many readers there are at most.
 const MOST: usize = 12;
+
+/// The most lines to read that one run has its readers read: past it, a
+/// change is read in pieces ([`crate::review::groups::pieces`]).
+pub(in crate::review::groups) const MOST_LINES: usize = MOST * LINES + SPARE;
 
 /// What a file that its reader opens weighs besides its code, in bytes of a
 /// prompt: about 200 lines. A file that was there before is opened to see
@@ -65,12 +69,13 @@ pub(in crate::review::groups) enum Code {
     Named,
 }
 
-/// Splits those files of `overview` that are `wanted`. A prompt holds `room`
-/// bytes of code, and `code` says what a reader has of each file. When
-/// [`MOST`] readers have no room for all of the code, `risk` says which to
-/// read first: the least, the first.
+/// Splits those files of `overview` that are `wanted`, which `uses` says
+/// what of each other uses. A prompt holds `room` bytes of code, and `code`
+/// says what a reader has of each file. When [`MOST`] readers have no room
+/// for all of the code, `risk` says which to read first: the least, the
+/// first.
 pub(in crate::review::groups) fn split(
-    overview: &Overview,
+    (overview, uses): (&Overview, Option<&Uses>),
     wanted: impl Fn(usize) -> bool,
     risk: impl Fn(usize) -> usize,
     (room, code): (usize, impl Fn(usize) -> Code),
@@ -128,7 +133,7 @@ pub(in crate::review::groups) fn split(
         start = end;
     }
     left.sort_unstable();
-    put(&mut readers, others, files);
+    put(&mut readers, &others, files, uses);
     for reader in &mut readers {
         reader.sort_unstable();
     }
@@ -166,7 +171,7 @@ fn leave(
 /// much work and none with more bytes than `room`; `None` when they don't
 /// fit so. `near` is how near two files are: of those about where a piece is
 /// to end, it's cut between the least near.
-fn cuts(
+pub(in crate::review::groups) fn cuts(
     sizes: &[(usize, usize)],
     near: impl Fn(usize, usize) -> usize,
     n: usize,
@@ -224,33 +229,84 @@ fn fill(sizes: &[(usize, usize)], room: usize) -> Vec<usize> {
 }
 
 /// Gives each of `others`, which aren't code to read, to the reader whose
-/// code it's by: the one with code in the same folder or the nearest around
-/// it, and of several, a test to the one with the code that it's named for.
-fn put(readers: &mut [Vec<usize>], others: Vec<usize>, files: &[File]) {
+/// code it's by: the one with most of the code whose definitions it uses,
+/// as `uses` says, and else the one with code in the same folder or the
+/// nearest around it.
+pub(in crate::review::groups) fn put(
+    readers: &mut [Vec<usize>],
+    others: &[usize],
+    files: &[File],
+    uses: Option<&Uses>,
+) {
+    let code: Vec<usize> = readers.iter().flatten().copied().collect();
+    let uses_of = uses.map(|uses| using(uses, files, code.into_iter()));
+    put_by(readers, others, files, uses_of.as_ref());
+}
+
+/// [`put`], with what [`using`] says of the code `readers` have.
+pub(in crate::review::groups) fn put_by(
+    readers: &mut [Vec<usize>],
+    others: &[usize],
+    files: &[File],
+    uses_of: Option<&HashMap<usize, Vec<usize>>>,
+) {
     let mut near: HashMap<&[u8], usize> = HashMap::new();
-    let mut named: HashMap<(&[u8], &[u8]), usize> = HashMap::new();
+    let mut of: HashMap<usize, usize> = HashMap::new();
     for (reader, code) in readers.iter().enumerate() {
         for &file in code {
-            let path = files[file].path.as_bstr();
-            for folder in around(path) {
+            of.insert(file, reader);
+            for folder in around(files[file].path.as_bstr()) {
                 near.entry(folder).or_insert(reader);
-                named.entry((folder, stem(path))).or_insert(reader);
             }
         }
     }
-    for file in others {
+    for &file in others {
+        let its = uses_of.and_then(|of| of.get(&file));
+        let votes = its.into_iter().flatten().filter_map(|code| of.get(code));
+        let mut counted: HashMap<usize, usize> = HashMap::new();
+        for &reader in votes {
+            *counted.entry(reader).or_default() += 1;
+        }
+        let most = counted
+            .into_iter()
+            .max_by_key(|&(reader, n)| (n, std::cmp::Reverse(reader)));
         let path = files[file].path.as_bstr();
         let folder = around(path).find(|folder| near.contains_key(folder));
-        let reader = folder.map(|folder| match files[file].group {
-            Group::Tests => *(named.get(&(folder, stem(path)))).unwrap_or_else(|| &near[folder]),
-            _ => near[folder],
-        });
+        let reader = most
+            .map(|(reader, _)| reader)
+            .or_else(|| folder.map(|folder| near[folder]));
         readers[reader.unwrap_or(0)].push(file);
     }
 }
 
+/// By file of `files`, the files of `code` whose definitions its changed
+/// lines use, once for each it uses.
+pub(in crate::review::groups) fn using(
+    uses: &Uses,
+    files: &[File],
+    code: impl Iterator<Item = usize>,
+) -> HashMap<usize, Vec<usize>> {
+    let at: HashMap<&BStr, usize> = (files.iter().enumerate())
+        .map(|(i, file)| (file.path.as_bstr(), i))
+        .collect();
+    let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
+    for file in code {
+        let path = files[file].path.as_bstr();
+        // An item that's there has a digest.
+        let items = (0..).take_while(|&item| uses.item_digest(path, item).is_some());
+        for item in items {
+            for user in uses.used_by(path, item) {
+                if let Some(&by) = at.get(user.path).filter(|&&by| by != file) {
+                    out.entry(by).or_default().push(file);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The folders that the file at `path` is in, the one around all first.
-fn folders(path: &BStr) -> impl Iterator<Item = &[u8]> {
+pub(in crate::review::groups) fn folders(path: &BStr) -> impl Iterator<Item = &[u8]> {
     let path: &[u8] = path.as_bytes();
     let folder = path.rfind_byte(b'/').map_or(&b""[..], |at| &path[..at]);
     folder.split(|&b| b == b'/')
@@ -263,15 +319,4 @@ fn around(path: &BStr) -> impl Iterator<Item = &[u8]> {
     std::iter::successors(cut(path), move |&at| cut(&path[..at]))
         .map(move |at| &path[..at])
         .chain([&b""[..]])
-}
-
-/// What the file at `path` is called, or of a test, what it tests.
-fn stem(path: &BStr) -> &[u8] {
-    let path: &[u8] = path.as_bytes();
-    let name = path.rfind_byte(b'/').map_or(path, |at| &path[at + 1..]);
-    let name = name.find_byte(b'.').map_or(name, |at| &name[..at]);
-    let name = name.strip_prefix(b"test_").unwrap_or(name);
-    let ends: [&[u8]; 4] = [b"_test", b"_tests", b"_spec", b"Test"];
-    let end = ends.iter().find_map(|end| name.strip_suffix(*end));
-    end.unwrap_or(name)
 }

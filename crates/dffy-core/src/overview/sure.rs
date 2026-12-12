@@ -30,16 +30,18 @@ use crate::diff::LineKind;
 use crate::git::{FileDiff, Status};
 use crate::highlight::{self, MAX_TAGS_BYTES, Registry, TAGS_PARSE_BUDGET};
 use crate::navigate::{Manifest, Needed, is_major, kept_out, says_generated};
-use crate::outline::{Codebase, Group, Place, Uses};
+use crate::outline::{Codebase, Group, Place, Reach, Uses};
 use crate::view::Side;
 
 mod builds;
 mod cases;
+mod contract;
 mod powers;
 mod proof;
 mod reader;
 
 use cases::Case;
+pub(super) use powers::has_secret;
 use reader::Reader;
 pub(super) use reader::line_text;
 
@@ -82,8 +84,6 @@ pub enum Kind {
     /// A key is written out, as whoever gives it out writes those: no
     /// [`Seen`] of any kind has more than the start of it.
     Secret,
-    /// What's written out and called a secret doesn't read as words.
-    SecretLike,
     /// Code talks to a host that no other code does: [`Seen::about`] is
     /// the host.
     HostFirst,
@@ -134,6 +134,17 @@ pub enum Kind {
     Timed,
     /// Something that other packages could use of a published one is gone.
     PublicRemoved,
+    /// A description in a format made for what others send or get changed:
+    /// Protocol Buffers', `OpenAPI`'s, GraphQL's schema, a JSON Schema.
+    /// Each file is seen once, at the first line that changes.
+    ContractDescribed,
+    /// JSON that a test reads changed: a test names the file.
+    ContractPinned,
+    /// What other packages see of one changed, by its language's rules: a
+    /// Go package's names that start with a capital, or what a published
+    /// Rust crate's root and its public modules, or a published JavaScript
+    /// package's entry, declare public.
+    ContractExported,
     /// A package is depended on that wasn't: [`Seen::about`] is its name,
     /// with the version asked for.
     DependencyAdded,
@@ -149,6 +160,10 @@ pub enum Kind {
     CopiedRenamed,
     /// New code that nothing in the repository names.
     Unused,
+    /// A function the change adds or changes that no test names, of all
+    /// the tests there are. One that a test reaches only through code of its
+    /// own file isn't, nor one that may run unnamed.
+    Untested,
     /// An error is thrown away.
     ErrorDropped,
     /// Code that crashes the program, or isn't written yet.
@@ -237,6 +252,14 @@ pub struct Evidence {
     added: FxHashMap<u64, u32>,
     /// What each side says it depends on, where it's a manifest.
     manifests: [Option<Listed>; 2],
+    /// Where it pins a contract, as a description or a Go package's names.
+    contract: Option<Sign>,
+    /// Where what it declares public changes, which pins a contract where
+    /// it's a published package's entry.
+    exports: Option<Sign>,
+    /// Where it changes, if it's JSON, which pins a contract where a test
+    /// reads it.
+    data: Option<Sign>,
     unread: bool,
 }
 
@@ -280,11 +303,10 @@ struct Sign {
 
 impl Evidence {
     /// Of `diff`'s file. It parses each side, so it's work for a worker
-    /// thread. Nothing is said of a file that a program wrote, nor of one
-    /// that's there for a test to read.
+    /// thread. Of a file that a program wrote, or that's there for a test to
+    /// read, only whether it pins a contract is said.
     #[must_use]
     pub fn of(diff: &FileDiff, registry: &Registry) -> Self {
-        let path: &BStr = diff.change.path.as_ref();
         if diff.change.status == Status::Unmerged || diff.too_large {
             return Self {
                 unread: true,
@@ -294,6 +316,17 @@ impl Evidence {
         if diff.binary || diff.hunks.is_empty() {
             return Self::default();
         }
+        // What a program wrote or a test reads may pin one too.
+        let described = contract::described(diff);
+        let mut out = Self::read(diff, registry);
+        out.data = described.is_none().then(|| contract::data(diff)).flatten();
+        out.contract = described.or_else(|| out.contract.take());
+        out
+    }
+
+    /// [`Evidence::of`] a file that has lines to read, but for a contract.
+    fn read(diff: &FileDiff, registry: &Registry) -> Self {
+        let path: &BStr = diff.change.path.as_ref();
         if cases::is_answer(path) {
             return Self::of_answer(diff);
         }
@@ -304,7 +337,15 @@ impl Evidence {
         if kept_out(path) || is_fixture(path) || generated {
             return Self::default();
         }
-        Self::of_sides(diff, registry)
+        let mut out = Self::of_sides(diff, registry);
+        // A Go package's are all others see, published or not.
+        let exports = contract::exports(diff, &out.language);
+        if &*out.language == "go" {
+            out.contract = exports;
+        } else {
+            out.exports = exports;
+        }
+        out
     }
 
     /// The same, of a file that's neither generated nor there for a test.
@@ -349,7 +390,7 @@ impl Evidence {
         });
         for side in 0..2 {
             let reader = &mut readers[side];
-            reader.migrates = is_migration(paths[side]);
+            reader.migrates = is_migration(paths[side], reader.text.bytes());
             let Some(language) = languages[side].filter(|_| !reader.text.is_empty()) else {
                 continue;
             };
@@ -455,55 +496,57 @@ fn changed(diff: &FileDiff, side: Side) -> Vec<usize> {
     lines.collect()
 }
 
-/// Whether the file at `path` is there for a test to read.
+/// Whether the file at `path` is there for a test to read: in Go's
+/// `testdata`, which the go tool leaves out.
 fn is_fixture(path: &BStr) -> bool {
     let folders = path.rsplitn(2, |&b| b == b'/').nth(1).unwrap_or_default();
-    let mut above: &[u8] = b"";
-    folders.split(|&b| b == b'/').any(|of| {
-        let data = of == b"data" && matches!(above, b"test" | b"tests");
-        above = of;
-        data || matches!(of, b"fixtures" | b"__fixtures__" | b"testdata")
-    })
+    folders.split(|&b| b == b'/').any(|of| of == b"testdata")
 }
 
-/// Whether the file at `path` says in SQL what to do to a database, and
-/// not how to undo it.
-fn is_migration(path: &BStr) -> bool {
-    let mut folders = path.rsplit(|&b| b == b'/');
-    let name = folders.next().unwrap_or_default();
-    let down = name.ends_with(b".down.sql") || name == b"down.sql";
-    name.ends_with(b".sql")
-        && !down
-        && (name.ends_with(b".up.sql")
-            || folders.any(|of| matches!(of, b"migrations" | b"migration" | b"migrate")))
-}
-
-/// Whether the file at `path` shows how to use a package, or runs only
-/// where it's built.
-fn is_aside(path: &BStr) -> bool {
-    let folders: [&[u8]; 6] = [
-        b"example",
-        b"examples",
-        b"macros",
-        b"script",
-        b"scripts",
-        b"xtask",
+/// Whether the file at `path`, `text`, is SQL that a migration tool runs to
+/// change a database, by where the tool keeps it or what it says at its
+/// top: golang-migrate's `*.up.sql`, Flyway's `V…__*.sql` and `R__*.sql`,
+/// Prisma's `migrations/*/migration.sql`, Diesel's `migrations/*/up.sql`,
+/// sqlx's `migrations/<version>_*.sql`, and goose's, dbmate's, sql-migrate's
+/// and Liquibase's by their markers.
+fn is_migration(path: &BStr, text: &[u8]) -> bool {
+    const MARKERS: [&[u8]; 4] = [
+        b"-- +goose Up",
+        b"-- migrate:up",
+        b"-- +migrate Up",
+        b"--liquibase formatted sql",
     ];
     let mut parts = path.rsplit(|&b| b == b'/');
     let name = parts.next().unwrap_or_default();
-    name == b"build.rs" || parts.any(|of| folders.contains(&of))
+    let (folder, above) = (parts.next(), parts.next());
+    let Some(stem) = name.strip_suffix(b".sql") else {
+        return false;
+    };
+    let digit = |of: &[u8]| of.first().is_some_and(u8::is_ascii_digit);
+    let flyway = (name.starts_with(b"V") && digit(&stem[1..])) || name.starts_with(b"R__");
+    let flyway = flyway && stem.find(b"__").is_some();
+    let sqlx = folder == Some(b"migrations") && digit(stem) && stem.contains(&b'_');
+    let kept = above == Some(b"migrations") && matches!(name, b"migration.sql" | b"up.sql");
+    let head = &text[..text.len().min(4096)];
+    let marked = MARKERS.iter().any(|marker| head.find(marker).is_some());
+    stem.ends_with(b".up") || flyway || sqlx || kept || marked
+}
+
+/// Whether the Rust file at `path` shows how to use a package, or runs only
+/// where it's built: Cargo's `examples` and `build.rs`.
+fn is_aside(path: &BStr) -> bool {
+    let mut parts = path.rsplit(|&b| b == b'/');
+    let name = parts.next().unwrap_or_default();
+    name.ends_with(b".rs") && (name == b"build.rs" || parts.any(|of| of == b"examples"))
 }
 
 /// Whether the file at `path`, `text`, is a program people run in a
-/// terminal, which may print as it likes.
+/// terminal, which may print as it likes: a script run by the program its
+/// first line names, a Go `main` package, or Cargo's `src/main.rs` and
+/// `src/bin`.
 fn is_program(path: &BStr, text: &[u8]) -> bool {
-    let words: [&[u8]; 8] = [
-        b"bin", b"cli", b"cmd", b"main", b"script", b"scripts", b"tool", b"tools",
-    ];
-    let mut parts = path.split(|b| matches!(b, b'/' | b'.' | b'_' | b'-'));
-    text.starts_with(b"#!")
-        || parts.any(|part| words.contains(&part))
-        || text.lines().any(|line| line == b"package main")
+    let cargo = path.ends_with(b"src/main.rs") || path.find(b"src/bin/").is_some();
+    text.starts_with(b"#!") || cargo || text.lines().any(|line| line == b"package main")
 }
 
 /// A hash of `text`, its whitespace left out.
@@ -548,9 +591,28 @@ impl Overview {
             found.extend(seen.into_iter().map(|seen| (kind, seen)));
         }
         found.extend(self.worth_a_look(uses, codebase));
+        let seen = |path: &BStr, sign: &Sign| Seen {
+            path: path.to_owned(),
+            side: sign.side,
+            lines: sign.lines.clone(),
+            text: sign.text.clone(),
+            about: None,
+        };
+        for (path, evidence) in &files {
+            found.extend((evidence.contract.iter()).map(|sign| (sign.kind, seen(path, sign))));
+        }
         if let Some(codebase) = codebase {
             found.extend(dependencies(&files, codebase));
             found.extend(self.of_code(uses, codebase));
+            for (path, evidence) in &files {
+                let exports = evidence.exports.as_ref();
+                let exported = exports.filter(|_| codebase.is_entry(path));
+                let read = evidence.data.as_ref();
+                let read = read.filter(|_| codebase.is_read_by_tests(path));
+                for sign in exported.into_iter().chain(read) {
+                    found.push((sign.kind, seen(path, sign)));
+                }
+            }
         }
         for (_, seen) in &mut found {
             for text in std::iter::once(&mut seen.text).chain(&mut seen.about) {
@@ -701,6 +763,24 @@ impl Overview {
                 Kind::Unused,
                 self.definition(of.path, of.place.clone(), None),
             ));
+        }
+        for of in uses.reached(Some(codebase)) {
+            // One that only its own file's code uses is a part of what that
+            // does, which is tested by its name. A test's call may be of
+            // another by the name and still be of this one.
+            let untested = match of.reach {
+                Reach::No => true,
+                Reach::Through => of.elsewhere,
+                Reach::Directly | Reach::Unknown => false,
+            } && !codebase.is_named_in_tests(&of.id.name);
+            if untested && written(of.path) && self.is_code(of.path) {
+                let mut seen = self.definition(of.path, of.place, None);
+                // Only a new one's first line is kept.
+                if seen.text.is_empty() {
+                    seen.text.clone_from(&of.id.name);
+                }
+                out.push((Kind::Untested, seen));
+            }
         }
         for (path, reading) in &self.read {
             let path = path.as_bstr();

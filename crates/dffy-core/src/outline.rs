@@ -77,23 +77,13 @@ impl Group {
     }
 }
 
-/// Whether the file at `path`, of no known language, is documentation.
+/// Whether the file at `path`, of no known language, is documentation, by
+/// its format's extension.
 fn is_docs(path: &BStr) -> bool {
-    const FOLDERS: &[&[u8]] = &[b"doc", b"docs", b"Documentation"];
-    const NAMES: &[&[u8]] = &[
-        b"README",
-        b"LICENSE",
-        b"COPYING",
-        b"CHANGELOG",
-        b"CONTRIBUTING",
-    ];
-    const EXTENSIONS: &[&[u8]] = &[b"rst", b"adoc", b"asciidoc", b"org"];
-    let mut folders = path.split(|&b| b == b'/');
-    let name = folders.next_back().unwrap_or(path);
-    let (stem, extension) = name.rsplit_once_str(".").unwrap_or((name, b""));
-    NAMES.contains(&stem)
-        || EXTENSIONS.contains(&extension)
-        || folders.any(|folder| FOLDERS.contains(&folder))
+    const EXTENSIONS: &[&[u8]] = &[b"adoc", b"asciidoc", b"org", b"rst"];
+    let name = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
+    let extension = name.rsplit_once_str(".").map_or(&b""[..], |(_, of)| of);
+    EXTENSIONS.contains(&extension)
 }
 
 /// How a definition changed.

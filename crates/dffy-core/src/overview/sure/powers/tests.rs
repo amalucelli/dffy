@@ -1,3 +1,4 @@
+use super::super::Kind;
 use super::super::tests::{all, in_all};
 
 /// What the new file at `path` can do, each as `kind name`, or as the line
@@ -8,21 +9,29 @@ fn powers(path: &str, text: &str) -> Vec<String> {
 
 fn told(files: &[(&str, &str, &str)]) -> Vec<String> {
     let all = all(files);
-    let places = all
+    // What a Go file exports pins a contract, whatever it can do.
+    let all = all
         .iter()
-        .flat_map(|fact| fact.places.iter().map(move |seen| (fact.kind, seen)));
+        .filter(|fact| fact.kind != Kind::ContractExported);
+    let places = all.flat_map(|fact| fact.places.iter().map(move |seen| (fact.kind, seen)));
     places
         .map(|(kind, seen)| format!("{kind:?} {}", seen.about.as_deref().unwrap_or(&seen.text)))
         .collect()
 }
 
 /// Checks that each new file says what it's listed with, and nothing as a
-/// test or an example.
+/// test, or a Rust one as Cargo's example.
 fn check(rows: &[(&str, &str, &[&str])]) {
     for (path, text, want) in rows {
         assert_eq!(powers(path, text), *want, "{path}\n{text}");
         let name = path.rsplit('/').next().unwrap_or_default();
-        for folder in ["tests", "examples", "docs"] {
+        let rust = std::path::Path::new(name)
+            .extension()
+            .is_some_and(|of| of == "rs");
+        for folder in ["tests", "examples"]
+            .iter()
+            .filter(|of| rust || **of != "examples")
+        {
             let aside = powers(&format!("{folder}/{name}"), text);
             assert_eq!(aside, [""; 0], "{folder}/{name}\n{text}");
         }
@@ -538,8 +547,6 @@ fn a_secret_is_seen_and_never_told() {
         ),
         ("a.yaml", key("a: xoxb-", &rest[..30]) + "\n"),
         (".env", key("STRIPE=sk_live_", rest) + "\n"),
-        ("src/a.py", key("api_secret = \"", rest) + "\"\n"),
-        ("src/a.json", key("{ \"clientSecret\": \"", rest) + "\" }\n"),
         (
             "a.pem",
             key("-----BEGIN RSA PRIVATE ", "KEY-----\n") + rest + rest + "\n",
@@ -555,6 +562,17 @@ fn a_secret_is_seen_and_never_told() {
             assert!(!told.contains(part), "{path} {told}");
         }
         assert_eq!(told_in("tests", path, &line), [""; 0]);
+    }
+    // What's only called a secret isn't one: a key is told by its shape.
+    for (path, line) in [
+        ("src/a.py", key("api_secret = \"", rest) + "\"\n"),
+        ("src/a.json", key("{ \"clientSecret\": \"", rest) + "\" }\n"),
+    ] {
+        let all = all(&[(path, "", &line)]);
+        assert!(
+            all.iter().all(|fact| fact.kind != Kind::Secret),
+            "{path} {all:?}"
+        );
     }
 }
 

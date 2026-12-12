@@ -662,6 +662,29 @@ fn tests_come_after_the_code_they_test() {
     );
 }
 
+/// So do those in a Rust `tests.rs`, a fixture and a benchmark.
+#[test]
+fn a_tests_module_fixtures_and_benches_come_after_the_code() {
+    let files = [
+        ("a/tests.rs", "fn helper() {}\n"),
+        ("b/benches/x.rs", "fn helper() {}\n"),
+        ("c/fixtures/x.rs", "fn helper() {}\n"),
+        ("z/x.rs", "fn helper() {}\n"),
+        ("main.rs", "fn main() {}\n"),
+    ];
+    let mut found = looked_up(&files, "main.rs", "helper", None);
+    assert_eq!(found.remove(0), "z/x.rs:1 function");
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "a/tests.rs:1 function",
+            "b/benches/x.rs:1 function",
+            "c/fixtures/x.rs:1 function"
+        ]
+    );
+}
+
 /// Vendored and generated code comes last: by its folder, its name, or
 /// the marker generators put at the top.
 #[test]

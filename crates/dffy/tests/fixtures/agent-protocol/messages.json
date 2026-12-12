@@ -1,19 +1,33 @@
 {
 "initialize": {
-  "params": {"protocol":1,"client":{"name":"dffy","version":"0.3.0"},"agent":"codex"},
-  "result": {"protocol":1,"agents":[
-    {"name":"claude","default":false,"mark":null},
-    {"name":"codex","default":true,"mark":"read-only sandbox"}
+  "params": {"protocol":1,"client":{"name":"dffy","version":"0.3.0"},"agent":"codex","model":"sonnet","effort":"low"},
+  "result": {"protocol":1,"version":"@VERSION@","agents":[
+    {"name":"claude","default":false,"mark":null,"still":"runs your own hooks","with":"sonnet · low","turns":true},
+    {"name":"codex","default":true,"mark":"read-only sandbox","still":"can read your other files","with":"sonnet · low"}
   ],"handoffs":[
     {"name":"claude","program":"@BIN@/claude","args":["{prompt}"]},
     {"name":"codex","program":"@BIN@/codex","args":["{prompt}"]},
     {"name":"amp","program":"@BIN@/amp","args":[],"prompt":"clipboard"}
-  ],"capabilities":{}}
+  ],"capabilities":{"beside":true,"untrusted":true,"said":true}}
 },
 "ask": {
   "params": {"agent":"claude","prompt":"src/lib.rs:12-14 (the new version of the file)\n\nyou:\n  Can this overflow?\n","cwd":"/"},
   "progress": ["starting…","thinking…","writing…"],
-  "result": {"text":"Yes: `x + y` overflows past `u32::MAX`.","suggestion":"let total = x\n    .checked_add(y)?;"}
+  "said": "Yes.\n\n",
+  "result": {"text":"Yes: `x + y` overflows past `u32::MAX`.","suggestion":"let total = x\n    .checked_add(y)?;","read":[]}
+},
+"reads": {
+  "result": {"text":"It's fine.","read":["dffy/diff/src/sum.rs.diff","src/lib.rs","src/sum.rs"]}
+},
+"took": {
+  "result": {"text":"It's fine.","read":[],"took":{"ms":130000,"first_ms":38000,"turns":20,"sent_tokens":412000,"wrote_tokens":9100,"usd":0.84}},
+  "error": {"code":1,"message":"claude failed: API Error: 529 Overloaded","data":{"took":{"ms":21000,"turns":2,"sent_tokens":0,"wrote_tokens":0,"usd":0.0}}}
+},
+"groups": {
+  "result": {"text":"Here are the groups:\n\n```json\n{\"groups\":[{\"title\":\"Checked sums\",\"risk\":\"high\",\"reason\":\"Every total goes through it.\",\"explanation\":\"Sums no longer wrap.\",\"items\":[1]}],\"problems\":[{\"path\":\"src/sum.rs\",\"side\":\"new\",\"line\":2,\"text\":\"It panics on overflow.\\n```suggestion\\nx.wrapping_add(y)\\n```\"}]}\n```","read":[]}
+},
+"summary": {
+  "result": {"text":"```json\n{\"summary\":\"Adding two large numbers now says when they don't fit. A checked sum replaces the old one.\",\"parts\":[{\"part\":1,\"name\":\"Checked sums\",\"does\":\"Says when a sum doesn't fit.\"}],\"means\":[{\"place\":1,\"text\":\"Callers say what to do with a sum that doesn't fit.\"}],\"verdict\":\"fix_first\",\"why\":\"Twice a large number still comes to nothing.\",\"good\":[\"Nothing calls the old sum any more.\"],\"fix\":[{\"path\":\"src/sum.rs\",\"side\":\"new\",\"line\":9,\"text\":\"Twice a number that's too large is nothing, and nobody is told.\"}],\"decide\":[{\"text\":\"Should a sum that doesn't fit be an error?\",\"path\":\"src/sum.rs\",\"side\":\"new\",\"line\":4}]}\n```","read":[]}
 },
 "notLoggedIn": {
   "params": {"agent":"claude","prompt":"Can this overflow?\n","cwd":"/"},
@@ -26,6 +40,10 @@
 "cancelled": {
   "params": {"agent":"claude","prompt":"Can this overflow?\n","cwd":"/"},
   "error": {"code":-32800,"message":"cancelled"}
+},
+"outOfTurns": {
+  "params": {"agent":"claude","prompt":"Can this overflow?\nYou have 20 turns.\n","cwd":"/","turns":20},
+  "result": {"text":"Reading on.","read":["src/lib.rs","src/sum.rs"],"stopped":"turns"}
 },
 "doctor": {
   "params": {},

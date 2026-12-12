@@ -71,6 +71,15 @@ expression: text
 <dim># Experimental: which coding agent the agent plugin, dffy-agent on PATH, asks about a thread (`a`, or a comment starting @<name>), handed to it unread: claude, codex or pi picks the default, and a command with arguments, split at spaces, runs in their place with the prompt on its stdin. Empty leaves the pick to the plugin, Claude Code first. Fix with agent (`f`) starts the one this names of those the plugin can hand a thread to (claude, codex, pi or amp, when on PATH), else the first it lists. See docs/plugins.md.</>
 <hint>agent</><dim> = </>
 
+<dim># Experimental: the model the agent plugin has Claude Code, Codex or Pi use when asked, as that agent's own --model takes it (sonnet), handed to it unread. Empty leaves it to the agent. A smaller model is faster and costs less. The question before an agent reads a change says which. A command of your own in agent, and Fix with agent, don't take it.</>
+<hint>agent-model</><dim> = </>
+
+<dim># Experimental: how hard the agent plugin has that model think, in the agent's own word for it (low, medium, high), as agent-model is handed over. Empty leaves it to the agent.</>
+<hint>agent-effort</><dim> = </>
+
+<dim># Keep what you ask your coding agent for, when its hooks hand dffy your prompts as dffy's Claude Code plugin does, to show beside the changes it makes: in the git directory, on this machine only, for 30 days at most. false keeps no new prompt and shows none. `dffy asked` lists those kept, and `dffy asked rm --all` deletes them. See docs/asked.md.</>
+<hint>keep-prompts</><dim> = </>true
+
 <dim># Start the viewer in watch mode, refreshing as files, the index or refs change; `w` toggles it. With nothing to show, a watching viewer opens and waits for changes instead of printing that there are none.</>
 <hint>watch</><dim> = </>false
 
@@ -110,7 +119,7 @@ expression: text
 <dim># Size the disk cache is trimmed to, least recently used first: bytes, or a number with K, M or G.</>
 <hint>cache-size</><dim> = </>256M
 
-<dim># Keys in the viewer: keybind = <key>=<action>, or <key>=unbind to free a key. A key is a character as typed (n, N, <, ?) or a name (space, enter, tab, shift+tab, esc, backspace, up, down, left, right, home, end, page_up, page_down, insert, delete, f1 to f12), with ctrl+ or alt+ before it. Keys pressed in the file tree look in its own table first, set with tree: before the key (keybind = tree:v=mark_viewed), and so do keys pressed while a comment thread is focused, in the thread's table (thread:), then while the file at the cursor has conflicts to resolve, in the conflict's table (conflict:). Keys pressed while a go-to-definition peek has the keys look in its table (peek:) before any other. The command panel the leader key opens has its own table too, set with leader: (keybind = leader:z=toggle_wrap); within a group, the panel lists its entries in this order.</>
+<dim># Keys in the viewer: keybind = <key>=<action>, or <key>=unbind to free a key. A key is a character as typed (n, N, <, ?) or a name (space, enter, tab, shift+tab, esc, backspace, up, down, left, right, home, end, page_up, page_down, insert, delete, f1 to f12), with ctrl+ or alt+ before it. Keys pressed in the file tree look in its own table first, set with tree: before the key (keybind = tree:v=mark_viewed), and so do keys pressed while a comment thread is focused, in the thread's table (thread:), then while the file at the cursor has conflicts to resolve, in the conflict's table (conflict:). Keys pressed while a go-to-definition peek has the keys look in its table (peek:) before any other, and keys pressed on the overview's page in its table (overview:). The command panel the leader key opens has its own table too, set with leader: (keybind = leader:z=toggle_wrap); within a group, the panel lists its entries in this order.</>
 
 <dim># leader: open the command panel; its next key runs a command</>
 <hint>keybind</><dim> = </>space=leader
@@ -252,15 +261,18 @@ expression: text
 <hint>keybind</><dim> = </>tree:l=open
 <hint>keybind</><dim> = </>tree:right=open
 <hint>keybind</><dim> = </>peek:enter=open
+<hint>keybind</><dim> = </>overview:enter=open
+<hint>keybind</><dim> = </>overview:l=open
 
 <dim># collapse: collapse a folder in the tree</>
 <hint>keybind</><dim> = </>tree:h=collapse
 <hint>keybind</><dim> = </>tree:left=collapse
+<hint>keybind</><dim> = </>overview:h=collapse
 
 <dim># parent_folder: go to the folder holding the file, in the tree</>
 <hint>keybind</><dim> = </>u=parent_folder
 
-<dim># go_to_definition: list the names on the line last tapped, else the top line; type to narrow them, and enter shows where the one picked is defined, in the line's version, in a peek under the line. ctrl+click or alt+click on a name peeks it at once</>
+<dim># go_to_definition: list the names on the line last tapped, else the top line; type to narrow them, and enter shows where the one picked is defined, in the line's version, in a peek under the line. ctrl+click or alt+click on a name peeks it at once. On a change in the outline, the peek is on the lines using it</>
 <hint>keybind</><dim> = </>K=go_to_definition
 <hint>keybind</><dim> = </>leader:K=go_to_definition
 
@@ -294,8 +306,9 @@ expression: text
 <hint>keybind</><dim> = </>\=jump_forward
 <hint>keybind</><dim> = </>leader:\=jump_forward
 
-<dim># mark_viewed: mark a file in the tree viewed</>
+<dim># mark_viewed: mark a file in the tree viewed, or on the overview a place looked at, until its code changes; again takes the mark back</>
 <hint>keybind</><dim> = </>tree:v=mark_viewed
+<hint>keybind</><dim> = </>overview:v=mark_viewed
 
 <dim># close_file: close a file opened outside the diff (from find file), the one selected in the tree or else the one shown; one with comments stays</>
 <hint>keybind</><dim> = </>tree:x=close_file
@@ -304,6 +317,10 @@ expression: text
 <dim># toggle_all_files: the tree lists every file of the repository, the diff's changes colored among them, or the diff's files again; s in the tree then shows the other version. Folders open as you go, enter on a file outside the diff shows it whole</>
 <hint>keybind</><dim> = </>tree:a=toggle_all_files
 <hint>keybind</><dim> = </>leader:==toggle_all_files
+
+<dim># cycle_overview: the change's overview, its outline, then the files again. The overview is a page to decide by: whether the change can go in, what's left to decide with the code that shows it, and a map of its parts. The outline is the file tree with the code first, each file opening with l or enter to the functions and types it changes and what uses them, then tests, docs and other files in folded groups</>
+<hint>keybind</><dim> = </>:=cycle_overview
+<hint>keybind</><dim> = </>leader::=cycle_overview
 
 <dim># tree_wider: widen the tree</>
 <hint>keybind</><dim> = </>tree:+=tree_wider
@@ -459,8 +476,9 @@ expression: text
 <dim># apply_suggestion: on a thread: put its suggestion, the one last clicked or else its last, in place of the lines it's on in the working tree, refused when they changed since; an unstaged change, which discard undoes. On one applied already, put back the lines it replaced</>
 <hint>keybind</><dim> = </>thread:s=apply_suggestion
 
-<dim># fix_with_agent: on a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it</>
+<dim># fix_with_agent: on a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it. On the overview, a box opens for what to change of the decision selected: enter makes it a thread with what the agent said, to hand over once nothing is left to decide, and esc doesn't</>
 <hint>keybind</><dim> = </>thread:f=fix_with_agent
+<hint>keybind</><dim> = </>overview:f=fix_with_agent
 <hint>keybind</><dim> = </>leader:&=fix_with_agent
 
 <dim># send_open_threads: take a checkpoint, then hand over as fix with agent does, to a listening session or your coding agent, every open thread of yours in view (those you started or replied in) to change what each asks and reply in each; since checkpoint then shows its turn</>
@@ -469,13 +487,44 @@ expression: text
 <dim># confirm_send_open_threads: send open threads, asking first and naming the session or the new agent they go to: enter sends, any other key keeps them. With several sessions and none of them clear, the list to pick from opens instead</>
 <hint>keybind</><dim> = </>h=confirm_send_open_threads
 
+<dim># sort_outline: have a coding agent, through the agent plugin dffy-agent, sort the outline's changes into groups by risk, explain each and leave the problems it finds as threads kept private. It sends the agent their code, so it asks first: enter sends, any other key keeps it. With the changes sorted, the outline shows the groups or its files again; enter on the groups' first row sorts them again, asking too. On the overview it does what read_change does. esc stops a run (experimental, see agent)</>
+<hint>keybind</><dim> = </>`=sort_outline
+<hint>keybind</><dim> = </>leader:`=sort_outline
+
+<dim># read_change: on the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. esc stops it (experimental, see agent)</>
+<hint>keybind</><dim> = </>overview:R=read_change
+
+<dim># accept_decision: on the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back</>
+<hint>keybind</><dim> = </>overview:a=accept_decision
+
+<dim># ask_author: on the overview of a review: ask its author about the decision selected, in a draft on its code that posts with your review. A box opens with the question first, for you to change: enter drafts it, esc doesn't. Again deletes the draft</>
+<hint>keybind</><dim> = </>overview:c=ask_author
+
+<dim># undo_decision: on the overview: take back what you did about the decision selected</>
+<hint>keybind</><dim> = </>overview:u=undo_decision
+
+<dim># show_details: on the overview: its details, such as the places to look at, what could break and what its authors say, or what's to decide again</>
+<hint>keybind</><dim> = </>overview:tab=show_details
+
+<dim># scroll_proof_down: on the overview: scroll the code of the decision selected down</>
+<hint>keybind</><dim> = </>overview:J=scroll_proof_down
+
+<dim># scroll_proof_up: on the overview: scroll the code of the decision selected up</>
+<hint>keybind</><dim> = </>overview:K=scroll_proof_up
+
+<dim># run_checks: on the overview: run your checks, the commands that git's config names as dffy.check, on the code the diff shows. It lists them and asks first when one is new to you: enter runs them. esc stops them</>
+<hint>keybind</><dim> = </>overview:r=run_checks
+
+<dim># copy_map: on the overview: copy the map, the change's parts and which import which, as Markdown with a Mermaid flowchart that code hosts such as GitHub draw, for a pull request's description</>
+<hint>keybind</><dim> = </>overview:y=copy_map
+
 <dim># open_on_host: on a thread: open it on its code host, in the browser</>
 <hint>keybind</><dim> = </>thread:o=open_on_host
 
 <dim># clear_resolved: delete the resolved threads shown, after a y/n; on a code host's review only what isn't posted, as the host's threads would come back</>
 <hint>keybind</><dim> = </>leader:-=clear_resolved
 
-<dim># comment_in_editor: write in $EDITOR: your draft in the focused thread, else a reply to it, else a comment on the line; ctrl+g does it from the text box</>
+<dim># comment_in_editor: write in $EDITOR: your draft in the focused thread, else a reply to it, else a comment on the line; ctrl+g does it from the text box. On the overview, what you asked for</>
 <hint>keybind</><dim> = </>E=comment_in_editor
 <hint>keybind</><dim> = </>leader:E=comment_in_editor
 

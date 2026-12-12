@@ -1,0 +1,218 @@
+//! What the change outline says of its rows' uses: the changed code using a
+//! definition, and where one moved from or to. The core tells them from
+//! every file of the diff put together, which on a large diff takes longer
+//! than a frame has. So the viewer only hands over what's read and asks for
+//! the files it shows, and a worker puts it together and answers.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use dffy_core::bstr::{BStr, BString, ByteSlice};
+use dffy_core::outline::{Item, Mark, Mentions, Outline, User, Uses};
+
+use crate::render::escape;
+
+/// The most names of users kept for an item, more than any row shows.
+const MAX_NAMES: usize = 30;
+
+/// The files of the outline put together, and those not yet.
+#[derive(Default)]
+pub(crate) struct Links {
+    /// What came since a worker last put it together. Held for no longer
+    /// than it takes to add to: the viewer waits on it.
+    waiting: Mutex<Vec<Change>>,
+    joined: Mutex<Joined>,
+}
+
+enum Change {
+    Read(BString, Arc<Outline>, Mentions),
+    Gone(BString),
+}
+
+#[derive(Default)]
+struct Joined {
+    uses: Uses,
+    /// Those in `uses`, for their items' names.
+    outlines: HashMap<BString, Arc<Outline>>,
+}
+
+/// A file to say the uses of: the position of its entry, and its outline.
+pub(crate) struct Ask {
+    pub file: usize,
+    pub path: BString,
+    pub outline: Arc<Outline>,
+}
+
+/// What's said of each item of a file's `outline`.
+pub(crate) struct Answer {
+    pub file: usize,
+    pub outline: Arc<Outline>,
+    pub items: Vec<Said>,
+}
+
+/// What's said of an item.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Said {
+    /// It's among those shown before the file's "more".
+    pub first: bool,
+    pub moved: Option<Moved>,
+    pub used: Option<Used>,
+}
+
+/// Where the other end of a move is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Moved {
+    /// The file it's in; `None` for the item's own.
+    pub path: Option<String>,
+    /// The line it starts at, from 1.
+    pub line: usize,
+}
+
+/// The changed code using an item, by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Used {
+    /// By these, as a list of names.
+    By(String),
+    /// Something uses the name, which other changes have too.
+    Ambiguous,
+    /// Its name is in too much of the changed code to tell who uses it.
+    Common,
+    /// It's removed, and the changed code of these names it.
+    Still(String),
+}
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Links {
+    /// The file at `path` was read: `outline`, with its `mentions`.
+    pub(crate) fn read(&self, path: BString, outline: Arc<Outline>, mentions: Mentions) {
+        lock(&self.waiting).push(Change::Read(path, outline, mentions));
+    }
+
+    /// The file at `path` has no outline now.
+    pub(crate) fn gone(&self, path: BString) {
+        lock(&self.waiting).push(Change::Gone(path));
+    }
+
+    /// Puts together what came since, then says what's known for `asks`.
+    /// A worker's to run.
+    pub(crate) fn answer(&self, asks: &[Ask]) -> Vec<Answer> {
+        let joined = self.join();
+        asks.iter()
+            .map(|ask| Answer {
+                file: ask.file,
+                outline: Arc::clone(&ask.outline),
+                items: joined.items(ask.path.as_ref(), &ask.outline),
+            })
+            .collect()
+    }
+
+    /// What `tell` says of all the uses there are. A worker's to run.
+    pub(crate) fn told<R>(&self, tell: impl FnOnce(&Uses) -> R) -> R {
+        tell(&self.join().uses)
+    }
+
+    /// Puts together what came since it last was.
+    fn join(&self) -> MutexGuard<'_, Joined> {
+        let mut joined = lock(&self.joined);
+        // On a line of its own, which lets the lock go.
+        let waiting = std::mem::take(&mut *lock(&self.waiting));
+        for change in waiting {
+            joined.take(change);
+        }
+        joined
+    }
+}
+
+impl Joined {
+    fn take(&mut self, change: Change) {
+        match change {
+            Change::Read(path, outline, mentions) => {
+                self.uses.put(path.clone(), &outline, mentions);
+                self.outlines.insert(path, outline);
+            }
+            Change::Gone(path) => {
+                self.uses.remove(path.as_ref());
+                self.outlines.remove(&path);
+            }
+        }
+    }
+
+    fn items(&self, path: &BStr, outline: &Outline) -> Vec<Said> {
+        (outline.items.iter().enumerate())
+            .zip(self.uses.shown_first(path, outline))
+            .map(|((i, item), first)| Said {
+                first,
+                moved: self.uses.moved(path, i).map(|to| Moved {
+                    path: (to.path != path).then(|| escape(to.path)),
+                    line: to.place.lines.start + 1,
+                }),
+                used: self.used(path, i, item),
+            })
+            .collect()
+    }
+
+    fn used(&self, path: &BStr, i: usize, item: &Item) -> Option<Used> {
+        let mark = item.mark?;
+        let users = self.uses.used_by(path, i);
+        if users.is_empty() {
+            return self.uses.is_common(path, i).then_some(Used::Common);
+        }
+        if mark == Mark::Removed {
+            // Its name may be another's now.
+            return (self.uses.still_used(path, i)).then(|| Used::Still(self.names(&users)));
+        }
+        Some(if self.uses.is_ambiguous(path, i) {
+            Used::Ambiguous
+        } else {
+            Used::By(self.names(&users))
+        })
+    }
+
+    /// The names of `users`, each once.
+    fn names(&self, users: &[User]) -> String {
+        let mut out = String::new();
+        let mut seen = HashSet::new();
+        for user in users {
+            let name = self.name(user);
+            if seen.contains(&name) {
+                continue;
+            }
+            if seen.len() == MAX_NAMES {
+                out.push_str(", …");
+                break;
+            }
+            let comma = if seen.is_empty() { "" } else { ", " };
+            let _ = write!(out, "{comma}{name}");
+            seen.insert(name);
+        }
+        out
+    }
+
+    /// `Config::load`, or the file's name for lines outside every item.
+    fn name(&self, user: &User) -> String {
+        let item = (user.item).and_then(|i| self.outlines.get(user.path)?.items.get(i));
+        let Some(item) = item else {
+            let file = user
+                .path
+                .rsplit_once_str("/")
+                .map_or(user.path, |(_, f)| f.as_bstr());
+            return escape(file);
+        };
+        let name = escape(item.id.name.as_bytes());
+        match &item.id.container {
+            Some(container) => {
+                let language = crate::grammars().detect(user.path, b"");
+                let apart = match language.map(dffy_core::highlight::Language::name) {
+                    Some("rust" | "cpp" | "php") => "::",
+                    _ => ".",
+                };
+                format!("{}{apart}{name}", escape(container.as_bytes()))
+            }
+            None => name,
+        }
+    }
+}

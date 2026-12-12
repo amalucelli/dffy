@@ -1,0 +1,26 @@
+---
+source: crates/dffy/tests/mcp.rs
+expression: "snapshot(&[code.raw_structured(), code.text().to_owned(),\nrest.text().to_owned(),])"
+---
+{"header":{"type":"header","version":1,"old":{"kind":"tree","id":"78b21ec0fb1cbb4bc67327e7811e160c6eb879c3"},"new":{"kind":"tree","id":"3b21e2c25d47ca41d01abdf4619f647309899172"},"untracked":false,"revisions":["main~1","main"],"paths":[],"options":{"context":3,"whitespace":"exact","syntax":false,"renames":true,"highlights":false,"summary":true}},"files":[{"type":"file","path":"src/cli.rs","old_path":"src/cli.rs","status":"modified","similarity":null,"old_mode":"100644","new_mode":"100644","binary":false,"too_large":false,"language":"rust","added":5,"removed":5,"syntax":null,"classification":null,"note":null,"outline":{"group":"code","unlisted":null,"parse_errors":[],"items":[{"id":"function:flags","mark":"declaration_changed","kind":"function","name":"flags","container":null,"side":"new","start":3,"end":5,"parent":null,"test":false},{"id":"function:parse","mark":"body_only","kind":"function","name":"parse","container":null,"side":"new","start":7,"end":9,"parent":null,"test":false},{"id":"function:review_name","mark":"removed","kind":"function","name":"review_name","container":null,"side":"old","start":9,"end":9,"parent":null,"test":false}],"outside":[{"side":"new","start":1,"end":1}]},"hunks":null},{"type":"file","path":"src/plugin.rs","old_path":"src/plugin.rs","status":"modified","similarity":null,"old_mode":"100644","new_mode":"100644","binary":false,"too_large":false,"language":"rust","added":10,"removed":0,"syntax":null,"classification":null,"note":null,"outline":{"group":"code","unlisted":null,"parse_errors":[],"items":[{"id":"enum:Review","mark":"new","kind":"enum","name":"Review","container":null,"side":"new","start":1,"end":3,"parent":null,"test":false},{"id":"method:Review:is_auto","mark":"new","kind":"method","name":"is_auto","container":"Review","side":"new","start":6,"end":8,"parent":"enum:Review","test":false}],"outside":[{"side":"new","start":5,"end":5},{"side":"new","start":9,"end":9}]},"hunks":null}],"total_files":2,"groups":{"code":2,"tests":1,"docs":1,"other":1},"remaining":0,"next_cursor":null}
+--
+2 files (code) changed in main~1 main; in other groups: tests 1, docs 1, other 1
+M src/cli.rs +5 -5
+  declaration_changed function:flags 3-5
+  body_only function:parse 7-9
+  removed function:review_name old 9
+  outside, new lines: 1
+M src/plugin.rs +10 -0
+  new enum:Review 1-3
+    new method:Review:is_auto 6-8
+  outside, new lines: 5, 9
+
+--
+3 files (tests, docs, other) changed in main~1 main; in other groups: code 2
+M README.md +1 -1
+  unlisted: unsupported_language
+M package.json +1 -1
+  unlisted: unsupported_language
+M tests/cli.rs +1 -1
+  removed function:it_runs old 2
+  new function:it_stops 2

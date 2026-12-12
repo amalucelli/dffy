@@ -15,6 +15,7 @@
 mod lang;
 mod locals;
 mod scope;
+mod shapes;
 mod tags;
 
 use std::ops::{ControlFlow, Range};
@@ -27,6 +28,9 @@ use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterato
 pub use lang::{Grammar, Language, LanguageSource, Registry, SNIFF_BYTES, Words, reads_as_cpp};
 pub use locals::{Call, Local, Receiver};
 pub use scope::Scopes;
+pub(crate) use shapes::{
+    Body, Shape, Shapes, TextHash, Twin, each_leaf, holds_value, is_function, is_type, shapes,
+};
 pub use tags::{
     Definition, DefinitionKind, Definitions, MAX_TAGS_BYTES, Skipped, TagsError, blob_definitions,
     definitions,

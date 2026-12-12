@@ -1,5 +1,5 @@
 //! What dffy remembers between runs: the view choices last made in the
-//! viewer and whether the first-run tip was shown. It lives in
+//! viewer and what it's told the user once. It lives in
 //! `$XDG_STATE_HOME/dffy/state`, never in the config directory, which may
 //! be a read-only dotfiles checkout.
 //!
@@ -13,7 +13,7 @@
 
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError, TryLockError};
 
 const VERSION: &str = "1";
@@ -45,6 +45,13 @@ pub(crate) const REMEMBERED: &[&str] = &[
 /// Set once the first-run tip was shown.
 pub(crate) const TIP_SHOWN: &str = "tip-shown";
 
+/// The repositories, as short digests with commas between them, where the
+/// user was told that their prompts are kept.
+const PROMPTS_TOLD: &str = "prompts-told";
+
+/// How many repositories that's kept for, the last of them.
+const MOST_TOLD: usize = 100;
+
 /// Choices made but not written yet, for [`flush_on_panic`]'s hook: the
 /// viewer's own list is out of reach of a panic on another thread, and
 /// release builds abort on panic, so nothing unwinds back to the viewer.
@@ -72,8 +79,44 @@ pub(crate) fn read() -> Vec<(String, String)> {
 fn known(text: &str) -> Vec<(String, String)> {
     parse(text)
         .into_iter()
-        .filter(|(k, _)| REMEMBERED.contains(&k.as_str()) || k == TIP_SHOWN)
+        .filter(|(k, _)| {
+            REMEMBERED.contains(&k.as_str()) || [TIP_SHOWN, PROMPTS_TOLD].contains(&k.as_str())
+        })
         .collect()
+}
+
+/// Whether the user was told that what they asked for is kept, in the
+/// repository with git directory `repository`.
+pub(crate) fn prompts_told(repository: &Path) -> bool {
+    let told = told_in();
+    told.split(',').any(|of| of == short(repository))
+}
+
+/// They were told now.
+pub(crate) fn tell_prompts(repository: &Path) {
+    let (told, now) = (told_in(), short(repository));
+    let mut all: Vec<&str> = told
+        .split(',')
+        .filter(|of| !of.is_empty() && *of != now)
+        .collect();
+    all.push(&now);
+    let all = all[all.len().saturating_sub(MOST_TOLD)..].join(",");
+    write(&[(PROMPTS_TOLD, all)]);
+}
+
+/// [`PROMPTS_TOLD`]'s value.
+fn told_in() -> String {
+    let mut pairs = read().into_iter();
+    let told = pairs.find(|(key, _)| key == PROMPTS_TOLD);
+    told.map(|(_, told)| told).unwrap_or_default()
+}
+
+fn short(repository: &Path) -> String {
+    let path = repository.as_os_str().as_encoded_bytes();
+    let mut out = dffy_core::cache::digest(path).to_hex().to_string();
+    // ASCII throughout, so any byte is a boundary.
+    out.truncate(12);
+    out
 }
 
 /// Every pair in the file, known or not.
@@ -139,7 +182,7 @@ pub(crate) fn flush_on_panic() {
     }));
 }
 
-fn write_to(path: &std::path::Path, changes: &[(&str, String)]) -> std::io::Result<()> {
+fn write_to(path: &Path, changes: &[(&str, String)]) -> std::io::Result<()> {
     // Numbers each write's temporary file: a panic hook can write while the
     // main thread is, and a shared name would let one rename the other's
     // half-written file.

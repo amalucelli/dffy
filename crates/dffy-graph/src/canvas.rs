@@ -5,23 +5,15 @@
 //! its line.
 
 use crate::columns::clusters;
-pub(crate) use crate::columns::width;
-use crate::{Line, Span};
 
-/// Style names from the protocol's vocabulary.
-pub(crate) type Style = &'static [&'static str];
+/// A stretch of a line in one style.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span<S> {
+    pub text: String,
+    pub style: S,
+}
 
-pub(crate) const PLAIN: Style = &[];
-/// Node, participant, note and frame outlines, and lifelines.
-pub(crate) const BORDER: Style = &["dim"];
-/// Edges, message arrows and their heads.
-pub(crate) const EDGE: Style = &["syntax-operator"];
-pub(crate) const EDGE_LABEL: Style = &["italic"];
-/// Subgraph titles and participant names.
-pub(crate) const TITLE: Style = &["bold"];
-/// The word that opens a sequence frame (`loop`, `alt`, `else`...).
-pub(crate) const KEYWORD: Style = &["syntax-keyword"];
-pub(crate) const NUMBER: Style = &["syntax-number"];
+pub type Line<S> = Vec<Span<S>>;
 
 pub(crate) const UP: u8 = 1;
 pub(crate) const DOWN: u8 = 2;
@@ -29,7 +21,7 @@ pub(crate) const LEFT: u8 = 4;
 pub(crate) const RIGHT: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Stroke {
+pub enum Stroke {
     Light,
     Dotted,
     Thick,
@@ -46,23 +38,24 @@ impl Stroke {
 }
 
 #[derive(Clone, Default)]
-struct Cell {
+struct Cell<S> {
     dirs: u8,
     /// The strokes of the lines through the cell, as [`Stroke::bit`]s.
     strokes: u8,
     /// Text drawn over the cell; empty for the second column of a wide
     /// character.
     text: Option<String>,
-    style: Style,
+    style: S,
 }
 
+/// The grid, in styles the caller names; blank cells have the default one.
 #[derive(Default)]
-pub(crate) struct Canvas {
-    rows: Vec<Vec<Cell>>,
+pub struct Canvas<S> {
+    rows: Vec<Vec<Cell<S>>>,
 }
 
-impl Canvas {
-    fn cell(&mut self, x: usize, y: usize) -> &mut Cell {
+impl<S: Copy + Default + PartialEq> Canvas<S> {
+    fn cell(&mut self, x: usize, y: usize) -> &mut Cell<S> {
         if self.rows.len() <= y {
             self.rows.resize_with(y + 1, Vec::new);
         }
@@ -74,7 +67,7 @@ impl Canvas {
     }
 
     /// Makes the canvas at least `height` rows tall, blank ones included.
-    pub(crate) fn grow(&mut self, height: usize) {
+    pub fn grow(&mut self, height: usize) {
         if self.rows.len() < height {
             self.rows.resize_with(height, Vec::new);
         }
@@ -89,7 +82,7 @@ impl Canvas {
 
     /// Joins the cell at `(x, y)` to its neighbors in `dirs`. The last
     /// style drawn through a cell is its style.
-    pub(crate) fn mark(&mut self, (x, y): (usize, usize), dirs: u8, stroke: Stroke, style: Style) {
+    pub(crate) fn mark(&mut self, (x, y): (usize, usize), dirs: u8, stroke: Stroke, style: S) {
         let cell = self.cell(x, y);
         cell.dirs |= dirs;
         cell.strokes |= stroke.bit();
@@ -98,13 +91,7 @@ impl Canvas {
 
     /// A straight line from `a` to `b`, both included; they share a row or
     /// a column.
-    pub(crate) fn line(
-        &mut self,
-        a: (usize, usize),
-        b: (usize, usize),
-        stroke: Stroke,
-        style: Style,
-    ) {
+    pub fn line(&mut self, a: (usize, usize), b: (usize, usize), stroke: Stroke, style: S) {
         if a.1 == b.1 {
             for x in a.0.min(b.0)..a.0.max(b.0) {
                 self.mark((x, a.1), RIGHT, stroke, style);
@@ -119,12 +106,7 @@ impl Canvas {
     }
 
     /// A box with corners `(x0, y0)` and `(x1, y1)`.
-    pub(crate) fn rect(
-        &mut self,
-        (x0, y0): (usize, usize),
-        (x1, y1): (usize, usize),
-        style: Style,
-    ) {
+    pub fn rect(&mut self, (x0, y0): (usize, usize), (x1, y1): (usize, usize), style: S) {
         self.line((x0, y0), (x1, y0), Stroke::Light, style);
         self.line((x0, y1), (x1, y1), Stroke::Light, style);
         self.line((x0, y0), (x0, y1), Stroke::Light, style);
@@ -132,7 +114,7 @@ impl Canvas {
     }
 
     /// Blanks the cells from `(x0, y0)` to `(x1, y1)`.
-    pub(crate) fn clear(&mut self, (x0, y0): (usize, usize), (x1, y1): (usize, usize)) {
+    pub fn clear(&mut self, (x0, y0): (usize, usize), (x1, y1): (usize, usize)) {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 *self.cell(x, y) = Cell::default();
@@ -141,7 +123,7 @@ impl Canvas {
     }
 
     /// Writes `text` from `(x, y)` on; returns the columns it took.
-    pub(crate) fn text(&mut self, (x, y): (usize, usize), text: &str, style: Style) -> usize {
+    pub fn text(&mut self, (x, y): (usize, usize), text: &str, style: S) -> usize {
         let mut at = x;
         for (piece, w) in clusters(text) {
             if w == 0 {
@@ -163,26 +145,28 @@ impl Canvas {
         at - x
     }
 
-    pub(crate) fn put(&mut self, at: (usize, usize), c: char, style: Style) {
+    /// Writes `c` at `at`.
+    pub fn put(&mut self, at: (usize, usize), c: char, style: S) {
         self.text(at, c.encode_utf8(&mut [0; 4]), style);
     }
 
     /// Each row as styled spans, trailing blanks dropped.
-    pub(crate) fn lines(&self) -> Vec<Line> {
+    #[must_use]
+    pub fn lines(&self) -> Vec<Line<S>> {
         self.rows.iter().map(|row| line(row)).collect()
     }
 }
 
-fn line(row: &[Cell]) -> Line {
-    let mut line: Line = Vec::new();
+fn line<S: Copy + Default + PartialEq>(row: &[Cell<S>]) -> Line<S> {
+    let mut line: Line<S> = Vec::new();
     for cell in row {
         let (text, style) = match &cell.text {
             Some(text) => (text.clone(), cell.style),
-            None if cell.dirs == 0 => (" ".to_owned(), PLAIN),
+            None if cell.dirs == 0 => (" ".to_owned(), S::default()),
             None => (glyph(cell.dirs, cell.strokes).to_string(), cell.style),
         };
         let style = if text.trim().is_empty() && !text.is_empty() {
-            PLAIN
+            S::default()
         } else {
             style
         };
@@ -240,8 +224,9 @@ fn glyph(dirs: u8, strokes: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::columns::width;
 
-    fn plain(canvas: &Canvas) -> Vec<String> {
+    fn plain(canvas: &Canvas<()>) -> Vec<String> {
         canvas
             .lines()
             .iter()
@@ -252,10 +237,10 @@ mod tests {
     #[test]
     fn lines_meeting_become_junctions_and_text_covers_them() {
         let mut canvas = Canvas::default();
-        canvas.rect((0, 0), (5, 2), BORDER);
-        canvas.line((2, 2), (2, 4), Stroke::Thick, EDGE);
-        canvas.line((0, 4), (4, 4), Stroke::Dotted, EDGE);
-        canvas.text((1, 1), " 漢 ", PLAIN);
+        canvas.rect((0, 0), (5, 2), ());
+        canvas.line((2, 2), (2, 4), Stroke::Thick, ());
+        canvas.line((0, 4), (4, 4), Stroke::Dotted, ());
+        canvas.text((1, 1), " 漢 ", ());
         assert_eq!(
             plain(&canvas),
             ["┌────┐", "│ 漢 │", "└─┬──┘", "  ┃", "┄┄┴┄┄"]
@@ -279,8 +264,8 @@ mod tests {
         ] {
             assert_eq!(width(text), columns, "{text:?}");
             let mut canvas = Canvas::default();
-            assert_eq!(canvas.text((0, 0), text, PLAIN), columns, "{text:?}");
-            canvas.text((columns, 0), "|", PLAIN);
+            assert_eq!(canvas.text((0, 0), text, ()), columns, "{text:?}");
+            canvas.text((columns, 0), "|", ());
             assert_eq!(plain(&canvas), [format!("{text}|")]);
         }
     }

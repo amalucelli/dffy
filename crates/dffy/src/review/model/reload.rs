@@ -100,7 +100,7 @@ impl Comments {
     }
 
     /// Reads the files back after a write of dffy's own.
-    pub(super) fn reread(&mut self) -> Written {
+    pub(crate) fn reread(&mut self) -> Written {
         match self.reload() {
             Ok(changed) => Written {
                 changed: changed.unwrap_or_default(),

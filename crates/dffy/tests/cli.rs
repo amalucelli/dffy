@@ -20,7 +20,7 @@ fn dffy(dir: &Path, args: &[&str]) -> Output {
 }
 
 fn dffy_cmd(dir: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dffy"));
+    let mut cmd = common::dffy();
     cmd.current_dir(dir)
         .args(args)
         .env("XDG_CONFIG_HOME", dir.join(".no-config"))
@@ -30,14 +30,7 @@ fn dffy_cmd(dir: &Path, args: &[&str]) -> Command {
         // Skills are installed and checked under the home directory.
         .env("HOME", dir.join(".git/dffy-test-home"))
         // A broker of the user's own is never asked or started.
-        .env("XDG_RUNTIME_DIR", dir)
-        .env("PATH", common::path_without_review_plugins())
-        .env_remove("NO_COLOR")
-        .env_remove("CLICOLOR_FORCE")
-        // Decides the default indicators.
-        .env_remove("COLORTERM")
-        .env_remove("DFFY_PAGER")
-        .env_remove("COLUMNS");
+        .env("XDG_RUNTIME_DIR", dir);
     cmd
 }
 
@@ -292,6 +285,182 @@ fn json_summaries_leave_out_hunks() {
 fn json_refuses_a_diff_on_stdin() {
     let repo = json_repo();
     let out = dffy(repo.path(), &["--json", "-"]);
+    assert_eq!(out.status.code(), Some(128));
+    assert!(stderr(&out).contains("--json"), "{}", stderr(&out));
+}
+
+/// A commit that adds an enum with a method, changes one function's return
+/// type and another's body, removes a third and edits a test beside them,
+/// with a test file, a page of docs and a setting.
+fn outline_repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    write(
+        d,
+        "src/cli.rs",
+        r"use std::path::Path;
+
+/// Reads the flags.
+fn early_flags(args: &[String]) -> Option<String> {
+    args.first().cloned()
+}
+
+fn parse(args: &[String]) -> usize {
+    args.len()
+}
+
+fn review_name(name: &str) -> String {
+    name.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn it_parses() {
+        assert_eq!(super::parse(&[]), 0);
+    }
+}
+",
+    );
+    write(d, "src/plugin.rs", "fn run() {}\n");
+    write(d, "tests/cli.rs", "#[test]\nfn it_runs() {}\n");
+    write(d, "README.md", "# demo\n");
+    write(d, "package.json", "{\"name\":\"demo\"}\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "base"]);
+    write(
+        d,
+        "src/cli.rs",
+        r"use std::path::Path;
+
+/// Reads the flags.
+fn early_flags(args: &[String]) -> Option<Review> {
+    args.first().map(Review::Named)
+}
+
+fn parse(args: &[String]) -> usize {
+    args.len() + 1
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn it_parses() {
+        assert_eq!(super::parse(&[]), 1);
+    }
+}
+",
+    );
+    write(
+        d,
+        "src/plugin.rs",
+        r"use std::fmt;
+
+/// Which review plugin runs.
+pub enum Review {
+    Auto,
+    Named(String),
+}
+
+impl Review {
+    pub fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
+fn run() {}
+",
+    );
+    write(
+        d,
+        "tests/cli.rs",
+        "#[test]\nfn it_runs() {}\n\n#[test]\nfn it_stops() {}\n",
+    );
+    write(d, "README.md", "# demo\n\nA tiny crate.\n");
+    write(d, "package.json", "{\"name\":\"tiny\"}\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "change"]);
+    dir
+}
+
+/// `--outline` gives each file its group and the definitions it changes:
+/// how, where, in what and by which id, with the changed lines outside all
+/// of them.
+#[test]
+fn json_outline_says_what_changed_of_each_definition() {
+    let repo = outline_repo();
+    insta::assert_snapshot!(
+        "json_outline",
+        json(repo.path(), &["--outline", "--name-only"], &[])
+    );
+}
+
+/// `--outline` adds one field to each file object and changes nothing else,
+/// with the hunks or without them.
+#[test]
+fn json_outline_only_adds_to_the_file_objects() {
+    let repo = outline_repo();
+    let d = repo.path();
+    for args in [&[][..], &["--stat"], &["--name-only", "--syntax"]] {
+        let with = json(d, &[&["--outline"], args].concat(), &[]);
+        let without: String = with
+            .split_inclusive('\n')
+            .map(|line| match line.split_once(r#","outline":"#) {
+                Some((before, rest)) => {
+                    let hunks = rest.rfind(r#","hunks":"#).expect("a file object has hunks");
+                    format!("{before}{}", &rest[hunks..])
+                }
+                None => line.to_owned(),
+            })
+            .collect();
+        assert_ne!(with, without, "{args:?}");
+        assert_eq!(without, json(d, args, &[]), "{args:?}");
+    }
+}
+
+/// A file whose definitions can't be listed says why, one that doesn't
+/// parse whole says on which side, and one that changes none says nothing.
+#[test]
+fn json_outline_says_why_a_file_has_no_items() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    for path in ["big.rs", "broken.rs", "mode.rs", "secret.rs"] {
+        write(d, path, "fn first() {}\n");
+    }
+    write(d, "notes.txt", "one\n");
+    write(d, "logo.bin", "\0one");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "base"]);
+    write(d, "big.rs", &"fn big() {}\n".repeat(50_000));
+    write(d, "broken.rs", "fn first() {}\nfn second( {\n");
+    std::fs::set_permissions(d.join("mode.rs"), std::fs::Permissions::from_mode(0o755))
+        .expect("chmod");
+    write(d, "secret.rs", "fn changed() {}\n");
+    std::fs::set_permissions(d.join("secret.rs"), std::fs::Permissions::from_mode(0o000))
+        .expect("chmod");
+    write(d, "notes.txt", "two\n");
+    write(d, "logo.bin", "\0two");
+    let out = dffy(d, &["--json", "--outline", "--name-only"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let outlines: String = stdout(&out)
+        .lines()
+        .filter_map(|line| {
+            let (file, rest) = line.split_once(r#","old_path""#)?;
+            let outline = rest.find(r#""outline""#)?;
+            Some(format!("{file} {}\n", &rest[outline..]))
+        })
+        .collect();
+    insta::assert_snapshot!(outlines);
+}
+
+/// The outline is JSON's: without `--json` it's a usage error naming it.
+#[test]
+fn outline_needs_json() {
+    let repo = outline_repo();
+    let out = dffy(repo.path(), &["--outline", "main~1", "main"]);
     assert_eq!(out.status.code(), Some(128));
     assert!(stderr(&out).contains("--json"), "{}", stderr(&out));
 }
@@ -1521,7 +1690,7 @@ fn doctor_finds_the_review_plugin_on_path() {
                 .expect("spawn dffy"),
         )
     };
-    let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    let system = "/usr/bin:/bin";
     let found = doctor(format!("rel:{}:{system}", bin.path().display()), true);
     let plugin = bin.path().join("dffy-review-test");
     assert!(
@@ -1984,12 +2153,16 @@ fn as_interactive_diff_filter_dffy_prints_and_git_refuses_the_line_count() {
     let dir = repo();
     let d = dir.path();
     write(d, "README.md", "# demo\n\nMore.\n");
+    common::prepare();
     let filter = format!("{} --paging=never", env!("CARGO_BIN_EXE_dffy"));
     let mut child = Command::new("git")
         .current_dir(d)
         .args(["-c", &format!("interactive.diffFilter={filter}")])
         // git filters the colored diff only, so color is forced on.
         .args(["-c", "color.ui=always", "add", "-p"])
+        .env_clear()
+        .env("PATH", common::TOOLS)
+        .env("HOME", common::HOME)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("XDG_CONFIG_HOME", d.join(".no-config"))

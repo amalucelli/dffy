@@ -7,6 +7,8 @@ fn claude() -> Agent {
         name: "claude".to_owned(),
         default: true,
         mark: None,
+        still: None,
+        with: None,
     }
 }
 
@@ -19,8 +21,8 @@ type Asked = (Vec<(u64, Option<String>, bool)>, Vec<u64>);
 fn asked(app: &mut App, holds: &str) -> Asked {
     let (asks, stops) = app.take_agent_work();
     let asks = (asks.into_iter())
-        .map(|(id, request)| match request {
-            Request::Ask { agent, prompt } => (id, agent, prompt.contains(holds)),
+        .map(|(id, request, _)| match request {
+            Request::Ask { agent, prompt, .. } => (id, agent, prompt.contains(holds)),
             Request::Doctor => panic!("a doctor"),
         })
         .collect();
@@ -175,8 +177,8 @@ fn a_on_a_thread_off_the_diff_asks_from_the_editor() {
 fn prompts(app: &mut App) -> Vec<(Option<String>, String)> {
     let (asks, _) = app.take_agent_work();
     (asks.into_iter())
-        .map(|(_, request)| match request {
-            Request::Ask { agent, prompt } => (agent, prompt),
+        .map(|(_, request, _)| match request {
+            Request::Ask { agent, prompt, .. } => (agent, prompt),
             Request::Doctor => panic!("a doctor"),
         })
         .collect()
@@ -192,7 +194,7 @@ fn answer(text: &str) -> Said {
 /// The plugin initialized, listing claude, as it says before its first
 /// ask's answer.
 fn listed(app: &mut App) {
-    app.event(Event::Agents(Ok(vec![claude()])));
+    app.event(Event::Agents(Ok(vec![claude()].into())));
 }
 
 /// A reply that isn't an agent's answer, as an MCP client's, ends a thread
@@ -321,8 +323,10 @@ fn a_mention_in_a_follow_up_switches_the_agent() {
         name: "codex".to_owned(),
         default: false,
         mark: Some("read-only sandbox".to_owned()),
+        still: None,
+        with: None,
     };
-    app.event(Event::Agents(Ok(vec![claude(), codex])));
+    app.event(Event::Agents(Ok(vec![claude(), codex].into())));
     agent_said(&mut app, 1, Said::Asking(claude()));
     agent_said(&mut app, 1, answer("Two lines need it."));
     app.follow_thread("d1");
@@ -542,7 +546,7 @@ fn a_mention_you_write_asks_that_agent() {
     assert!(!status(&mut app).contains("PATH"), "a mention says nothing");
     assert!(mention().is_some_and(|c| !c.local_only), "no agent took it");
 
-    app.event(Event::Agents(Ok(vec![claude()])));
+    app.event(Event::Agents(Ok(vec![claude()].into())));
     key(&mut app, 'r');
     typed(&mut app, "@octocat what do you think?");
     press(&mut app, Key::Esc);

@@ -245,8 +245,8 @@ pub(crate) struct Peek {
     /// was in the other group.
     cursor: usize,
     parked: usize,
-    /// The cursor goes to the first use once there is one, untouched: the
-    /// name was asked from its own definition.
+    /// The cursor goes to the first use once there is one, and stays on the
+    /// uses until it's moved: the name was asked from its own definition.
     on_uses: bool,
     /// The cursor was moved since the peek opened.
     moved: bool,
@@ -392,11 +392,11 @@ impl Peek {
         self.refs.as_ref().map_or(&[], |r| &r.hits)
     }
 
-    /// Shows `found`, the cursor on definition `cursor` unless it was moved
-    /// to a use, where it stays.
+    /// Shows `found`, the cursor on definition `cursor` unless it's on a
+    /// use it was moved to or opened on, where it stays.
     pub(crate) fn set_found(&mut self, found: Found, cursor: usize) {
         let before = self.definitions().len();
-        let on_use = self.moved && self.cursor >= before && !self.uses().is_empty();
+        let on_use = (self.moved || self.on_uses) && self.on_a_use();
         self.found = found;
         let after = self.definitions().len();
         if on_use {
@@ -417,10 +417,9 @@ impl Peek {
     }
 
     fn settle_on_uses(&mut self) {
-        if self.on_uses && !self.moved && !self.uses().is_empty() {
+        if self.on_uses && !self.moved && !self.uses().is_empty() && !self.on_a_use() {
             self.parked = self.cursor;
             self.cursor = self.definitions().len();
-            self.on_uses = false;
             self.code = None;
         }
     }

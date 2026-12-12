@@ -5,17 +5,20 @@
 //! answers) but never spell the objects themselves, so their schemas can't
 //! drift. A change that would break a consumer bumps [`VERSION`].
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use dffy_core::bstr::{BStr, BString};
 use dffy_core::cache::Cache;
 use dffy_core::diff::{self, Hunk, LineKind, Options, Text, Unchanged, Whitespace};
 use dffy_core::document::{self, File, Side};
 use dffy_core::git::{DiffSpec, FileChange, FileDiff, MAX_DIFF_BYTES, Repo, StatStore, Status};
 use dffy_core::highlight::{HunkSyntax, Registry, Source};
 use dffy_core::navigate;
+use dffy_core::outline::{Group, Id, Mark, Mentions, Outline, Place, Unlisted, Uses};
 use dffy_core::structural::{Structural, Unavailable};
 use dffy_core::view::{Heading, Spans, line_bytes};
 
@@ -119,7 +122,9 @@ pub(crate) fn header(
     let _ = write!(
         s,
         r#","whitespace":"{whitespace}","syntax":{},"renames":{renames},"highlights":{},"summary":{}}}}}"#,
-        files.syntax_diff, files.highlights, files.summary,
+        files.syntax_diff,
+        files.detail == Detail::Highlights,
+        files.detail == Detail::Summary,
     );
     s
 }
@@ -137,9 +142,7 @@ struct Totals {
 pub(crate) struct Files<'a> {
     options: Options,
     syntax_diff: bool,
-    highlights: bool,
-    /// File objects without hunks.
-    summary: bool,
+    detail: Detail,
     grammars: &'a Registry,
     cache: Option<&'a Cache>,
     /// A summary's counts, found in and kept in the disk cache; written
@@ -149,7 +152,77 @@ pub(crate) struct Files<'a> {
     /// The threads each file object with hunks has as its `annotations`,
     /// and whether the sides are swapped (`-R`).
     pub comments: Option<(&'a Snapshot, bool)>,
+    /// Each file object has its `outline`, which takes diffing the file even
+    /// for a summary.
+    pub outline: bool,
+    /// The outlines read already, which the `outline` of a file among them
+    /// is.
+    pub outlines: Option<&'a Outlines>,
 }
+
+/// The outlines of a diff's code files, and which of their changes use
+/// which.
+#[derive(Debug, Default)]
+pub(crate) struct Outlines {
+    files: HashMap<BString, Outline>,
+    uses: Uses,
+}
+
+impl Outlines {
+    pub(crate) fn put(&mut self, path: BString, outline: Outline, mentions: Mentions) {
+        self.uses.put(path.clone(), &outline, mentions);
+        self.files.insert(path, outline);
+    }
+
+    /// The `uses` object of item `i` of `path`'s `outline`: who uses it by
+    /// name and whether more may, whether the name may be another's, whether
+    /// it's removed and still used, and the other end of its move. `None`
+    /// when it has no such item, or isn't among these.
+    pub(crate) fn uses(&self, path: &BStr, i: usize) -> Option<String> {
+        self.files.get(path)?.items.get(i)?;
+        let id = |path: &BStr, item: usize| {
+            let outline = self.files.get(path)?;
+            Some(item_id(&outline.items.get(item)?.id))
+        };
+        let mut s = String::from(r#"{"by_name":["#);
+        let users = self.uses.used_by(path, i);
+        for (n, user) in users.iter().take(MAX_USERS).enumerate() {
+            if n > 0 {
+                s.push(',');
+            }
+            let mut by = user.path.to_string();
+            if let Some(id) = user.item.and_then(|item| id(user.path, item)) {
+                by.push(' ');
+                by.push_str(&id);
+            }
+            string(&mut s, &by);
+        }
+        let _ = write!(
+            s,
+            r#"],"more":{},"ambiguous":{},"still_used":{},"moved":"#,
+            users.len() > MAX_USERS || self.uses.is_common(path, i),
+            self.uses.is_ambiguous(path, i),
+            self.uses.still_used(path, i),
+        );
+        match self.uses.moved(path, i) {
+            Some(moved) => {
+                s.push_str(r#"{"path":"#);
+                string(&mut s, &moved.path.to_string());
+                s.push_str(r#","id":"#);
+                string(&mut s, &id(moved.path, moved.item).unwrap_or_default());
+                s.push(',');
+                place(&moved.place, &mut s);
+                s.push('}');
+            }
+            None => s.push_str("null"),
+        }
+        s.push('}');
+        Some(s)
+    }
+}
+
+/// Those who use an item that its `uses` lists at most.
+const MAX_USERS: usize = 20;
 
 /// The part of a file's hunks a file object holds, for a host that pages
 /// through long diffs: from line `line` of hunk `hunk`, at most `max_lines`
@@ -192,19 +265,19 @@ impl<'a> Files<'a> {
         detail: Detail,
         cache: Option<&'a Cache>,
     ) -> Self {
-        let summary = detail == Detail::Summary;
         Self {
             options,
             syntax_diff,
-            highlights: detail == Detail::Highlights,
-            summary,
+            detail,
             grammars: crate::grammars(),
             cache,
             stats: cache
-                .filter(|_| summary && !syntax_diff)
+                .filter(|_| detail == Detail::Summary && !syntax_diff)
                 .map(|c| StatStore::new(c.clone())),
             totals: Totals::default(),
             comments: None,
+            outline: false,
+            outlines: None,
         }
     }
 
@@ -363,11 +436,12 @@ impl Files<'_> {
         window: Option<Window>,
         emit: &mut dyn FnMut(Vec<u8>) -> Result<(), Error>,
     ) -> Result<Option<Windowed>, Error> {
-        if self.summary && !self.syntax_diff {
+        let summary = self.detail == Detail::Summary;
+        if summary && !self.syntax_diff && !self.outline {
             self.stat(repo, change, emit)?;
             return Ok(None);
         }
-        let mut fd = diff(repo, change, sizes, &self.options)?;
+        let (mut fd, read) = diff(repo, change, sizes, &self.options)?;
         let prepare = File::prepare(self.grammars, self.cache);
         let whitespace_only = document::whitespace_only(&fd, self.options.whitespace);
         let structural = self.syntax_diff.then(|| prepare.structural(&fd)).flatten();
@@ -390,7 +464,17 @@ impl Files<'_> {
             classification: classification(&fd, whitespace_only, structural.as_ref()),
         };
         file_fields(&fd, &file, &mut s);
-        if self.summary {
+        if self.outline {
+            let path: &BStr = fd.change.path.as_ref();
+            if let Some(outline) = self.outlines.and_then(|of| of.files.get(path)) {
+                outline_field(outline, read, &mut s);
+            } else {
+                let outline = Outline::of(&fd, self.grammars)
+                    .map_err(|e| Error::fatal(format!("no outline: {e}")))?;
+                outline_field(&outline, read, &mut s);
+            }
+        }
+        if summary {
             s.push_str(",\"hunks\":null}\n");
             emit(s.into_bytes())?;
             return Ok(None);
@@ -407,7 +491,7 @@ impl Files<'_> {
         } else {
             document::pair(&fd.old, &fd.new, &mut fd.hunks, true)
         };
-        let syntax = self.highlights.then(|| {
+        let syntax = (self.detail == Detail::Highlights).then(|| {
             let [old, new] = document::sources(&fd);
             let spans = |side: Source, lines: fn(&Hunk) -> Range<usize>| {
                 let h = prepare.highlighter(side)?;
@@ -602,29 +686,33 @@ impl Window {
     }
 }
 
-/// `change`'s diff. A file that can't be read has none, and a note naming
-/// the path that failed, so the files after it are still written.
+/// `change`'s diff, and whether the file could be read. One that couldn't
+/// has an empty diff, and a note naming the path that failed, so the files
+/// after it are still written.
 fn diff(
     repo: &Repo,
     change: FileChange,
     sizes: Option<[u64; 2]>,
     options: &Options,
-) -> Result<FileDiff, Error> {
+) -> Result<(FileDiff, bool), Error> {
     let diffed = match sizes {
         Some(sizes) => repo.file_diff_sized(change.clone(), sizes, options),
         None => repo.file_diff(change.clone(), options),
     };
     match diffed {
-        Err(e @ dffy_core::git::Error::Io { .. }) => Ok(FileDiff {
-            change,
-            old: Text::default(),
-            new: Text::default(),
-            binary: false,
-            too_large: false,
-            note: Some(e.to_string()),
-            hunks: Vec::new(),
-        }),
-        other => other.map_err(Error::from),
+        Err(e @ dffy_core::git::Error::Io { .. }) => {
+            let unread = FileDiff {
+                change,
+                old: Text::default(),
+                new: Text::default(),
+                binary: false,
+                too_large: false,
+                note: Some(e.to_string()),
+                hunks: Vec::new(),
+            };
+            Ok((unread, false))
+        }
+        other => Ok((other?, true)),
     }
 }
 
@@ -695,6 +783,116 @@ fn file_fields(fd: &FileDiff, file: &FileFields, s: &mut String) {
         Some(note) => string(s, note),
         None => s.push_str("null"),
     }
+}
+
+/// `,"outline":{…}`: the file's group, why its definitions aren't listed
+/// (what `outline` says, or that the file wasn't `read`), the sides that
+/// didn't parse cleanly, the definitions its diff changes, and the changed
+/// lines outside all of them.
+fn outline_field(outline: &Outline, read: bool, s: &mut String) {
+    let _ = write!(s, r#","outline":{{"group":"{}","#, group(outline.group));
+    s.push_str(r#""unlisted":"#);
+    let unlisted = match outline.unlisted {
+        None if !read => Some("unreadable"),
+        None => None,
+        Some(Unlisted::Conflicted) => Some("conflicted"),
+        Some(Unlisted::NoLanguage) => Some("unsupported_language"),
+        Some(Unlisted::Binary) => Some("binary"),
+        Some(Unlisted::TooLarge) => Some("too_large"),
+        Some(Unlisted::TimedOut) => Some("parse_timeout"),
+    };
+    quoted_or_null(s, unlisted);
+    s.push_str(r#","parse_errors":["#);
+    let errors = match outline.parse_errors {
+        [false, false] => "",
+        [true, false] => r#""old""#,
+        [false, true] => r#""new""#,
+        [true, true] => r#""old","new""#,
+    };
+    s.push_str(errors);
+    s.push_str(r#"],"items":["#);
+    for (i, item) in outline.items.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(r#"{"id":"#);
+        string(s, &item_id(&item.id));
+        s.push_str(r#","mark":"#);
+        let mark = item.mark.map(|mark| match mark {
+            Mark::New => "new",
+            Mark::DeclarationChanged => "declaration_changed",
+            Mark::Removed => "removed",
+            Mark::BodyOnly => "body_only",
+            Mark::Changed => "changed",
+        });
+        quoted_or_null(s, mark);
+        let _ = write!(s, r#","kind":"{}","name":"#, item.id.kind.name());
+        string(s, &item.id.name);
+        s.push_str(r#","container":"#);
+        match &item.id.container {
+            Some(container) => string(s, container),
+            None => s.push_str("null"),
+        }
+        s.push(',');
+        place(&item.place, s);
+        s.push_str(r#","parent":"#);
+        match item.parent {
+            Some(parent) => string(s, &item_id(&outline.items[parent].id)),
+            None => s.push_str("null"),
+        }
+        let _ = write!(s, r#","test":{}}}"#, item.test);
+    }
+    s.push_str(r#"],"outside":["#);
+    for (i, outside) in outline.outside.iter().enumerate() {
+        s.push_str(if i > 0 { ",{" } else { "{" });
+        place(outside, s);
+        s.push('}');
+    }
+    s.push_str("]}");
+}
+
+/// The members `"side":…,"start":…,"end":…`, the lines 1-based.
+fn place(place: &Place, s: &mut String) {
+    let _ = write!(
+        s,
+        r#""side":"{}","start":{},"end":{}"#,
+        side(place.side),
+        place.lines.start + 1,
+        place.lines.end
+    );
+}
+
+pub(crate) fn group(group: Group) -> &'static str {
+    match group {
+        Group::Code => "code",
+        Group::Tests => "tests",
+        Group::Docs => "docs",
+        Group::Other => "other",
+    }
+}
+
+/// An outline item's id as one word: `function:parse`, `method:Args:get`
+/// for a member, with `@2` after the second of several alike. A name's own
+/// `:`, `@`, `%` and blanks are percent-encoded, so no two items of a file
+/// share one.
+pub(crate) fn item_id(id: &Id) -> String {
+    let mut s = id.kind.name().to_owned();
+    for name in id.container.iter().chain([&id.name]) {
+        s.push(':');
+        for c in name.chars() {
+            if matches!(c, ':' | '@' | '%') || c.is_whitespace() || c.is_control() {
+                for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                    let _ = write!(s, "%{byte:02X}");
+                }
+            } else {
+                s.push(c);
+            }
+        }
+    }
+    if id.nth > 0 {
+        let _ = write!(s, "@{}", u64::from(id.nth) + 1);
+    }
+    s
 }
 
 /// `,"annotations":[…]`: each of `threads` on lines, its source, where
@@ -958,4 +1156,29 @@ fn ranges(
         s.push(']');
     }
     s.push(']');
+}
+
+#[cfg(test)]
+mod tests {
+    use dffy_core::highlight::DefinitionKind;
+
+    use super::*;
+
+    #[test]
+    fn an_items_id_is_one_word_no_other_item_has() {
+        let id = |container: Option<&str>, name: &str, nth| {
+            item_id(&Id {
+                container: container.map(Box::from),
+                kind: DefinitionKind::Method,
+                name: name.into(),
+                nth,
+            })
+        };
+        assert_eq!(id(Some("Args"), "get", 0), "method:Args:get");
+        assert_eq!(id(None, "#secret", 1), "method:#secret@2");
+        assert_eq!(id(Some("a"), "b:c", 0), "method:a:b%3Ac");
+        assert_eq!(id(Some("a:b"), "c", 0), "method:a%3Ab:c");
+        assert_eq!(id(None, "get@2", 0), "method:get%402");
+        assert_eq!(id(Some("P<a,\n b>"), "get", 0), "method:P<a,%0A%20b>:get");
+    }
 }

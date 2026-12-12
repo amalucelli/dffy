@@ -609,7 +609,7 @@ fn header(h: &Hunk) -> String {
 /// A comment's `text` under its author's name, each line indented, as only
 /// dffy's own lines start at the margin: an agent takes an unindented
 /// `you:` for the user.
-fn indented(out: &mut String, text: &str) {
+pub(super) fn indented(out: &mut String, text: &str) {
     for line in lines(text) {
         if !line.is_empty() {
             out.push_str("  ");

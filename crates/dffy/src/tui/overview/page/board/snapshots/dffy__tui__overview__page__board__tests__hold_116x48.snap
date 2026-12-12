@@ -1,0 +1,52 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄
+  HOLD    4 decisions before this can go in                                      CI ✓ passed · claude read all of it
+▀▀▀▀▀▀▀▀
+
+▸ Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+  Customer data: Cancelling one order deletes │    j  the 4 things to decide, one key on each
+  all of that customer's parcels              │
+                                              │ MAP              A ──▶ B: A imports B    + new  ~ changed  - removed
+  Existing users: Everyone with a saved       │   ┌───────────────────────┐  ┌────────────────────────┐
+  address has to enter it again               │   │      ~ tui/tree       │  │       ~ plugins        │
+                                              │   │ +3,154 -68 · 27 edits │  │ +59 -1,869 · 117 edits │
+  Database: Nobody can order while the        │   └─────┬───────────┬─────┘  └────────────┬───────────┘
+  migration runs                              │         │           │                     │
+                                              │         └───────┐   └─────┐           ┌───┘
+  Cost: Every look at the basket asks the     │                 │         │          new
+  parcel company for a price, which costs a … │                 │         ▼           ▼
+                                              │                 │  ┌────────────────────────┐
+                                              │                 │  │      ~ dffy-core       │
+                                              │                 │  │ +2,760 -114 · 35 edits │
+                                              │                 │  └────────────┬───────────┘
+                                              │                 │               │
+                                              │                 └───┐       ┌───┘
+                                              │                     ▼       ▼
+                                              │                ┌────────────────┐
+                                              │                │ + core/outline │
+                                              │                │  +2,378 · new  │
+                                              │                └────────────────┘
+                                              │   Select a part to see what it imports and what imports it.
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

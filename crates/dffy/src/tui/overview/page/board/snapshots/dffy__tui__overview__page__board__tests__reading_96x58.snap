@@ -1,0 +1,43 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄▄▄▄
+  READING    claude is reading the change · 3m 12s           nothing heard for 2m · esc stops it
+▀▀▀▀▀▀▀▀▀▀▀
+
+▸ Uncommitted changes
+
+
+  SURE
+  CI            ✓ passed
+  Checks        not run · r runs them
+  Database      1 migration  migrations/0042_parcels.sql
+  Dependencies  3 files
+  Size          +26,217 -2,339 in 144 files
+
+  NOT KNOWN
+  whether it works, or is what you asked for
+────────────────────────────────────────────────────────────────────────────────────────────────
+
+MAP                                          A ──▶ B: A imports B    + new  ~ changed  - removed
+  ┌───────────────────────┐  ┌────────────────────────┐
+  │      ~ tui/tree       │  │       ~ plugins        │
+  │ +3,154 -68 · 27 edits │  │ +59 -1,869 · 117 edits │
+  └─────┬───────────┬─────┘  └────────────┬───────────┘
+        │           │                     │
+        └───────┐   └─────┐           ┌───┘
+                │         │          new
+                │         ▼           ▼
+                │  ┌────────────────────────┐
+                │  │      ~ dffy-core       │
+                │  │ +2,760 -114 · 35 edits │
+                │  └────────────┬───────────┘
+                │               │
+                └───┐       ┌───┘
+                    ▼       ▼
+               ┌────────────────┐
+               │ + core/outline │
+               │  +2,378 · new  │
+               └────────────────┘
+  Select a part to see what it imports and what imports it.

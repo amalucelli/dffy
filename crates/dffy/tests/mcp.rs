@@ -113,7 +113,7 @@ impl Server {
 
     /// With `runtime` as where dffyd is, to reach the viewers there.
     fn start_in(dir: &Path, runtime: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_dffy"))
+        let mut child = common::dffy()
             .current_dir(dir)
             .arg("mcp")
             .env("XDG_CONFIG_HOME", dir.join(".no-config"))
@@ -297,7 +297,7 @@ fn since_checkpoint_shows_only_what_changed_after_it() {
     let repo = repo();
     let d = repo.path();
     write(d, "lib.rs", "// before the checkpoint\n");
-    let taken = Command::new(env!("CARGO_BIN_EXE_dffy"))
+    let taken = common::dffy()
         .current_dir(d)
         .arg("checkpoint")
         .env("XDG_CONFIG_HOME", d.join(".no-config"))
@@ -358,6 +358,7 @@ fn changed_files_pages_through_the_list_after_the_handshake() {
         names,
         [
             "changed_files",
+            "outline",
             "file_diff",
             "diff",
             "list_comments",
@@ -547,6 +548,197 @@ fn diff_classifies_files_by_syntax() {
     );
 }
 
+/// A commit that adds an enum with a method, changes a function's return
+/// type and another's body and removes a third, with a test file, a page of
+/// docs and a setting.
+fn outline_repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    write(
+        d,
+        "src/cli.rs",
+        "fn flags(s: &str) -> &str {\n    s\n}\n\nfn parse() -> u8 {\n    0\n}\n\nfn review_name() {}\n",
+    );
+    write(d, "src/plugin.rs", "fn run() {}\n");
+    write(d, "tests/cli.rs", "#[test]\nfn it_runs() {}\n");
+    write(d, "README.md", "# demo\n");
+    write(d, "package.json", "{\"name\":\"demo\"}\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "base"]);
+    write(
+        d,
+        "src/cli.rs",
+        "use std::fmt;\n\nfn flags(s: &str) -> Review {\n    Review::Auto\n}\n\nfn parse() -> u8 {\n    1\n}\n",
+    );
+    write(
+        d,
+        "src/plugin.rs",
+        "enum Review {\n    Auto,\n}\n\nimpl Review {\n    fn is_auto(&self) -> bool {\n        true\n    }\n}\n\nfn run() {}\n",
+    );
+    write(d, "tests/cli.rs", "#[test]\nfn it_stops() {}\n");
+    write(d, "README.md", "# tiny\n");
+    write(d, "package.json", "{\"name\":\"tiny\"}\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "change"]);
+    dir
+}
+
+/// `outline` lists the definitions each code file changes, as `dffy --json
+/// --outline` does, and counts the files of the other groups, which
+/// `groups` lists instead.
+#[test]
+fn outline_lists_the_definitions_each_file_changes() {
+    let repo = outline_repo();
+    let d = repo.path();
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let code = server.call("outline", r#"{"range":"main~1 main"}"#);
+    let rest = server.call(
+        "outline",
+        r#"{"range":"main~1 main","groups":["tests","docs","other"]}"#,
+    );
+    insta::assert_snapshot!(
+        "mcp_outline",
+        snapshot(&[
+            code.raw_structured(),
+            code.text().to_owned(),
+            rest.text().to_owned(),
+        ])
+    );
+    let cli = common::dffy()
+        .current_dir(d)
+        .args(["--json", "--outline", "--stat", "main~1", "main"])
+        .env("XDG_CONFIG_HOME", d.join(".no-config"))
+        .env("XDG_CACHE_HOME", d.join(".git/dffy-test-cache"))
+        .output()
+        .expect("dffy --json");
+    let cli = String::from_utf8(cli.stdout).expect("utf-8");
+    for path in ["src/cli.rs", "src/plugin.rs"] {
+        let object = (cli.lines())
+            .find(|l| l.contains(&format!(r#""path":"{path}""#)))
+            .expect("a file object");
+        assert!(code.raw_structured().contains(object), "{object}");
+    }
+}
+
+/// Pages of files: each file once, in the list's order, the last page
+/// without a cursor.
+#[test]
+fn outline_pages_through_the_files() {
+    let repo = outline_repo();
+    let mut server = Server::start(repo.path());
+    initialize(&mut server);
+    let mut paths = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let page = server.call(
+            "outline",
+            &format!(
+                r#"{{"range":"main~1 main","groups":"code tests docs other","paths":["src","tests"],"limit":2{cursor}}}"#
+            ),
+        );
+        let files = (page.structured().get("files").and_then(Value::as_array)).expect("files");
+        assert!((1..=2).contains(&files.len()), "{}", page.line);
+        assert_eq!(
+            page.structured()
+                .get("total_files")
+                .and_then(Value::as_usize),
+            Some(3)
+        );
+        paths.extend(
+            (files.iter()).filter_map(|f| f.get("path").and_then(Value::as_str).map(str::to_owned)),
+        );
+        match page.cursor() {
+            Some(next) => cursor = format!(r#","cursor":"{next}""#),
+            None => break,
+        }
+    }
+    assert_eq!(paths, ["src/cli.rs", "src/plugin.rs", "tests/cli.rs"]);
+}
+
+/// A file with more items than a page holds goes on in the next: each item
+/// once, in order. Its cursor is refused once the file changed.
+#[test]
+fn outline_pages_through_a_file_with_many_items() {
+    let repo = repo();
+    let d = repo.path();
+    let many: String = (0..900).fold(String::new(), |mut s, i| {
+        let _ = writeln!(s, "fn f{i}() {{}}");
+        s
+    });
+    write(d, "many.rs", &many);
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let mut names = Vec::new();
+    let mut cursors = Vec::new();
+    loop {
+        let cursor = (cursors.last())
+            .map(|c| format!(r#","cursor":"{c}""#))
+            .unwrap_or_default();
+        let page = server.call("outline", &format!(r#"{{"paths":"many.rs"{cursor}}}"#));
+        let size = page.raw_structured().len();
+        assert!(size < 64 << 10, "{size} bytes");
+        let files = (page.structured().get("files").and_then(Value::as_array)).expect("files");
+        let items = (files[0].get("outline").and_then(|o| o.get("items")))
+            .and_then(Value::as_array)
+            .expect("items");
+        names.extend(
+            (items.iter()).filter_map(|i| i.get("name").and_then(Value::as_str).map(str::to_owned)),
+        );
+        assert_eq!(
+            page.structured().get("remaining").and_then(Value::as_usize),
+            Some(900 - names.len())
+        );
+        match page.cursor() {
+            Some(next) => cursors.push(next.to_owned()),
+            None => break,
+        }
+    }
+    let all: Vec<String> = (0..900).map(|i| format!("f{i}")).collect();
+    assert_eq!(names, all);
+    assert!(cursors.len() > 1, "{cursors:?}");
+
+    write(d, "many.rs", &many.replace("fn f1()", "fn g1()"));
+    let stale = server.call(
+        "outline",
+        &format!(r#"{{"paths":"many.rs","cursor":"{}"}}"#, cursors[0]),
+    );
+    assert!(stale.is_error());
+    assert!(stale.text().contains("start over"), "{}", stale.text());
+}
+
+/// `outline` takes a checkpoint in place of a range, and says why a file
+/// has no items.
+#[test]
+fn outline_since_a_checkpoint_says_why_a_file_has_no_items() {
+    let repo = repo();
+    let d = repo.path();
+    write(d, "math.c", "int before;\n");
+    let taken = common::dffy()
+        .current_dir(d)
+        .arg("checkpoint")
+        .env("XDG_CONFIG_HOME", d.join(".no-config"))
+        .output()
+        .expect("dffy checkpoint");
+    assert!(taken.status.success(), "{taken:?}");
+    write(d, "lib.rs", &"fn big() {}\n".repeat(50_000));
+    write(d, "long.txt", "short\n");
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let call = server.call(
+        "outline",
+        r#"{"since_checkpoint":"latest","groups":["code","other"]}"#,
+    );
+    insta::assert_snapshot!(call.text(), @r"
+    2 files (code, other) changed in the changes since the latest checkpoint
+    M lib.rs +50000 -3
+      unlisted: too_large
+    M long.txt +1 -40
+      unlisted: unsupported_language
+    ");
+}
+
 /// Bad arguments are tool errors the model can read; a tool that doesn't
 /// exist is a protocol error.
 #[test]
@@ -565,6 +757,16 @@ fn invalid_input_is_a_tool_error() {
         ("changed_files", r#"{"limit":0}"#, "limit must be"),
         ("changed_files", r#"{"range":"nope"}"#, "nope"),
         ("changed_files", r#"{"cursor":"garbage"}"#, "start over"),
+        (
+            "outline",
+            r#"{"groups":["code","generated"]}"#,
+            "code, tests, docs or other",
+        ),
+        (
+            "outline",
+            r#"{"cursor":"0123456789abcdef.0.1"}"#,
+            "start over",
+        ),
         ("diff", r#"{"max_line":3}"#, "unknown argument"),
         ("diff", r#"{"session":true}"#, "needs comments: true"),
         (
@@ -1056,20 +1258,23 @@ impl Viewer {
         let mut cmd = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_dffy"));
         cmd.args(args);
         cmd.cwd(dir);
+        common::prepare();
+        cmd.env_clear();
+        cmd.env("HOME", common::HOME);
+        cmd.env("PATH", common::TOOLS);
         cmd.env("TERM", "xterm-256color");
         cmd.env("XDG_CONFIG_HOME", dir.join(".no-config"));
         cmd.env("XDG_CACHE_HOME", dir.join(".git/dffy-test-cache"));
         cmd.env("XDG_STATE_HOME", dir.join(".git/dffy-test-state"));
         cmd.env("XDG_RUNTIME_DIR", runtime);
         cmd.env("DFFY_DAEMON_IDLE_SECS", "1");
-        cmd.env("PATH", common::path_without_review_plugins());
         let child = pair.slave.spawn_command(cmd).expect("spawn the viewer");
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().expect("reader");
         std::thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
         let start = std::time::Instant::now();
         loop {
-            let out = Command::new(env!("CARGO_BIN_EXE_dffy"))
+            let out = common::dffy()
                 .args(["ctl", "views"])
                 .env("XDG_RUNTIME_DIR", runtime)
                 .output()
@@ -1336,7 +1541,7 @@ fn ctl_apply_suggestion_writes_the_working_tree_through_the_viewer() {
     let runtime = tempfile::tempdir().expect("tempdir");
     let _viewer = Viewer::start(d, runtime.path(), &[]);
     let ctl = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_dffy"))
+        let out = common::dffy()
             .arg("ctl")
             .args(args)
             .current_dir(d)
@@ -1636,4 +1841,210 @@ fn definitions_at_a_use_find_its_parameter_and_aliased_import() {
         r#"{"name":"p","path":"app/main.ts","line":2,"column":1,"range":"HEAD~1..HEAD"}"#,
     );
     assert_eq!(found, "z/util.ts:1 function");
+}
+
+/// A commit whose new function another file calls and a test too, whose
+/// removed one a file still calls, and where one moved to another file.
+fn uses_repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path();
+    let moved = "fn trim_end(s: &str) -> &str {\n    let s = s.trim_end();\n    s\n}\n";
+    git(d, &["init", "-q", "-b", "main"]);
+    write(
+        d,
+        "src/a.rs",
+        &format!("fn read_all() {{\n    one();\n}}\n\nfn gone_now() {{\n    two();\n}}\n\n{moved}"),
+    );
+    write(d, "src/b.rs", "fn run() {\n    one();\n}\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "base"]);
+    write(
+        d,
+        "src/a.rs",
+        "fn read_all() {\n    three();\n}\n\nfn pick_one() {\n    one();\n}\n",
+    );
+    write(
+        d,
+        "src/b.rs",
+        "use crate::a::pick_one;\n\nfn run() {\n    pick_one();\n    gone_now();\n}\n",
+    );
+    write(d, "src/c.rs", moved);
+    write(
+        d,
+        "tests/t.rs",
+        "#[test]\nfn it_picks() {\n    pick_one();\n}\n",
+    );
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "change"]);
+    dir
+}
+
+/// With `uses`, each item says who uses it by name, whatever files are
+/// asked for, if what's removed is still used, and where it moved.
+#[test]
+fn outline_says_who_uses_what_it_lists() {
+    let repo = uses_repo();
+    let d = repo.path();
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let call = server.call("outline", r#"{"range":"main~1 main","uses":true}"#);
+    insta::assert_snapshot!(call.text(), @r"
+    3 files (code) changed in main~1 main; in other groups: tests 1
+    M src/a.rs +4 -9
+      body_only function:read_all 1-3
+      new function:pick_one 5-7; used by name in src/b.rs function:run, src/b.rs, tests/t.rs function:it_picks
+      removed function:gone_now old 5-7; still used by name in src/b.rs function:run
+      removed function:trim_end old 9-12; moved to src/c.rs 1-4
+    M src/b.rs +4 -1
+      body_only function:run 3-6
+      outside, new lines: 1
+    A src/c.rs +4 -0
+      new function:trim_end 1-4; moved from src/a.rs old 9-12
+    ");
+    for says in [
+        r#""id":"function:pick_one","mark":"new","kind":"function","name":"pick_one","container":null,"side":"new","start":5,"end":7,"parent":null,"test":false,"uses":{"by_name":["src/b.rs function:run","src/b.rs","tests/t.rs function:it_picks"],"more":false,"ambiguous":false,"still_used":false,"moved":null}}"#,
+        r#""uses":{"by_name":[],"more":false,"ambiguous":false,"still_used":false,"moved":{"path":"src/c.rs","id":"function:trim_end","side":"new","start":1,"end":4}}"#,
+    ] {
+        assert!(
+            call.raw_structured().contains(says),
+            "{}",
+            call.raw_structured()
+        );
+    }
+    let one = server.call(
+        "outline",
+        r#"{"range":"main~1 main","uses":true,"paths":"src/a.rs"}"#,
+    );
+    assert!(
+        one.text().contains("src/b.rs function:run"),
+        "{}",
+        one.text()
+    );
+    let without = server.call("outline", r#"{"range":"main~1 main"}"#);
+    assert!(!without.raw_structured().contains("uses"));
+    // What it keeps is of the files as they are.
+    let used = |server: &mut Server| {
+        let call = server.call("outline", r#"{"uses":true,"paths":"src/c.rs"}"#);
+        call.text().contains("src/new.rs")
+    };
+    write(d, "src/c.rs", "fn trim_start() {}\n");
+    assert!(!used(&mut server));
+    write(d, "src/new.rs", "fn f() {\n    trim_start();\n}\n");
+    assert!(used(&mut server));
+    write(d, "src/new.rs", "fn f() {\n    trim_other();\n}\n");
+    assert!(!used(&mut server));
+}
+
+/// A removed method isn't said to move to another type's, and a call to it
+/// that the change keeps is said to still use it.
+#[test]
+fn outline_says_what_a_removed_method_breaks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path();
+    let with_methods = |name| {
+        format!(
+            "struct {name}(String);
+
+impl {name} {{
+    fn is_empty(&self) -> bool {{
+        self.0.is_empty()
+    }}
+}}
+"
+        )
+    };
+    let user = "fn run(text: &Text) {\n    one();\n    text.is_empty();\n}\n";
+    git(d, &["init", "-q", "-b", "main"]);
+    write(d, "src/text.rs", &with_methods("Text"));
+    write(d, "src/user.rs", user);
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "base"]);
+    write(d, "src/text.rs", "\n");
+    write(d, "src/user.rs", &user.replace("one", "two"));
+    write(d, "src/zed.rs", &with_methods("Zed"));
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let call = server.call("outline", r#"{"uses":true}"#);
+    insta::assert_snapshot!(call.text(), @r"
+    3 files (code) changed in the uncommitted changes
+    M src/text.rs +0 -6
+      removed struct:Text old 1
+        removed method:Text:is_empty old 4-6; still used by name in src/user.rs function:run (or another of its name is)
+      outside, old lines: 3, 7
+    M src/user.rs +1 -1
+      body_only function:run 1-4
+    ? src/zed.rs +7 -0
+      new struct:Zed 1
+        new method:Zed:is_empty 4-6
+      outside, new lines: 3, 7
+    ");
+    let says = r#""uses":{"by_name":["src/user.rs function:run"],"more":false,"ambiguous":true,"still_used":true,"moved":null}}"#;
+    assert!(
+        call.raw_structured().contains(says),
+        "{}",
+        call.raw_structured()
+    );
+}
+
+/// Who uses a name that the whole change has isn't read, and is said to be
+/// missing.
+#[test]
+fn outline_says_when_a_name_is_too_common_to_read_its_uses() {
+    let repo = repo();
+    let d = repo.path();
+    let (mut types, mut calls) = (String::new(), String::new());
+    for i in 0..400 {
+        let _ = write!(types, "struct T{i};\nimpl T{i} {{\n    fn new() {{}}\n}}\n");
+        let _ = write!(calls, "fn f{i}() {{\n    T{i}::new();\n}}\n");
+    }
+    write(d, "src/types.rs", &types);
+    write(d, "src/calls.rs", &calls);
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let call = server.call("outline", r#"{"uses":true,"paths":"src/types.rs"}"#);
+    let line = "new method:T0:new 3; its name is too common to say who uses it\n";
+    assert!(call.text().contains(line), "{}", call.text());
+    let says = r#""uses":{"by_name":[],"more":true,"ambiguous":true,"#;
+    assert!(
+        call.raw_structured().contains(says),
+        "{}",
+        call.raw_structured()
+    );
+}
+
+/// A cancelled request isn't answered: the next line answers the next one.
+#[test]
+fn a_cancelled_request_gets_no_answer() {
+    let repo = uses_repo();
+    let mut server = Server::start(repo.path());
+    initialize(&mut server);
+    // In one write, so the second is read as the first is answered.
+    server.send(concat!(
+        r#"{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"outline","arguments":{"range":"main~1 main","uses":true}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"a","reason":"user"}}"#,
+    ));
+    let call = server.call("outline", r#"{"range":"main~1 main","uses":true}"#);
+    assert!(
+        call.text().contains("src/b.rs function:run"),
+        "{}",
+        call.text()
+    );
+}
+
+/// Reading what uses what of a diff too large for one call is refused, and
+/// says what to do instead.
+#[test]
+fn outline_refuses_the_uses_of_too_many_files() {
+    let repo = repo();
+    let d = repo.path();
+    for i in 0..3_001 {
+        write(d, &format!("many/f{i}.rs"), "");
+    }
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let call = server.call("outline", r#"{"uses":true,"paths":"many/f1.rs"}"#);
+    assert!(call.is_error(), "{}", call.line);
+    assert!(call.text().contains("at most 3000"), "{}", call.text());
+    assert!(!server.call("outline", "{}").is_error());
 }

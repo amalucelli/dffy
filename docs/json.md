@@ -21,8 +21,8 @@ This page is the schema, version 1.
 ## Command line
 
 ```
-dffy --json [--syntax] [--highlight-spans] [--show-comments [--session]] [-w | -b] [-U<n>] [--no-renames] [-R] [<rev>...] [-- <path>...]
-dffy --json --stat | --name-only | --name-status [--syntax] [options] [<rev>...] [-- <path>...]
+dffy --json [--syntax] [--outline] [--highlight-spans] [--show-comments [--session]] [-w | -b] [-U<n>] [--no-renames] [-R] [<rev>...] [-- <path>...]
+dffy --json --stat | --name-only | --name-status [--syntax] [--outline] [options] [<rev>...] [-- <path>...]
 dffy --json [options] <path> <path>
 ```
 
@@ -37,6 +37,7 @@ Options that change the objects:
 | `-U<n>` | Sets the context lines. |
 | `--no-renames` | Lists a renamed file as a deletion and an addition. |
 | `-R` | Swaps the sides. |
+| `--outline` | Adds the functions, types and other definitions each file adds, changes or removes ([Outlines](#outlines)). |
 | `--highlight-spans` | Adds syntax highlighting to each line ([Highlighting](#highlighting)). |
 | `--show-comments` | Adds each file's review comment threads, placed on its lines ([Annotations](#annotations)). |
 | `--stat`, `--name-only`, `--name-status` | Gives a [summary](#summaries): file objects without hunks. All three give the same objects. |
@@ -51,7 +52,7 @@ Options that change the objects:
 - Every object has a `type`: `header`, `file` or `end`.
 - Field names are `snake_case`. Values that name something (statuses, kinds, marks) are lowercase words with `_`.
 - Line numbers are 1-based, as in git's hunk headers.
-- Every field of the header, the file, the hunk and the end object is always present, and `null` when it doesn't apply. The exception is the file's `annotations`, present only with `--show-comments`.
+- Every field of the header, the file, the hunk and the end object is always present, and `null` when it doesn't apply. The exceptions are the file's `outline`, present only with `--outline`, and its `annotations`, present only with `--show-comments`.
 - A line always has `kind`, `old`, `new` and `text`. Its other fields are left out when false or empty, which keeps context lines small.
 - See [Text and encoding](#text-and-encoding) for how text is written.
 
@@ -59,7 +60,7 @@ Options that change the objects:
 
 The header's `version` is `1`.
 
-- Compatible changes keep the version: new fields in any object, new object types, and new values for `mark`, `classification`, `syntax` and the highlight roles. A consumer must ignore fields and object types it doesn't know. It treats an unknown `mark` as no mark, an unknown `classification` as `null`, and an unknown role as no highlighting.
+- Compatible changes keep the version: new fields in any object, new object types, and new values for `mark`, `classification`, `syntax`, the highlight roles and an outline's `mark`, `kind`, `group` and `unlisted`. A consumer must ignore fields and object types it doesn't know. It treats an unknown `mark` as no mark on a line and as `changed` on an outline's item, an unknown `classification` as `null`, and an unknown role as no highlighting.
 - Breaking changes bump the version: removing or renaming a field, changing a field's type or meaning, or changing the framing. A consumer should refuse a version it doesn't know.
 
 ## The header
@@ -111,6 +112,7 @@ A side is one of:
 | `syntax` | The syntax diff's outcome. `null` when it's off, or when the file has no lines to diff (binary, too large, mode change only). See below. |
 | `classification` | What the change amounts to, when dffy can tell. `null` otherwise. See below. |
 | `note` | Why the diff may differ from git's, or is missing: the file couldn't be read, or its clean filter failed and it was compared as read from disk. Usually `null`. |
+| `outline` | Only with `--outline`: the definitions the file's changes touch ([Outlines](#outlines)). Left out otherwise. |
 | `annotations` | Only with `--show-comments`, which a summary doesn't take: the file's line comment threads, placed on this diff ([Annotations](#annotations)). Empty for a file without any. Left out otherwise. |
 | `hunks` | The changes, in order ([Hunks](#hunks)). Empty for a binary or too-large file, a mode-only change, and a file `-w` or `-b` found unchanged. `null` in a summary. |
 
@@ -141,14 +143,73 @@ With `--stat`, `--name-only` or `--name-status`, the header has `options.summary
 {"type":"file","path":"lib.rs","old_path":"lib.rs","status":"modified","similarity":null,"old_mode":"100644","new_mode":"100644","binary":false,"too_large":false,"language":"rust","added":1,"removed":1,"syntax":null,"classification":null,"note":null,"hunks":null}
 ```
 
-| | Without `--syntax` | With `--syntax` |
+| | Without `--syntax` or `--outline` | With either |
 |---|---|---|
-| Work per file | Both sides are read and line-diffed, as for `--stat`, without building hunks or keeping the text. | The line diff and the syntax diff, as in full output. Only the hunks are left out. |
+| Work per file | Both sides are read and line-diffed, as for `--stat`, without building hunks or keeping the text. | As in full output. Only the hunks are left out. |
 | `added`, `removed`, `binary`, `too_large` | Exact, as in full output. | Exact, as in full output. |
 | `language` | From the file name only. A file known only by its `#!` line has `null`. | From the name and first line, as in full output. |
 | `syntax` | `null`. | As in full output. |
 | `classification` | `formatting_only` for a file `-w` or `-b` found unchanged. Never `moved_only`. | As in full output. |
 | `note` | A file that couldn't be read has the error, and `null` counts. A failed clean filter isn't reported. | As in full output. |
+
+## Outlines
+
+With `--outline`, each file object has `outline`: what the file's changes do to its functions, types and other definitions. With a summary flag, it comes without the hunks:
+
+```sh
+dffy --json --outline --name-only main..HEAD
+```
+
+```json
+{"type":"file","path":"src/cli.rs",…,"outline":{"group":"code","unlisted":null,"parse_errors":[],"items":[{"id":"enum:Review","mark":"new","kind":"enum","name":"Review","container":null,"side":"new","start":4,"end":7,"parent":null,"test":false},{"id":"method:Review:is_auto","mark":"new","kind":"method","name":"is_auto","container":"Review","side":"new","start":10,"end":12,"parent":"enum:Review","test":false},{"id":"function:review_name","mark":"removed","kind":"function","name":"review_name","container":null,"side":"old","start":12,"end":14,"parent":null,"test":false}],"outside":[{"side":"new","start":1,"end":1}]},"hunks":null}
+```
+
+| Field | Meaning |
+|---|---|
+| `group` | What the file is for, by its name and folders: `code`, `tests` (with their fixtures and benchmarks), `docs`, or `other` (configuration, data and unknown languages). A script that only its `#!` line says is code is `other`, as its name is all that's read. |
+| `unlisted` | Why the file's definitions aren't listed. `null` when they are. A file with no `items` then changed only the lines in `outside`. See below. |
+| `parse_errors` | The sides with code the grammar can't parse, `old` or `new`, where a definition may be missing. C files often have both, for the macros they use. |
+| `items` | The definitions that changed, in the file's order: a removed one where it was, and a type's members right after it. A new or removed type's own fields and variants aren't listed. What a C or C++ header declares has items too. |
+| `outside` | The changed lines in no item: `side`, `start` and `end` as for an item. Imports are here, and so is any change dffy has no item for: a statement at the top of a file, a macro call that defines something, code the grammar can't parse. Read these lines before saying what a file changes. Blank lines aren't counted. |
+
+An item:
+
+| Field | Meaning |
+|---|---|
+| `id` | Names the item in its file: its `kind`, its `container` for a member, and its `name`, as in `function:parse` or `method:Review:is_auto`. Several alike get `@2`, `@3`. A `:`, `@`, `%` or blank in a name is percent-encoded. See below. |
+| `mark` | How it changed. `null` for a type listed only to hold its members. See below. |
+| `kind` | `function`, `method`, `macro`, `type`, `struct`, `union`, `enum`, `enumerator`, `trait`, `class`, `interface`, `field`, `constant`, `static`, `variable`, `module` or `reexport`. |
+| `name`, `container` | Its name, and for a member the name of its type. `container` is `null` otherwise. What a JavaScript module exports without a name is `default`, or `exports` for `module.exports`. |
+| `side`, `start`, `end` | Its first and last lines, 1-based, without the comments above it: on the `new` side, or the `old` one for a removed item. |
+| `parent` | The `id` of the item it's in. `null` at the top. |
+| `test` | True for a test in a file of other code. |
+
+`mark` values:
+
+| Mark | Meaning |
+|---|---|
+| `new` | Only on the new side. |
+| `removed` | Only on the old side. |
+| `declaration_changed` | What's before its body changed, such as a signature. For a field, a constant or a variable, anything but its value. |
+| `body_only` | A function's body changed, and nothing else of it. |
+| `changed` | It changed, and no more is known: the comment above it, a value, or the lines of a type that are none of its members'. In Kotlin and Elixir, any change to a function. Or it only moved within its file. |
+
+`unlisted` values:
+
+| Value | Meaning |
+|---|---|
+| `conflicted` | It has merge conflicts, so its text may hold conflict markers. |
+| `unsupported_language` | Not one of the languages [go to definition](viewer.md#go-to-definition) reads. |
+| `binary` | Either side is binary. |
+| `too_large` | A side is over 512KB. |
+| `parse_timeout` | A side took over 2 seconds to read, or the two did to compare. |
+| `unreadable` | The file couldn't be read. `note` has the error. |
+
+A definition is the same one on both sides when its kind, container and name are. So a renamed one is a `removed` item and a `new` one, and so is each method of a renamed type. In code the grammar can't parse, a definition is `new` or `removed` only when the diff changes its name's line.
+
+An `id` is unique in its file, not in the diff, and stays the same while the definition is edited. In another range it names the same definition, or another of the same kind, container and name. Those with `@2` and up are numbered among the ones in the range, and an edit may renumber them.
+
+An item doesn't say what uses it or where it moved. That takes every file of the diff, and file objects are written as each is read. The MCP server's `outline` says it when asked ([mcp.md](mcp.md#uses)).
 
 ## Hunks
 
@@ -279,8 +340,9 @@ Past a limit, the output says so in a field instead of failing. The limits match
 | Syntax diff, matching | 10⁶ work units and 50ms per changed region, 250ms per file | `syntax: "partial"`. Unmatched regions keep the line diff's emphasis and get no marks. |
 | Emphasis | Lines over 4KB | No `emphasis` on that line. |
 | Highlighting | A side over 512KB, or whose parse takes over 200ms | No `highlights` on that side's lines. |
+| Outline | A side over 512KB, or over 2s to read a side or compare the two | `unlisted` in the `outline`, and no items. |
 
-The syntax diff's time limits are wall-clock. On a loaded machine, a file can get `partial` or `parse_timeout` where it otherwise wouldn't. The line diff has no limit below the file size: a 60MB text file gets every line.
+The time limits are wall-clock. On a loaded machine, a file can get `partial` or `parse_timeout` where it otherwise wouldn't. The line diff has no limit below the file size: a 60MB text file gets every line.
 
 Memory stays bounded however many files the diff has. A file larger than a few megabytes of JSON is written in parts as it's encoded, not held whole.
 

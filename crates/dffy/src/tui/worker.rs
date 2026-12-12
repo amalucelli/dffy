@@ -5,12 +5,14 @@
 //! screen and then the shown file's definitions for the scope line, and
 //! syntax-diffs the files on screen when that view is on. It also makes go
 //! to definition's requests to the navigator helper, the process that holds
-//! the index and builds it. When it has nothing else to do,
+//! the index and builds it, and reads the outlines of the files the change
+//! outline shows. When it has nothing else to do,
 //! the pool compiles the highlight queries of the languages in the list,
 //! so a language's first file doesn't wait for its query, then counts
-//! every file's lines for the file tree. Results come back as [`Event`]s.
+//! every file's lines for the file tree, then with the outline on reads
+//! the rest of the diff's outlines. Results come back as [`Event`]s.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::ops::{ControlFlow, Range};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -25,22 +27,28 @@ use dffy_core::conflict::Choices;
 use dffy_core::diff::{Emphasis, Options, Text};
 use dffy_core::document::{self, BlockId, Counts, File, Matches, Needle, Prepare, SyntaxSlot};
 use dffy_core::git::{
-    ChangeSet, FileChange, FileDiff, Repo, Revisions, Side, Snapshot, StatStore, Status,
+    ChangeSet, FileChange, FileDiff, Repo, Revisions, Side, Snapshot, StatStore, Status, Update,
     WhichCheckpoint,
 };
 use dffy_core::highlight::{self, HunkSyntax, Language, Registry};
 use dffy_core::navigate;
+use dffy_core::outline::{Mentions, Outline};
 use dffy_core::structural::{Structural, Unavailable};
 use dffy_core::view::Spans;
 use dffy_core::watch::MAX_BATCH;
 
 use super::Event;
+use super::overview::proof::{Excerpt, Wanted};
+use super::overview::{Facts, Gather, Model, Purpose, Sides, Whole};
 use super::picker::Paths;
 use super::piped::PipedFile;
+use super::uses::{Answer, Ask, Links};
 use super::view;
 use crate::navigator::client::{self, Cancel, Helper, Helpers, Opened, Pushed, Refused};
 use crate::plugin::{self, Program};
 use crate::print;
+use crate::review::groups::summary::Summary;
+use crate::review::groups::{Entry, Groups, Sorted, entries};
 use crate::review::model::{self, Thread};
 
 /// What to bring the file list up to date with.
@@ -66,9 +74,9 @@ pub(crate) struct Selected {
 /// [`Event::Refreshed`] if there are any, then serves [`Request`]s one at a
 /// time with [`Event::Refreshed`]. Serving them in order on one thread means each
 /// result is at least as new as the one before. Requests that queue up
-/// while one runs are merged. Whenever the list is empty, [`Event::Others`]
-/// follows with what `selected` leaves out. Stops once nobody listens or
-/// asks.
+/// while one runs are merged, and [`Event::Retargeted`] follows those for
+/// other revisions. Whenever the list is empty, [`Event::Others`] follows
+/// with what `selected` leaves out. Stops once nobody listens or asks.
 pub(crate) fn changes(
     mut set: ChangeSet,
     mut selected: Selected,
@@ -99,11 +107,8 @@ pub(crate) fn changes(
             {
                 return;
             }
-            let renamed = match set.renamed() {
-                Ok(Some(update)) => Some(Event::Refreshed(update)),
-                Ok(None) => None,
-                Err(e) => Some(Event::RefreshFailed(format!("finding renames: {e}"))),
-            };
+            let renamed = set.renamed().map_err(|e| format!("finding renames: {e}"));
+            let renamed = refreshed(renamed);
             if renamed.is_some_and(|event| tx.send(event).is_err()) {
                 return;
             }
@@ -119,6 +124,7 @@ pub(crate) fn changes(
             while let Ok(first) = rx.recv() {
                 let mut paths = Vec::new();
                 let mut rescan = false;
+                let mut asked = 0;
                 for request in std::iter::once(first).chain(rx.try_iter()) {
                     match request {
                         Request::Refresh(p) => paths.extend(p),
@@ -127,6 +133,7 @@ pub(crate) fn changes(
                             set.set_revisions(revisions.clone());
                             selected.revisions = revisions;
                             rescan = true;
+                            asked += 1;
                         }
                     }
                 }
@@ -143,7 +150,8 @@ pub(crate) fn changes(
                     let now = crate::review::head_commit(&selected.repo);
                     if now != head {
                         head.clone_from(&now);
-                        if tx.send(Event::Head(now)).is_err() {
+                        let tree = selected.repo.head_tree().ok();
+                        if tx.send(Event::Head { commit: now, tree }).is_err() {
                             return;
                         }
                     }
@@ -160,16 +168,14 @@ pub(crate) fn changes(
                 } else {
                     set.refresh(&paths)
                 };
-                let event = match result {
-                    Ok(Some(update)) => {
-                        empty = update.files.is_empty();
-                        Some(Event::Refreshed(update))
-                    }
-                    // The list stayed empty, but what it leaves out may not have.
-                    Ok(None) => None,
-                    Err(e) => Some(Event::RefreshFailed(e.to_string())),
-                };
-                if event.is_some_and(|event| tx.send(event).is_err())
+                let listed = result.is_ok();
+                if let Ok(Some(update)) = &result {
+                    empty = update.files.is_empty();
+                }
+                let event = refreshed(result.map_err(|e| e.to_string()));
+                let retargeted = (asked > 0).then_some(Event::Retargeted { asked, listed });
+                // A list that stayed empty may leave out something else.
+                if (event.into_iter().chain(retargeted)).any(|event| tx.send(event).is_err())
                     || (empty && !others(&selected, true))
                 {
                     return;
@@ -177,6 +183,14 @@ pub(crate) fn changes(
             }
         })?;
     Ok(requests)
+}
+
+/// What reading the list again came to; nothing when it's the same.
+fn refreshed(update: Result<Option<Update>, String>) -> Option<Event> {
+    match update {
+        Ok(update) => update.map(Event::Refreshed),
+        Err(why) => Some(Event::RefreshFailed(why)),
+    }
 }
 
 /// Work for the pool. Each job carries the version its file's entry had
@@ -218,16 +232,12 @@ pub(crate) enum Job {
         diff: Arc<FileDiff>,
     },
     /// How many times the diff search's `needle` (search `id`) occurs in
-    /// the hunks of a file not on screen and in the text of its `threads`;
-    /// without a `change`, a sheet's, in its threads alone. With `reading`,
-    /// how the file is read alone, in every line of that side instead of
-    /// its hunks. Stops once `live` holds another search's id.
+    /// `within` of a file not on screen and in the text of its `threads`.
+    /// Stops once `live` holds another search's id.
     Search {
         file: usize,
         version: u64,
-        change: Option<FileChange>,
-        piped: Option<Arc<PipedFile>>,
-        reading: Option<document::Reading>,
+        within: Within,
         threads: Arc<[Thread]>,
         needle: Arc<Needle>,
         id: u64,
@@ -298,6 +308,95 @@ pub(crate) enum Job {
     /// The next files of a search for a name's uses, for about 50ms, so
     /// what it finds streams in and other work comes between.
     References(ReferencesJob),
+    /// The definitions the file's changes are of and the names they use. It
+    /// diffs the file itself and lets the diff go, so the ones kept to show
+    /// stay.
+    Outline {
+        file: usize,
+        version: u64,
+        change: FileChange,
+        /// It's for the overview too, which takes more of it.
+        sides: Option<Arc<Sides>>,
+    },
+    /// What the outline's rows say of uses.
+    Uses(UsesJob),
+    /// The outline's changes in an agent's groups.
+    Sort(SortJob),
+    /// What the overview says of the change.
+    Overview(OverviewJob),
+    /// What the commits of `revisions` say the change is for, as `id`.
+    Purpose {
+        id: u64,
+        revisions: Revisions,
+    },
+    /// The code that a decision is about, as `id`.
+    Proof {
+        id: u64,
+        wanted: Arc<Vec<Wanted>>,
+    },
+}
+
+/// What of a file a [`Job::Search`] counts matches in: its hunks, or where
+/// it's read alone, every line of that side.
+pub(crate) enum Within {
+    /// None of it: a sheet has only its threads.
+    Nothing,
+    /// This diff, read alone as the reading says.
+    Diff(Arc<FileDiff>, Option<document::Reading>),
+    /// The diff of this change, read first, and the side it's read alone on.
+    Change(FileChange, Option<Arc<PipedFile>>, Option<document::Side>),
+}
+
+/// A file read for the outline.
+pub(crate) struct Read {
+    pub outline: Outline,
+    pub mentions: Mentions,
+    /// Its changes, as an agent's groups have them.
+    pub entries: Vec<Entry>,
+    /// What the overview takes of it, when it's for that too.
+    pub facts: Option<Box<Facts>>,
+}
+
+/// Puts together what `gather` has for the overview, as `id`.
+#[derive(Clone)]
+pub(crate) struct OverviewJob {
+    pub id: u64,
+    pub gather: Arc<Gather>,
+    /// What the outline's files say of uses.
+    pub links: Arc<Links>,
+    /// Every file is read, imports found among these.
+    pub whole: Option<Arc<Sides>>,
+    /// And the code the change leaves alone is to be read too.
+    pub places: bool,
+    /// What an agent says of it.
+    pub summary: Option<Arc<Summary>>,
+    /// All that changes, once every file is read.
+    pub now: Arc<Vec<Changed>>,
+}
+
+/// Sorts the changes of `files` as `groups` has them, as `id`.
+#[derive(Clone)]
+pub(crate) struct SortJob {
+    pub id: u64,
+    pub groups: Arc<Groups>,
+    pub files: Arc<Vec<Changed>>,
+}
+
+/// A file whose changes to sort.
+pub(crate) struct Changed {
+    /// Where the list had it.
+    pub file: usize,
+    pub entries: Arc<[Entry]>,
+    /// What they're of, unless it couldn't be read.
+    pub outline: Option<Arc<Outline>>,
+}
+
+/// Asks `links` what it knows of the uses of the files of `asks`, as `id`.
+#[derive(Clone)]
+pub(crate) struct UsesJob {
+    pub id: u64,
+    pub links: Arc<Links>,
+    pub asks: Arc<Vec<Ask>>,
 }
 
 /// The viewer's navigator helper across its restarts.
@@ -470,6 +569,7 @@ enum Of {
     Structural,
     GapSyntax(usize, document::Side),
     Scopes,
+    Outline,
     /// With the search's id: a running scan for an older search doesn't
     /// hold back one for the new.
     Search(u64),
@@ -482,6 +582,11 @@ enum Of {
     Lookup(u64),
     PeekCode(u64),
     References(u64),
+    Uses(u64),
+    Sort(u64),
+    Overview(u64),
+    Purpose(u64),
+    Proof(u64),
 }
 
 /// The file and version of a key for work no file has.
@@ -507,6 +612,7 @@ impl Job {
                 ..
             } => (file, version, Of::GapSyntax(*gap, *side)),
             Self::Scopes { file, version, .. } => (file, version, Of::Scopes),
+            Self::Outline { file, version, .. } => (file, version, Of::Outline),
             Self::Search {
                 file, version, id, ..
             } => (file, version, Of::Search(*id)),
@@ -520,6 +626,11 @@ impl Job {
             Self::Lookup(job) => (&NO_FILE, &0, Of::Lookup(job.id)),
             Self::PeekCode(job) => (&NO_FILE, &0, Of::PeekCode(job.id)),
             Self::References(job) => (&NO_FILE, &0, Of::References(job.id)),
+            Self::Uses(job) => (&NO_FILE, &0, Of::Uses(job.id)),
+            Self::Sort(job) => (&NO_FILE, &0, Of::Sort(job.id)),
+            Self::Overview(job) => (&NO_FILE, &0, Of::Overview(job.id)),
+            Self::Purpose { id, .. } => (&NO_FILE, &0, Of::Purpose(*id)),
+            Self::Proof { id, .. } => (&NO_FILE, &0, Of::Proof(*id)),
         };
         Key {
             file: *file,
@@ -577,6 +688,22 @@ pub(crate) enum Done {
     },
     /// The file's definitions are found, in its syntax slot.
     Scopes { file: usize, version: u64 },
+    /// The file's outline, or why there's none.
+    Outline {
+        file: usize,
+        version: u64,
+        result: Result<Read, String>,
+    },
+    /// What the outline's rows say of uses, as ask `id` wanted it.
+    Uses { id: u64, answers: Vec<Answer> },
+    /// The outline's changes in the groups, as sort `id` wanted them.
+    Sorted { id: u64, sorted: Sorted },
+    /// What the overview says, as ask `id` wanted it.
+    Overview { id: u64, model: Box<Model> },
+    /// What ask `id` found the change is for.
+    Purpose { id: u64, purpose: Purpose },
+    /// The code that ask `id` wanted.
+    Proof { id: u64, excerpts: Vec<Excerpt> },
     /// A file's matches of search `id`; `None` when it can't be read.
     Search {
         file: usize,
@@ -675,6 +802,7 @@ impl Done {
                 ..
             } => (file, version, Of::GapSyntax(gap, side)),
             Self::Scopes { file, version } => (file, version, Of::Scopes),
+            Self::Outline { file, version, .. } => (file, version, Of::Outline),
             Self::Search {
                 file, version, id, ..
             } => (file, version, Of::Search(id)),
@@ -691,6 +819,11 @@ impl Done {
             Self::Looked { id, .. } => (NO_FILE, 0, Of::Lookup(id)),
             Self::PeekCode { id, .. } => (NO_FILE, 0, Of::PeekCode(id)),
             Self::Referenced { id, .. } => (NO_FILE, 0, Of::References(id)),
+            Self::Uses { id, .. } => (NO_FILE, 0, Of::Uses(id)),
+            Self::Sorted { id, .. } => (NO_FILE, 0, Of::Sort(id)),
+            Self::Overview { id, .. } => (NO_FILE, 0, Of::Overview(id)),
+            Self::Purpose { id, .. } => (NO_FILE, 0, Of::Purpose(id)),
+            Self::Proof { id, .. } => (NO_FILE, 0, Of::Proof(id)),
         };
         Some(Key { file, version, of })
     }
@@ -746,6 +879,12 @@ struct Queue {
     /// unwanted, so asking for it again would run it twice; from then on
     /// the viewer's next ask is the one that counts.
     running: Vec<Key>,
+    /// Workers at the outline's jobs, and how many may be at a time: fewer
+    /// than there are where there are several. A parse can take seconds,
+    /// and the diff's jobs, which come before any of the outline's, would
+    /// wait for one if each worker had one.
+    outlining: usize,
+    outliners: usize,
     /// Languages whose highlight queries to compile ahead of their first
     /// file being highlighted, taken only when nothing is waiting, one at a
     /// time: a compile can take 140ms (Swift), and three at once would
@@ -762,6 +901,20 @@ struct Queue {
     pass: u64,
     /// Chunks of the count pass being counted.
     chunks: usize,
+    /// The rest of the diff's outlines, read for what their files use: taken
+    /// one at a time and only when there's nothing else to do. Set once per
+    /// list, as the count pass is.
+    reading: VecDeque<Counted>,
+    /// They're read for the overview too, imports found among these. That
+    /// waits for all of them, so the threads that count read them as well.
+    reading_for: Option<Arc<Sides>>,
+    /// How many of the threads that count are reading, and how many may at
+    /// a time: a core is left for the UI.
+    spares_reading: usize,
+    spares: usize,
+    /// The files and versions whose outlines were taken as jobs meanwhile,
+    /// not to be read twice.
+    read: HashSet<(usize, u64)>,
     /// What jobs are done with; set before any job is.
     settings: Settings,
     /// The viewer's annotations as last published, read as each diff
@@ -775,17 +928,43 @@ impl Queue {
             annotations: Arc::default(),
             waiting: VecDeque::new(),
             running: Vec::new(),
+            outlining: 0,
+            outliners: 1,
             preparing: VecDeque::new(),
             compiling: false,
             counting: VecDeque::new(),
             pass: 0,
             chunks: 0,
+            reading: VecDeque::new(),
+            reading_for: None,
+            spares_reading: 0,
+            spares: 0,
+            read: HashSet::new(),
             settings,
         }
     }
+
+    /// The next of [`Queue::reading`] to read.
+    fn next_read(&mut self) -> Option<Job> {
+        let read = &self.read;
+        let next = std::iter::from_fn(|| self.reading.pop_front())
+            .find(|(file, version, _)| !read.contains(&(*file, *version)));
+        let sides = self.reading_for.clone();
+        if self.reading.is_empty() {
+            self.reading_for = None;
+        }
+        let (file, version, change) = next?;
+        Some(Job::Outline {
+            file,
+            version,
+            change,
+            sides,
+        })
+    }
 }
 
-/// A file for the count pass: its position, version and change.
+/// A file for the count pass, or to read the outline of: its position,
+/// version and change.
 pub(crate) type Counted = (usize, u64, FileChange);
 
 pub(crate) struct Pool {
@@ -819,10 +998,14 @@ impl Pool {
         settings: &Settings,
         tx: &Sender<Event>,
     ) -> io::Result<Self> {
-        let shared = Arc::new(Shared::new(Queue::new(settings.clone())));
         let cores = thread::available_parallelism().map_or(2, std::num::NonZero::get);
         // One core stays free for the UI and the enumeration.
         let threads = cores.saturating_sub(1).clamp(1, 3);
+        let shared = Arc::new(Shared::new(Queue {
+            outliners: threads.saturating_sub(1).max(1),
+            spares: cores.saturating_sub(threads + 1),
+            ..Queue::new(settings.clone())
+        }));
         for _ in 0..threads {
             let (shared, repo, tx) = (Arc::clone(&shared), repo.cloned(), tx.clone());
             thread::Builder::new()
@@ -889,6 +1072,17 @@ impl Pool {
         }
     }
 
+    /// Reads the outlines of `files`, in order, whenever there's nothing
+    /// else to do, in place of those it was reading; an empty list stops.
+    /// With `sides` they're for the overview too.
+    pub(crate) fn read(&self, files: Vec<Counted>, sides: Option<Arc<Sides>>) {
+        let mut queue = self.shared.lock();
+        queue.reading_for = sides.filter(|_| !files.is_empty());
+        queue.reading = files.into();
+        queue.read = HashSet::new();
+        self.shared.ready.notify_all();
+    }
+
     /// Replaces the count pass with `files`, in the order to count them;
     /// an empty list cancels it.
     pub(crate) fn count(&self, files: Vec<Counted>) {
@@ -921,25 +1115,47 @@ impl Pool {
     }
 }
 
-/// What a worker takes next, a job, a query to compile or a chunk of the
-/// count pass (of pass `u64`), with the settings to do it with.
+/// What a worker takes next, a job, a query to compile, a chunk of the
+/// count pass (of pass `u64`) or a file to read behind all else, with the
+/// settings to do it with.
 enum Work {
     Job(Job, Settings),
     Prepare(Language),
     Count(Vec<Counted>, u64, Settings),
+    /// A job that doesn't count as running, which would keep the count pass
+    /// to fewer threads for as long as there are files to read.
+    Read(Job, Settings),
 }
 
 /// Waits for the next job, or with none waiting a query to compile, then a
-/// chunk of the count pass. A `counter` takes only chunks, and only while
-/// no job waits or runs.
+/// chunk of the count pass, then a file to read. A `counter` takes only
+/// chunks and the files the overview waits for, and only while no job waits
+/// or runs.
 fn next(shared: &Shared, counter: bool) -> Work {
     let mut q = shared.lock();
     loop {
         if !counter {
+            let outline = (q.waiting.front()).is_some_and(|job| {
+                matches!(
+                    job,
+                    Job::Outline { .. } | Job::Uses(_) | Job::Sort(_) | Job::Overview(_)
+                )
+            });
+            if outline && q.outlining >= q.outliners {
+                // Free for what comes before it.
+                q = shared.ready.wait(q).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
             if let Some(job) = q.waiting.pop_front() {
+                q.outlining += usize::from(outline);
                 shared.waiting.store(q.waiting.len(), Ordering::Relaxed);
                 shared.running.fetch_add(1, Ordering::Relaxed);
                 q.running.push(job.key());
+                if let Job::Outline { file, version, .. } = &job
+                    && !q.reading.is_empty()
+                {
+                    q.read.insert((*file, *version));
+                }
                 return Work::Job(job, q.settings.clone());
             }
             if !q.compiling
@@ -955,6 +1171,20 @@ fn next(shared: &Shared, counter: bool) -> Work {
             let chunk = q.counting.drain(..n).collect();
             q.chunks += 1;
             return Work::Count(chunk, q.pass, q.settings.clone());
+        }
+        let reads = if counter {
+            idle && q.reading_for.is_some() && q.spares_reading < q.spares
+        } else {
+            q.outlining < q.outliners
+        };
+        if reads && let Some(job) = q.next_read() {
+            if counter {
+                q.spares_reading += 1;
+            } else {
+                q.outlining += 1;
+            }
+            q.running.push(job.key());
+            return Work::Read(job, q.settings.clone());
         }
         q = shared.ready.wait(q).unwrap_or_else(PoisonError::into_inner);
     }
@@ -1057,11 +1287,30 @@ fn work(shared: &Shared, repo: Option<&Repo>, tx: &Sender<Event>, counter: bool)
                     let annotations = Arc::clone(&shared.lock().annotations);
                     *placed = place_on(&annotations, loaded, paint);
                 }
-                let q = shared.lock();
+                let mut q = shared.lock();
                 shared.running.fetch_sub(1, Ordering::Relaxed);
-                if !q.counting.is_empty() {
+                let outline = matches!(
+                    done,
+                    Done::Outline { .. }
+                        | Done::Uses { .. }
+                        | Done::Sorted { .. }
+                        | Done::Overview { .. }
+                );
+                q.outlining -= usize::from(outline);
+                if outline || !q.counting.is_empty() {
                     shared.ready.notify_all();
                 }
+                (done, false)
+            }
+            Work::Read(job, settings) => {
+                let done = run(job, repo, &settings);
+                let mut q = shared.lock();
+                if counter {
+                    q.spares_reading -= 1;
+                } else {
+                    q.outlining -= 1;
+                }
+                shared.ready.notify_all();
                 (done, false)
             }
             Work::Prepare(language) => {
@@ -1144,9 +1393,7 @@ pub(crate) fn run_pushing(
         Job::Search {
             file,
             version,
-            change,
-            piped,
-            reading,
+            within,
             threads,
             needle,
             id,
@@ -1155,16 +1402,24 @@ pub(crate) fn run_pushing(
             // Only their text counts here.
             let blocks = view::thread_blocks(&threads, |i, _| u32::try_from(i).ok().map(BlockId));
             let stop = || live.load(Ordering::Relaxed) != id;
-            // Read alone, a file shows whole: nothing is hidden.
-            let hidden = reading.as_ref().map(|_| &[][..]);
-            let found = match change {
-                Some(change) => diff(repo, settings, change, piped, None, false)
-                    .ok()
-                    .and_then(|l| {
-                        let reading = reading.as_ref();
-                        document::find(l.diff(), hidden, reading, &blocks, &needle, stop)
-                    }),
-                None => document::find_blocks(&blocks, &needle, stop),
+            let find = |diff: &FileDiff, reading: Option<&document::Reading>| {
+                // Read alone, a file shows whole: nothing is hidden.
+                let hidden = reading.map(|_| &[][..]);
+                document::find(diff, hidden, reading, &blocks, &needle, stop)
+            };
+            let found = match within {
+                Within::Nothing => document::find_blocks(&blocks, &needle, stop),
+                Within::Diff(diff, reading) => find(&diff, reading.as_ref()),
+                Within::Change(change, piped, side) => {
+                    // Which hunks show otherwise is of the diff shown.
+                    let reading = side.map(|side| document::Reading {
+                        side,
+                        opened: Vec::new(),
+                        structural: None,
+                    });
+                    (diff(repo, settings, change, piped, None, false).ok())
+                        .and_then(|read| find(read.diff(), reading.as_ref()))
+                }
             };
             Done::Search {
                 file,
@@ -1279,6 +1534,91 @@ pub(crate) fn run_pushing(
             id: job.id,
             result: references(&job),
         },
+        Job::Outline {
+            file,
+            version,
+            change,
+            sides,
+        } => Done::Outline {
+            file,
+            version,
+            result: outline(repo, settings, change, sides.as_deref()),
+        },
+        Job::Uses(job) => Done::Uses {
+            id: job.id,
+            answers: job.links.answer(&job.asks),
+        },
+        Job::Sort(job) => Done::Sorted {
+            id: job.id,
+            sorted: Sorted::new(&job.groups, job.files.iter().flat_map(|f| f.entries.iter())),
+        },
+        Job::Overview(job) => {
+            let whole = job.whole.as_deref().map(|sides| Whole {
+                sides,
+                options: &settings.options,
+                places: job.places,
+            });
+            let said = (job.summary.as_deref(), &job.now[..]);
+            let gather = job.gather;
+            let model = gather.model(&job.links, whole.as_ref(), said, repo, settings.grammars);
+            Done::Overview {
+                id: job.id,
+                model: Box::new(model),
+            }
+        }
+        Job::Purpose { id, revisions } => Done::Purpose {
+            id,
+            purpose: repo.map_or(Purpose::Nothing, |repo| Purpose::read(repo, &revisions)),
+        },
+        Job::Proof { id, wanted } => Done::Proof {
+            id,
+            excerpts: Excerpt::read(
+                &wanted,
+                repo,
+                (settings.options.whitespace, settings.highlight),
+                settings.grammars,
+            ),
+        },
+    }
+}
+
+/// A [`Job::Outline`]'s outline, of the diff as it's shown.
+fn outline(
+    repo: Option<&Repo>,
+    settings: &Settings,
+    change: FileChange,
+    sides: Option<&Sides>,
+) -> Result<Read, String> {
+    let repo = repo.ok_or("there's no repository to read this file from")?;
+    let (options, grammars) = (&settings.options, settings.grammars);
+    let mut diff = (repo.file_diff(change, options)).map_err(|e| e.to_string())?;
+    repo.identify(&mut diff);
+    let Some(sides) = sides else {
+        return Read::of(&diff, grammars);
+    };
+    let (outline, facts) =
+        (sides.read(&diff, (repo, options), grammars)).map_err(|e| e.to_string())?;
+    Ok(Read::new(&diff, outline, Some(Box::new(facts)), grammars))
+}
+
+impl Read {
+    pub(crate) fn of(diff: &FileDiff, grammars: &Registry) -> Result<Self, String> {
+        let outline = Outline::of(diff, grammars).map_err(|e| e.to_string())?;
+        Ok(Self::new(diff, outline, None, grammars))
+    }
+
+    fn new(
+        diff: &FileDiff,
+        outline: Outline,
+        facts: Option<Box<Facts>>,
+        grammars: &Registry,
+    ) -> Self {
+        Self {
+            mentions: Mentions::of(diff, &outline, grammars),
+            entries: entries(diff, &outline),
+            outline,
+            facts,
+        }
     }
 }
 
@@ -1577,7 +1917,7 @@ fn render(job: &RenderJob, settings: &Settings) -> Result<Box<File>, Option<Stri
 mod tests {
     use std::time::Duration;
 
-    use dffy_core::diff::{Options, Text, hunks};
+    use dffy_core::diff::{Options, Text, Whitespace, hunks};
     use dffy_core::git::{Mode, Side, Status};
 
     use super::*;
@@ -1646,6 +1986,66 @@ mod tests {
         );
     }
 
+    /// A list of other revisions asked for is said to be dealt with when it
+    /// comes, when it's the one shown already and when it can't be had.
+    #[test]
+    fn every_list_of_other_revisions_is_dealt_with() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for text in ["one\n", "two\n"] {
+            std::fs::write(dir.path().join("a.txt"), text).expect("write");
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "a"]);
+        }
+        let revisions = |rev: &str| Revisions {
+            revs: vec![rev.to_owned()],
+            ..Revisions::default()
+        };
+        let range = revisions("HEAD^..HEAD");
+        let repo = Repo::discover(dir.path()).expect("repo");
+        let spec = repo.resolve_revisions(&range).expect("resolves");
+        let set = ChangeSet::new(repo.clone(), spec, range.clone(), &[], false);
+        let selected = Selected {
+            repo,
+            revisions: range.clone(),
+            paths: Vec::new(),
+        };
+        let (tx, rx) = mpsc::channel();
+        let requests = changes(set, selected, tx).expect("starts");
+        let comes_of = |revisions: Revisions| {
+            (requests.send(Request::Retarget(revisions))).expect("listens");
+            let mut came = Vec::new();
+            loop {
+                match rx.recv_timeout(Duration::from_secs(10)).expect("answers") {
+                    Event::Refreshed(update) => came.push(update.files.len().to_string()),
+                    Event::RefreshFailed(_) => came.push("failed".to_owned()),
+                    Event::Retargeted { asked, listed } => return (came, asked, listed),
+                    _ => {}
+                }
+            }
+        };
+        assert_eq!(comes_of(range), (vec![], 1, true));
+        assert_eq!(
+            comes_of(revisions("HEAD^")),
+            (vec!["1".to_owned()], 1, true)
+        );
+        assert_eq!(
+            comes_of(revisions("nope")),
+            (vec!["failed".to_owned()], 1, false)
+        );
+    }
+
     /// Compiling queries ahead waits for every job asked for, takes one
     /// worker at a time, and comes before the count pass.
     #[test]
@@ -1675,6 +2075,7 @@ mod tests {
             Work::Job(..) => "job".to_owned(),
             Work::Prepare(language) => language.name().to_owned(),
             Work::Count(..) => "count".to_owned(),
+            Work::Read(..) => "read".to_owned(),
         };
         assert_eq!(taken(next(&shared, false)), "job");
         assert_eq!(taken(next(&shared, false)), "swift");
@@ -1722,6 +2123,293 @@ mod tests {
         let (done, left) = count(&shared, None, &settings, chunk, false);
         assert_eq!(done.len(), 1, "stops after the file it's on");
         assert_eq!(left.iter().map(|f| f.0).collect::<Vec<_>>(), [11, 12]);
+    }
+
+    /// However many outlines wait, a worker is left for the diff's jobs,
+    /// which come first once there are any.
+    #[test]
+    fn outlines_leave_a_worker_for_the_diff() {
+        let diff = modified();
+        let outline = || Job::Outline {
+            file: 0,
+            version: 0,
+            change: diff.change.clone(),
+            sides: None,
+        };
+        let shared = Arc::new(Shared::new(Queue {
+            waiting: VecDeque::from([outline(), outline()]),
+            ..Queue::new(Settings {
+                options: Options::default(),
+                highlight: false,
+                grammars: crate::grammars(),
+                cache: None,
+            })
+        }));
+        let outlines = |work: Work| matches!(work, Work::Job(Job::Outline { .. }, _));
+        assert!(outlines(next(&shared, false)));
+        let free = Arc::clone(&shared);
+        let worker = thread::spawn(move || match next(&free, false) {
+            Work::Job(job, _) => matches!(job, Job::Structural { .. }),
+            _ => false,
+        });
+        thread::sleep(Duration::from_millis(100));
+        assert!(!worker.is_finished(), "a second outline at once");
+        {
+            let mut q = shared.lock();
+            q.waiting.push_front(Job::Structural {
+                file: 0,
+                version: 0,
+                diff: Arc::clone(&diff),
+            });
+            shared.ready.notify_all();
+        }
+        assert!(worker.join().expect("worker"), "the diff's job");
+        shared.lock().outlining = 0;
+        assert!(outlines(next(&shared, false)), "one ended");
+    }
+
+    /// The rest of the diff is read for the outline behind every job and the
+    /// count pass, which it doesn't hold up, a worker left free, and no file
+    /// twice.
+    #[test]
+    fn files_are_read_behind_all_else() {
+        let diff = modified();
+        let file = |i: usize| (i, 0, diff.change.clone());
+        let shared = Shared::new(Queue {
+            waiting: VecDeque::from([Job::Outline {
+                file: 1,
+                version: 0,
+                change: diff.change.clone(),
+                sides: None,
+            }]),
+            counting: VecDeque::from([file(0)]),
+            reading: (0..3).map(file).collect(),
+            outliners: 2,
+            ..Queue::new(Settings {
+                options: Options::default(),
+                highlight: false,
+                grammars: crate::grammars(),
+                cache: None,
+            })
+        });
+        let taken = |work: Work| match work {
+            Work::Job(Job::Outline { file, .. }, _) => format!("job {file}"),
+            Work::Read(Job::Outline { file, .. }, _) => format!("read {file}"),
+            Work::Count(..) => "count".to_owned(),
+            Work::Job(..) | Work::Read(..) | Work::Prepare(_) => "other".to_owned(),
+        };
+        assert_eq!(taken(next(&shared, false)), "job 1");
+        assert_eq!(taken(next(&shared, false)), "count");
+        // The job ended, and the viewer took it.
+        shared.running.store(0, Ordering::Relaxed);
+        shared.lock().outlining = 0;
+        assert_eq!(taken(next(&shared, false)), "read 0");
+        assert_eq!(taken(next(&shared, false)), "read 2", "1 was a job");
+        shared.lock().counting.push_back(file(3));
+        assert_eq!(taken(next(&shared, true)), "count", "counted meanwhile");
+        shared.lock().reading.push_back(file(4));
+        let shared = Arc::new(shared);
+        let free = Arc::clone(&shared);
+        let worker = thread::spawn(move || taken(next(&free, false)));
+        thread::sleep(Duration::from_millis(100));
+        assert!(!worker.is_finished(), "a third at once");
+        {
+            let mut q = shared.lock();
+            q.waiting.push_front(Job::Structural {
+                file: 0,
+                version: 0,
+                diff: Arc::clone(&diff),
+            });
+            shared.ready.notify_all();
+        }
+        assert_eq!(worker.join().expect("worker"), "other", "the diff's job");
+    }
+
+    /// The threads that count read for the overview, which waits for every
+    /// file, a few at a time, and not for the outline alone.
+    #[test]
+    fn the_counting_threads_read_for_the_overview() {
+        let diff = modified();
+        let shared = Shared::new(Queue {
+            reading: (0..4).map(|i| (i, 0, diff.change.clone())).collect(),
+            reading_for: Some(Arc::new(Sides::new(None))),
+            spares: 1,
+            ..Queue::new(Settings {
+                options: Options::default(),
+                highlight: false,
+                grammars: crate::grammars(),
+                cache: None,
+            })
+        });
+        let reads = |work: Work| matches!(work, Work::Read(Job::Outline { .. }, _));
+        assert!(reads(next(&shared, true)));
+        let shared = Arc::new(shared);
+        for (reading_for, spares) in [(true, 1), (false, 2)] {
+            {
+                let mut q = shared.lock();
+                q.spares = spares;
+                q.reading_for = reading_for.then(|| Arc::new(Sides::new(None)));
+            }
+            let counting = Arc::clone(&shared);
+            let counter = thread::spawn(move || matches!(next(&counting, true), Work::Count(..)));
+            thread::sleep(Duration::from_millis(100));
+            assert!(!counter.is_finished(), "one too many, or none wanted");
+            shared
+                .lock()
+                .counting
+                .push_back((9, 0, diff.change.clone()));
+            shared.ready.notify_all();
+            assert!(counter.join().expect("counter"));
+        }
+    }
+
+    /// What files are read for the overview with goes once the last of them
+    /// is taken.
+    #[test]
+    fn what_the_overview_reads_with_goes_with_the_last_file() {
+        let diff = modified();
+        let sides = Arc::new(Sides::new(None));
+        let mut queue = Queue::new(Settings {
+            options: Options::default(),
+            highlight: false,
+            grammars: crate::grammars(),
+            cache: None,
+        });
+        queue.reading = (0..2).map(|i| (i, 0, diff.change.clone())).collect();
+        queue.reading_for = Some(Arc::clone(&sides));
+        for held in [2, 1] {
+            let job = queue.next_read().expect("a file");
+            assert!(matches!(job, Job::Outline { sides: Some(_), .. }));
+            drop(job);
+            assert_eq!(Arc::strong_count(&sides), held);
+        }
+        assert!(queue.next_read().is_none());
+    }
+
+    /// An outline is of the diff as it's shown: ignoring whitespace, a
+    /// function only indented isn't changed.
+    #[test]
+    fn an_outline_ignores_the_whitespace_the_diff_does() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        let file = d.join("a.rs");
+        std::fs::write(&file, "fn a() {\nx();\n}\n").expect("write");
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(d)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .status()
+                .expect("git runs")
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "a.rs"]);
+        git(&["commit", "-q", "-m", "base"]);
+        std::fs::write(&file, "fn a() {\n    x();\n}\n\nfn b() {}\n").expect("write");
+        let repo = Repo::discover(d).expect("repo");
+        let spec = repo.resolve(&[], false, false).expect("resolves");
+        let mut change = None;
+        repo.for_each_change(&spec, &[], |c| {
+            change = Some(c);
+            ControlFlow::Continue(())
+        })
+        .expect("lists");
+        let change = change.expect("a change");
+        let items = |whitespace| {
+            let settings = Settings {
+                options: Options {
+                    whitespace,
+                    ..Options::default()
+                },
+                highlight: false,
+                grammars: crate::grammars(),
+                cache: None,
+            };
+            let job = Job::Outline {
+                file: 0,
+                version: 0,
+                change: change.clone(),
+                sides: None,
+            };
+            let Done::Outline { result, .. } = run(job, Some(&repo), &settings) else {
+                panic!("an outline job answers as one")
+            };
+            let items = result.expect("reads").outline.items;
+            (items.iter())
+                .map(|item| item.id.name.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(items(Whitespace::Exact), ["a", "b"]);
+        assert_eq!(items(Whitespace::IgnoreAll), ["b"]);
+    }
+
+    /// Which hunks of a file are opened is of the diff it's shown by: a
+    /// search that reads the file anew has none of them.
+    #[test]
+    fn a_search_of_a_file_read_anew_has_no_hunk_opened() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        std::fs::write(d.join("a"), "needle\n").expect("write");
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(d)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .status()
+                .expect("git runs")
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "a"]);
+        git(&["commit", "-q", "-m", "base"]);
+        std::fs::write(d.join("a"), "needle needle\n").expect("write");
+        let repo = Repo::discover(d).expect("repo");
+        let spec = repo.resolve(&[], false, false).expect("resolves");
+        let mut change = None;
+        repo.for_each_change(&spec, &[], |c| {
+            change = Some(c);
+            ControlFlow::Continue(())
+        })
+        .expect("lists");
+        let change = change.expect("a change");
+        let settings = Settings {
+            options: Options::default(),
+            highlight: false,
+            grammars: crate::grammars(),
+            cache: None,
+        };
+        let read = diff(Some(&repo), &settings, change.clone(), None, None, false);
+        let read = Arc::clone(read.expect("diffs").diff());
+        let side = document::Side::New;
+        let reading = document::Reading {
+            side,
+            opened: vec![0],
+            structural: None,
+        };
+        let shown = Within::Diff(read, Some(reading));
+        let anew = Within::Change(change, None, Some(side));
+        for (within, found) in [(shown, 3), (anew, 2)] {
+            let job = Job::Search {
+                file: 0,
+                version: 0,
+                within,
+                threads: Arc::default(),
+                needle: Arc::new(Needle::new("needle")),
+                id: 0,
+                live: Arc::default(),
+            };
+            let Done::Search { count, .. } = run(job, Some(&repo), &settings) else {
+                panic!("a search answers as one")
+            };
+            assert_eq!(count, Some(found));
+        }
     }
 
     /// A search for the uses of `f` seen from `a.c`, not started yet.

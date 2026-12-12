@@ -95,6 +95,22 @@ While dffy shows a PR and you aren't idle, the plugin asks GitHub's REST API abo
 
 It waits while a `prepare` or `pull` runs.
 
+## Checks
+
+While dffy shows the PR's checks and you aren't idle, the plugin asks GitHub for the check runs and commit statuses of the PR's last commit, and whether the PR can be merged. [plugins.md](plugins.md#the-checks) has what it says of them.
+
+- **Requests.** One GraphQL request for each 100 checks, the later pages by the commit. GraphQL answers no 304, so each counts against the rate limit. The first goes as soon as dffy shows the checks or you come back, but when it shows the same PR's again, 10 seconds after the last at the soonest. Then they go:
+  - every 20 seconds while a check runs, or GitHub is working out whether the PR can be merged;
+  - every 60 seconds otherwise, and after a failure;
+  - as many times less often as there are pages, but at least every 10 minutes;
+  - every 10 minutes once less than a fifth of the rate limit is left, or it's used up.
+- **States.** Queued, waiting and expected checks are `running`. Neutral ones are `skipped`, and stale ones `cancelled`. A failed one's `reason` is its title or its status's description, or that it timed out, didn't start or needs someone to act on it.
+- **Names.** A check run again is listed once, as it last went. Checks of one name are told apart by their workflow or app, and then by what it ran on: `CI / build (push)`. Those of two workflows of one name have the workflow's file first.
+- **Required.** As GitHub says of each for the PR. A required check that hasn't reported at all isn't listed. Then GitHub blocks the merge, which shows, unless an approving review is missing too: GitHub says only that.
+- **Approval.** That an approving review is missing waits for yours, unless the PR is your own or you approved it already.
+- **Merging.** GitHub's merge state in words: a draft, a conflict, behind the base, a review missing or asking for changes, a required check failing or running, or else the base's rules. A PR that's closed says nothing of it.
+- **No permission.** When gh's login may not read some, GitHub's reason comes with those it may.
+
 ## Commands of its own
 
 You run these, not dffy.

@@ -14,6 +14,8 @@
     reason = "fixture helpers fail the test at the step that broke"
 )]
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -74,7 +76,7 @@ impl Runtime {
     }
 
     fn dffy(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dffy"));
+        let mut cmd = common::dffy();
         cmd.args(args)
             .env("XDG_RUNTIME_DIR", self.dir.path())
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
@@ -908,6 +910,7 @@ fn a_listener_ends_with_its_parent() {
     std::fs::write(&stub, include_str!("fixtures/stubs/listener-parent.sh")).expect("write");
     let mut dffy = runtime.dffy(&[]);
     let mut parent = Command::new("sh");
+    parent.env_clear();
     for (key, value) in dffy.current_dir(repo.path()).get_envs() {
         parent.env(key, value.expect("set"));
     }

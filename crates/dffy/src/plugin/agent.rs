@@ -11,19 +11,21 @@
 //! lists are the ones installed now, which a cached answer would hide.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io;
 #[cfg(test)]
 use std::os::unix::process::CommandExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use super::Program;
 use super::json::{self, Value};
 use super::review::{self, Check};
 use super::rpc::{self, Pending};
+use crate::copy::{ChangeCopy, Dir};
 
 /// The program, found on PATH as review plugins are.
 pub(crate) const PROGRAM: &str = "dffy-agent";
@@ -49,6 +51,16 @@ const GRACE: Duration = Duration::from_millis(500);
 /// doesn't answer is said in its own row before this runs out.
 const DOCTOR_TIMEOUT: Duration = Duration::from_secs(3);
 
+#[cfg(test)]
+impl From<Vec<Agent>> for Ready {
+    fn from(agents: Vec<Agent>) -> Self {
+        Self {
+            agents,
+            outdated: None,
+        }
+    }
+}
+
 /// One of the agents `initialize` lists: those that can run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Agent {
@@ -58,6 +70,57 @@ pub(crate) struct Agent {
     pub default: bool,
     /// How its replies are labeled, as `read-only sandbox`.
     pub mark: Option<String>,
+    /// What it may still do as it reads what a stranger may have written,
+    /// as `can read your other files`.
+    pub still: Option<String>,
+    /// What of the config it's run with, as `sonnet · low`.
+    pub with: Option<String>,
+}
+
+/// What dffy's config has for the plugin, which is handed it unread.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Settings {
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// What an ask used, as far as its agent's program says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Used {
+    /// How long it took to say something, in milliseconds.
+    pub first_ms: Option<usize>,
+    /// How often its model answered.
+    pub turns: Option<usize>,
+    /// The tokens it was sent and wrote.
+    pub tokens: Option<usize>,
+    /// In millionths of a dollar.
+    pub cost: Option<usize>,
+}
+
+impl Used {
+    /// Of an answer's `took`, or a failure's.
+    fn decode(took: &Value) -> Self {
+        let number = |key| took.get(key).and_then(Value::as_usize);
+        let sent = number("sent_tokens");
+        Self {
+            first_ms: number("first_ms"),
+            turns: number("turns"),
+            tokens: sent.zip(number("wrote_tokens")).map(|(a, b)| a + b),
+            cost: match took.get("usd") {
+                Some(Value::Number(usd)) => Value::Number((usd * 1e6).round()).as_usize(),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// What's known of the plugin once it has initialized.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Ready {
+    pub agents: Vec<Agent>,
+    /// That it's older than this dffy, which asks for more than it can do.
+    pub outdated: Option<String>,
 }
 
 /// How a thread is handed to an agent `initialize` lists: run
@@ -126,10 +189,20 @@ impl Handoff {
 /// What `initialize` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Init {
+    /// Its version, if it says.
+    version: Option<String>,
     pub agents: Vec<Agent>,
     /// The agents a thread can be handed to, in the order the first is the
     /// default; some answer no ask.
     pub handoffs: Vec<Handoff>,
+    /// An ask may name a directory to read beside its own, and say that
+    /// what it's about may be a stranger's.
+    beside: bool,
+    untrusted: bool,
+    /// It hands over all that an agent says, as it says it.
+    said: bool,
+    /// The agents it can hold to an ask's turns, by name.
+    turns: Vec<String>,
 }
 
 impl Init {
@@ -165,6 +238,8 @@ impl Init {
                     default: agent.get("default") == Some(&Value::Bool(true)),
                     name,
                     mark,
+                    still: text(agent, "still").filter(|still| printable(still, 60)),
+                    with: text(agent, "with").filter(|with| printable(with, 60)),
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -176,7 +251,30 @@ impl Init {
                 .map(Handoff::decode)
                 .collect::<Result<_, String>>()?,
         };
-        Ok(Self { agents, handoffs })
+        let capabilities = result.get("capabilities");
+        let can = |what| capabilities.and_then(|of| of.get(what)) == Some(&Value::Bool(true));
+        let turns = listed
+            .iter()
+            .filter(|agent| agent.get("turns") == Some(&Value::Bool(true)));
+        Ok(Self {
+            version: text(result, "version").filter(|version| printable(version, 40)),
+            turns: turns.filter_map(|agent| text(agent, "name")).collect(),
+            agents,
+            handoffs,
+            beside: can("beside"),
+            untrusted: can("untrusted"),
+            said: can("said"),
+        })
+    }
+
+    fn ready(&self) -> Ready {
+        let old = !(self.beside && self.untrusted);
+        let version = self.version.as_ref();
+        let version = version.map_or_else(String::new, |version| format!(" {version}"));
+        Ready {
+            agents: self.agents.clone(),
+            outdated: old.then(|| format!("{PROGRAM}{version} is older than this dffy: update it")),
+        }
     }
 
     /// The agent a thread is handed to: the one `config`, the config's
@@ -233,16 +331,83 @@ fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// Where an ask's agent runs, which it may read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cwd {
+    /// The working tree the plugin was started in.
+    Worktree,
+    /// An empty directory of the ask's own, removed once it ends: for a
+    /// prompt about files the working tree has in another version, which
+    /// the agent must not take for them.
+    Empty,
+}
+
+/// Where an ask's agent runs: a [`Cwd`], or a copy of the change it's asked
+/// about, which the ask drops once it ends.
+#[derive(Debug)]
+pub(crate) enum Place {
+    Cwd(Cwd),
+    /// The working tree, with this directory to read too.
+    Beside(PathBuf),
+    Copy(ChangeCopy),
+}
+
+impl From<Cwd> for Place {
+    fn from(cwd: Cwd) -> Self {
+        Self::Cwd(cwd)
+    }
+}
+
+impl From<ChangeCopy> for Place {
+    fn from(copy: ChangeCopy) -> Self {
+        Self::Copy(copy)
+    }
+}
+
+impl Place {
+    /// The directory beside it to read too.
+    fn beside(&self) -> Option<PathBuf> {
+        match self {
+            Self::Beside(dir) => Some(dir.clone()),
+            Self::Cwd(_) | Self::Copy(_) => None,
+        }
+    }
+
+    /// Its directory, when that's not the working tree.
+    fn dir(self) -> io::Result<Option<Arc<Dir>>> {
+        match self {
+            Self::Cwd(Cwd::Worktree) | Self::Beside(_) => Ok(None),
+            Self::Cwd(Cwd::Empty) => Dir::new().map(|dir| Some(Arc::new(dir))),
+            Self::Copy(copy) => Ok(Some(copy.into_dir())),
+        }
+    }
+}
+
 /// What dffy asks the plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Request {
     /// `prompt` to the agent `agent` names, or without one to the default
-    /// agent; it reads the working tree the plugin was started in.
+    /// agent.
     Ask {
         agent: Option<String>,
         prompt: String,
+        ends: Ends,
     },
     Doctor,
+}
+
+/// What a prompt ends with, by whether the plugin hands over what an agent
+/// says on the way ([`Heard::Said`]): only then is the answer more than its
+/// last message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Ends {
+    pub heard: &'static str,
+    pub unheard: &'static str,
+    /// The most turns the agent may take, and what the prompt says of that
+    /// before its end. Only an agent that the plugin can hold to them gets
+    /// them, and only from a plugin that hands over what it says, as one
+    /// stopped there gives no last message.
+    pub turns: Option<(usize, &'static str)>,
 }
 
 impl Request {
@@ -276,6 +441,29 @@ pub(crate) enum Said {
     NotInstalled,
 }
 
+/// What comes of an ask besides what it says ([`Said`]), for whoever wants
+/// that too ([`Plugin::ask_in`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Heard {
+    /// What the agent said since the last of these: whole lines, which make
+    /// up all it said one after the other. The last may be its answer. It's
+    /// text that may hold anything.
+    Said(String),
+    /// The files it read, as paths in the directory it ran in, or whole ones
+    /// in the one beside that, sorted: once, just before its answer. `None`
+    /// when that isn't known, which isn't to say that it read none.
+    Read(Option<Vec<String>>),
+    /// What it used: once, before its answer or its failure, if the plugin
+    /// says.
+    Used(Used),
+    /// It was stopped at the ask's turns, before it said all it would: just
+    /// before its answer, which is then what it said until then.
+    OutOfTurns,
+}
+
+/// The most bytes of [`Heard::Said`] taken from one ask.
+pub(crate) const MAX_SAID: usize = 1 << 20;
+
 /// A running agent plugin: one process, started again when it crashes,
 /// that answers requests. Requests made before it has initialized wait for
 /// it. Cloning shares the process.
@@ -302,8 +490,8 @@ const KIND: rpc::Kind<Init, State, Ask> = rpc::Kind {
 
 /// What dffy keeps of the plugin, under its client's lock.
 pub(crate) struct State {
-    /// The config's `agent`, passed in `initialize` as it is.
-    config: Option<String>,
+    /// Passed in `initialize` as they are.
+    config: Settings,
     /// The working tree an ask's agent reads, absolute.
     cwd: String,
 }
@@ -312,12 +500,27 @@ pub(crate) struct State {
 pub(crate) struct Ask {
     method: &'static str,
     deliver: Box<dyn FnMut(Said) + Send>,
+    hear: Box<dyn FnMut(Heard) + Send>,
+    /// How many bytes of [`Heard::Said`] there have been.
+    said: usize,
+    /// Where its agent runs, when that isn't the working tree: kept until
+    /// the request ends.
+    dir: Option<Arc<Dir>>,
+    /// The directory it reads beside that.
+    beside: Option<PathBuf>,
 }
 
 impl Ask {
     /// Ends the request with what `outcome` says: an ask's answer, or a
     /// doctor's checks, read from `outcome`'s result.
     fn end(&mut self, outcome: Result<&Value, String>) {
+        if let Ok(result) = outcome {
+            if result.get("stopped").and_then(Value::as_str) == Some("turns") {
+                (self.hear)(Heard::OutOfTurns);
+            }
+            let files = files_read(result, self.beside.as_deref());
+            (self.hear)(Heard::Read(files));
+        }
         let said = match self.method {
             "doctor" => Said::Checks(outcome.and_then(review::checks)),
             _ => Said::Answered(outcome.and_then(answer)),
@@ -327,12 +530,39 @@ impl Ask {
 }
 
 fn init_params(state: &State) -> String {
-    let Some(agent) = &state.config else {
-        return String::new();
-    };
-    let mut out = String::from(",\"agent\":");
-    json::string(&mut out, agent);
+    let Settings {
+        agent,
+        model,
+        effort,
+    } = &state.config;
+    let mut out = String::new();
+    for (key, value) in [("agent", agent), ("model", model), ("effort", effort)] {
+        if let Some(value) = value {
+            let _ = write!(out, ",\"{key}\":");
+            json::string(&mut out, value);
+        }
+    }
     out
+}
+
+/// The files an `ask` result says its agent read, as paths in the directory
+/// it ran in, and whole ones in the directory `beside`, each once; `None`
+/// when it doesn't say.
+fn files_read(result: &Value, beside: Option<&Path>) -> Option<Vec<String>> {
+    let inside = |path: &&str| {
+        let path = Path::new(path);
+        let there = beside.and_then(|dir| path.strip_prefix(dir).ok());
+        let mut parts = there.unwrap_or(path).components().peekable();
+        parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
+    };
+    let files = result.get("read")?.as_array()?.iter();
+    let mut files: Vec<String> = (files.filter_map(Value::as_str))
+        .filter(inside)
+        .map(str::to_owned)
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+    Some(files)
 }
 
 /// An `ask` result: its text, and its suggestion when it has one.
@@ -352,12 +582,11 @@ fn answer(result: &Value) -> Result<Answer, String> {
 
 impl Plugin {
     /// Starts `program` detached from the terminal, in `root`, the working
-    /// tree its agents read, or where dffy runs. `config` is the config's
-    /// `agent`, which it's given unread.
+    /// tree its agents read, or where dffy runs, with the `config` for it.
     pub(crate) fn start(
         program: &Program,
         root: Option<&Path>,
-        config: Option<String>,
+        config: Settings,
     ) -> io::Result<Self> {
         let cwd = root.map(|r| r.to_string_lossy().into_owned());
         Self::spawn(
@@ -373,10 +602,10 @@ impl Plugin {
         rpc::Client::spawn(PROGRAM.to_owned(), command, None, KIND, state).map(Self)
     }
 
-    /// Hands the agents to `ready` once the plugin has initialized, or why
-    /// it can't: now, if it has.
-    pub(crate) fn on_ready(&self, ready: impl FnOnce(Result<Vec<Agent>, String>) + Send + 'static) {
-        (self.0).on_ready(move |init| ready(init.map(|i| i.agents.clone())));
+    /// Hands what's known of the plugin to `ready` once it has initialized,
+    /// or why it can't: now, if it has.
+    pub(crate) fn on_ready(&self, ready: impl FnOnce(Result<Ready, String>) + Send + 'static) {
+        (self.0).on_ready(move |init| ready(init.map(Init::ready)));
     }
 
     /// Initialized, and not since exited.
@@ -437,25 +666,80 @@ impl Plugin {
         request: &Request,
         deliver: impl FnMut(Said) + Send + 'static,
     ) -> Run {
+        self.request_in(Cwd::Worktree, request, deliver)
+    }
+
+    /// [`Plugin::request`], an ask's agent running in `cwd`.
+    pub(crate) fn request_in(
+        &self,
+        cwd: Cwd,
+        request: &Request,
+        deliver: impl FnMut(Said) + Send + 'static,
+    ) -> Run {
+        self.ask_in(cwd, request, |_| {}, deliver)
+    }
+
+    /// [`Plugin::request`], an ask's agent running in `place`, which is
+    /// dropped once the ask ends if it's a copy. `hear` gets what the agent
+    /// says and reads on the way, and mustn't call back into the plugin
+    /// either.
+    pub(crate) fn ask_in(
+        &self,
+        place: impl Into<Place>,
+        request: &Request,
+        hear: impl FnMut(Heard) + Send + 'static,
+        deliver: impl FnMut(Said) + Send + 'static,
+    ) -> Run {
+        let place = place.into();
+        let beside = place.beside();
         let asked = request.clone();
+        let named = beside.clone();
         let params = move |shared: &Shared, id: u64| {
             let mut inner = shared.lock();
-            let Request::Ask { agent, prompt } = &asked else {
+            let Request::Ask {
+                agent,
+                prompt,
+                ends,
+            } = &asked
+            else {
                 return Some("{}".to_owned());
             };
             let picked = (inner.init.as_ref())
                 .ok_or_else(|| "it hasn't initialized".to_owned())
-                .and_then(|init| init.pick(agent.as_deref()).cloned());
+                .and_then(|init| Ok((init, init.pick(agent.as_deref()).cloned()?)))
+                .and_then(|(init, agent)| {
+                    let dir = place.dir();
+                    let can = (init.beside, init.untrusted);
+                    let end = if init.said { ends.heard } else { ends.unheard };
+                    let held = init.said && init.turns.contains(&agent.name);
+                    let turns = ends.turns.filter(|_| held);
+                    dir.map(|dir| (agent, dir, can, (end, turns)))
+                        .map_err(|e| format!("no empty directory for the agent: {e}"))
+                });
             match picked {
-                Ok(agent) => {
+                Ok((agent, dir, (takes_beside, takes_untrusted), (end, turns))) => {
                     let mut params = String::from("{\"agent\":");
                     json::string(&mut params, &agent.name);
                     params.push_str(",\"prompt\":");
-                    json::string(&mut params, prompt);
+                    let said = turns.map_or("", |(_, said)| said);
+                    json::string(&mut params, &format!("{prompt}{said}{end}"));
                     params.push_str(",\"cwd\":");
-                    json::string(&mut params, &inner.kind.cwd);
+                    let dir_path = (dir.as_ref()).map(|dir| dir.path().to_string_lossy());
+                    json::string(&mut params, dir_path.as_deref().unwrap_or(&inner.kind.cwd));
+                    if let Some(beside) = named.as_ref().filter(|_| takes_beside) {
+                        params.push_str(",\"beside\":");
+                        json::string(&mut params, &beside.to_string_lossy());
+                    }
+                    // What isn't the working tree's may be anyone's.
+                    if dir.is_some() && takes_untrusted {
+                        params.push_str(",\"untrusted\":true");
+                    }
+                    if let Some((turns, _)) = turns {
+                        let _ = write!(params, ",\"turns\":{turns}");
+                    }
                     params.push('}');
                     if let Some(pending) = inner.pending.get_mut(&id) {
+                        pending.request.dir = dir;
                         (pending.request.deliver)(Said::Asking(agent));
                     }
                     Some(params)
@@ -471,6 +755,10 @@ impl Plugin {
         let ask = Ask {
             method: request.method(),
             deliver: Box::new(deliver),
+            hear: Box::new(hear),
+            said: 0,
+            dir: None,
+            beside,
         };
         let run = self.0.request(request.method(), ask, params);
         if matches!(request, Request::Ask { .. }) && !self.ready() {
@@ -492,6 +780,10 @@ impl Plugin {
     /// started.
     pub(crate) fn close(&self) {
         self.0.close();
+        // dffy may exit before anything else drops them.
+        for pending in self.0.lock().pending.values_mut() {
+            pending.request.dir = None;
+        }
     }
 
     /// Has a panic close the plugin as [`Plugin::close`] does, before the
@@ -505,6 +797,11 @@ impl Plugin {
 /// A response to `pending`'s request, which it ends.
 fn answered(shared: &Shared, inner: Guard<'_>, mut pending: Pending<Ask>, value: &Value) {
     drop(inner);
+    let error = value.get("error").and_then(|error| error.get("data"));
+    let took = value.get("result").or(error).and_then(|of| of.get("took"));
+    if let Some(took) = took {
+        (pending.request.hear)(Heard::Used(Used::decode(took)));
+    }
     let method = pending.request.method;
     let outcome = match (value.get("result"), value.get("error")) {
         (_, Some(error)) if *error != Value::Null => {
@@ -520,20 +817,42 @@ fn answered(shared: &Shared, inner: Guard<'_>, mut pending: Pending<Ask>, value:
 }
 
 /// A notification from the plugin: an ask's progress, a few printable
-/// words, which dffy shows as they are.
+/// words, which dffy shows as they are, or what its agent says.
 fn notified(_: &Shared, mut inner: Guard<'_>, method: &str, params: &Value) {
     let request = params.get("request").and_then(rpc::request_id);
-    let progress = text(params, "progress").filter(|p| printable(p, 40));
-    if let (Some(id), "progress", Some(progress)) = (request, method, progress)
-        && let Some(pending) = inner.pending.get_mut(&id).filter(|p| !p.ended)
-    {
-        (pending.request.deliver)(Said::Progress(progress));
+    let Some(pending) = request
+        .and_then(|id| inner.pending.get_mut(&id))
+        .filter(|p| !p.ended)
+    else {
+        return;
+    };
+    let ask = &mut pending.request;
+    match method {
+        "progress" => {
+            if let Some(progress) = text(params, "progress").filter(|p| printable(p, 40)) {
+                (ask.deliver)(Said::Progress(progress));
+            }
+        }
+        "said" => {
+            if let Some(mut said) = text(params, "text") {
+                // What there's room for of a longer one, so that whoever
+                // hears as much as there may be knows that there's more.
+                let most = said.len().min(MAX_SAID - ask.said);
+                let fits = (0..=most).rev().find(|&at| said.is_char_boundary(at));
+                said.truncate(fits.unwrap_or_default());
+                ask.said += said.len();
+                if !said.is_empty() {
+                    (ask.hear)(Heard::Said(said));
+                }
+            }
+        }
+        _ => {}
     }
 }
 
 /// The plugin's checks of the agents, for `dffy doctor`: a process of its
-/// own, which probes them again. `config` is the config's `agent`.
-pub(crate) fn doctor(program: &Program, config: Option<String>) -> Result<Vec<Check>, String> {
+/// own, which probes them again, with the `config` for it.
+pub(crate) fn doctor(program: &Program, config: Settings) -> Result<Vec<Check>, String> {
     let plugin =
         Plugin::start(program, None, config).map_err(|e| format!("couldn't start it: {e}"))?;
     let (tx, rx) = mpsc::channel();

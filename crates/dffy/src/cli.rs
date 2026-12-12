@@ -229,6 +229,19 @@ pub(crate) enum Command {
         comments prompt <id>` prints a thread as a prompt for a coding agent. See \
         docs/comments.md.")]
     Comments(CommentsArgs),
+    /// List what you asked your coding agent for in this working tree, or delete it with rm
+    #[command(
+        long_about = "List what you asked your coding agent for, as kept for this working \
+        tree to show beside its changes: the prompts an agent's hooks handed dffy, and \
+        what you wrote by hand in the viewer, each under its id.\n\n\
+        It's kept in the git directory, on this machine, for 30 days at most. `dffy asked \
+        rm` deletes it, and keep-prompts = false in the config keeps no more. See \
+        docs/asked.md."
+    )]
+    Asked {
+        #[command(subcommand)]
+        action: Option<AskedAction>,
+    },
     /// The review plugin's command, which [`command`] adds and [`parse`]
     /// reads.
     #[command(skip)]
@@ -284,7 +297,7 @@ pub(crate) enum Command {
     #[command(
         long_about = "Serve diffs to coding agents over the Model Context Protocol.\n\n\
         Speaks MCP on stdin and stdout for the repository at -C or the current \
-        directory. changed_files, file_diff and diff return the objects of dffy --json, \
+        directory. changed_files, outline, file_diff and diff return the objects of dffy --json, \
         and list_comments the review comments, a page at a time, thread_prompt one \
         thread as a prompt to answer, and reply_to_thread a reply in one; open_in_viewer, \
         focus_thread, viewer_selection and apply_suggestion drive the viewer running there. Register it \
@@ -457,6 +470,28 @@ pub(crate) enum CommentsAction {
         /// It edited a file; without it, it was prompted
         #[arg(long)]
         edited: bool,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub(crate) enum AskedAction {
+    /// Keep the prompt in the JSON on stdin, as an agent's hook gets it; prints nothing and never fails
+    Add {
+        /// The agent's name
+        #[arg(long = "as", value_name = "name", value_parser = author_name)]
+        name: String,
+    },
+    /// Delete what has these ids, or all of it
+    Rm {
+        #[arg(
+            value_name = "id",
+            required_unless_present = "all",
+            conflicts_with = "all"
+        )]
+        ids: Vec<String>,
+        /// Delete all that's kept in this working tree
+        #[arg(long)]
+        all: bool,
     },
 }
 
@@ -676,6 +711,9 @@ pub(crate) struct DiffArgs {
     /// With --json, add each line's syntax highlighting as role names
     #[arg(long, requires = "json", conflicts_with = "summary")]
     pub highlight_spans: bool,
+    /// With --json, add to each file the functions, types and other definitions it adds, changes or removes; with --stat, --name-only or --name-status, without the hunks
+    #[arg(long, requires = "json")]
+    pub outline: bool,
     #[command(flatten)]
     pub common: CommonArgs,
 }

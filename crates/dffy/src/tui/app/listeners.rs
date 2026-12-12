@@ -419,7 +419,7 @@ impl App {
     pub(super) fn ask_to_send(&mut self) {
         let Some(count) = self.open_to_send().and_then(|handoff| match handoff.what {
             Handed::Open { count, .. } => Some(count),
-            Handed::Thread(_) => None,
+            Handed::Thread(_) | Handed::Threads(_) => None,
         }) else {
             self.send_open_threads();
             return;
@@ -528,7 +528,7 @@ impl App {
 }
 
 /// What's said when a hand-over was asked about and declined.
-const NOTHING_SENT: &str = "nothing sent";
+pub(super) const NOTHING_SENT: &str = "nothing sent";
 
 /// What's said of threads that didn't reach the session called `name`.
 fn stopped(name: &str) -> String {

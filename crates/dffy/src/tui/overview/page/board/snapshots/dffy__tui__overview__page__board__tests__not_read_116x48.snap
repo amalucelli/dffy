@@ -1,0 +1,52 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  NOT READ YET     `  has claude read it
+▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+▸ Uncommitted changes
+
+
+  SURE                                        │ MAP              A ──▶ B: A imports B    + new  ~ changed  - removed
+  CI            ✓ passed                      │   ┌───────────────────────┐  ┌────────────────────────┐
+  Checks        not run · r runs them         │   │      ~ tui/tree       │  │       ~ plugins        │
+  Database      1 migration  …042_parcels.sql │   │ +3,154 -68 · 27 edits │  │ +59 -1,869 · 117 edits │
+  Dependencies  3 files                       │   └─────┬───────────┬─────┘  └────────────┬───────────┘
+  Size          +26,217 -2,339 in 144 files   │         │           │                     │
+                                              │         └───────┐   └─────┐           ┌───┘
+  NOT KNOWN                                   │                 │         │          new
+  whether it works, or is what you asked for  │                 │         ▼           ▼
+   `  has claude read it                      │                 │  ┌────────────────────────┐
+                                              │                 │  │      ~ dffy-core       │
+                                              │                 │  │ +2,760 -114 · 35 edits │
+                                              │                 │  └────────────┬───────────┘
+                                              │                 │               │
+                                              │                 └───┐       ┌───┘
+                                              │                     ▼       ▼
+                                              │                ┌────────────────┐
+                                              │                │ + core/outline │
+                                              │                │  +2,378 · new  │
+                                              │                └────────────────┘
+                                              │   Select a part to see what it imports and what imports it.
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

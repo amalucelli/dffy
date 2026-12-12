@@ -41,7 +41,7 @@ struct Browsed {
 type EntryKey = (Option<usize>, BString);
 
 #[derive(Debug, Clone)]
-struct Place {
+pub(super) struct Place {
     path: BString,
     /// The version a file opened outside the diff shows; `None` for the
     /// diff's own entry.
@@ -81,6 +81,11 @@ impl Jumps {
     /// Whether there's a place to go back to, or `forward` to.
     pub(super) fn can_go(&self, forward: bool) -> bool {
         !if forward { &self.forward } else { &self.back }.is_empty()
+    }
+
+    /// How many places there are to go back to.
+    pub(super) fn len(&self) -> usize {
+        self.back.len()
     }
 
     /// A jump left `place`, `None` on a commit or the conversation: it goes
@@ -199,6 +204,9 @@ impl App {
     /// still shown at its version, as it was at the top again. Moves in
     /// the tree that showed another file were a jump first.
     pub(super) fn jump(&mut self, forward: bool) {
+        if !forward && self.back_to_overview() {
+            return;
+        }
         self.settle_browsed();
         let here = self.place();
         let mut gone = 0;
@@ -259,6 +267,27 @@ impl App {
         self.jump_settle();
     }
 
+    /// Shows `place` as it was, if it's still there, as no jump.
+    pub(super) fn go_to_place(&mut self, place: Place) {
+        if self.place().as_ref() == Some(&place) || !self.holds(&place) {
+            return;
+        }
+        let (listed, whole) = by_path(self.doc.document.files());
+        let path: &BStr = place.path.as_ref();
+        let file = match place.whole {
+            None => listed.get(path),
+            Some(_) => whole.get(path),
+        };
+        let Some(&file) = file else {
+            return;
+        };
+        self.doc.selection = None;
+        self.doc.goto_file(file);
+        self.jumps.landing = Some(place);
+        self.jump_settle();
+        self.doc.clear_landed();
+    }
+
     /// After each event: the tree's moves are settled once it loses the
     /// keys, and a place gone to shows as it was once its file's diff is
     /// in.
@@ -295,7 +324,7 @@ impl App {
 
     /// Where the view is: the file shown, its version and the line at its
     /// top. `None` on a commit or the conversation, which have no path.
-    fn place(&mut self) -> Option<Place> {
+    pub(super) fn place(&mut self) -> Option<Place> {
         let top = self.doc.document.pos;
         let file = top.file;
         let entry = self.doc.document.files().get(file)?;

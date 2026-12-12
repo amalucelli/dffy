@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::*;
-use crate::plugin::review::{Draft, LabelValue};
+use crate::plugin::review::{Draft, LabelValue, Merge, Unmerged};
 
 const BASE: &str = "aaaa111";
 const HEAD: &str = "bbbb222";
@@ -539,6 +539,254 @@ fn pushes_about_the_review_shown_are_drawn() {
         r.status(None).as_deref().map(words).as_deref(),
         Some("review 7 updated · new commits · <Update>")
     );
+}
+
+/// A review session through a plugin that says how a review's checks went,
+/// on review 7 at [`HEAD`].
+fn checked() -> Reviewing {
+    let mut r = plugged();
+    let described = r#"{"command":"pr","noun":"pull request","nouns":"pull requests","capabilities":{"checks":true}}"#;
+    let described = crate::plugin::json::parse(described.as_bytes()).expect("JSON");
+    r.set_naming(Some(Naming::decode(&described).expect("a naming")));
+    r.start(
+        ("test".to_owned(), session(Path::new("/none/7.json"), HEAD)),
+        None,
+        Instant::now(),
+    );
+    r
+}
+
+/// Checks of `head` by name and state, a `*` before a required one's name.
+fn host_checks(head: &str, checks: &[(&str, CheckState)]) -> HostChecks {
+    HostChecks {
+        head: head.to_owned(),
+        checks: (checks.iter())
+            .map(|&(name, state)| HostCheck {
+                name: name.trim_start_matches('*').to_owned(),
+                state,
+                required: name.starts_with('*'),
+                reason: None,
+                url: None,
+            })
+            .collect(),
+        unread: None,
+        merge: None,
+    }
+}
+
+fn checks_push(said: Result<HostChecks, String>) -> Push {
+    Push::Checks {
+        id: "7".to_owned(),
+        said,
+    }
+}
+
+/// How the host's checks stand, in words: what's failed first, the required
+/// ones named before the others, and nothing that isn't known to have
+/// passed as passed.
+#[test]
+fn the_hosts_checks_in_words() {
+    use CheckState::{Cancelled, Failed, Passed, Running, Skipped};
+    let mut r = checked();
+    let mut says = |checks: HostChecks| {
+        r.pushed(checks_push(Ok(checks)));
+        let says = r.host_says().expect("checks");
+        (says.standing, says.words)
+    };
+    for (checks, standing, words) in [
+        (&[][..], Standing::None, "none"),
+        (&[("a", Skipped)], Standing::None, "all skipped"),
+        (&[("a", Passed), ("b", Skipped)], Standing::Passed, "passed"),
+        (
+            &[("a", Passed), ("b", Cancelled)],
+            Standing::Cancelled,
+            "1 of 2 cancelled: b",
+        ),
+        (
+            &[("a", Cancelled), ("b", Running)],
+            Standing::Running,
+            "still running",
+        ),
+        (
+            &[("lint", Failed), ("a", Running), ("*build", Failed)],
+            Standing::Failed,
+            "2 of 3 failed: build, lint",
+        ),
+        (
+            &[
+                ("a", Failed),
+                ("b", Failed),
+                ("c", Failed),
+                ("d", Failed),
+                ("*e", Failed),
+            ],
+            Standing::Failed,
+            "5 of 5 failed: e, a, b and 2 more",
+        ),
+    ] {
+        assert_eq!(
+            says(host_checks(HEAD, checks)),
+            (standing, words.to_owned())
+        );
+    }
+    let some = |checks| HostChecks {
+        unread: Some("not allowed".to_owned()),
+        ..host_checks(HEAD, checks)
+    };
+    assert_eq!(
+        says(some(&[])),
+        (Standing::Unread, "can't be read: not allowed".to_owned())
+    );
+    assert_eq!(
+        says(some(&[("a", Passed)])),
+        (
+            Standing::Unread,
+            "can't all be read: not allowed".to_owned()
+        )
+    );
+    assert_eq!(
+        says(some(&[("a", Failed)])),
+        (
+            Standing::Failed,
+            "1 of 1 failed: a · can't all be read: not allowed".to_owned()
+        )
+    );
+}
+
+/// The results of another commit than the one shown say which, and don't
+/// count as the shown one's: the host's head moved on, an update took
+/// another, or the working tree is shown.
+#[test]
+fn the_hosts_checks_of_another_commit_are_told_apart() {
+    let mut r = checked();
+    let passed = || host_checks(HEAD, &[("a", CheckState::Passed)]);
+    r.pushed(checks_push(Ok(passed())));
+    let says = |r: &Reviewing| {
+        let says = r.host_says().expect("checks");
+        (says.standing, says.words)
+    };
+    assert_eq!(says(&r), (Standing::Passed, "passed".to_owned()));
+    assert_eq!(r.held_back(), [""; 0]);
+    let mode = r.mode.as_mut().expect("the review");
+    mode.session.head = "cccc333".to_owned();
+    let other = (Standing::OtherCommit, "passed, on bbbb222".to_owned());
+    assert_eq!(says(&r), other);
+    let why = "pull request 7 has newer commits than these";
+    assert_eq!(r.held_back(), [why]);
+
+    let mut found = checked();
+    found.mode.as_mut().expect("the review").plain =
+        Some((Revisions::default(), "working tree".to_owned()));
+    found.pushed(checks_push(Ok(passed())));
+    assert_eq!(says(&found), other, "the working tree's changes are shown");
+}
+
+/// What a host says that can't merge a review for `why`, and for `waits`,
+/// which wait for a review.
+fn unmerged(why: &[&str], waits: &[&str]) -> Merge {
+    let reason = |review| {
+        move |words: &&str| Unmerged {
+            words: (*words).to_owned(),
+            review,
+        }
+    };
+    let why = why.iter().map(reason(false));
+    Merge {
+        can: false,
+        why: why.chain(waits.iter().map(reason(true))).collect(),
+    }
+}
+
+/// That a review is all that's missing doesn't hold the change back from
+/// who gives it. Anything else does, and is what's said.
+#[test]
+fn a_review_that_is_missing_doesnt_hold_a_change_back() {
+    let approving = "it needs an approving review";
+    let conflicts = "it conflicts with main";
+    let cant = |why: &str| vec![format!("can't be merged{why}")];
+    for (merge, held, waits) in [
+        (unmerged(&[], &[approving]), vec![], true),
+        (
+            unmerged(&[conflicts], &[approving]),
+            cant(": it conflicts with main"),
+            false,
+        ),
+        (
+            unmerged(&[conflicts], &[]),
+            cant(": it conflicts with main"),
+            false,
+        ),
+        (unmerged(&[], &[]), cant(""), false),
+    ] {
+        let mut r = checked();
+        let mut checks = host_checks(HEAD, &[("a", CheckState::Passed)]);
+        checks.merge = Some(merge);
+        r.pushed(checks_push(Ok(checks)));
+        assert_eq!((r.held_back(), r.waits_for_review()), (held, waits));
+    }
+}
+
+/// The checks shown are asked for of the review open, by a frontend that
+/// shows them; what comes of another review, or the same again, changes
+/// nothing, and a failure to read them keeps what was read.
+#[test]
+fn the_hosts_checks_are_asked_for_while_they_show() {
+    let mut r = checked();
+    assert_eq!(r.checks_watched(), None);
+    r.watch_checks(true);
+    assert_eq!(r.checks_watched(), Some("7"));
+    let says = r.host_says().expect("offered");
+    assert_eq!(
+        (says.standing, says.words.as_str()),
+        (Standing::Asking, "asking…")
+    );
+
+    let failed = || Push::Checks {
+        id: "7".to_owned(),
+        said: Err("no network".to_owned()),
+    };
+    assert_eq!(r.pushed(failed()), [Effect::Redraw]);
+    let says = r.host_says().expect("offered");
+    assert_eq!(
+        (says.standing, says.words.as_str()),
+        (Standing::Unread, "can't be read: no network")
+    );
+
+    let mut checks = host_checks(HEAD, &[("a", CheckState::Passed)]);
+    checks.merge = Some(unmerged(&["it conflicts with main", "it's a draft"], &[]));
+    let elsewhere = Push::Checks {
+        id: "9".to_owned(),
+        said: Ok(checks.clone()),
+    };
+    assert_eq!(r.pushed(elsewhere), []);
+    assert_eq!(r.pushed(checks_push(Ok(checks.clone()))), [Effect::Redraw]);
+    assert_eq!(r.pushed(checks_push(Ok(checks.clone()))), []);
+    let says = r.host_says().expect("checks");
+    assert_eq!(
+        says.merge.as_ref().map(|merge| merge.words.as_str()),
+        Some("can't be merged: it conflicts with main, it's a draft")
+    );
+    assert_eq!(says.checks, checks.checks);
+    let why = "can't be merged: it conflicts with main, it's a draft";
+    assert_eq!(r.held_back(), [why]);
+
+    r.pushed(failed());
+    let says = r.host_says().expect("checks");
+    assert_eq!(
+        (says.standing, says.words.as_str()),
+        (Standing::Unread, "can't all be read: no network")
+    );
+    assert_eq!(says.checks.len(), 1, "kept");
+
+    r.watch_checks(false);
+    assert_eq!(r.checks_watched(), None);
+    // Nobody asked since, so they may be others by now.
+    r.watch_checks(true);
+    let says = r.host_says().expect("offered");
+    assert_eq!(says.standing, Standing::Asking);
+    let mut without = checked();
+    without.naming.as_mut().expect("a naming").checks = false;
+    assert_eq!(without.host_says(), None);
 }
 
 /// Reading the comments again plans the drafts again when they changed

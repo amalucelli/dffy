@@ -10,7 +10,8 @@
 //! file's directory, cut from the left so the name and counts stay. In the
 //! status the syntax-diff note goes first, then the mode words, the key
 //! hints and the hunk position; a note shown in the mode words' place
-//! outlasts the hints and is then cut short rather than dropped.
+//! outlasts the hints and is then cut short rather than dropped. A hint of
+//! the way back stays to the last.
 
 use std::ops::Range;
 
@@ -25,6 +26,8 @@ pub(super) const FRAME_MIN_ROWS: usize = 16;
 const MIN_CONTEXT: usize = 10;
 /// The least room a note is cut to before the key hints give way.
 const MIN_NOTE: usize = 16;
+/// The least room anything is shown in beside a hint that stays.
+const MIN_LEFT: usize = 4;
 
 pub(super) type Spans = Vec<(String, Role)>;
 
@@ -156,6 +159,9 @@ pub(super) struct Status {
     pub middle: Option<String>,
     /// `middle` is a note: cut short rather than dropped.
     pub note: bool,
+    /// The note is a question, whose answer counts: whole before anything
+    /// else shows.
+    pub asks: bool,
     /// The review's comments: `18 threads · 2 drafts`. Dropped with the
     /// search, after the modes and the hints.
     pub review: Option<String>,
@@ -167,6 +173,8 @@ pub(super) struct Status {
     /// The key hints, longest first; each shorter one stands in when the
     /// one before doesn't fit.
     pub hints: [Option<String>; 3],
+    /// The shortest of them stays, whatever else has to go.
+    pub keeps_hint: bool,
 }
 
 impl Status {
@@ -258,6 +266,13 @@ fn place_status(status: &Status, segments: &[Range<usize>]) -> Placed {
         ]
     };
     let len = |r: &Range<usize>| r.end.saturating_sub(r.start);
+    if status.asks
+        && segments.len() == 1
+        && let Some(question) = status.middle(Some(len(&main).saturating_sub(2)))
+        && group_width(&status.lead(false)) + group_width(&question) > len(&main)
+    {
+        return vec![(main.start, question)];
+    }
     for &(with_extra, with_middle, with_hints, with_search, with_hunk) in levels {
         let lead = status.lead(with_hunk);
         let mut placed: Placed = Vec::new();
@@ -277,7 +292,7 @@ fn place_status(status: &Status, segments: &[Range<usize>]) -> Placed {
             x += group_width(&lead);
             placed.push((main.start, lead));
         }
-        let hints = hints[with_hints].clone();
+        let hints = hints[with_hints.max(usize::from(status.keeps_hint))].clone();
         let right = hints.as_ref().map_or(0, |h| group_width(h));
         let room = main.end.saturating_sub(x + right);
         let others: Vec<Spans> = [
@@ -294,6 +309,9 @@ fn place_status(status: &Status, segments: &[Range<usize>]) -> Placed {
             groups.extend(status.middle(None));
         } else if status.note && room >= others_width + MIN_NOTE + 2 {
             groups.extend(status.middle(Some(room - others_width - 2)));
+        } else if status.note && status.keeps_hint {
+            // What's compared goes before the note does.
+            continue;
         }
         groups.extend(others);
         let need: usize = groups.iter().map(|g| group_width(g)).sum();
@@ -308,10 +326,33 @@ fn place_status(status: &Status, segments: &[Range<usize>]) -> Placed {
         placed.extend(hints.map(|h| (main.end - right, h)));
         return placed;
     }
+    if status.keeps_hint
+        && let Some(hint) = short
+    {
+        return place_hint(status, hint, &main);
+    }
     // Only the chip and the position left, and still too long.
     let text: String = status.lead(false).into_iter().map(|(t, _)| t).collect();
     let cut = fit_right(text.trim(), len(&main).saturating_sub(2));
     vec![(main.start, vec![(cut, Role::StatusTag)])]
+}
+
+/// The hint that stays, where there's no room for all that should show with
+/// it: a note, or else what's compared, in what it leaves.
+fn place_hint(status: &Status, hint: &str, main: &Range<usize>) -> Placed {
+    let columns = main.end.saturating_sub(main.start);
+    let hint = vec![(fit_right(hint, columns.saturating_sub(2)), Role::Dim)];
+    let at = main.end.saturating_sub(group_width(&hint)).max(main.start);
+    let room = (at - main.start).saturating_sub(2);
+    let left = if status.note {
+        status.middle(Some(room))
+    } else {
+        Some(vec![(fit_right(&status.chip, room), Role::StatusTag)])
+    };
+    let left = left.filter(|_| room >= MIN_LEFT);
+    let mut placed: Placed = left.map(|left| (main.start, left)).into_iter().collect();
+    placed.push((at, hint));
+    placed
 }
 
 /// Puts `spans` at `x` on row `y`, a space before and after, up to `end`.

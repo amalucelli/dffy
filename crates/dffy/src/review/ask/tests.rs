@@ -21,6 +21,8 @@ fn codex() -> Agent {
         name: "codex".to_owned(),
         default: true,
         mark: Some("read-only sandbox".to_owned()),
+        still: None,
+        with: None,
     }
 }
 
@@ -29,6 +31,8 @@ fn claude() -> Agent {
         name: "claude".to_owned(),
         default: false,
         mark: None,
+        still: None,
+        with: None,
     }
 }
 
@@ -49,7 +53,8 @@ fn an_answer_is_the_agents_reply_in_its_thread() {
                 id: 1,
                 request: Request::Ask {
                     agent: None,
-                    prompt: "the prompt".to_owned()
+                    prompt: "the prompt".to_owned(),
+                    ends: agent::Ends::default(),
                 }
             },
             Effect::Redraw
@@ -249,7 +254,7 @@ fn a_mention_names_an_agent() {
     assert_eq!(mentioned(&asking, "ask @claude"), None);
     assert_eq!(mentioned(&asking, "@ claude"), None);
     assert_eq!(asking.default_agent(), None);
-    asking.listed(Ok(vec![claude(), codex()]));
+    asking.listed(Ok(vec![claude(), codex()].into()));
     assert_eq!(mentioned(&asking, "@octocat, look"), None);
     assert_eq!(
         mentioned(&asking, "@codex: is it safe?").as_deref(),

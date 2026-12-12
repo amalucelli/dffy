@@ -7,8 +7,8 @@ use crate::navigator::client::Helper;
 use crate::term::{Input, Key, Mods};
 use crate::theme::Theme;
 use crate::tui::picker::Paths;
-use crate::tui::worker::{Job, Pool, Settings};
-use crate::tui::{App, Done, Event};
+use crate::tui::worker::{Counted, Job, Pool, Settings};
+use crate::tui::{App, Done, Errand, Event};
 use dffy_core::bstr::ByteSlice;
 use dffy_core::cache::Cache;
 use dffy_core::diff::Options;
@@ -163,6 +163,208 @@ impl Frame {
         Self { app }
     }
 
+    /// [`Frame::with_tree`] with the tree as the change outline, its first
+    /// `open` files of code open, and what's on its screen read as the
+    /// workers read it. `diff`'s file is selected, not open.
+    #[must_use]
+    pub fn with_outline(
+        repo: &Repo,
+        changes: Vec<FileChange>,
+        diff: FileDiff,
+        (width, height): (usize, usize),
+        open: usize,
+    ) -> Self {
+        let code: Vec<usize> = (0..changes.len())
+            .filter(|&i| changes[i].path.ends_with_str(".c"))
+            .take(open)
+            .collect();
+        let mut frame = Self::with_tree(changes, diff, width, height);
+        frame.outline();
+        frame.app.open_in_outline(&code);
+        frame.read_outlines(repo);
+        frame
+    }
+
+    /// [`Frame::with_tree`], of the diff of `repo` between `snapshots`, with
+    /// the overview over it, or its `details`, every file read and all that
+    /// it shows.
+    ///
+    /// # Panics
+    ///
+    /// When reading a file does.
+    #[must_use]
+    pub fn with_overview(
+        (repo, snapshots): (&Repo, [Snapshot; 2]),
+        changes: Vec<FileChange>,
+        diff: FileDiff,
+        (width, height): (usize, usize),
+        details: bool,
+    ) -> Self {
+        let mut frame = Self::with_tree(changes, diff, width, height);
+        frame.app.set_snapshots(Some(snapshots));
+        frame.press(':');
+        if details {
+            let tab = Input::Key(Key::Tab, Mods::NONE);
+            frame.app.event(Event::Input(tab));
+        }
+        frame.draw();
+        frame.read_pass(repo);
+        for errand in frame.app.take_errands() {
+            let event = match errand {
+                Errand::Read => frame.app.checks_reading(repo).map(|reading| {
+                    let look = reading.read();
+                    Event::ChecksRead(Box::new(look))
+                }),
+                Errand::Asked { diff, .. } => Some(Event::Asked {
+                    diff: diff.diff,
+                    found: diff.read(repo, None, true),
+                    wrote: false,
+                }),
+                Errand::Run(_)
+                | Errand::Mark(_)
+                | Errand::Decide(..)
+                | Errand::Told
+                | Errand::ListAgents
+                | Errand::FindAgent(_) => None,
+            };
+            event.map(|event| frame.app.event(event));
+        }
+        let settings = outline_settings();
+        loop {
+            frame.app.invalidate();
+            frame.draw();
+            let jobs: Vec<Job> = (frame.app.jobs().into_iter())
+                .filter(|job| matches!(job, Job::Overview(_) | Job::Proof { .. }))
+                .collect();
+            if jobs.is_empty() {
+                return frame;
+            }
+            for job in jobs {
+                let done = crate::tui::worker::run(job, Some(repo), &settings);
+                frame.app.event(Event::Diffed(done));
+            }
+        }
+    }
+
+    pub fn resize(&mut self, width: usize, height: usize) {
+        self.app.resize(width, height);
+    }
+
+    /// [`Frame::with_outline`] with every file read and its changes in
+    /// `groups` groups, the first unfolded and selected.
+    ///
+    /// # Panics
+    ///
+    /// When reading a file does.
+    #[must_use]
+    pub fn with_groups(
+        repo: &Repo,
+        changes: Vec<FileChange>,
+        diff: FileDiff,
+        size: (usize, usize),
+        groups: usize,
+    ) -> Self {
+        let mut frame = Self::with_outline(repo, changes, diff, size, 0);
+        // Groups, of any changes, have the files the uses aren't of read too.
+        frame.app.deal_groups(groups);
+        frame.read_pass(repo);
+        frame.app.deal_groups(groups);
+        frame.read_outlines(repo);
+        for key in ['g', 'j', 'l'] {
+            frame.press(key);
+        }
+        frame.draw();
+        frame
+    }
+
+    /// Puts the changes read in `groups` new groups, as a worker does, for
+    /// [`Frame::take_sorted`].
+    ///
+    /// # Panics
+    ///
+    /// When the outline doesn't ask for it.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "benchmark setup: without the answer there is nothing to measure"
+    )]
+    pub fn sort(&mut self, groups: usize) -> SortedGroups {
+        self.app.deal_groups(groups);
+        self.app.invalidate();
+        self.draw();
+        let job = (self.app.jobs().into_iter())
+            .find(|job| matches!(job, Job::Sort(_)))
+            .expect("asked for");
+        SortedGroups(crate::tui::worker::run(job, None, &outline_settings()))
+    }
+
+    /// Takes what [`Frame::sort`] gave.
+    pub fn take_sorted(&mut self, sorted: SortedGroups) {
+        self.app.event(Event::Diffed(sorted.0));
+    }
+
+    /// Hands the pool the files the outline still has to read. Returns how
+    /// many.
+    pub fn outline_pass(&mut self) -> usize {
+        self.app.take_outline_pass().map_or(0, |files| files.len())
+    }
+
+    /// Reads the files the outline still has to read, as the pool does but
+    /// on every core.
+    #[expect(
+        clippy::expect_used,
+        reason = "benchmark setup: a file not read is a broken benchmark"
+    )]
+    fn read_pass(&mut self, repo: &Repo) {
+        let files = self.app.take_outline_pass().unwrap_or_default();
+        let sides = self.app.overview_sides();
+        let cores = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+        let chunk = files.len().div_ceil(cores).max(1);
+        let read = |files: &[Counted], repo: &Repo| -> Vec<Done> {
+            let jobs = files.iter().map(|(file, version, change)| Job::Outline {
+                file: *file,
+                version: *version,
+                change: change.clone(),
+                sides: sides.clone(),
+            });
+            jobs.map(|job| crate::tui::worker::run(job, Some(repo), &outline_settings()))
+                .collect()
+        };
+        let done: Vec<Done> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (files.chunks(chunk))
+                .map(|files| {
+                    let repo = repo.without_object_cache();
+                    scope.spawn(move || read(files, &repo))
+                })
+                .collect();
+            (threads.into_iter())
+                .flat_map(|thread| thread.join().expect("reads"))
+                .collect()
+        });
+        for done in done {
+            self.app.event(Event::Diffed(done));
+        }
+    }
+
+    /// Reads what the outline's screen wants, as the workers do.
+    fn read_outlines(&mut self, repo: &Repo) {
+        let settings = outline_settings();
+        loop {
+            self.app.invalidate();
+            self.draw();
+            let jobs: Vec<Job> = (self.app.jobs().into_iter())
+                .filter(|job| matches!(job, Job::Outline { .. } | Job::Uses(_) | Job::Sort(_)))
+                .collect();
+            if jobs.is_empty() {
+                return;
+            }
+            for job in jobs {
+                let done = crate::tui::worker::run(job, Some(repo), &settings);
+                self.app.event(Event::Diffed(done));
+            }
+        }
+    }
+
     /// Runs the file tree's count pass over `changes` on the viewer's worker
     /// pool and returns each file's added and removed lines, by index.
     ///
@@ -266,6 +468,11 @@ impl Frame {
             .event(Event::Input(Input::Key(Key::Char(key), Mods::NONE)));
     }
 
+    /// Turns the tree into the outline, without the overview before it.
+    pub fn outline(&mut self) {
+        self.app.outline_at_once();
+    }
+
     /// Counts the matches of `pattern` on the lines `diff`'s hunks show,
     /// found the way the viewer's workers find them for the diff search.
     #[must_use]
@@ -337,6 +544,19 @@ impl Frame {
     /// Forgets what the terminal shows, so the next frame is drawn whole.
     pub fn invalidate(&mut self) {
         self.app.invalidate();
+    }
+}
+
+/// The outline's changes in groups, as a worker put them there.
+pub struct SortedGroups(Done);
+
+/// How the benchmarks read files for the outline.
+fn outline_settings() -> Settings {
+    Settings {
+        options: Options::default(),
+        highlight: false,
+        grammars: crate::grammars(),
+        cache: None,
     }
 }
 

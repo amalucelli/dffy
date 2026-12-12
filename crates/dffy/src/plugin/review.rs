@@ -50,6 +50,60 @@ pub(crate) struct Naming {
     pub events: Vec<ReviewEvent>,
     /// Said the first time you reply to an outdated thread; none, nothing.
     pub outdated_reply_warning: Option<String>,
+    /// It says how a review's checks went on the host, once asked to
+    /// ([`Plugin::watch_checks`]).
+    pub checks: bool,
+}
+
+/// How a review's checks went on its host, and whether the host would
+/// merge it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostChecks {
+    /// The commit they're of.
+    pub head: String,
+    pub checks: Vec<HostCheck>,
+    /// Why some of them couldn't be read: `checks` hasn't them all.
+    pub unread: Option<String>,
+    /// `None` when the host didn't say, or doesn't know yet.
+    pub merge: Option<Merge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostCheck {
+    pub name: String,
+    pub state: CheckState,
+    /// The host doesn't merge the review until it passes.
+    pub required: bool,
+    /// A few words on why it failed, when the host gives some.
+    pub reason: Option<String>,
+    /// A web link to it.
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckState {
+    Passed,
+    Failed,
+    /// It hasn't ended, or hasn't started.
+    Running,
+    /// It had nothing to say, as one that doesn't apply to the review.
+    Skipped,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Merge {
+    pub can: bool,
+    pub why: Vec<Unmerged>,
+}
+
+/// A reason that a review can't be merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unmerged {
+    /// A line in the plugin's words: `it conflicts with main`.
+    pub words: String,
+    /// It only waits for a review that the user can give.
+    pub review: bool,
 }
 
 /// A label a review is voted on, as Gerrit's Code-Review or Verified, as a
@@ -140,6 +194,7 @@ impl Naming {
             id_prefix,
             events,
             outdated_reply_warning,
+            checks: capability(value, "checks"),
         })
     }
 
@@ -170,15 +225,16 @@ impl Init {
             }
             _ => return Err("its initialize names no protocol".to_owned()),
         }
-        let watch = result
-            .get("capabilities")
-            .and_then(|c| c.get("watch"))
-            .is_some_and(|w| *w == Value::Bool(true));
         Ok(Self {
             naming: Naming::decode(result)?,
-            watch,
+            watch: capability(result, "watch"),
         })
     }
+}
+
+/// Whether an `initialize` answer offers the capability `name`.
+fn capability(result: &Value, name: &str) -> bool {
+    (result.get("capabilities").and_then(|c| c.get(name))) == Some(&Value::Bool(true))
 }
 
 /// The events of a plugin that names none: `post`.
@@ -747,6 +803,12 @@ pub(crate) enum Push {
     /// The review changed on the host since its comments were last
     /// imported: new comments, most likely.
     CommentsChanged { id: String },
+    /// How the review's checks went on the host, or why they couldn't be
+    /// read, for a review whose checks dffy watches.
+    Checks {
+        id: String,
+        said: Result<HostChecks, String>,
+    },
     /// Something to say in the status bar, such as why watching failed.
     Log(String),
 }
@@ -944,6 +1006,72 @@ fn answer(
     })
 }
 
+/// What the plugin `name` says in `checks/changed`: why, when it couldn't
+/// read them, and when dffy can't read what it says.
+fn host_checks(name: &str, params: &Value) -> Result<HostChecks, String> {
+    let error = text(params, "error");
+    if let (Some(why), None) = (&error, params.get("checks")) {
+        return Err(why.clone());
+    }
+    let read = || {
+        let checks = params.get("checks").and_then(Value::as_array);
+        Ok(HostChecks {
+            head: (params.get("head").and_then(commit)).ok_or("its checks are of no commit")?,
+            checks: (checks.ok_or("it lists no checks")?.iter())
+                .map(host_check)
+                .collect::<Result<_, String>>()?,
+            unread: error,
+            merge: params.get("merge").and_then(merge),
+        })
+    };
+    read().map_err(|why: String| format!("{name}: {why}"))
+}
+
+/// A check with a state dffy doesn't know may have failed, so it's refused
+/// rather than left out.
+fn host_check(value: &Value) -> Result<HostCheck, String> {
+    let name = noun("check", text(value, "name").unwrap_or_default(), 200)?;
+    let state = match value.get("state").and_then(Value::as_str) {
+        Some("passed") => CheckState::Passed,
+        Some("failed") => CheckState::Failed,
+        Some("running") => CheckState::Running,
+        Some("skipped") => CheckState::Skipped,
+        Some("cancelled") => CheckState::Cancelled,
+        _ => return Err(format!("its check {name} is in no state dffy knows")),
+    };
+    Ok(HostCheck {
+        name,
+        state,
+        required: value.get("required") == Some(&Value::Bool(true)),
+        reason: text(value, "reason").and_then(|why| noun("reason", why, 200).ok()),
+        url: text(value, "url").filter(|url| crate::review::model::text::is_web(url)),
+    })
+}
+
+fn merge(value: &Value) -> Option<Merge> {
+    let Some(Value::Bool(can)) = value.get("can") else {
+        return None;
+    };
+    let listed = value.get("why").and_then(Value::as_array);
+    let listed = listed.unwrap_or_default();
+    let reason = |why: &Value| {
+        let words = why.as_str().map(str::to_owned);
+        let words = words.or_else(|| text(why, "words"))?;
+        Some(Unmerged {
+            words: noun("why", words, 200).ok()?,
+            review: why.get("waits").and_then(Value::as_str) == Some("review"),
+        })
+    };
+    let mut why: Vec<Unmerged> = listed.iter().filter_map(reason).collect();
+    if why.len() < listed.len() {
+        // What isn't shown may be anything.
+        for why in &mut why {
+            why.review = false;
+        }
+    }
+    Some(Merge { can: *can, why })
+}
+
 /// The checks of a `doctor` result, a review plugin's or the agent
 /// plugin's.
 pub(crate) fn checks(result: &Value) -> Result<Vec<Check>, String> {
@@ -999,6 +1127,8 @@ pub(crate) struct PluginState {
     reviews: Option<PathBuf>,
     /// The review dffy shows, for a plugin that watches.
     watch: Option<String>,
+    /// The review whose checks dffy watches, for a plugin that has them.
+    checks: Option<String>,
     idle: bool,
     on_push: Option<Box<dyn FnMut(Push) -> bool + Send>>,
     /// Pushes that came before anything took them, as a `prepare` started
@@ -1006,10 +1136,10 @@ pub(crate) struct PluginState {
     pushed: Vec<Push>,
 }
 
-/// Whether the plugin is initialized and watches, so it's told what dffy
-/// shows and whether you're idle as that changes.
-fn watching(inner: &Inner) -> bool {
-    inner.ready() && inner.init.as_ref().is_some_and(|i| i.watch)
+/// Whether the plugin is initialized and `offers` something, so it's told
+/// what it needs for it as that changes.
+fn offering(inner: &Inner, offers: fn(&Init) -> bool) -> bool {
+    inner.ready() && inner.init.as_ref().is_some_and(offers)
 }
 
 /// A review request, waiting for its answer.
@@ -1070,6 +1200,7 @@ impl Plugin {
         let state = PluginState {
             reviews,
             watch: None,
+            checks: None,
             idle: false,
             on_push: None,
             pushed: Vec::new(),
@@ -1163,8 +1294,21 @@ impl Plugin {
             return;
         }
         inner.kind.watch = review.map(str::to_owned);
-        if watching(&inner) {
+        if offering(&inner, |init| init.watch) {
             inner.notify("watch", &watch_params(inner.kind.watch.as_deref()));
+        }
+    }
+
+    /// Asks a plugin that says how checks went to say so of `review`, as
+    /// [`Push::Checks`], until told of another, or `None`.
+    pub(crate) fn watch_checks(&self, review: Option<&str>) {
+        let mut inner = self.0.lock();
+        if inner.kind.checks.as_deref() == review {
+            return;
+        }
+        inner.kind.checks = review.map(str::to_owned);
+        if offering(&inner, |init| init.naming.checks) {
+            inner.notify("checks/watch", &watch_params(inner.kind.checks.as_deref()));
         }
     }
 
@@ -1175,7 +1319,7 @@ impl Plugin {
             return;
         }
         inner.kind.idle = idle;
-        if watching(&inner) {
+        if offering(&inner, |init| init.watch || init.naming.checks) {
             inner.notify("idle/changed", &idle_params(idle));
         }
     }
@@ -1206,13 +1350,15 @@ fn initialized(inner: &mut Inner, result: &Value) -> Result<Init, String> {
     let init = Init::decode(result)?;
     // What dffy shows before what it asks, so the requests are answered
     // knowing it.
-    if init.watch {
-        if inner.kind.watch.is_some() {
-            inner.notify("watch", &watch_params(inner.kind.watch.as_deref()));
-        }
-        if inner.kind.idle {
-            inner.notify("idle/changed", &idle_params(true));
-        }
+    let checks = init.naming.checks;
+    if init.watch && inner.kind.watch.is_some() {
+        inner.notify("watch", &watch_params(inner.kind.watch.as_deref()));
+    }
+    if checks && inner.kind.checks.is_some() {
+        inner.notify("checks/watch", &watch_params(inner.kind.checks.as_deref()));
+    }
+    if (init.watch || checks) && inner.kind.idle {
+        inner.notify("idle/changed", &idle_params(true));
     }
     Ok(init)
 }
@@ -1354,6 +1500,10 @@ fn notified(shared: &Shared, mut inner: Guard<'_>, method: &str, params: &Value)
             .zip(params.get("head").and_then(commit))
             .map(|(id, head)| Push::HeadMoved { id, head }),
         "comments/changed" => review().map(|id| Push::CommentsChanged { id }),
+        "checks/changed" => review().map(|id| Push::Checks {
+            id,
+            said: host_checks(shared.name(), params),
+        }),
         "log" => text(params, "message").map(Push::Log),
         _ => None,
     };

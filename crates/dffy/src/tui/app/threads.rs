@@ -11,6 +11,7 @@ use std::time::{Instant, SystemTime};
 use dffy_core::annotation::{self, Anchor, AnnotationSet};
 use dffy_core::bstr::BString;
 use dffy_core::document::{Side, Source, State};
+use dffy_core::git::ObjectId;
 
 use super::{
     Action, App, Applying, Checkout, Confirmed, Handed, Handoff, OnSave, POSTING, Pane,
@@ -72,6 +73,11 @@ impl App {
     /// Takes HEAD's commit, read after the first frame.
     pub(crate) fn set_head(&mut self, head: Option<String>) {
         self.head = head;
+    }
+
+    /// The tree of HEAD's commit.
+    pub(crate) fn set_head_tree(&mut self, tree: Option<ObjectId>) {
+        self.head_tree = tree;
     }
 
     /// HEAD is on `branch` now: the local review's threads shown are its,
@@ -972,8 +978,8 @@ impl App {
     /// Whether the agent plugin is on PATH, looked up until it's found, so
     /// one installed meanwhile counts; says so when it isn't, before a
     /// question is written for nothing to answer.
-    fn agent_on_path(&mut self) -> bool {
-        self.agent_found |= (self.find_agent)();
+    pub(super) fn agent_on_path(&mut self) -> bool {
+        self.agent_found = self.agent_found || (self.find_agent)();
         let found = self.agent_found;
         if !found {
             self.message(format!(
@@ -1012,7 +1018,7 @@ impl App {
 
     /// Hands the thread with first comment `root` to the user's coding
     /// agent, once a frame is out.
-    fn fix(&mut self, root: &str) {
+    pub(super) fn fix(&mut self, root: &str) {
         let Some(comments) = &self.comments else {
             return;
         };

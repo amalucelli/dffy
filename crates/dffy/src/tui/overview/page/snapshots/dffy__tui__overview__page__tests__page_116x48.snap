@@ -1,0 +1,52 @@
+---
+source: crates/dffy/src/tui/overview/page/tests.rs
+expression: "rows.join(\"\\n\")"
+---
+CHECKS        ✓ lint passed   ✗ test failed: 3 tests failed   r runs them
+
+LOOK AT  8 of 8 left                                                                        v marks one as looked at
+❯ ○ App::input            a click that opens something now also selects it
+    same signature, used by 21 functions · no test reaches it · tui/app.rs
+  ○ Tree::follow          callers must now say whether the tree has the keys
+    3 other files use it · tui/tree.rs
+  ○ core/outline          new, +2,378 lines
+    new, and 2 other parts use it
+  ○ Config::keep_prompts  what's asked of an agent is kept unless it's turned off
+    used by 4 functions · no test reaches it · src/config.rs
+  ○ MAX_BYTES             is 256 << 10 now, not 128 << 10
+    used by 5 functions · groups/request.rs
+  ○ Session::run          checks and prompts are read as the page opens
+    same signature, used by 2 functions · no test reaches it · tui/mod.rs
+  ○ state::write          it keeps another key
+    same signature, used by 6 functions · src/state.rs
+  ○ plugin::stop_all      it waits for what it stops
+    used by 3 functions · plugin/mod.rs
+
+COULD BREAK                                                         5 of 99 changed declarations used in other files
+  Tree::follow     - (&mut self, file: usize)
+  used in 3 files  + (&mut self, file: usize, keys: bool)
+  95 more
+
+Code +16,545 -2,277 in 73 files, 74% of it new · Tests +8,844 -19 · Docs and other +828 -43
+
+MAP                                                              A ──▶ B: A imports B    + new  ~ changed  - removed
+  ┌───────────────────────┐  ┌────────────────────────┐
+  │      ~ tui/tree       │  │       ~ plugins        │
+  │ +3,154 -68 · 27 edits │  │ +59 -1,869 · 117 edits │
+  └─────┬───────────┬─────┘  └────────────┬───────────┘
+        │           │                     │
+        └───────┐   └─────┐           ┌───┘
+                │         │          new
+                │         ▼           ▼
+                │  ┌────────────────────────┐
+                │  │      ~ dffy-core       │
+                │  │ +2,760 -114 · 35 edits │
+                │  └────────────┬───────────┘
+                │               │
+                └───┐       ┌───┘
+                    ▼       ▼
+               ┌────────────────┐
+               │ + core/outline │
+               │  +2,378 · new  │
+               └────────────────┘
+  Select a part to see what it imports and what imports it.

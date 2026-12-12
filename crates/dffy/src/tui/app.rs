@@ -19,11 +19,15 @@ mod checkpoint;
 mod command_panel;
 mod conflict;
 mod control;
+mod deciding;
 mod draw;
+mod groups;
 mod jumps;
 mod listeners;
 mod mouse;
 mod opening;
+mod outline;
+mod overview;
 mod peek;
 mod review;
 mod search;
@@ -42,13 +46,15 @@ use dffy_core::annotation::Anchor;
 use dffy_core::bstr::BString;
 use dffy_core::conflict::Choices;
 use dffy_core::diff::Whitespace;
-use dffy_core::document::{File, Missing, Needle, Pos, Render, Side, Source};
+use dffy_core::document::{File, Missing, Needle, Pos, Render, Side, Source, State};
 use dffy_core::git::{
     Checkpoint, Edit, FileChange, FileDiff, Picked, Revisions, Snapshot, Status, Update,
 };
 use dffy_core::highlight::Language;
 use dffy_core::watch::Notice;
 
+pub(crate) use deciding::{Errand, Found as FoundAsked, Wrote};
+pub(crate) use groups::{Kept, Sorting, Then};
 pub(crate) use listeners::{HandTo, Listening};
 pub(crate) use opening::Found;
 
@@ -63,6 +69,7 @@ use super::tree::{self, Item, Tree};
 use super::view::{Doc, Hit};
 use super::worker::{Counted, Done, Job, PlaceJob, RenderJob};
 use super::{Event, view};
+use crate::checks;
 use crate::config::{
     self, Background, Config, Context, DefaultDiff, Indicators, ModifiedLines, StatusBar, TreeMode,
     View,
@@ -70,12 +77,13 @@ use crate::config::{
 use crate::control::viewer::Reply;
 use crate::daemon::client;
 use crate::keys::{Action as Act, Keys};
-use crate::plugin::agent::Said as AgentSaid;
+use crate::plugin::agent::{Cwd, Place as AgentPlace, Request as AgentRequest, Said as AgentSaid};
 use crate::plugin::review::Naming;
 use crate::plugin::{self, Program, Renderers};
 use crate::print;
 use crate::render::{Layout, escape, thousands};
 use crate::review::ask::Asking;
+use crate::review::groups::Grouping;
 use crate::review::model::compose::Compose;
 use crate::review::model::{self, Comments, Hint, Part};
 use crate::review::prompt;
@@ -105,6 +113,9 @@ const POSTING: &str = "posting; edit once it's done";
 const SIDE_TREE_WIDTH: usize = 100;
 /// How long after the background query a light reply still switches tints.
 const BACKGROUND_REPLY: Duration = Duration::from_millis(200);
+/// An `enter` so soon after another may be that one, held down: longer than
+/// keyboards take to repeat a key, unless they're set to be very slow.
+const HELD: Duration = Duration::from_secs(1);
 /// Columns one horizontal scroll moves the code.
 const SCROLL_COLUMNS: usize = 8;
 /// Columns one `+` or `-` widens or narrows the tree by, and the narrowest
@@ -150,6 +161,9 @@ pub(crate) enum Action {
     /// Write a comment in the editor, starting from this text; the text
     /// written goes back through [`App::composed`].
     Compose(String),
+    /// Have the user edit this, what they asked for, in the editor; what
+    /// they make of it goes back through [`App::asked_edited`].
+    EditAsked(String),
     /// Open this http(s) link with the platform's opener.
     Browse(String),
     /// Open a tab in the user's terminal at the working tree's root; what
@@ -228,6 +242,11 @@ enum Confirmed {
     /// `enter`'s to answer, once the question showed in a frame after
     /// `frame`.
     Send { to: To, count: usize, frame: u64 },
+    /// Have an agent sort the outline's changes, or sum them up: `enter`'s
+    /// to answer, as [`Confirmed::Send`]'s.
+    Sort { asked: groups::Asked, frame: u64 },
+    /// Run these checks: `enter`'s to answer, as [`Confirmed::Send`]'s.
+    Checks { ask: checks::Ask, frame: u64 },
 }
 
 /// A suggestion being applied: what's said of it once it is, and the
@@ -259,6 +278,8 @@ pub(crate) struct Checkout {
 pub(crate) enum Handed {
     /// The thread with this first comment.
     Thread(String),
+    /// The threads with these first comments, of one comments file.
+    Threads(Vec<String>),
     /// Every open thread of yours in one comments file, `count` of them;
     /// `left` more of yours are in the other one the viewer reads.
     Open { count: usize, left: usize },
@@ -559,6 +580,21 @@ pub(crate) struct App {
     /// The all-files tree, put aside while the diff's files show, to come
     /// back with its folds and place.
     all_parked: Option<Tree>,
+    /// The outline came in place of the all-files tree, at this side, which
+    /// comes back after it.
+    outline_over: Option<Side>,
+    /// The files to read for the outline behind all else are others, for the
+    /// loop to hand to the pool.
+    outline_pass: bool,
+    /// The overview, from when it opens until the tree is the files again.
+    overview: Option<Box<overview::Overview>>,
+    /// The user's checks, from the first overview on.
+    checks: Option<checks::Checks>,
+    /// Where dffy keeps what it remembers.
+    state: Option<PathBuf>,
+    /// Work for the overview's page for the loop to take once a frame is
+    /// out.
+    errands: Vec<Errand>,
     /// A file outside the diff tapped in the all-files tree, by its place
     /// in the version's list, to open as the tap ends.
     tree_tap: Option<usize>,
@@ -605,10 +641,37 @@ pub(crate) struct App {
     reviewing: Reviewing,
     /// The threads asked about an agent, and what they wait on.
     asking: Asking,
-    /// Asks for the agent plugin, and asks to stop, by id, for the loop to
-    /// take once a frame is out.
-    agent_asks: Vec<(u64, plugin::agent::Request)>,
+    /// What agents made of the diff, the outline's changes in groups and a
+    /// summary, and the run making more.
+    grouping: Grouping,
+    /// The outline shows those groups, when there are any, in place of its
+    /// files.
+    by_group: bool,
+    /// Work for the groups for the loop to take once a frame is out.
+    sorting: Vec<Sorting>,
+    /// Why the last run failed, until a key or a click comes.
+    sort_unseen: Option<String>,
+    /// A run was asked for, with [`App::inputs`] then: the question before
+    /// it waits for the list, and is dropped once another input comes.
+    sort_wanted: Option<(Then, u64)>,
+    /// Bumped whenever the diff shown may be another than the groups are
+    /// of.
+    diffs: u64,
+    /// The lists the loop was asked for in place of the one shown that
+    /// haven't come.
+    relisting: usize,
+    /// The list shown isn't the one last asked for, or isn't whole, as that
+    /// couldn't be read.
+    unlisted: bool,
+    /// Asks for the agent plugin, each with where its agent runs, and asks
+    /// to stop, by id, for the loop to take once a frame is out.
+    agent_asks: Vec<(u64, AgentRequest, Cwd)>,
     agent_stops: Vec<u64>,
+    /// Where some of those run instead, by id: in a copy of the change, or
+    /// with the diffs beside the working tree.
+    agent_places: Vec<(u64, AgentPlace)>,
+    /// How long the run that reads the change has been going.
+    read_for: Option<groups::Clock>,
     /// The ends of asks that came while a post runs, by id, in order: what
     /// they write waits for the post to end.
     held_agents: Vec<(u64, AgentSaid)>,
@@ -647,6 +710,8 @@ pub(crate) struct App {
     /// Inputs a person made so far: keys, pastes, presses and wheel steps,
     /// not a release or a drag ending a press already counted.
     inputs: u64,
+    /// When `enter` was pressed, if that's the last key that was.
+    entered: Option<Instant>,
     /// [`App::inputs`] when `D` asked the loop for its discard's plan: the
     /// plan asks its question only if nothing came since.
     discard_asked: Option<u64>,
@@ -656,6 +721,9 @@ pub(crate) struct App {
     /// HEAD's commit, as last read: a prompt says when it isn't the
     /// review's head, so the files on disk aren't the review's.
     head: Option<String>,
+    /// And that commit's tree: whether the code after a change is what's
+    /// checked out.
+    head_tree: Option<dffy_core::git::ObjectId>,
     /// The text box opened again after its save failed: `esc` now
     /// discards it.
     save_failed: bool,
@@ -866,6 +934,12 @@ impl App {
             looked_at: None,
             all_files: None,
             all_parked: None,
+            outline_over: None,
+            outline_pass: false,
+            overview: None,
+            checks: None,
+            state: None,
+            errands: Vec::new(),
             tree_tap: None,
             tree_score: None,
             tree_last: None,
@@ -885,8 +959,18 @@ impl App {
             annotations_changed: false,
             reviewing: Reviewing::default(),
             asking: Asking::default(),
+            grouping: Grouping::default(),
+            by_group: true,
+            sorting: Vec::new(),
+            sort_unseen: None,
+            sort_wanted: None,
+            diffs: 0,
+            relisting: 0,
+            unlisted: false,
             agent_asks: Vec::new(),
             agent_stops: Vec::new(),
+            agent_places: Vec::new(),
+            read_for: None,
             held_agents: Vec::new(),
             on_save: OnSave::Nothing,
             handoff: None,
@@ -902,9 +986,11 @@ impl App {
             leaving: false,
             last_input: Instant::now(),
             inputs: 0,
+            entered: None,
             discard_asked: None,
             branch: None,
             head: None,
+            head_tree: None,
             save_failed: false,
             switcher: None,
             tree_button: None,
@@ -1348,6 +1434,8 @@ impl App {
             .chain(self.listeners.deadline())
             .chain(self.checkpoint_deadline())
             .chain(self.navigation_deadline())
+            .chain(self.ticking_deadline())
+            .chain(self.quiet_deadline())
             .min()
     }
 
@@ -1379,6 +1467,13 @@ impl App {
         ));
         let before = (self.doc.landings(), self.doc.document.pos);
         let mut action = self.handle(event);
+        if let Some(Action::Retarget {
+            revisions: Some(_), ..
+        }) = &action
+        {
+            self.relisting += 1;
+            self.check_groups();
+        }
         self.release_held_agents();
         if matches!(
             action,
@@ -1401,6 +1496,7 @@ impl App {
             }
         }
         self.sync_threads();
+        self.sync_group();
         self.arrive_conflicts();
         self.control_settle();
         self.listeners_settle();
@@ -1414,13 +1510,14 @@ impl App {
         self.kept = kept && self.scrolled;
         // Stopping a post halfway leaves the review half sent until the
         // next post, so the first quit asks again.
-        if !self.posting_now() {
+        let reading = self.grouping.is_asking();
+        if !self.posting_now() && !reading {
             self.quit_armed = false;
-        } else if action == Some(Action::Quit)
-            && !std::mem::replace(&mut self.quit_armed, true)
-            && let Some(note) = self.reviewing.still_posting()
-        {
-            self.message(self.say(&note));
+        } else if action == Some(Action::Quit) && !std::mem::replace(&mut self.quit_armed, true) {
+            match self.reviewing.still_posting() {
+                Some(note) => self.message(self.say(&note)),
+                None => self.say_still_asking(),
+            }
             action = None;
         }
         action
@@ -1441,9 +1538,8 @@ impl App {
         if self.held_agents.is_empty() || self.writes_held() {
             return;
         }
-        for said in std::mem::take(&mut self.held_agents) {
-            let effects = self.asking.said(said, self.comments.as_mut());
-            self.review_effects(effects);
+        for (id, said) in std::mem::take(&mut self.held_agents) {
+            self.agent_said(id, said);
         }
     }
 
@@ -1473,7 +1569,8 @@ impl App {
     /// note or the review's wait may be over.
     fn tick(&mut self) -> Option<Action> {
         // A row's flash ends, or the checkpoint's age reads differently.
-        self.dirty |= self.commands.is_some() || self.since_checkpoint.is_some();
+        self.dirty |= self.commands.is_some() || self.since_checkpoint.is_some() || self.ticking();
+        self.dirty |= self.quiet().is_some();
         if let Some((x, y)) = self.drag_edge {
             self.drag(x, y);
             self.dirty = true;
@@ -1542,6 +1639,7 @@ impl App {
             }
             Event::EnumerationDone(error) => {
                 self.enumerating = false;
+                self.list_came(error.is_none());
                 if let Some(error) = error {
                     self.failed(format!("listing changes failed: {error}"));
                 }
@@ -1564,12 +1662,14 @@ impl App {
                 self.rebuild_picker();
                 self.sync_conversation();
                 self.count_pass = true;
+                self.read_uses();
                 self.dirty = true;
             }
             Event::Diffed(done) => self.done(done),
             Event::IndexBuilt { generation, pushed } => self.index_built(generation, &pushed),
             Event::Refreshed(update) => self.refreshed(&update),
             Event::RefreshFailed(error) => self.failed(format!("refreshing failed: {error}")),
+            Event::Retargeted { asked, listed } => self.retargeted(asked, listed),
             Event::Others(others) => {
                 self.others = others;
                 self.dirty |= self.doc.document.files().is_empty();
@@ -1584,12 +1684,22 @@ impl App {
                     self.review_effects(effects);
                 }
             }
-            Event::Branch(branch) => self.branch_moved(branch),
-            Event::Head(head) => self.head = head,
+            Event::Branch(branch) => {
+                self.branch_moved(branch);
+                self.check_groups();
+            }
+            Event::Head { commit, tree } => (self.head, self.head_tree) = (commit, tree),
             Event::Checkpoint(latest) => self.checkpoint_read(latest),
             Event::Checkpointed { taken, handoff } => return self.checkpointed(taken, handoff),
             Event::Tick => return self.tick(),
-            Event::Review { id, said } => return self.review_event(id, said),
+            Event::Review { id, said } => {
+                let before = self.reviewing.reviewed();
+                let action = self.review_event(id, said);
+                if self.reviewing.reviewed() != before {
+                    self.check_groups();
+                }
+                return action;
+            }
             Event::ReviewPush(push) => self.review_pushed(push),
             Event::ReviewMoved(count) => self.review_updated(count),
             Event::ReviewRebased { last, head } => self.reviewed_head_rebased(&last, &head),
@@ -1600,13 +1710,30 @@ impl App {
             {
                 self.held_agents.push((id, said));
             }
-            Event::Agent { id, said } => {
-                let effects = self.asking.said((id, said), self.comments.as_mut());
-                self.review_effects(effects);
+            Event::Agent { id, said } => self.agent_said(id, said),
+            Event::AgentHeard { id, heard } => self.agent_heard(id, heard),
+            Event::GroupsKept {
+                diff,
+                subject,
+                kept,
+                then,
+            } => self.groups_kept((diff, subject), kept, then),
+            Event::SortPrepared { id, prepared } => {
+                self.sort_prepared(id, prepared.map(|prepared| *prepared));
             }
+            Event::SortTaken { id, taken } => {
+                self.groups_taken(id, taken.map(|taken| *taken));
+            }
+            Event::ChecksRead(look) => self.checks_read(*look),
+            Event::Checks(said) => self.checks_said(said),
+            Event::Asked { diff, found, wrote } => self.asked_read(diff, found, wrote),
+            Event::AgentLookedFor(found) => self.agent_looked_for(found),
+            Event::Marked(kept) => self.marked(kept),
+            Event::Decided(done) => self.decided(done),
             Event::Agents(agents) => {
                 let effects = self.asking.listed(agents);
                 self.review_effects(effects);
+                self.ask_anew();
             }
             Event::Control(inbound) => return self.control(inbound),
             Event::OpeningFailed(why) => self.failed(why),
@@ -1650,6 +1777,7 @@ impl App {
         self.visible = self.visible.start.min(len)..self.visible.end.min(len);
         if update.rescanned() {
             self.forget_listed();
+            self.list_came(true);
         }
         self.navigators_refreshed();
         if let Some(search) = &mut self.search {
@@ -1692,6 +1820,8 @@ impl App {
         // A list that was empty takes the page that waited for it.
         self.sync_conversation();
         self.count_pass = true;
+        self.overview_stale();
+        self.read_uses();
         self.dirty = true;
     }
 
@@ -1730,13 +1860,18 @@ impl App {
         {
             search.resume = Some((file, hit));
         }
-        let chosen = self.doc.document.files()[file].choices().is_some();
+        let entry = &self.doc.document.files()[file];
+        let chosen = entry.choices().is_some();
+        let first = matches!(entry.state(), State::Pending);
         if self.doc.load(file, result) {
             self.placed(file, placed);
             self.doc.document.evict(CACHE_BYTES, &self.visible);
             self.doc.normalize();
             self.conflict_loaded(file, chosen);
             self.peek_diffed(file);
+            if first {
+                self.group_diffed(file);
+            }
             self.dirty = true;
         }
     }
@@ -1776,10 +1911,12 @@ impl App {
     /// work for a file that changed or moved since it was asked for is
     /// dropped. The job for the file as it is now was asked for with the
     /// draw that followed the change, under its own key.
+    #[expect(clippy::too_many_lines, reason = "a dispatch: an arm per kind of work")]
     fn done(&mut self, done: Done) {
         if let Some((file, version)) = done.file()
             && !self.doc.document.is_current(file, version)
         {
+            self.outline_dropped(&done);
             return;
         }
         match done {
@@ -1869,9 +2006,15 @@ impl App {
                         self.doc.document.set_counts(file, counts);
                     }
                 }
-                self.dirty |= self.tree_shown;
+                self.dirty |= self.tree_shown || self.overview_shown();
             }
             Done::Rendered { .. } => {}
+            Done::Outline { file, result, .. } => self.outline_read(file, result),
+            Done::Uses { id, answers } => self.uses_said(id, answers),
+            Done::Sorted { id, sorted } => self.groups_sorted(id, sorted),
+            Done::Overview { id, model } => self.overview_made(id, *model),
+            Done::Purpose { id, purpose } => self.purpose_read(id, purpose),
+            Done::Proof { id, excerpts } => self.proof_read(id, excerpts),
             done @ (Done::Listed { .. } | Done::Scored { .. }) => self.opening_done(done),
             Done::Navigator { side, id, result } => self.navigator_made(side, id, result),
             Done::Looked { id, result } => self.looked(id, result),
@@ -1903,12 +2046,13 @@ impl App {
         }
     }
 
-    /// The count pass to start, once per list and only while the tree
-    /// shows, not the comments: the files on screen in the tree first, then those near them,
-    /// then the rest in order. Started again when the tree scrolls to files
-    /// not counted yet.
+    /// The count pass to start, once per list and only while the tree or
+    /// the overview shows, not the comments: the files on screen in the
+    /// tree first, then those near them, then the rest in order. Started
+    /// again when the tree scrolls to files not counted yet.
     pub(crate) fn take_count_pass(&mut self) -> Option<Vec<Counted>> {
-        if !self.tree_shown || self.enumerating || self.panel.is_some() {
+        let shown = (self.tree_shown && self.panel.is_none()) || self.overview_shown();
+        if !shown || self.enumerating {
             return None;
         }
         let files = self.doc.document.files();
@@ -1975,27 +2119,44 @@ impl App {
             Some((_, changed)) => changed,
             None => &mut self.tree,
         };
-        changed.rebuild(files);
+        let kept = changed.rebuild(files);
         changed.set_at_old(at_old, old);
         self.build_all_files();
         if let Some(comments) = &mut self.comments {
             comments.locate(self.doc.document.files());
         }
         // The all-files tree doesn't follow: it revealed the file once.
-        if !self.doc.document.files().is_empty() && self.all_files.is_none() {
-            self.tree.follow(self.doc.document.pos.file);
+        if self.all_files.is_none() {
+            self.follow_rebuilt(kept);
+        }
+    }
+
+    /// Rebuilds the changed-files tree, which came to sort the same list
+    /// another way.
+    fn resort_tree(&mut self) {
+        let kept = self.tree.rebuild(self.doc.document.files());
+        self.follow_rebuilt(kept);
+    }
+
+    /// Puts the selection of a tree built anew on the file shown, unless
+    /// the tree `kept` it and has the keys.
+    fn follow_rebuilt(&mut self, kept: bool) {
+        let keys = self.pane == Pane::Tree;
+        if !(self.doc.document.files().is_empty() || (kept && keys)) {
+            self.tree.follow(self.doc.document.pos.file, keys);
         }
     }
 
     /// Gives the tree the keys, its selection starting on the file at the
     /// top of the diff.
     fn focus_tree(&mut self) {
+        self.leave_overview();
         if !self.tree_shown {
             self.show_tree(true);
         }
         self.pane = Pane::Tree;
         if !self.doc.document.files().is_empty() && self.all_files.is_none() {
-            self.tree.follow(self.doc.document.pos.file);
+            self.tree.follow(self.doc.document.pos.file, true);
         }
     }
 
@@ -2016,8 +2177,17 @@ impl App {
     fn answer(&mut self, input: &Input, then: Confirmed, declined: &str) -> Option<Action> {
         let yes = match then {
             // An `enter` typed before the question showed isn't its answer.
-            Confirmed::Send { frame, .. } if frame == self.frame => None,
-            Confirmed::Send { .. } => Some(Key::Enter),
+            Confirmed::Send { frame, .. }
+            | Confirmed::Sort { frame, .. }
+            | Confirmed::Checks { frame, .. }
+                if frame == self.frame =>
+            {
+                None
+            }
+            Confirmed::Checks { .. } if !self.checks_seen() => None,
+            Confirmed::Send { .. } | Confirmed::Sort { .. } | Confirmed::Checks { .. } => {
+                Some(Key::Enter)
+            }
             Confirmed::Run(_) | Confirmed::Clear(_) => Some(Key::Char('y')),
         };
         if yes.is_none_or(|yes| *input != Input::Key(yes, Mods::NONE)) {
@@ -2028,8 +2198,21 @@ impl App {
             Confirmed::Run(action) => return Some(action),
             Confirmed::Clear(cleared) => self.cleared(cleared),
             Confirmed::Send { to, count, .. } => self.send_asked(&to, count),
+            Confirmed::Sort { asked, .. } => self.sort_asked(asked),
+            Confirmed::Checks { ask, .. } => self.checks_agreed(ask),
         }
         None
+    }
+
+    /// Whether `input` is an `enter` that may be the last one, held down.
+    fn enter_held(&mut self, input: &Input) -> bool {
+        let Input::Key(key, _) = input else {
+            return false;
+        };
+        let now = (*key == Key::Enter).then(Instant::now);
+        let last = std::mem::replace(&mut self.entered, now);
+        now.zip(last)
+            .is_some_and(|(now, last)| now.duration_since(last) < HELD)
     }
 
     #[expect(
@@ -2052,25 +2235,39 @@ impl App {
             return None;
         }
         // Legacy ctrl+j is the line feed, which some terminals send for
-        // enter; only the text box takes it as a key of its own.
+        // enter; only the text boxes take it as a key of their own.
         let input = match input {
-            Input::Key(Key::Char('j'), Mods::CTRL) if self.doc.writing().is_none() => {
+            Input::Key(Key::Char('j'), Mods::CTRL)
+                if self.doc.writing().is_none() && !self.writes_decision() =>
+            {
                 Input::Key(Key::Enter, Mods::NONE)
             }
             input => input,
         };
         let input = self.peek_or_click(input);
+        let held = self.enter_held(&input);
+        // That would be what opened the question answering it.
+        if held && matches!(self.confirm, Some((_, Confirmed::Sort { .. }, _))) {
+            return None;
+        }
         self.dirty = true;
         self.focus = None;
         self.unseen = None;
+        self.sort_unseen = None;
         if std::mem::take(&mut self.tip) {
             self.message = None;
+        }
+        if self.question_input(&input) {
+            return None;
         }
         if let Some((_, action, declined)) = self.confirm.take() {
             return self.answer(&input, action, declined);
         }
         if self.doc.writing().is_some() {
             return self.writing_input(input);
+        }
+        if self.writes_decision() {
+            return self.decision_input(input);
         }
         if self.menu.is_some() {
             return self.menu_input(&input);
@@ -2098,6 +2295,9 @@ impl App {
         }
         if self.picker.is_some() {
             return self.picker_input(&input);
+        }
+        if self.overview_shown() {
+            return self.overview_input(&input);
         }
         let pending = self.doc.document.pending_land.take();
         // Armed for the key right after `d` alone: a click or a paste
@@ -2182,6 +2382,15 @@ impl App {
         {
             self.doc.document.pending_land = pending;
             self.message("waiting for this file's diff");
+            return None;
+        }
+        // A run costs money: not for an `l` that opens what's below.
+        if action == Act::Open
+            && key != Key::Enter
+            && self.pane == Pane::Tree
+            && self.tree.item() == Some(Item::Sorter)
+        {
+            self.message("enter asks again");
             return None;
         }
         // Armed by this key's last press, for `act` to find.
@@ -2395,11 +2604,25 @@ impl App {
     /// their keys say why when pressed.
     fn applies(&self, action: Act) -> bool {
         match action {
+            _ if !self.applies_on_page(action) => false,
             Act::Stage | Act::Unstage | Act::Discard => self.uncommitted_shown().is_some(),
             Act::OpenReview => !self.piped && self.reviewing.plugin.is_some(),
             Act::SinceLastReview => self.reviewing.on_review(),
             Act::WholeReview => self.reviewing.found_plain(),
-            Act::OpenTerminal | Act::TakeCheckpoint | Act::GoToDefinition => !self.piped,
+            Act::OpenTerminal
+            | Act::TakeCheckpoint
+            | Act::GoToDefinition
+            | Act::CycleOverview
+            | Act::SortOutline => !self.piped,
+            Act::RunChecks
+            | Act::CopyMap
+            | Act::ReadChange
+            | Act::AcceptDecision
+            | Act::AskAuthor
+            | Act::UndoDecision
+            | Act::ShowDetails
+            | Act::ScrollProofDown
+            | Act::ScrollProofUp => self.overview_shown(),
             Act::ToggleAllFiles => self.snapshot(Side::New).is_ok(),
             Act::SendOpenThreads | Act::ConfirmSendOpenThreads => {
                 !self.piped && self.open_threads() > 0
@@ -2407,7 +2630,7 @@ impl App {
             Act::SinceCheckpoint => {
                 !self.piped && (self.checkpoint.is_some() || self.since_checkpoint.is_some())
             }
-            Act::JumpBack => self.jumps.can_go(false),
+            Act::JumpBack => self.jumps.can_go(false) || self.can_go_back_to_overview(),
             Act::JumpForward => self.jumps.can_go(true),
             _ => true,
         }
@@ -2419,13 +2642,18 @@ impl App {
         reason = "a dispatch: an arm per action or group of them"
     )]
     fn act(&mut self, action: Act) -> Option<Action> {
+        if !self.make_way(action) {
+            return None;
+        }
         let height = isize::try_from(self.doc.height.max(1)).unwrap_or(isize::MAX);
         let half = (height / 2).max(1);
         let tree = self.pane == Pane::Tree;
         match action {
-            // Nothing else to back out of: the asks running stop.
-            Act::Cancel if !tree && self.asking.busy() => {
-                let effects = self.asking.stop(None);
+            // Nothing else to back out of: the asks running stop, the one
+            // that sorts the outline or sums it up too.
+            Act::Cancel if !tree && (self.asking.busy() || self.grouping.busy()) => {
+                let mut effects = self.asking.stop(None);
+                effects.extend(self.stop_run());
                 return self.review_effects(effects);
             }
             Act::AskAgent => return self.ask_agent(),
@@ -2451,6 +2679,17 @@ impl App {
             }
             Act::Quit => return Some(Action::Quit),
             Act::ToggleAllFiles => self.toggle_all_files(),
+            Act::CycleOverview => self.cycle_overview(),
+            Act::SortOutline => self.sort_outline(),
+            Act::RunChecks => self.run_checks(),
+            Act::CopyMap => return self.copy_map(),
+            Act::ReadChange => self.read_change(),
+            Act::AcceptDecision
+            | Act::AskAuthor
+            | Act::UndoDecision
+            | Act::ShowDetails
+            | Act::ScrollProofDown
+            | Act::ScrollProofUp => self.decide(action),
             // The all-files tree's version, from the tree.
             Act::CycleLayout if tree && self.all_files.is_some() && self.panel.is_none() => {
                 self.all_files_other_side();
@@ -2898,7 +3137,7 @@ impl App {
         }
         self.tree.set_filter(&filter);
         self.score_tree_filter();
-        if let Some(Item::File(file)) = self.tree.step(0) {
+        if let Some(Item::File(file) | Item::Under { file, .. }) = self.tree.step(0) {
             self.browse(file);
         }
     }
@@ -2995,6 +3234,8 @@ impl App {
         }
         self.doc.document.restale();
         self.count_pass = true;
+        self.overview_stale();
+        self.read_uses();
         Some(Action::Rediff {
             highlight: self.highlight,
             whitespace: self.whitespace,
@@ -3461,38 +3702,45 @@ impl App {
             Act::Bottom => self.tree.step(isize::MAX),
             Act::Open => {
                 match self.tree.item() {
-                    Some(Item::File(file)) => self.open(file),
+                    Some(Item::File(file)) => self.open_file_row(file),
+                    Some(Item::Under { file, at }) => self.open_under(file, at),
                     Some(Item::Path(i)) => return self.open_all_path(i),
-                    Some(Item::Dir { open } | Item::Commit { open, .. }) => {
-                        self.tree.set_open(!open);
-                    }
+                    Some(
+                        Item::Dir { open } | Item::Commit { open, .. } | Item::Group { open, .. },
+                    ) => self.tree.set_open(!open),
+                    Some(Item::Sorter) => self.sort_again(),
+                    None if self.tree.grouped() => self.message("no change here to go to"),
                     None => {}
                 }
                 None
             }
             Act::Collapse => {
                 match self.tree.item() {
-                    Some(Item::Dir { open: true } | Item::Commit { open: true, .. }) => {
-                        self.tree.set_open(false);
-                    }
+                    Some(
+                        Item::Dir { open: true }
+                        | Item::Commit { open: true, .. }
+                        | Item::Group { open: true, .. },
+                    ) => self.tree.set_open(false),
+                    _ if self.tree.close_file() => {}
                     _ => self.tree.select_parent(),
                 }
                 None
             }
             Act::MarkViewed => {
-                if let Some(Item::File(file)) = self.tree.item() {
+                if let Some(Item::File(file) | Item::Under { file, .. }) = self.tree.item() {
                     let viewed = self.doc.document.files()[file].viewed();
                     self.doc.document.set_viewed(file, !viewed);
                 }
                 None
             }
-            Act::Cancel if !self.tree.filter().is_empty() || self.tree.commented() => {
+            Act::Cancel if !self.tree.filter().is_empty() || self.tree.limited() => {
                 self.tree.set_commented(None);
                 self.tree.set_filter("");
                 self.score_tree_filter();
                 self.message("tree filter cleared");
                 None
             }
+            Act::Cancel if self.stop_sorting() => None,
             Act::Cancel if !self.side_tree() => {
                 self.show_tree(false);
                 None
@@ -3507,8 +3755,8 @@ impl App {
             }
             _ => None,
         };
-        if let Some(Item::File(file) | Item::Commit { file, .. }) = moved {
-            self.browse(file);
+        if let Some(item) = moved {
+            self.show_row(item);
         }
         None
     }
@@ -3529,6 +3777,7 @@ impl App {
 
     /// Gives the diff the keys; a left panel over it closes.
     fn leave_panel(&mut self) {
+        self.leave_overview();
         self.pane = Pane::Diff;
         if !self.side_tree() {
             self.show_tree(false);
@@ -3743,9 +3992,10 @@ impl App {
 
     /// Work for the pool, most wanted first: go to definition's lookup and
     /// what it waits on, then [`App::file_jobs`], then the peek's text
-    /// search and search for uses, which read many files. The listing and score of
-    /// the files the diff doesn't list come first while the picker covers
-    /// the diff, else after the diffs on screen.
+    /// search and search for uses, which read many files, then the
+    /// outline's. The listing and score of the files the diff doesn't list
+    /// come first while the picker covers the diff, else after the diffs on
+    /// screen.
     pub(crate) fn jobs(&self) -> Vec<Job> {
         let mut jobs: Vec<Job> = (self.peek_jobs().chain(self.file_jobs()))
             .chain(self.peek_late_jobs())
@@ -3756,6 +4006,10 @@ impl App {
         let after = first + jobs[first..].iter().take_while(|j| on_screen(j)).count();
         let at = if self.picker.is_some() { 0 } else { after };
         jobs.splice(at..at, self.opening_jobs());
+        if self.tree.outlined() {
+            jobs.extend(self.overview_jobs());
+            jobs.extend(self.outline_jobs());
+        }
         jobs
     }
 

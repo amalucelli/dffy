@@ -2,10 +2,13 @@
 //! renderer; [`main`] is the whole program.
 
 mod agents;
+mod asked;
+mod checks;
 mod cli;
 mod columns;
 mod config;
 mod control;
+mod copy;
 mod daemon;
 mod docs;
 mod doctor;
@@ -13,9 +16,12 @@ mod encode;
 mod fuzzy;
 mod json;
 mod keys;
+mod listed;
+mod locked;
 mod mcp;
 mod navigator;
 mod no_index;
+mod ours;
 mod output;
 mod pager;
 mod plugin;
@@ -43,8 +49,8 @@ use dffy_core::git;
 use dffy_core::highlight::Registry;
 
 use cli::{
-    BranchArgs, Cli, Command, CommentsAction, CommentsArgs, CommonArgs, DaemonAction, DiffArgs,
-    ShowArgs, ViewArgs,
+    AskedAction, BranchArgs, Cli, Command, CommentsAction, CommentsArgs, CommonArgs, DaemonAction,
+    DiffArgs, ShowArgs, ViewArgs,
 };
 use config::{Config, DefaultDiff, Indicators, ModifiedLines, Paging, View, Warning};
 use output::{Output, Term};
@@ -318,13 +324,15 @@ impl Ctx {
 }
 
 /// A hidden command dffy runs for itself, before any config is read: a
-/// plugin detached from the terminal, the navigator helper, or dffyd's
-/// start.
+/// plugin detached from the terminal, a check, the navigator helper, or
+/// dffyd's start.
 fn hidden() -> Option<ExitCode> {
     let mut raw = std::env::args_os();
     let first = raw.nth(1)?;
     if first == plugin::rpc::DETACH {
         Some(plugin::rpc::exec_detached(raw))
+    } else if first == checks::COMMAND {
+        Some(checks::serve(raw))
     } else if first == navigator::COMMAND {
         // `--build` says which build this is, for the tests that run it.
         if raw.next().is_some_and(|a| a == "--build") {
@@ -381,7 +389,7 @@ pub fn main() -> ExitCode {
         }
     };
 
-    if report(&cli) {
+    if report(&cli, &loaded.config) {
         return ExitCode::SUCCESS;
     }
 
@@ -430,7 +438,9 @@ pub fn main() -> ExitCode {
     }
     print_err(&ctx, &canvas);
 
-    match run(cli, &ctx) {
+    let result = run(cli, &ctx);
+    copy::remove_all();
+    match result {
         Ok(code) => code,
         Err(Error::BrokenPipe) => ExitCode::SUCCESS,
         Err(Error::Interrupted) => ExitCode::from(INTERRUPTED),
@@ -454,17 +464,19 @@ fn print_fatal(ctx: &Ctx, message: &str, hint: Option<&str>) {
     print_err(ctx, &c);
 }
 
-/// Runs `dffy comments listening`, if `cli` is that: an agent's hook, which
-/// takes no setting and says nothing, the config's warnings included.
-fn report(cli: &Cli) -> bool {
-    let Some(Command::Comments(CommentsArgs {
-        action: Some(CommentsAction::Listening { key, edited }),
-        ..
-    })) = &cli.command
-    else {
-        return false;
-    };
-    control::listen::listening(key, *edited);
+/// Runs `dffy comments listening` or `dffy asked add`, if `cli` is one: an
+/// agent's hook, which says nothing, the config's warnings included.
+fn report(cli: &Cli, config: &Config) -> bool {
+    match &cli.command {
+        Some(Command::Comments(CommentsArgs {
+            action: Some(CommentsAction::Listening { key, edited }),
+            ..
+        })) => control::listen::listening(key, *edited),
+        Some(Command::Asked {
+            action: Some(AskedAction::Add { name }),
+        }) => asked::hear(cli.global.dir.as_deref(), name, config.keep_prompts),
+        _ => return false,
+    }
     true
 }
 
@@ -918,6 +930,11 @@ fn run(cli: Cli, ctx: &Ctx) -> Result<ExitCode, Error> {
         }
         Some(Command::Show(args)) => show(dir, &args, ctx),
         Some(Command::Comments(args)) => comments(dir, cli.global.comments.as_deref(), args, ctx),
+        Some(Command::Asked { action }) => match action {
+            None => asked::list(dir, ctx),
+            Some(AskedAction::Rm { ids, all }) => asked::rm(dir, &ids, all),
+            Some(AskedAction::Add { .. }) => unreachable!("run before the settings were read"),
+        },
         Some(Command::Config {
             markdown: Some(page),
             ..
@@ -1647,7 +1664,7 @@ fn json_diff(
         encode::Detail::Hunks
     };
     let mut out = Output::stdout();
-    let result = json::write(plan, compared, detail, ctx, &mut out);
+    let result = json::write(plan, compared, detail, args.outline, ctx, &mut out);
     let finished = out.finish();
     let changed = result?;
     finished?;

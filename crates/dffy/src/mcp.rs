@@ -8,7 +8,8 @@
 //! Two eras of the protocol are served: 2026-07-28, where every request
 //! carries its version and the client's capabilities in `_meta`, and the
 //! `initialize` handshake of 2025-11-25 and 2025-06-18, which older clients
-//! open with. Messages are answered one at a time, in order.
+//! open with. Messages are answered one at a time, in order. They're read on
+//! a thread of their own, so a request can be cancelled while it's answered.
 //!
 //! The repository is opened once; every call resolves its revisions and
 //! lists its changes again, so a moved HEAD or an edited file shows on the
@@ -16,22 +17,26 @@
 //! listed or diffed, so a cursor from another request, or from before the
 //! diff changed, is refused instead of continuing at the wrong place.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use dffy_core::bstr::BString;
+use dffy_core::bstr::{BString, ByteSlice as _};
 use dffy_core::diff::{Options, Text, Whitespace};
 use dffy_core::git::{self, FileChange, Repo, Revisions, WhichCheckpoint};
+use dffy_core::highlight::Language;
 use dffy_core::navigate::{self, Origin};
+use dffy_core::outline::{Group, Mentions, Outline};
 use dffy_core::view::Side;
 
 use crate::config::{Context, DefaultDiff};
-use crate::encode::{self, Compared, Detail, Files, Window};
+use crate::encode::{self, Compared, Detail, Files, Outlines, Window};
 use crate::navigator::client::{Helper, Helpers, Opened};
 use crate::plugin::json::{Value, parse, string, write};
 use crate::print::{Plan, Summary, Target};
@@ -61,6 +66,12 @@ const FILE_BYTES: usize = 64 << 10;
 /// Bytes of line text a `diff` result holds before it leaves the files
 /// after it to the next page.
 const PAGE_BYTES: usize = 64 << 10;
+/// Bytes of items, as JSON, an `outline` result holds before it leaves the
+/// rest to the next page.
+const OUTLINE_BYTES: usize = 32 << 10;
+/// Code files a diff may change for `outline` to read what they use of
+/// each other's changes.
+const MAX_USES_FILES: usize = 3_000;
 
 /// How long a client may keep the tool list: it changes only with dffy.
 const LIST_TTL_MS: u64 = 3_600_000;
@@ -69,7 +80,9 @@ const INSTRUCTIONS: &str = "dffy shows the changes in the git repository it was 
     Use it instead of git diff, git show or git log -p whenever you need to know what changed: \
     uncommitted edits (omit range), a branch (range: main...HEAD), the last commits \
     (range: HEAD~3..HEAD) or any two revisions. Start with changed_files to see which files changed and by how much, then call file_diff \
-    for the files that matter. With syntax: true, files whose changes are only formatting or \
+    for the files that matter. For a large change, call outline before reading any of it: it \
+    lists the functions, types and other definitions each file adds, changes or removes. \
+    With syntax: true, files whose changes are only formatting or \
     only moved code are classified, so you can skip them. list_comments returns the review \
     comments left on the code, with their threads, thread_prompt one thread as a prompt to \
     answer, with its lines and the changes near them, and reply_to_thread answers in a thread. \
@@ -112,6 +125,37 @@ const TOOLS: &str = r#"[
       "next_cursor": {"type": ["string", "null"]}
     },
     "required": ["header", "files", "total_files", "counts", "next_cursor"]
+  },
+  "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}
+},
+{
+  "name": "outline",
+  "title": "Outline of a change",
+  "description": "List what a diff does to the code's definitions, file by file: the functions, methods, types, fields and constants that are new, removed or changed, without their code. Use it instead of file_diff to see what a large change touches before reading any of it, then file_diff for the files that matter. Each item has an id (kind:name, or kind:container:name for a member), the lines it's on (1-based, on the new side, or for a removed one the old) and a mark: new, removed, declaration_changed (its signature or type: callers may be affected), body_only (the inside of a function, nothing else), changed (it did, or it moved within its file, and no more is known), or null for a type listed only to hold the members under it. outside is the changed lines in no item, each on its side: imports, but also any change there's no item for, such as a top-level statement or a macro call, so read them before saying what a file changes. Only code files are listed unless groups says otherwise, and groups in the result counts the files of each. unlisted says why a file has no items. parse_errors names the sides whose code didn't parse whole, where a definition may be missing. With uses: true, each item's uses says by_name who in the changed code uses it (path item-id, or the path for lines outside every item; none, and more: true, when its name is too common to say), whether that's ambiguous (another changed item has the name), whether what's removed is still_used, and where it moved from or to: names are matched, not resolved, so check a use in the code before relying on it. Paged: when next_cursor isn't null, call again with it as cursor and the same arguments; a file with remaining items goes on there.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "range": {"type": ["string", "array"], "items": {"type": "string"}, "description": "The same range as for changed_files. Omit for uncommitted changes."},
+      "since_checkpoint": {"type": ["string", "integer"], "description": "As for changed_files, instead of range."},
+      "paths": {"type": ["string", "array"], "items": {"type": "string"}, "description": "Only files under these paths, relative to the repository root. No globs."},
+      "groups": {"type": ["string", "array"], "items": {"type": "string", "enum": ["code", "tests", "docs", "other"]}, "default": ["code"], "description": "Which files: code, tests (with their fixtures and benchmarks), docs, or other (configuration, data, unknown languages, and scripts whose name doesn't say they're code)."},
+      "uses": {"type": "boolean", "default": false, "description": "Add to each item who uses it by name in the changed code, and where it moved. Reads every code file of the diff, whatever paths says, so it's refused over 3000 of them; later calls on the same diff are quick."},
+      "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50, "description": "Files per page."},
+      "cursor": {"type": "string", "description": "next_cursor from the previous page."}
+    },
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "header": {"type": "object", "description": "What was compared, as in dffy --json (docs/json.md)."},
+      "files": {"type": "array", "items": {"type": "object"}, "description": "File objects of dffy --json --outline, hunks null."},
+      "total_files": {"type": "integer", "description": "Files in the groups asked for, on every page."},
+      "groups": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "How many files the diff changes in each group."},
+      "remaining": {"type": "integer", "description": "Items and outside lines of the last file left to the next page."},
+      "next_cursor": {"type": ["string", "null"]}
+    },
+    "required": ["header", "files", "total_files", "groups", "remaining", "next_cursor"]
   },
   "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}
 },
@@ -407,6 +451,7 @@ pub(crate) fn serve(dir: Option<&Path>, comments: Option<&Path>, ctx: &Ctx) -> R
     let cwd = std::env::current_dir()
         .map_err(|e| Error::fatal(format!("can't read the current directory: {e}")))?;
     let base = dir.map_or_else(|| cwd.clone(), |dir| cwd.join(dir));
+    let cancelled = Cancelled::default();
     let mut server = Server {
         repo: Repo::discover(&base).ok(),
         comments: comments.map(|file| base.join(file)),
@@ -415,23 +460,71 @@ pub(crate) fn serve(dir: Option<&Path>, comments: Option<&Path>, ctx: &Ctx) -> R
         legacy: false,
         client: None,
         navigation: Navigation::default(),
+        uses: None,
+        cancelled: cancelled.clone(),
+        request: String::new(),
     };
+    let (send, lines) = mpsc::sync_channel(QUEUED);
+    std::thread::spawn(move || read(&send, &cancelled));
+    server.run(&lines, &mut io::stdout().lock())
+}
+
+/// Lines read ahead of the one being answered.
+const QUEUED: usize = 64;
+
+/// Sends each line of stdin to `lines`, `cancelled` told of those that
+/// cancel a request, while the server answers another.
+fn read(lines: &SyncSender<io::Result<Vec<u8>>>, cancelled: &Cancelled) {
     let mut stdin = io::stdin().lock();
-    let mut stdout = io::stdout().lock();
-    let mut line = Vec::new();
     loop {
-        line.clear();
-        if stdin.read_until(b'\n', &mut line)? == 0 {
-            return Ok(());
+        let mut line = Vec::new();
+        let line = match stdin.read_until(b'\n', &mut line) {
+            Ok(0) => return,
+            Ok(_) => {
+                cancelled.read(&line);
+                Ok(line)
+            }
+            Err(e) => Err(e),
+        };
+        let last = line.is_err();
+        if lines.send(line).is_err() || last {
+            return;
         }
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
+    }
+}
+
+/// The ids, as JSON, of the last requests the client cancelled: one may be
+/// before it's started, or after it's answered.
+#[derive(Debug, Clone, Default)]
+struct Cancelled(Arc<Mutex<VecDeque<String>>>);
+
+impl Cancelled {
+    /// Takes in `line` of stdin, if that's what it says.
+    fn read(&self, line: &[u8]) {
+        const METHOD: &str = "notifications/cancelled";
+        if !line.contains_str(METHOD) {
+            return;
         }
-        if let Some(reply) = server.message(&line) {
-            stdout.write_all(reply.as_bytes())?;
-            stdout.write_all(b"\n")?;
-            stdout.flush()?;
+        let Ok(value) = parse(line) else {
+            return;
+        };
+        if value.get("method").and_then(Value::as_str) == Some(METHOD)
+            && let Some(id) = value.get("params").and_then(|p| p.get("requestId"))
+        {
+            let mut ids = self.ids();
+            ids.push_back(compact(id));
+            if ids.len() > QUEUED {
+                ids.pop_front();
+            }
         }
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.ids().iter().any(|cancelled| cancelled == id)
+    }
+
+    fn ids(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -452,6 +545,11 @@ struct Server<'a> {
     client: Option<String>,
     /// `definitions`' navigators and the uses it found.
     navigation: Navigation,
+    /// `outline`'s uses of the diff it last read them of.
+    uses: Option<KeptUses>,
+    cancelled: Cancelled,
+    /// The id of the request being answered, as JSON.
+    request: String,
 }
 
 /// A JSON-RPC error.
@@ -481,8 +579,41 @@ enum Era {
 }
 
 impl Server<'_> {
-    /// The reply to one message, or `None` for a notification or a
-    /// response, which get none.
+    /// Answers each of `lines` to `out`, until there are no more. While it
+    /// waits for one, the uses it keeps are let go once their time is up.
+    fn run(
+        &mut self,
+        lines: &Receiver<io::Result<Vec<u8>>>,
+        out: &mut impl Write,
+    ) -> Result<(), Error> {
+        loop {
+            let next = match &self.uses {
+                Some(kept) => {
+                    lines.recv_timeout(kept.until.saturating_duration_since(Instant::now()))
+                }
+                None => lines.recv().map_err(RecvTimeoutError::from),
+            };
+            let line = match next {
+                Ok(line) => line?,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.uses = None;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            if let Some(reply) = self.message(&line) {
+                out.write_all(reply.as_bytes())?;
+                out.write_all(b"\n")?;
+                out.flush()?;
+            }
+        }
+    }
+
+    /// The reply to one message, or `None` for a notification, a response
+    /// or a request cancelled meanwhile, which get none.
     fn message(&mut self, bytes: &[u8]) -> Option<String> {
         let value = match parse(bytes) {
             Ok(value) => value,
@@ -512,7 +643,9 @@ impl Server<'_> {
             let fault = Fault::new(INVALID_REQUEST, "jsonrpc must be \"2.0\"");
             return Some(reply(Some(&id), Err(fault)));
         }
-        Some(reply(Some(&id), self.request(method, value.get("params"))))
+        self.request.clone_from(&id);
+        let result = self.request(method, value.get("params"));
+        (!self.cancelled.has(&id)).then(|| reply(Some(&id), result))
     }
 
     /// The result of request `method`, as the members of its object.
@@ -620,6 +753,7 @@ impl Server<'_> {
         self.navigation.tidy(Instant::now());
         let result = match name {
             "changed_files" => self.changed_files(&args),
+            "outline" => self.outline(&args),
             "file_diff" => self.file_diff(&args),
             "diff" => self.diff(&args),
             "list_comments" => self.list_comments(&args),
@@ -844,6 +978,20 @@ impl Args<'_> {
                     "since_checkpoint must be \"latest\" or a checkpoint's number".to_owned()
                 }),
         }
+    }
+
+    /// `outline`'s `groups`, each once, in [`GROUPS`]' order.
+    fn groups(&self) -> Result<Vec<Group>, String> {
+        let named = self.strings("groups", true)?;
+        if named.is_empty() {
+            return Ok(vec![Group::Code]);
+        }
+        let known = |name: &String| GROUPS.iter().any(|&g| encode::group(g) == name);
+        if !named.iter().all(known) {
+            return Err("groups must be code, tests, docs or other, or several of them".to_owned());
+        }
+        let asked = |g: &Group| named.iter().any(|name| name == encode::group(*g));
+        Ok(GROUPS.into_iter().filter(asked).collect())
     }
 
     /// `definitions`' `line` and `column` of the use, 1-based, as the
@@ -1105,6 +1253,233 @@ impl Server<'_> {
         }
         next_line(next.as_deref(), "files", &mut text);
         Ok(Output { structured, text })
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the tool in order: arguments, the page of files, then its result and text"
+    )]
+    fn outline(&mut self, args: &Args) -> Result<Output, String> {
+        args.only(&[
+            "range",
+            "since_checkpoint",
+            "paths",
+            "groups",
+            "uses",
+            "limit",
+            "cursor",
+        ])?;
+        let revisions = args.strings("range", true)?;
+        let since = args.checkpoint()?;
+        let paths = args.strings("paths", false)?;
+        let groups = args.groups()?;
+        let uses = args.bool("uses", false)?;
+        let limit = args.number("limit", 50, [1, 200])?;
+        let cursor = args.cursor()?;
+        let range = self.range(revisions.clone(), since, &paths)?;
+        let mut changes = self.changes(&range)?;
+        if uses {
+            if paths.is_empty() {
+                self.read_uses(&range.plan, &changes)?;
+            } else {
+                let whole = self.range(revisions, since, &[])?;
+                let changes = self.changes(&whole)?;
+                self.read_uses(&whole.plan, &changes)?;
+            }
+        }
+        let mut counts = HashMap::new();
+        changes.retain(|change| {
+            let group = Group::of(change.path.as_ref(), crate::grammars());
+            *counts.entry(group).or_insert(0_usize) += 1;
+            groups.contains(&group)
+        });
+        let count = |group| counts.get(&group).copied().unwrap_or_default();
+        let mut h = request_hash("outline", &range);
+        (&groups, uses).hash(&mut h);
+        list_hash(&changes, &mut h);
+        let fingerprint = h.finish();
+        let (start, row) = cursor.map_or((0, 0), |c| c.at);
+        let page = changes
+            .get(start..start.saturating_add(limit).min(changes.len()))
+            .ok_or(STALE)?;
+        let mut files = self.files(3, false, Detail::Summary);
+        files.outline = true;
+        let kept = self.uses.as_ref().filter(|_| uses);
+        files.outlines = kept.map(|kept| &kept.outlines);
+        // A cursor into a file's rows holds only while they're the same, so
+        // it's checked once the file is diffed.
+        let within = |object: &str| {
+            let mut h = DefaultHasher::new();
+            (fingerprint, object, kept.map(|kept| kept.fingerprint)).hash(&mut h);
+            h.finish()
+        };
+        if let Some(cursor) = cursor
+            && (row == 0 || page.is_empty())
+        {
+            cursor.check(fingerprint)?;
+        }
+        let (mut shown, mut text) = (Vec::new(), String::new());
+        let (mut bytes, mut next, mut remaining) = (0, None, 0);
+        // A file per core at a time, as the page may be full before `limit`.
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        'page: for batch in page.chunks(cores) {
+            let objects = each(&range.plan.repo, batch, |repo, change| {
+                files.file_object(repo, change, None).map(|(o, _)| o)
+            })
+            .map_err(message)?;
+            for (change, object) in batch.iter().zip(&objects) {
+                let i = shown.len();
+                let first = if i == 0 { row } else { 0 };
+                if let Some(cursor) = cursor
+                    && first > 0
+                {
+                    cursor.check(within(object))?;
+                }
+                let mut value = parse(object.as_bytes()).unwrap_or(Value::Null);
+                let sizes: Vec<usize> = outline_rows(&value).map(|r| compact(r).len()).collect();
+                let mut end = first;
+                // Only of the items this page has: a file may have many.
+                let mut said = Vec::new();
+                while end < sizes.len() {
+                    let its = kept.and_then(|kept| kept.outlines.uses(change.path.as_ref(), end));
+                    let size = sizes[end] + its.as_ref().map_or(0, String::len);
+                    if bytes > 0 && bytes + size > OUTLINE_BYTES {
+                        break;
+                    }
+                    said.extend(its);
+                    bytes += size;
+                    end += 1;
+                }
+                add_uses(&mut value, first, &said);
+                if i > 0 && end == first && end < sizes.len() {
+                    next = Some((start + i, 0, fingerprint));
+                    break 'page;
+                }
+                outline_text(&value, &(first..end), &mut text);
+                cut_outline(&mut value, &(first..end));
+                shown.push(compact(&value));
+                if end < sizes.len() {
+                    remaining = sizes.len() - end;
+                    next = Some((start + i, end, within(object)));
+                    break 'page;
+                }
+            }
+        }
+        let end = start + shown.len();
+        if next.is_none() && end < changes.len() {
+            next = Some((end, 0, fingerprint));
+        }
+        let next = next.map(|(file, row, fingerprint)| {
+            Cursor {
+                fingerprint,
+                at: (file, row),
+            }
+            .encode()
+        });
+        let header = self.header(&range, 3, &files);
+        let mut structured = format!(r#"{{"header":{header},"files":["#);
+        structured.push_str(&shown.join(","));
+        let _ = write!(
+            structured,
+            r#"],"total_files":{},"groups":{{"#,
+            changes.len()
+        );
+        for (i, group) in GROUPS.into_iter().enumerate() {
+            let comma = if i > 0 { "," } else { "" };
+            let (name, n) = (encode::group(group), count(group));
+            let _ = write!(structured, r#"{comma}"{name}":{n}"#);
+        }
+        let _ = write!(structured, r#"}},"remaining":{remaining},"next_cursor":"#);
+        optional_string(&mut structured, next.as_deref());
+        structured.push('}');
+        let named: Vec<&str> = groups.iter().map(|&g| encode::group(g)).collect();
+        let mut head = format!(
+            "{} files ({}) changed in {}",
+            changes.len(),
+            named.join(", "),
+            self.compared(&range)
+        );
+        if start > 0 || next.is_some() {
+            let _ = write!(head, ", showing {}-{end}", start + 1);
+        }
+        let rest: Vec<String> = (GROUPS.into_iter())
+            .filter(|&g| !groups.contains(&g) && count(g) > 0)
+            .map(|g| format!("{} {}", encode::group(g), count(g)))
+            .collect();
+        if !rest.is_empty() {
+            let _ = write!(head, "; in other groups: {}", rest.join(", "));
+        }
+        head.push('\n');
+        text.insert_str(0, &head);
+        if remaining > 0 {
+            let _ = writeln!(text, "  [{remaining} more in this file on the next page]");
+        }
+        next_line(next.as_deref(), "files", &mut text);
+        Ok(Output { structured, text })
+    }
+
+    /// Reads what the code files of `changes`, all of `plan`'s, use of each
+    /// other's changes, unless it's what's kept.
+    fn read_uses(&mut self, plan: &Plan, changes: &[FileChange]) -> Result<(), String> {
+        let grammars = crate::grammars();
+        let code: Vec<FileChange> = (changes.iter())
+            .filter(|change| {
+                [change.path.as_slice(), change.old_path()]
+                    .iter()
+                    .any(|path| grammars.detect(path, b"").is_some_and(Language::has_tags))
+            })
+            .cloned()
+            .collect();
+        if code.len() > MAX_USES_FILES {
+            return Err(format!(
+                "uses: true reads every code file the diff changes, whatever paths says, and \
+                 this one changes {}: it reads at most {MAX_USES_FILES}. Give a smaller range, \
+                 or leave uses out.",
+                code.len()
+            ));
+        }
+        let options = Options {
+            context: 3,
+            whitespace: self.ctx.config.whitespace,
+        };
+        let snapshots = (plan.spec.snapshots(plan.reverse))
+            .ok_or("uses needs git's versions of the files; two paths compared aren't")?;
+        let diff = navigate::Diff {
+            snapshots,
+            changes,
+            options,
+        };
+        let fingerprint = navigate::fingerprint(&plan.repo, &diff);
+        if let Some(kept) = (self.uses.as_mut()).filter(|kept| kept.fingerprint == fingerprint) {
+            kept.until = Instant::now() + IDLE;
+            return Ok(());
+        }
+        self.uses = None;
+        let (cancelled, request) = (&self.cancelled, &self.request);
+        let read = each(&plan.repo, &code, |repo, change| {
+            if cancelled.has(request) {
+                return Err(Error::Interrupted);
+            }
+            // A file that can't be read uses nothing.
+            let Ok(diff) = repo.file_diff(change, &options) else {
+                return Ok(None);
+            };
+            let outline = Outline::of(&diff, grammars)
+                .map_err(|e| Error::fatal(format!("no outline: {e}")))?;
+            let mentions = Mentions::of(&diff, &outline, grammars);
+            Ok(Some((diff.change.path, outline, mentions)))
+        })
+        .map_err(message)?;
+        let mut outlines = Outlines::default();
+        for (path, outline, mentions) in read.into_iter().flatten() {
+            outlines.put(path, outline, mentions);
+        }
+        self.uses = Some(KeptUses {
+            fingerprint,
+            outlines,
+            until: Instant::now() + IDLE,
+        });
+        Ok(())
     }
 
     fn file_diff(&mut self, args: &Args) -> Result<Output, String> {
@@ -1868,7 +2243,8 @@ struct TextSearch {
     done: bool,
 }
 
-/// How long the helper goes unused before it's closed, with its index.
+/// How long the helper goes unused before it's closed, with its index, and
+/// a diff's uses before they're let go.
 const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// How long a call searches for uses or text matches before it answers.
@@ -1882,6 +2258,16 @@ const SEARCHES: usize = 8;
 
 /// Text matches `definitions` returns for a name with no definition found.
 const TEXT_MATCHES: usize = 50;
+
+/// What the code files of a diff use of each other's changes, kept for the
+/// next call on it.
+struct KeptUses {
+    /// Of the diff, as [`navigate::fingerprint`].
+    fingerprint: u64,
+    outlines: Outlines,
+    /// When they're let go, unless a call uses them first.
+    until: Instant,
+}
 
 /// Why `definitions` can't run: its index lives in the disk cache.
 const NO_CACHE: &str = "definitions keeps its index in the disk cache, which is off here \
@@ -2666,6 +3052,151 @@ fn summary_line(file: &Value, text: &mut String) {
     text.push('\n');
 }
 
+/// The groups of files, in the order `outline` counts them.
+const GROUPS: [Group; 4] = [Group::Code, Group::Tests, Group::Docs, Group::Other];
+
+/// What a file object's outline lists, in order: its items, then the lines
+/// outside all of them. A page's cut counts in these.
+const OUTLINE_ROWS: [&str; 2] = ["items", "outside"];
+
+fn outline_rows(file: &Value) -> impl Iterator<Item = &Value> {
+    let outline = field(file, "outline");
+    (OUTLINE_ROWS.into_iter()).flat_map(|key| field(outline, key).as_array().unwrap_or_default())
+}
+
+fn field_mut<'v>(value: &'v mut Value, key: &str) -> Option<&'v mut Value> {
+    match value {
+        Value::Object(fields) => fields.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
+        _ => None,
+    }
+}
+
+/// Adds to the items of `file`'s outline from the `first` on their `uses`,
+/// each an object.
+fn add_uses(file: &mut Value, first: usize, uses: &[String]) {
+    let items = field_mut(file, "outline").and_then(|outline| field_mut(outline, "items"));
+    if let Some(Value::Array(items)) = items {
+        for (item, its) in items.iter_mut().skip(first).zip(uses) {
+            if let Value::Object(fields) = item {
+                let its = parse(its.as_bytes()).unwrap_or(Value::Null);
+                fields.push(("uses".to_owned(), its));
+            }
+        }
+    }
+}
+
+/// Leaves `file` only these `rows` of its outline.
+fn cut_outline(file: &mut Value, rows: &std::ops::Range<usize>) {
+    let Some(outline) = field_mut(file, "outline") else {
+        return;
+    };
+    let mut at = 0;
+    for key in OUTLINE_ROWS {
+        if let Some(Value::Array(list)) = field_mut(outline, key) {
+            list.retain(|_| {
+                at += 1;
+                rows.contains(&(at - 1))
+            });
+        }
+    }
+}
+
+/// A file object's lines in `outline`'s text: its own, one for each item
+/// of these `rows`, indented under its parent, one for the lines outside
+/// them, and why there are none.
+fn outline_text(file: &Value, rows: &std::ops::Range<usize>, text: &mut String) {
+    summary_line(file, text);
+    let outline = field(file, "outline");
+    let numbers = |row: &Value| {
+        let n = |key| field(row, key).as_usize().unwrap_or_default();
+        match (n("start"), n("end")) {
+            (first, last) if first == last => first.to_string(),
+            (first, last) => format!("{first}-{last}"),
+        }
+    };
+    let lines = |row: &Value| match field(row, "side").as_str() {
+        Some("old") => format!("old {}", numbers(row)),
+        _ => numbers(row),
+    };
+    let list = |key| field(outline, key).as_array().unwrap_or_default();
+    let parents: HashMap<&str, &str> = (list("items").iter())
+        .filter_map(|item| Some((field(item, "id").as_str()?, field(item, "parent").as_str()?)))
+        .collect();
+    let mut outside: HashMap<&str, Vec<String>> = HashMap::new();
+    for (i, row) in outline_rows(file).enumerate() {
+        if !rows.contains(&i) {
+            continue;
+        }
+        let Some(id) = field(row, "id").as_str() else {
+            let side = field(row, "side").as_str().unwrap_or_default();
+            outside.entry(side).or_default().push(numbers(row));
+            continue;
+        };
+        let depth = std::iter::successors(parents.get(id), |p| parents.get(*p)).count();
+        let _ = write!(text, "{:indent$}", "", indent = 2 * (depth + 1));
+        if let Some(mark) = field(row, "mark").as_str() {
+            let _ = write!(text, "{mark} ");
+        }
+        let _ = write!(text, "{} {}", one_line(id), lines(row));
+        if field(row, "test") == &Value::Bool(true) {
+            text.push_str(" (test)");
+        }
+        uses_text(row, &lines, text);
+        text.push('\n');
+    }
+    // Each side's on a line of its own, so a number says which it's of.
+    for (side, name) in [("old", "outside, old lines"), ("new", "outside, new lines")] {
+        if let Some(places) = outside.remove(side) {
+            let _ = writeln!(text, "  {name}: {}", places.join(", "));
+        }
+    }
+    let errors: Vec<&str> = (list("parse_errors").iter())
+        .filter_map(Value::as_str)
+        .collect();
+    if !errors.is_empty() {
+        let _ = writeln!(
+            text,
+            "  parse errors ({}): a definition may be missing",
+            errors.join(" and ")
+        );
+    }
+    if let Some(why) = field(outline, "unlisted").as_str() {
+        let _ = writeln!(text, "  unlisted: {why}");
+    } else if outline_rows(file).next().is_none() {
+        text.push_str("  no definition changed\n");
+    }
+}
+
+/// What the outline's item `item` says of its uses, after its lines on its
+/// own line; `lines` gives a place's.
+fn uses_text(item: &Value, lines: &impl Fn(&Value) -> String, text: &mut String) {
+    let uses = field(item, "uses");
+    let is = |key| field(uses, key) == &Value::Bool(true);
+    let by: Vec<String> = (field(uses, "by_name").as_array().unwrap_or_default().iter())
+        .filter_map(Value::as_str)
+        .map(one_line)
+        .collect();
+    if !by.is_empty() {
+        let still = if is("still_used") { "still " } else { "" };
+        let more = if is("more") { " and more" } else { "" };
+        let _ = write!(text, "; {still}used by name in {}{more}", by.join(", "));
+        if is("ambiguous") {
+            text.push_str(" (or another of its name is)");
+        }
+    } else if is("more") {
+        text.push_str("; its name is too common to say who uses it");
+    }
+    let moved = field(uses, "moved");
+    if let Some(path) = field(moved, "path").as_str() {
+        let way = if field(moved, "side").as_str() == Some("old") {
+            "from"
+        } else {
+            "to"
+        };
+        let _ = write!(text, "; moved {way} {} {}", one_line(path), lines(moved));
+    }
+}
+
 /// A file object with hunks as unified-diff text: a sign, a mark, then
 /// the line; then its annotations' threads, when it has any.
 fn file_text(file: &Value, text: &mut String) {
@@ -2859,6 +3390,9 @@ mod tests {
             legacy: false,
             client: None,
             navigation: Navigation::default(),
+            uses: None,
+            cancelled: Cancelled::default(),
+            request: String::new(),
         }
     }
 
@@ -2951,6 +3485,53 @@ mod tests {
                 .is_some_and(|n| n.contains("kept in memory")),
             "{members}"
         );
+    }
+
+    /// A call of `outline` for its uses, as request `id`.
+    fn outline_uses(id: u32) -> Vec<u8> {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"outline","arguments":{{"uses":true}}}}}}"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_cancelled_request_reads_no_uses() {
+        let (dir, cache) = (
+            tempfile::tempdir().expect("tempdir"),
+            tempfile::tempdir().expect("tempdir"),
+        );
+        let ctx = navigating(dir.path(), cache.path());
+        let mut server = server(dir.path(), &ctx);
+        server.legacy = true;
+        server.cancelled.read(
+            br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
+        );
+        assert_eq!(server.message(&outline_uses(1)), None);
+        assert!(server.uses.is_none());
+        assert!(server.message(&outline_uses(2)).is_some());
+        assert!(server.uses.is_some());
+    }
+
+    #[test]
+    fn the_uses_it_keeps_are_let_go_while_it_waits() {
+        let (dir, cache) = (
+            tempfile::tempdir().expect("tempdir"),
+            tempfile::tempdir().expect("tempdir"),
+        );
+        let ctx = navigating(dir.path(), cache.path());
+        let mut server = server(dir.path(), &ctx);
+        server.legacy = true;
+        assert!(server.message(&outline_uses(1)).is_some());
+        server.uses.as_mut().expect("kept").until = Instant::now();
+        let (send, lines) = mpsc::sync_channel(0);
+        let client = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(send);
+        });
+        server.run(&lines, &mut Vec::new()).expect("runs");
+        assert!(server.uses.is_none());
+        client.join().expect("ends");
     }
 
     #[test]
@@ -3193,6 +3774,7 @@ mod tests {
             names,
             [
                 "changed_files",
+                "outline",
                 "file_diff",
                 "diff",
                 "list_comments",

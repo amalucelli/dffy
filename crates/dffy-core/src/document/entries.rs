@@ -1643,7 +1643,8 @@ impl<P> Document<P> {
             .unwrap_or(1)
     }
 
-    /// What the row at `pos` shows; `None` past its file's last part and
+    /// What the row at `pos` shows; `None` past its part's last row, as for
+    /// a row drawn before the file changed, past its file's last part and
     /// while it has no diff, except in part 0. Its offset is ignored.
     #[inline]
     pub fn row(&mut self, pos: Pos, arrange: impl Arrange) -> Option<Content<'_>> {
@@ -2449,9 +2450,10 @@ impl<P> Document<P> {
         Some(Reading {
             side: self.reading_of(file)?,
             opened: self.opened(file).to_vec(),
-            structural: (self.file(file))
-                .and_then(|f| f.shown_structural(self.structural))
-                .map(Arc::clone),
+            structural: self.file(file).and_then(|f| {
+                let hunks = f.shown_structural(self.structural)?;
+                Some((Arc::clone(f.diff()), Arc::clone(hunks)))
+            }),
         })
     }
 

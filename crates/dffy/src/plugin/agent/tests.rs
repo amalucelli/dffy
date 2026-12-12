@@ -1,5 +1,8 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use dffy_core::git::{ObjectId, Repo, Snapshot};
 
 use super::*;
 
@@ -12,7 +15,8 @@ const BIN: &str = "/opt/agents/bin";
 /// their programs under [`BIN`].
 fn messages() -> Value {
     let text = include_str!("../../../tests/fixtures/agent-protocol/messages.json");
-    json::parse(text.replace("@BIN@", BIN).as_bytes()).expect("JSON")
+    let text = text.replace("@BIN@", BIN).replace("@VERSION@", "0.7.0");
+    json::parse(text.as_bytes()).expect("JSON")
 }
 
 fn message(name: &str, part: &str) -> Value {
@@ -78,6 +82,13 @@ impl Stub {
     /// The stub as the plugin, with `config` as the config's `agent`, its
     /// asks reading `/`.
     fn start(&self, config: Option<&str>) -> Plugin {
+        self.start_with(Settings {
+            agent: config.map(str::to_owned),
+            ..Settings::default()
+        })
+    }
+
+    fn start_with(&self, config: Settings) -> Plugin {
         let path = self.0.path().join(PROGRAM);
         let command = move || {
             let mut command = Command::new(&path);
@@ -85,7 +96,7 @@ impl Stub {
             Ok(command)
         };
         let state = State {
-            config: config.map(str::to_owned),
+            config,
             cwd: "/".to_owned(),
         };
         Plugin::spawn(Box::new(command), state).expect("starts")
@@ -130,19 +141,32 @@ fn an_ask_carries_and_reads_what_the_protocol_says() {
         })
         .collect();
     let mut lines: Vec<&str> = progress.iter().map(String::as_str).collect();
+    // Nobody here hears what the agent says on the way.
+    let said = format!(
+        r#"{{"jsonrpc":"2.0","method":"said","params":{{"request":@ID@,"text":{}}}}}"#,
+        encoded(&message("ask", "said"))
+    );
+    lines.push(&said);
     let result = response("result", &message("ask", "result"));
     lines.push(&result);
     stub.answer("ask", &lines);
-    let plugin = stub.start(Some("codex"));
+    let plugin = stub.start_with(Settings {
+        agent: Some("codex".to_owned()),
+        model: Some("sonnet".to_owned()),
+        effort: Some("low".to_owned()),
+    });
     let request = Request::Ask {
         agent: Some("claude".to_owned()),
         prompt: prompt("ask"),
+        ends: Ends::default(),
     };
     let (_, said) = ask(&plugin, &request);
     let claude = Agent {
         name: "claude".to_owned(),
         default: false,
         mark: None,
+        still: Some("runs your own hooks".to_owned()),
+        with: Some("sonnet · low".to_owned()),
     };
     let mut expected = vec![Said::Asking(claude)];
     expected.extend(["starting…", "thinking…", "writing…"].map(|p| Said::Progress(p.to_owned())));
@@ -184,12 +208,15 @@ fn an_ask_without_an_agent_goes_to_the_default() {
     let request = Request::Ask {
         agent: None,
         prompt: "Is it?\n".to_owned(),
+        ends: Ends::default(),
     };
     let (_, said) = ask(&plugin, &request);
     let codex = Agent {
         name: "codex".to_owned(),
         default: true,
         mark: Some("read-only sandbox".to_owned()),
+        still: Some("can read your other files".to_owned()),
+        with: Some("sonnet · low".to_owned()),
     };
     assert_eq!(
         said,
@@ -204,6 +231,306 @@ fn an_ask_without_an_agent_goes_to_the_default() {
     plugin.close();
     assert!(!stub.read("initialized").contains("agent"));
     assert!(stub.read("calls").starts_with("ask {\"agent\":\"codex\","));
+}
+
+/// The model and the effort that the config names go to the plugin unread,
+/// which says which agents run with them.
+#[test]
+fn the_configs_model_and_effort_go_to_the_plugin() {
+    let stub = Stub::new();
+    let agents = r#"[{"name":"claude","with":"sonnet · low"},{"name":"custom"},{"name":"pi","with":"a\u001b"}]"#;
+    let init = format!(r#"{{"protocol":1,"agents":{agents}}}"#);
+    let init = json::parse(init.as_bytes()).expect("JSON");
+    stub.answer("initialize", &[&response("result", &init)]);
+    let config = Settings {
+        model: Some("son\"net".to_owned()),
+        effort: Some("low".to_owned()),
+        ..Settings::default()
+    };
+    let plugin = stub.start_with(config);
+    let (tx, rx) = mpsc::channel();
+    plugin.on_ready(move |ready| {
+        tx.send(ready).ok();
+    });
+    let ready = rx.recv_timeout(WAIT).expect("said").expect("ready");
+    let with: Vec<_> = ready.agents.iter().map(|of| of.with.as_deref()).collect();
+    assert_eq!(with, [Some("sonnet · low"), None, None]);
+    plugin.close();
+    let sent = stub.read("initialized");
+    let sent = json::parse(sent.trim().as_bytes()).expect("JSON");
+    let field = |key| sent.get(key).and_then(Value::as_str);
+    assert_eq!(
+        (field("agent"), field("model"), field("effort")),
+        (None, Some("son\"net"), Some("low"))
+    );
+}
+
+/// What an ask took comes before its answer, and before its failure. What
+/// isn't a number that can be so isn't known.
+#[test]
+fn an_ask_hears_what_it_took() {
+    let hear = |key: &str, value: &Value| {
+        let stub = Stub::new();
+        stub.answer("ask", &[&response(key, value)]);
+        let plugin = stub.start(None);
+        let request = Request::Ask {
+            agent: None,
+            prompt: "Is it?\n".to_owned(),
+            ends: Ends::default(),
+        };
+        let (tx, rx) = mpsc::channel();
+        let heard = move |what| {
+            tx.send(what).ok();
+        };
+        plugin.ask_in(Cwd::Worktree, &request, heard, |_| {});
+        let heard = rx.recv_timeout(WAIT).expect("heard");
+        plugin.close();
+        heard
+    };
+    let used = Used {
+        first_ms: Some(38_000),
+        turns: Some(20),
+        tokens: Some(421_100),
+        cost: Some(840_000),
+    };
+    assert_eq!(
+        hear("result", &message("took", "result")),
+        Heard::Used(used)
+    );
+    let failed = Used {
+        first_ms: None,
+        turns: Some(2),
+        tokens: Some(0),
+        cost: Some(0),
+    };
+    assert_eq!(
+        hear("error", &message("took", "error")),
+        Heard::Used(failed)
+    );
+    let odd = r#"{"text":"Fine.","took":{"turns":-1,"sent_tokens":4,"usd":"free"}}"#;
+    let odd = json::parse(odd.as_bytes()).expect("JSON");
+    assert_eq!(hear("result", &odd), Heard::Used(Used::default()));
+}
+
+/// An ask's turns go to an agent the plugin can hold to them, with what the
+/// prompt says of them, and to no other. One stopped there is heard to be.
+#[test]
+fn an_ask_has_turns_where_its_agent_is_held_to_them() {
+    let stub = Stub::new();
+    stub.answer(
+        "ask",
+        &[&response("result", &message("outOfTurns", "result"))],
+    );
+    let plugin = stub.start(None);
+    let ask = |agent: &str| {
+        let request = Request::Ask {
+            agent: Some(agent.to_owned()),
+            prompt: "Can this overflow?\n".to_owned(),
+            ends: Ends {
+                turns: Some((20, "You have 20 turns.\n")),
+                ..Ends::default()
+            },
+        };
+        let (tx, rx) = mpsc::channel();
+        let heard = move |what| {
+            tx.send(what).ok();
+        };
+        plugin.ask_in(Cwd::Worktree, &request, heard, |_| {});
+        let mut heard: Vec<Heard> = Vec::new();
+        while !matches!(heard.last(), Some(Heard::Read(_))) {
+            heard.push(rx.recv_timeout(WAIT).expect("heard"));
+        }
+        let calls = stub.read("calls");
+        let asked = calls.lines().last().and_then(|l| l.strip_prefix("ask "));
+        (
+            heard,
+            json::parse(asked.expect(&calls).as_bytes()).expect("JSON"),
+        )
+    };
+    let (heard, asked) = ask("claude");
+    assert_eq!(asked, message("outOfTurns", "params"));
+    assert!(heard.contains(&Heard::OutOfTurns), "{heard:?}");
+    let (_, asked) = ask("codex");
+    plugin.close();
+    assert_eq!(asked.get("turns"), None);
+    let prompt = asked.get("prompt").and_then(Value::as_str);
+    assert_eq!(prompt, Some("Can this overflow?\n"));
+}
+
+/// An ask whose agent mustn't read the working tree names an empty
+/// directory of its own, there while the ask runs and gone once it ends.
+#[test]
+fn an_ask_away_from_the_working_tree_runs_in_an_empty_directory() {
+    let stub = Stub::new();
+    stub.answer(
+        "ask",
+        &[r#"{"jsonrpc":"2.0","id":@ID@,"result":{"text":"Fine."}}"#],
+    );
+    let gate = stub.touch("ask.gate");
+    let plugin = stub.start(None);
+    let request = Request::Ask {
+        agent: None,
+        prompt: "Is it?\n".to_owned(),
+        ends: Ends::default(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let runs: Vec<Run> = (0..2)
+        .map(|_| {
+            let tx = tx.clone();
+            plugin.request_in(Cwd::Empty, &request, move |said| {
+                tx.send(said).ok();
+            })
+        })
+        .collect();
+    // Once the stub read both, each on a line of its own.
+    let until = Instant::now() + WAIT;
+    let dirs = loop {
+        let calls = stub.read("calls");
+        let dirs: Vec<PathBuf> = calls
+            .lines()
+            .filter_map(|l| json::parse(l.strip_prefix("ask ")?.as_bytes()).ok())
+            .filter_map(|params| Some(PathBuf::from(params.get("cwd")?.as_str()?)))
+            .collect();
+        if dirs.len() == 2 {
+            break dirs;
+        }
+        assert!(Instant::now() < until, "{calls}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_ne!(dirs[0], dirs[1], "each ask has its own");
+    for dir in &dirs {
+        assert!(dir.is_absolute(), "{}", dir.display());
+        let mode = std::fs::metadata(dir).expect("there").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(std::fs::read_dir(dir).expect("read").count(), 0);
+    }
+    std::fs::remove_file(gate).expect("open the gate");
+    let mut ended = 0;
+    while ended < runs.len() {
+        if let Said::Answered(answer) = rx.recv_timeout(WAIT).expect("an ask ends") {
+            assert!(answer.is_ok(), "{answer:?}");
+            ended += 1;
+        }
+    }
+    while dirs.iter().any(|dir| dir.exists()) {
+        assert!(Instant::now() < until, "{dirs:?} left");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    plugin.close();
+}
+
+/// The copy of a change that touches nothing, which has dffy's own files.
+fn copy() -> ChangeCopy {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).expect("utf-8")
+    };
+    git(&["init", "-q"]);
+    let tree = git(&["write-tree"]);
+    let tree = ObjectId::from_hex(tree.trim().as_bytes()).expect("an id");
+    let repo = Repo::discover(dir.path()).expect("a repository");
+    ChangeCopy::make(
+        &repo,
+        [Snapshot::Tree(tree); 2],
+        &[],
+        &AtomicBool::new(false),
+    )
+    .expect("copied")
+}
+
+/// An ask in a copy of a change runs there, and the copy is gone once it
+/// ends. What the agent says comes as it does, up to a limit. Which files
+/// it read comes just before its answer, but for those that can't be in the
+/// copy; when the plugin doesn't know, that it doesn't.
+#[test]
+fn an_ask_in_a_copy_hears_what_its_agent_says_and_reads() {
+    let stub = Stub::new();
+    let request = Request::Ask {
+        agent: None,
+        prompt: "Is it?\n".to_owned(),
+        ends: Ends::default(),
+    };
+    let plugin = stub.start(None);
+    let ask = |said: &[&str], answer: &Value| {
+        let said = said.iter().map(|text| {
+            let text = encoded(&Value::String((*text).to_owned()));
+            format!(
+                r#"{{"jsonrpc":"2.0","method":"said","params":{{"request":@ID@,"text":{text}}}}}"#
+            )
+        });
+        let mut lines: Vec<String> = said.collect();
+        lines.push(response("result", answer));
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        stub.answer("ask", &lines);
+        let (tx, rx) = mpsc::channel();
+        let heard = tx.clone();
+        plugin.ask_in(
+            copy(),
+            &request,
+            move |what| {
+                heard.send(Err(what)).ok();
+            },
+            move |said| {
+                tx.send(Ok(said)).ok();
+            },
+        );
+        let mut said = Vec::new();
+        while !matches!(said.last(), Some(Ok(Said::Answered(_)))) {
+            said.push(rx.recv_timeout(WAIT).expect("the ask ends"));
+        }
+        let calls = stub.read("calls");
+        let asked = calls.lines().last().and_then(|l| l.strip_prefix("ask "));
+        let asked = json::parse(asked.expect(&calls).as_bytes()).expect("JSON");
+        let cwd = PathBuf::from(asked.get("cwd").and_then(Value::as_str).expect("a cwd"));
+        assert_eq!(asked.get("untrusted"), Some(&Value::Bool(true)));
+        let until = Instant::now() + WAIT;
+        while cwd.exists() {
+            assert!(Instant::now() < until, "{} left", cwd.display());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        said.remove(0).expect("the agent asked");
+        assert!(said.pop().is_some_and(|said| said.is_ok()));
+        let heard = said.into_iter().map(|said| said.expect_err("not said"));
+        heard.collect::<Vec<Heard>>()
+    };
+    let files = |files: &[&str]| Heard::Read(Some(files.iter().map(|&f| f.to_owned()).collect()));
+    let words = |text: &str| Heard::Said(text.to_owned());
+    let long = "x".repeat(MAX_SAID);
+    assert_eq!(
+        ask(
+            &["One.", "Two.\nThree.", &long],
+            &message("reads", "result")
+        ),
+        [
+            words("One."),
+            words("Two.\nThree."),
+            words(&long["One.Two.\nThree.".len()..]),
+            files(&["dffy/diff/src/sum.rs.diff", "src/lib.rs", "src/sum.rs"])
+        ]
+    );
+    let odd = r#"{"text":"Fine.","read":["b.rs","/etc/passwd","../out","","b.rs","a/../../b",7]}"#;
+    assert_eq!(
+        ask(&[], &json::parse(odd.as_bytes()).expect("JSON")),
+        [files(&["b.rs"])]
+    );
+    for untold in [r#"{"text":"Fine."}"#, r#"{"text":"Fine.","read":null}"#] {
+        assert_eq!(
+            ask(&[], &json::parse(untold.as_bytes()).expect("JSON")),
+            [Heard::Read(None)]
+        );
+    }
+    let none = r#"{"text":"Fine.","read":[]}"#;
+    assert_eq!(
+        ask(&[], &json::parse(none.as_bytes()).expect("JSON")),
+        [files(&[])]
+    );
+    plugin.close();
 }
 
 /// A failed ask ends with the plugin's own words, a login hint included;
@@ -221,6 +548,7 @@ fn a_failed_ask_says_the_plugins_message() {
         let request = Request::Ask {
             agent: Some(agent.to_owned()),
             prompt: prompt("notLoggedIn"),
+            ends: Ends::default(),
         };
         ask(&plugin, &request).1.pop()
     };
@@ -263,6 +591,7 @@ fn a_cancelled_ask_asks_the_plugin_to_stop() {
     let request = Request::Ask {
         agent: None,
         prompt: prompt("cancelled"),
+        ends: Ends::default(),
     };
     let run = plugin.request(&request, move |said| {
         tx.send(said).ok();
@@ -351,6 +680,115 @@ fn an_initialize_answer_is_checked() {
     }
 }
 
+/// A plugin that can't do all that this dffy asks for is said to be old, by
+/// its version if it gives that, and isn't asked for what it can't do.
+#[test]
+fn an_old_plugin_is_said_to_be() {
+    let old = |capabilities: &str, version: &str| {
+        let answer =
+            format!(r#"{{"protocol":1,{version}"agents":[],"capabilities":{capabilities}}}"#);
+        let init = Init::decode(&json::parse(answer.as_bytes()).expect("JSON"));
+        init.expect("decodes").ready().outdated
+    };
+    let words = |version: &str| {
+        Some(format!(
+            "dffy-agent{version} is older than this dffy: update it"
+        ))
+    };
+    assert_eq!(old("{}", ""), words(""));
+    let some = r#"{"beside":true}"#;
+    assert_eq!(old(some, r#""version":"0.6.0","#), words(" 0.6.0"));
+    let all = r#"{"beside":true,"untrusted":true,"more":1}"#;
+    assert_eq!(old(all, r#""version":"0.6.0","#), None);
+
+    let stub = Stub::new();
+    let init = r#"{"protocol":1,"agents":[{"name":"claude"}],"capabilities":{}}"#;
+    let init = json::parse(init.as_bytes()).expect("JSON");
+    stub.answer("initialize", &[&response("result", &init)]);
+    let asked = ask_beside(&stub, Path::new("/tmp/beside"), r#"{"text":"Fine."}"#).1;
+    assert_eq!(asked.get("beside"), None);
+}
+
+/// A prompt ends as it's to with the plugin there is: one that says that it
+/// hands over what an agent says on the way, or one that doesn't.
+#[test]
+fn a_prompt_ends_by_what_the_plugin_hands_over() {
+    let sent = |capabilities: &str| {
+        let stub = Stub::new();
+        let init = format!(
+            r#"{{"protocol":1,"agents":[{{"name":"claude"}}],"capabilities":{capabilities}}}"#
+        );
+        let init = json::parse(init.as_bytes()).expect("JSON");
+        stub.answer("initialize", &[&response("result", &init)]);
+        stub.answer(
+            "ask",
+            &[r#"{"jsonrpc":"2.0","id":@ID@,"result":{"text":"Fine."}}"#],
+        );
+        let plugin = stub.start(None);
+        let request = Request::Ask {
+            agent: None,
+            prompt: "Is it?\n".to_owned(),
+            ends: Ends {
+                heard: "Say so once.\n",
+                unheard: "Say it all at the end.\n",
+                turns: None,
+            },
+        };
+        ask(&plugin, &request);
+        plugin.close();
+        let calls = stub.read("calls");
+        let asked = calls.lines().next().and_then(|l| l.strip_prefix("ask "));
+        let asked = json::parse(asked.expect(&calls).as_bytes()).expect("JSON");
+        let prompt = asked.get("prompt").and_then(Value::as_str);
+        prompt.expect("a prompt").to_owned()
+    };
+    assert_eq!(sent(r#"{"said":true}"#), "Is it?\nSay so once.\n");
+    for old in ["{}", r#"{"said":false}"#, r#"{"beside":true}"#] {
+        assert_eq!(sent(old), "Is it?\nSay it all at the end.\n", "{old}");
+    }
+}
+
+/// Asks `stub` with the directory `beside` to read too. What's heard of the
+/// answer, and what was sent.
+fn ask_beside(stub: &Stub, beside: &Path, answer: &str) -> (Heard, Value) {
+    let answer = json::parse(answer.as_bytes()).expect("JSON");
+    stub.answer("ask", &[&response("result", &answer)]);
+    let plugin = stub.start(None);
+    let request = Request::Ask {
+        agent: None,
+        prompt: "Is it?\n".to_owned(),
+        ends: Ends::default(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let heard = move |what| {
+        tx.send(what).ok();
+    };
+    plugin.ask_in(Place::Beside(beside.to_owned()), &request, heard, |_| {});
+    let heard = rx.recv_timeout(WAIT).expect("the ask ends");
+    plugin.close();
+    let calls = stub.read("calls");
+    let asked = calls.lines().next().and_then(|l| l.strip_prefix("ask "));
+    let asked = json::parse(asked.expect(&calls).as_bytes()).expect("JSON");
+    (heard, asked)
+}
+
+/// A directory beside the working tree is named for the agent to read, and
+/// what it read there is told by its whole path. What isn't in either isn't
+/// told.
+#[test]
+fn an_ask_names_what_to_read_beside_the_working_tree() {
+    let read = r#"{"text":"Fine.","read":["b.rs","/tmp/beside/1.diff","/tmp/beside/../x","/tmp/other","/tmp/beside"]}"#;
+    let (heard, asked) = ask_beside(&Stub::new(), Path::new("/tmp/beside"), read);
+    let files = ["/tmp/beside/1.diff", "b.rs"].map(str::to_owned);
+    assert_eq!(heard, Heard::Read(Some(files.to_vec())));
+    let field = |key| asked.get(key).and_then(Value::as_str);
+    assert_eq!(
+        (field("cwd"), field("beside")),
+        (Some("/"), Some("/tmp/beside"))
+    );
+    assert_eq!(asked.get("untrusted"), None, "it's the user's own");
+}
+
 /// The handoffs `initialize` describes, read as the protocol's messages
 /// have them: an agent on its prompt as an argument, or one whose prompt
 /// goes on the clipboard, which no ask goes to. Waiting for them doesn't
@@ -362,7 +800,8 @@ fn the_handoffs_read_as_the_protocol_says() {
     let (tx, rx) = mpsc::channel();
     let agents = tx.clone();
     plugin.on_ready(move |listed| {
-        agents.send((0, listed.map(|l| l.len().to_string()))).ok();
+        let count = |ready: Ready| format!("{} {:?}", ready.agents.len(), ready.outdated);
+        agents.send((0, listed.map(count))).ok();
     });
     for (i, config) in [None, Some("amp")].into_iter().enumerate() {
         let tx = tx.clone();
@@ -380,7 +819,7 @@ fn the_handoffs_read_as_the_protocol_says() {
     assert_eq!(
         said,
         [
-            Ok("2".to_owned()),
+            Ok("2 None".to_owned()),
             Ok(format!(
                 "{:?}",
                 Handoff {

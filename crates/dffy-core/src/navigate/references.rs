@@ -479,7 +479,7 @@ fn defines(before: &[u8]) -> bool {
 /// definition's own name (`fn f(`, `def f(`, `func f(`, `fun f(`,
 /// `function f(`) doesn't. A line-level rule: a C declaration `int f(void);`
 /// reads as a call, unless the index has it as the name's definition.
-pub(super) fn calls(before: &[u8], after: &[u8]) -> bool {
+pub(crate) fn calls(before: &[u8], after: &[u8]) -> bool {
     if defines(before) {
         return false;
     }

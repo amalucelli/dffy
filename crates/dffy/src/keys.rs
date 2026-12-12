@@ -11,7 +11,8 @@
 //! conflicts to resolve, so `o` keeps the current side there and finds a
 //! file elsewhere. A thread's keys come before a conflict's, and a
 //! go-to-definition peek's (`peek:`) before both while it has the keys, so
-//! `d` shows the definition in the diff there. The command
+//! `d` shows the definition in the diff there. The overview's page has one
+//! too (`overview:`). The command
 //! panel has a table of its own (`leader:`), whose keys mean what they mean
 //! in the diff wherever the diff binds them too.
 
@@ -98,7 +99,7 @@ actions! {
     Open Files "open" "open file or folder" "open a file, or open or close a folder, in the tree; in a peek, the definition's file at its line: its entry in the diff, else the whole file",
     Collapse Files "collapse" "collapse folder" "collapse a folder in the tree",
     ParentFolder Files "parent_folder" "parent folder" "go to the folder holding the file, in the tree",
-    GoToDefinition Navigation "go_to_definition" "go to definition" "list the names on the line last tapped, else the top line; type to narrow them, and enter shows where the one picked is defined, in the line's version, in a peek under the line. ctrl+click or alt+click on a name peeks it at once",
+    GoToDefinition Navigation "go_to_definition" "go to definition" "list the names on the line last tapped, else the top line; type to narrow them, and enter shows where the one picked is defined, in the line's version, in a peek under the line. ctrl+click or alt+click on a name peeks it at once. On a change in the outline, the peek is on the lines using it",
     ShowInDiff Peek "show_in_diff" "show in diff" "in a peek: the definition's lines in the diff, where the diff changes its file",
     OtherVersion Peek "other_version" "other version" "in a peek: the name's definitions in the diff's other version",
     References Peek "references" "definitions/uses" "in a peek: jump between the name's definitions and the lines using it, which the peek lists below them as they're found, closest files first",
@@ -108,9 +109,10 @@ actions! {
     ClosePeek Peek "close_peek" "close peek" "close the peek",
     JumpBack Navigation "jump_back" "jump back" "back to where the last jump left, with the line that was at the top at the top again: a jump is a definition opened from a peek, or a file opened from find file, the tree or the control API. The last 100 places are kept; one whose file isn't shown any more is skipped",
     JumpForward Navigation "jump_forward" "jump forward" "forward again, to where jump back left",
-    MarkViewed Files "mark_viewed" "mark viewed" "mark a file in the tree viewed",
+    MarkViewed Files "mark_viewed" "mark viewed" "mark a file in the tree viewed, or on the overview a place looked at, until its code changes; again takes the mark back",
     CloseFile Files "close_file" "close file" "close a file opened outside the diff (from find file), the one selected in the tree or else the one shown; one with comments stays",
     ToggleAllFiles Layout "toggle_all_files" "toggle all files" "the tree lists every file of the repository, the diff's changes colored among them, or the diff's files again; s in the tree then shows the other version. Folders open as you go, enter on a file outside the diff shows it whole",
+    CycleOverview Layout "cycle_overview" "overview, outline" "the change's overview, its outline, then the files again. The overview is a page to decide by: whether the change can go in, what's left to decide with the code that shows it, and a map of its parts. The outline is the file tree with the code first, each file opening with l or enter to the functions and types it changes and what uses them, then tests, docs and other files in folded groups",
     TreeWider Files "tree_wider" "widen tree" "widen the tree",
     TreeNarrower Files "tree_narrower" "narrow tree" "narrow the tree",
     CycleLayout Layout "cycle_layout" "cycle layout" "layout: split, unified, then auto (split on wide screens); while selecting, the side copied; in file view, the side read",
@@ -158,12 +160,22 @@ actions! {
     Resolve Comments "resolve" "resolve thread" "on a thread: resolve it, or reopen it",
     Adopt Comments "adopt" "make it yours" "on a thread: someone else's comments in it not posted, as an agent's, become your drafts, which posting sends under your name",
     ApplySuggestion Comments "apply_suggestion" "apply suggestion" "on a thread: put its suggestion, the one last clicked or else its last, in place of the lines it's on in the working tree, refused when they changed since; an unstaged change, which discard undoes. On one applied already, put back the lines it replaced",
-    FixWithAgent Agents "fix_with_agent" "fix with agent" "on a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it",
+    FixWithAgent Agents "fix_with_agent" "fix with agent" "on a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it. On the overview, a box opens for what to change of the decision selected: enter makes it a thread with what the agent said, to hand over once nothing is left to decide, and esc doesn't",
     SendOpenThreads Agents "send_open_threads" "send open threads" "take a checkpoint, then hand over as fix with agent does, to a listening session or your coding agent, every open thread of yours in view (those you started or replied in) to change what each asks and reply in each; since checkpoint then shows its turn",
     ConfirmSendOpenThreads Agents "confirm_send_open_threads" "send open threads…" "send open threads, asking first and naming the session or the new agent they go to: enter sends, any other key keeps them. With several sessions and none of them clear, the list to pick from opens instead",
+    SortOutline Agents "sort_outline" "sort outline with AI" "have a coding agent, through the agent plugin dffy-agent, sort the outline's changes into groups by risk, explain each and leave the problems it finds as threads kept private. It sends the agent their code, so it asks first: enter sends, any other key keeps it. With the changes sorted, the outline shows the groups or its files again; enter on the groups' first row sorts them again, asking too. On the overview it does what read_change does. esc stops a run (experimental, see agent)",
+    ReadChange Overview "read_change" "read the change" "on the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. esc stops it (experimental, see agent)",
+    AcceptDecision Overview "accept_decision" "accept decision" "on the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back",
+    AskAuthor Overview "ask_author" "ask the author" "on the overview of a review: ask its author about the decision selected, in a draft on its code that posts with your review. A box opens with the question first, for you to change: enter drafts it, esc doesn't. Again deletes the draft",
+    UndoDecision Overview "undo_decision" "undo decision" "on the overview: take back what you did about the decision selected",
+    ShowDetails Overview "show_details" "overview details" "on the overview: its details, such as the places to look at, what could break and what its authors say, or what's to decide again",
+    ScrollProofDown Overview "scroll_proof_down" "scroll its code down" "on the overview: scroll the code of the decision selected down",
+    ScrollProofUp Overview "scroll_proof_up" "scroll its code up" "on the overview: scroll the code of the decision selected up",
+    RunChecks Overview "run_checks" "run checks" "on the overview: run your checks, the commands that git's config names as dffy.check, on the code the diff shows. It lists them and asks first when one is new to you: enter runs them. esc stops them",
+    CopyMap Overview "copy_map" "copy the map" "on the overview: copy the map, the change's parts and which import which, as Markdown with a Mermaid flowchart that code hosts such as GitHub draw, for a pull request's description",
     OpenOnHost Comments "open_on_host" "open thread on host" "on a thread: open it on its code host, in the browser",
     ClearResolved Comments "clear_resolved" "delete resolved threads" "delete the resolved threads shown, after a y/n; on a code host's review only what isn't posted, as the host's threads would come back",
-    CommentInEditor Comments "comment_in_editor" "continue in editor" "write in $EDITOR: your draft in the focused thread, else a reply to it, else a comment on the line; ctrl+g does it from the text box",
+    CommentInEditor Comments "comment_in_editor" "continue in editor" "write in $EDITOR: your draft in the focused thread, else a reply to it, else a comment on the line; ctrl+g does it from the text box. On the overview, what you asked for",
     CommentedFiles Files "commented_files" "files with comments" "the tree shows only the files with comments, or every file; f/F and n/N keep to them. In the comments panel, it steps through all threads, open ones, drafts and resolved ones, and its capital steps back",
     ReviewPull Review "review_pull" "update the review" "on a review a review plugin opened, fetch its new commits and threads and show them in place (experimental, see review)",
     ReviewPost Review "review_post" "post the review" "on a review a review plugin opened, open the dialog that posts your drafts, replies and resolves as a review (experimental, see review)",
@@ -185,16 +197,19 @@ pub(crate) enum Table {
     Conflict,
     /// While a go-to-definition peek has the keys.
     Peek,
+    /// On the overview's page.
+    Overview,
     Leader,
 }
 
 impl Table {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Main,
         Self::Tree,
         Self::Thread,
         Self::Conflict,
         Self::Peek,
+        Self::Overview,
         Self::Leader,
     ];
 
@@ -206,12 +221,15 @@ impl Table {
             Self::Thread => "thread:",
             Self::Conflict => "conflict:",
             Self::Peek => "peek:",
+            Self::Overview => "overview:",
             Self::Leader => "leader:",
         }
     }
 }
 
-use Table::{Conflict as Cf, Leader as L, Main as M, Peek as P, Thread as Th, Tree as T};
+use Table::{
+    Conflict as Cf, Leader as L, Main as M, Overview as O, Peek as P, Thread as Th, Tree as T,
+};
 
 /// The defaults: `(table, key, action)`. The leader's are in the order the
 /// command panel lists them within a group.
@@ -287,6 +305,20 @@ const DEFAULTS: &[(Table, &str, Action)] = &[
     (P, "i", Action::UsesInDiff),
     (P, "esc", Action::ClosePeek),
     (P, "q", Action::ClosePeek),
+    (O, "enter", Action::Open),
+    (O, "l", Action::Open),
+    (O, "h", Action::Collapse),
+    (O, "v", Action::MarkViewed),
+    (O, "f", Action::FixWithAgent),
+    (O, "R", Action::ReadChange),
+    (O, "a", Action::AcceptDecision),
+    (O, "c", Action::AskAuthor),
+    (O, "u", Action::UndoDecision),
+    (O, "tab", Action::ShowDetails),
+    (O, "J", Action::ScrollProofDown),
+    (O, "K", Action::ScrollProofUp),
+    (O, "r", Action::RunChecks),
+    (O, "y", Action::CopyMap),
     (T, "enter", Action::Open),
     (T, "l", Action::Open),
     (T, "right", Action::Open),
@@ -295,6 +327,7 @@ const DEFAULTS: &[(Table, &str, Action)] = &[
     (T, "v", Action::MarkViewed),
     (T, "x", Action::CloseFile),
     (T, "a", Action::ToggleAllFiles),
+    (M, ":", Action::CycleOverview),
     (T, "+", Action::TreeWider),
     (T, "-", Action::TreeNarrower),
     (M, "s", Action::CycleLayout),
@@ -325,6 +358,7 @@ const DEFAULTS: &[(Table, &str, Action)] = &[
     (M, "V", Action::MoveThread),
     (M, "a", Action::AskAgent),
     (M, "h", Action::ConfirmSendOpenThreads),
+    (M, "`", Action::SortOutline),
     (M, "E", Action::CommentInEditor),
     // In the order of the actions, as `dffy config --default` lists them.
     (Th, "y", Action::CopyPrompt),
@@ -357,6 +391,7 @@ const DEFAULTS: &[(Table, &str, Action)] = &[
     (L, "x", Action::Expand),
     (L, "B", Action::ToggleStatusBar),
     (L, "=", Action::ToggleAllFiles),
+    (L, ":", Action::CycleOverview),
     (L, "d", Action::ToggleSyntax),
     (L, "r", Action::ToggleRendered),
     (L, "I", Action::ToggleWhitespace),
@@ -392,6 +427,7 @@ const DEFAULTS: &[(Table, &str, Action)] = &[
     (L, "a", Action::AskAgent),
     (L, "&", Action::FixWithAgent),
     (L, "^", Action::SendOpenThreads),
+    (L, "`", Action::SortOutline),
     (L, "-", Action::ClearResolved),
     (L, ".", Action::OpenTerminal),
     (L, "S", Action::SuggestChange),
@@ -407,6 +443,7 @@ const DEFAULTS: &[(Table, &str, Action)] = &[
 pub(crate) enum Group {
     Navigation,
     Peek,
+    Overview,
     Files,
     Layout,
     Diff,
@@ -421,9 +458,10 @@ pub(crate) enum Group {
 }
 
 impl Group {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Navigation,
         Self::Peek,
+        Self::Overview,
         Self::Files,
         Self::Layout,
         Self::Diff,
@@ -441,6 +479,7 @@ impl Group {
         match self {
             Self::Navigation => "Navigation",
             Self::Peek => "In a peek",
+            Self::Overview => "The overview",
             Self::Files => "Files/tree",
             Self::Layout => "Layout",
             Self::Diff => "Diff",
@@ -465,7 +504,9 @@ impl Group {
             Self::Changes | Self::Modes => Tab::Git,
             Self::Copy => Tab::Copy,
             Self::Comments | Self::Agents | Self::Review => Tab::Review,
-            Self::General => Tab::General,
+            // The tab with the most room: the longest one is how tall the
+            // box is.
+            Self::Overview | Self::General => Tab::General,
         }
     }
 }
@@ -554,6 +595,7 @@ impl Action {
             Self::CommentedFiles => "Files with comments",
             Self::CloseFile => "Close file",
             Self::ToggleAllFiles => "All files",
+            Self::CycleOverview => "Overview, outline",
             Self::Comments => "Comments panel",
             Self::OpenReview => "Open review…",
             Self::SinceLastReview => "Since last review",
@@ -564,6 +606,14 @@ impl Action {
             Self::AskAgent => "Ask agent",
             Self::FixWithAgent => "Fix with agent",
             Self::SendOpenThreads => "Send open threads to agent",
+            Self::SortOutline => "Sort outline with AI",
+            Self::ReadChange => "Read the change with AI",
+            Self::AcceptDecision => "Accept decision",
+            Self::AskAuthor => "Ask the author",
+            Self::UndoDecision => "Undo decision",
+            Self::ShowDetails => "Overview details",
+            Self::RunChecks => "Run checks",
+            Self::CopyMap => "Copy the map",
             Self::ClearResolved => "Delete resolved threads…",
             Self::Help => "All keys",
             other => other.label(),
@@ -622,6 +672,7 @@ impl Action {
             Self::MarkViewed => "mark viewed",
             Self::CloseFile => "close file",
             Self::ToggleAllFiles => "all files",
+            Self::CycleOverview => "overview, outline",
             Self::TreeWider => "wider tree",
             Self::TreeNarrower => "narrower tree",
             Self::CycleLayout => "layout",
@@ -672,6 +723,16 @@ impl Action {
             Self::FixWithAgent => "fix with agent",
             Self::SendOpenThreads => "send open threads",
             Self::ConfirmSendOpenThreads => "send open threads, asking first",
+            Self::SortOutline => "sort outline with AI",
+            Self::ReadChange => "read the change",
+            Self::AcceptDecision => "accept decision",
+            Self::AskAuthor => "ask the author",
+            Self::UndoDecision => "undo decision",
+            Self::ShowDetails => "overview details",
+            Self::ScrollProofDown => "scroll its code down",
+            Self::ScrollProofUp => "scroll its code up",
+            Self::RunChecks => "run checks",
+            Self::CopyMap => "copy the map",
             Self::OpenOnHost => "open on host",
             Self::ClearResolved => "delete resolved threads",
             Self::CommentInEditor => "continue in editor",
@@ -822,6 +883,7 @@ pub(crate) struct Keys {
     thread: Vec<(Chord, Action)>,
     conflict: Vec<(Chord, Action)>,
     peek: Vec<(Chord, Action)>,
+    overview: Vec<(Chord, Action)>,
     leader: Vec<(Chord, Action)>,
 }
 
@@ -837,6 +899,7 @@ impl Default for Keys {
             thread: Vec::new(),
             conflict: Vec::new(),
             peek: Vec::new(),
+            overview: Vec::new(),
             leader: Vec::new(),
         };
         for &(table, key, action) in DEFAULTS {
@@ -855,6 +918,7 @@ impl Keys {
             Table::Thread => &mut self.thread,
             Table::Conflict => &mut self.conflict,
             Table::Peek => &mut self.peek,
+            Table::Overview => &mut self.overview,
             Table::Leader => &mut self.leader,
         }
     }
@@ -866,6 +930,7 @@ impl Keys {
             Table::Thread => &self.thread,
             Table::Conflict => &self.conflict,
             Table::Peek => &self.peek,
+            Table::Overview => &self.overview,
             Table::Leader => &self.leader,
         }
     }
@@ -877,8 +942,8 @@ impl Keys {
 
     /// Applies a `keybind` value: `<key>=<action>`, `<key>=unbind`, either
     /// with `tree:` before the key for the tree's table, `thread:` for the
-    /// thread's, `conflict:` for the conflict's, `peek:` for a peek's or
-    /// `leader:` for the command panel.
+    /// thread's, `conflict:` for the conflict's, `peek:` for a peek's,
+    /// `overview:` for the overview's or `leader:` for the command panel.
     pub(crate) fn bind(&mut self, value: &str) -> Result<(), Invalid> {
         // At the last `=`, so `==` binds the `=` key.
         let Some((key, action)) = value.rsplit_once('=').filter(|(k, _)| !k.is_empty()) else {
@@ -892,6 +957,7 @@ impl Keys {
             Table::Thread,
             Table::Conflict,
             Table::Peek,
+            Table::Overview,
             Table::Leader,
         ];
         let (table, key) = tables
@@ -996,6 +1062,20 @@ impl Keys {
         self.in_table(Table::Peek, action)
     }
 
+    /// The action of `key` with `mods` on the overview's page, which takes
+    /// the key before [`Keys::action`]: only a key bound exactly.
+    pub(crate) fn overview_action(&self, key: Key, mods: Mods) -> Option<Action> {
+        let chord = Chord { key, mods };
+        (self.overview.iter())
+            .find(|(c, _)| *c == chord)
+            .map(|&(_, a)| a)
+    }
+
+    /// The keys bound to `action` on the overview's page.
+    pub(crate) fn overview_chords(&self, action: Action) -> impl Iterator<Item = Chord> + '_ {
+        self.in_table(Table::Overview, action)
+    }
+
     fn in_table(&self, table: Table, action: Action) -> impl Iterator<Item = Chord> + '_ {
         self.table(table)
             .iter()
@@ -1044,7 +1124,8 @@ pub(crate) fn render_defaults(c: &mut Canvas) {
          do keys pressed while a comment thread is focused, in the thread's table (thread:), \
          then while the file at the cursor has conflicts to resolve, in the conflict's table \
          (conflict:). Keys pressed while a go-to-definition peek has the keys look in its table \
-         (peek:) before any other. The command panel the leader key opens has its own table too, set with \
+         (peek:) before any other, and keys pressed on the overview's page in its table (overview:). \
+         The command panel the leader key opens has its own table too, set with \
          leader: (keybind = leader:z=toggle_wrap); within a group, the panel lists its entries in this order.",
     );
     let defaults = Keys::default();
@@ -1078,6 +1159,7 @@ mod tests {
             .chain(&keys.thread)
             .chain(&keys.conflict)
             .chain(&keys.peek)
+            .chain(&keys.overview)
             .chain(&keys.leader)
         {
             assert_eq!(Chord::parse(&chord.name()).ok(), Some(*chord), "{chord:?}");

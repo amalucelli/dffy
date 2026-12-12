@@ -18,7 +18,7 @@ use crate::git::Repo;
 /// import the other's. TypeScript, TSX and JavaScript import each other,
 /// and C++ includes headers, which are C's (`.h`), and that C++ files
 /// implement.
-pub(super) fn shares_definitions(from: &str, of: &str) -> bool {
+pub(crate) fn shares_definitions(from: &str, of: &str) -> bool {
     const FAMILIES: [&[&str]; 2] = [&["javascript", "typescript", "tsx"], &["c", "cpp"]];
     from == of
         || FAMILIES
@@ -672,7 +672,7 @@ fn go_aliased_imports(text: &[u8]) -> Vec<(Option<Vec<u8>>, &[u8])> {
 
 /// Whether a re-export indexed in the file at `path` is one: a Python
 /// module's relative imports re-export only in a package's `__init__.py`.
-pub(super) fn reexports(path: &BStr) -> bool {
+pub(crate) fn reexports(path: &BStr) -> bool {
     let name = &path[folder(path).len()..];
     !(name.ends_with(b".py") || name.ends_with(b".pyi")) || name.starts_with(b"__init__.")
 }

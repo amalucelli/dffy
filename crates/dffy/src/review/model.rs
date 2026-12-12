@@ -561,6 +561,39 @@ impl Comments {
         }
     }
 
+    /// The branch a thread someone else starts now is on, as it goes to
+    /// [`Comments::file`]: none in a review session's, which keeps no
+    /// branches apart.
+    pub(crate) fn others_branch(&self) -> Option<&str> {
+        self.branch.as_deref().filter(|_| !self.session)
+    }
+
+    /// The file a thread you start now goes in, and the branch it's on.
+    pub(crate) fn for_yours(&self) -> (&Path, Option<&str>) {
+        let file = match &self.local {
+            Some(local) if self.new_local => local,
+            _ => &self.path,
+        };
+        (file, self.branch.as_deref().filter(|_| self.branched()))
+    }
+
+    /// The id that the comment which had `id` has now: another once its
+    /// thread moved to a review's file. `None` when it's gone.
+    pub(crate) fn now_at<'a>(&'a self, id: &'a str) -> Option<&'a str> {
+        let all = || self.review.comments.iter().chain(&self.others);
+        all()
+            .find(|c| c.id == id)
+            .or_else(|| all().find(|c| c.moved_from.as_deref() == Some(id)))
+            .map(|c| c.id.as_str())
+    }
+
+    /// The review's own description, as its host has it.
+    pub(crate) fn description(&self) -> Option<&str> {
+        self.general()
+            .find(|c| c.kind.as_deref() == Some("description"))
+            .map(|c| c.text.as_str())
+    }
+
     /// The comments file.
     pub(crate) fn file(&self) -> &Path {
         &self.path

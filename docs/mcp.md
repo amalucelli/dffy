@@ -4,7 +4,7 @@
 
 Its tools let an agent:
 
-- list the files a diff changes, then read the diffs it needs a page at a time, as the header and file objects of `dffy --json` ([json.md](json.md));
+- list the files a diff changes, and the functions and types it changes in them, then read the diffs it needs a page at a time, as the header and file objects of `dffy --json` ([json.md](json.md));
 - read the review comments on the code ([comments.md](comments.md)), get a thread as a prompt, and reply in it;
 - drive the viewer the user has open: show a line or a thread, read the selection, apply a suggestion ([Viewer tools](#viewer-tools)).
 
@@ -57,6 +57,7 @@ It matters most in Claude Code, which can defer MCP tools until the agent search
 | Tool | Returns | Use it |
 |---|---|---|
 | `changed_files` | A page of file objects without hunks: path, status, counts, language. | First, to see what changed and how much. Cheap even for thousands of files. |
+| `outline` | A page of file objects without hunks, each with the definitions its changes add, change or remove, and when asked what uses them. | To see what a large change touches before reading any of it. |
 | `file_diff` | One file object with its hunks and lines. | Next, for each file that matters. |
 | `diff` | Several file objects with hunks, in path order. | For a small change, or everything under a few paths. |
 | `list_comments` | Review comments, thread by thread. | To read what reviewers said, or a local review's notes. |
@@ -70,7 +71,7 @@ These inputs work the same across the diff tools:
 | Input | Meaning |
 |---|---|
 | `range` | Revisions, as `git diff` takes them: `"main..HEAD"`, `"main...HEAD"`, `"HEAD~3"`, `"v1.0 v2.0"`. One string split at spaces, or an array. Without it, the uncommitted changes: `HEAD` against the working tree, untracked files included, as plain `dffy` shows. With `default-diff = unstaged` in the config, the unstaged changes. |
-| `since_checkpoint` | `changed_files` and `file_diff` only, instead of `range`. `"latest"` compares the latest [checkpoint](git.md#checkpoints) with the working tree, and a number compares that checkpoint, as `dffy --since-checkpoint` does. This is what an agent changed since the user handed over their review. It's a tool error together with `range`, or when the checkpoint doesn't exist. |
+| `since_checkpoint` | `changed_files`, `outline` and `file_diff` only, instead of `range`. `"latest"` compares the latest [checkpoint](git.md#checkpoints) with the working tree, and a number compares that checkpoint, as `dffy --since-checkpoint` does. This is what an agent changed since the user handed over their review. It's a tool error together with `range`, or when the checkpoint doesn't exist. |
 | `path`, `paths` | Relative to the repository root, as file objects give them. `paths` matches whole path components (`src` matches `src/lib.rs`, not `srcs/`) and takes no globs. |
 | `syntax` | With `true`, a file whose changes are only formatting gets `classification: "formatting_only"`, and one whose changes are only moved code gets `"moved_only"`. Its lines are marked `reformatted` or `moved`. An agent can skip such files, or read them knowing nothing was edited ([json.md](json.md#files)). |
 
@@ -95,6 +96,50 @@ These inputs work the same across the diff tools:
 | `files` | Summary file objects, as `dffy --json --stat` writes them ([json.md](json.md#summaries)). |
 | `total_files` | How many files the whole diff changes. |
 | `counts` | As given. With `false`, for a very large range, each file object has `added` and `removed` null, `binary` and `too_large` false, and a language guessed from its name alone. |
+
+### `outline`
+
+| Input | Default | Meaning |
+|---|---|---|
+| `range` | uncommitted changes | What to compare. |
+| `since_checkpoint` | | As for `changed_files`. |
+| `paths` | all | Only files under these paths. |
+| `groups` | `code` | Which files: any of `code`, `tests`, `docs` and `other` ([json.md](json.md#outlines)). One string split at spaces, or an array. A script that only its `#!` line says is code is in `other`. |
+| `uses` | `false` | Add to each item who uses it by name in the changed code, and where it moved ([below](#uses)). |
+| `limit` | 50 | Files per page, 1 to 200. |
+| `cursor` | | The previous page's `next_cursor`. |
+
+```json
+{"header":{…},"files":[{"type":"file","path":"src/cli.rs",…,"outline":{"group":"code","unlisted":null,"parse_errors":[],"items":[{"id":"function:early_flags","mark":"declaration_changed",…},…],"outside":[]},"hunks":null},…],"total_files":11,"groups":{"code":11,"tests":8,"docs":8,"other":1},"remaining":0,"next_cursor":null}
+```
+
+| Field | Meaning |
+|---|---|
+| `files` | File objects, as `dffy --json --outline --stat` writes them ([json.md](json.md#outlines)). |
+| `total_files` | How many files are in the groups asked for, on every page. |
+| `groups` | How many files the diff changes in each group, listed or not. |
+| `remaining` | How many entries of the last file's `items` and `outside` are left to the next page, which starts with that file again and holds only those. |
+
+#### Uses
+
+With `uses: true`, each item has `uses`, which `--json` never writes:
+
+```json
+{"id":"function:pick_one","mark":"new",…,"uses":{"by_name":["src/b.rs function:run","src/b.rs"],"more":false,"ambiguous":false,"still_used":false,"moved":null}}
+```
+
+| Field | Meaning |
+|---|---|
+| `by_name` | The changed code that uses the item: the path of its file, then a space and the `id` of the item it's in, or the path alone for lines in no item. Other files come first. At most 20. |
+| `more` | More use it than those listed. With an empty `by_name`, the changed code has the name too often to say who uses it, and `still_used` is `false`. |
+| `ambiguous` | Another item in the diff has its name, so some of these may use that one. |
+| `still_used` | The item is removed, and changed code still uses it. A use that seems to mean another item in the diff with the same name, one that isn't removed, doesn't count. |
+| `moved` | For a `new` or a `removed` item, the `removed` or the `new` one with the same text, `kind` and `container`, its other half: `path`, `id`, `side`, `start` and `end`. `null` without one. A removed item may have moved and be `still_used`. |
+
+- The changed code is the lines the diff adds. For an item that's removed, or whose declaration changed, it's also the calls on the lines the diff keeps of the functions it changes.
+- Names are matched, not resolved, as `definitions` matches them. A use that says too little isn't listed, and neither is one in code the diff leaves alone, so an empty `by_name` doesn't mean that nothing uses the item. `definitions` with `references: true` finds its uses in the whole repository.
+- Every code file of the diff is read, tests included, whatever `paths` and `groups` say. The result is kept for the next calls on the same diff, and let go after 10 minutes without one.
+- A diff that changes over 3000 code files is a tool error.
 
 ### `file_diff`
 
@@ -331,17 +376,31 @@ M long.txt +12 -12
 [truncated: 30 more lines; next_cursor: … (pass it as cursor, with the same arguments)]
 ```
 
+For `outline`, the text is each file's status line, then a line per item: its mark, its id and its lines, `old` before a removed item's. Members are indented under their type. With `uses`, what uses an item and where it moved come after its lines. The changed lines in no item come last, the old side's and then the new one's:
+
+```
+11 files (code) changed in HEAD^!; in other groups: tests 8, docs 8, other 1
+M src/cli.rs +15 -22
+  body_only function:with_review 56-82
+  declaration_changed function:early_flags 115-131; used by name in src/lib.rs function:run
+  struct:Global 187-212
+    declaration_changed field:Global:review 208
+  removed function:review_name old 215-217; moved to src/plugin.rs 40-42
+  outside, old lines: 12
+  outside, new lines: 12, 889
+```
+
 With `comments: true`, a file's text ends with its threads: each annotation's place (`a1 on new line 1:`, or `lines not found`), then each comment's author, time and text.
 
 For `list_comments`, the text is the listing of `dffy comments` ([comments.md](comments.md#reading-dffy-comments)) under a count of the comments. Each thread in `placed` is headed with where it is now (`src/lib.rs:12-14, now :15-17`, or `lines not found`). For `thread_prompt`, the text is the prompt.
 
 ## Paging and truncation
 
-- `changed_files` and `diff` return files in the order printed output lists them (git's path order, renames paired). `next_cursor` is null on the last page.
+- `changed_files`, `outline` and `diff` return files in the order printed output lists them (git's path order, renames paired). `next_cursor` is null on the last page.
 - `file_diff` and `diff` cut a long file at a hunk boundary. A hunk too large for one result is cut at a line boundary. A cut hunk gets `old_start`, `old_lines`, `new_start` and `new_lines` for the lines it holds, so every hunk is consistent on its own. Read in order, a file's parts hold each line once.
 - Every result holds at least one line or one file, so following `next_cursor` always reaches the end.
 - A cursor is opaque. It continues only the request that returned it: the same tool and arguments, except `cursor`, `limit`, `max_files` and the line limits, which may change between pages.
-- A cursor is refused with a tool error when its request's arguments differ, or when the diff changed since. The diff changes when a revision now names another commit, a file joins or leaves the list, or, for `file_diff`, the file's content changes. For `list_comments`, the list changes when a comment is added or removed. Call again without `cursor` to start over.
+- A cursor is refused with a tool error when its request's arguments differ, or when the diff changed since. The diff changes when a revision now names another commit, a file joins or leaves the list, or, for `file_diff` and an `outline` page that goes on inside a file, what it says of that file changes. For `list_comments`, the list changes when a comment is added or removed. Call again without `cursor` to start over.
 
 ## Limits
 
@@ -349,7 +408,9 @@ For `list_comments`, the text is the listing of `dffy comments` ([comments.md](c
 |---|---|---|
 | Line text per file in a result | 64KB past its first line | The file is cut there, as for `max_lines`. A single line longer than that is returned whole. |
 | Line text per `diff` result | 64KB | The remaining files move to the next page. |
-| Files per page | `limit` (at most 5000), `max_files` (at most 200) | `next_cursor`. |
+| Items per `outline` result | 32KB of their JSON | The rest moves to the next page, a file cut where it must be. |
+| Code files in a diff for `outline` with `uses` | 3000 | A tool error. |
+| Files per page | `limit` (at most 5000, or 200 for `outline`), `max_files` (at most 200) | `next_cursor`. |
 
 The limits of `--json` apply too: binary files, files of 64MB or more, and the syntax diff's size and time limits ([json.md](json.md#limits)).
 
@@ -369,5 +430,6 @@ The limits of `--json` apply too: binary files, files of 64MB or more, and the s
 | Tool errors | Bad arguments, unknown revisions and stale cursors are tool results with `isError: true` and a message the model can act on. |
 | Unknown tool | Protocol error -32602. |
 | Ordering | Requests are answered one at a time, in order. |
+| Cancelling | A request that `notifications/cancelled` names before it's answered gets no answer. An `outline` reading `uses` stops; anything else runs to its end. |
 | Shutdown | The server exits when stdin closes. |
 | Logging | Only protocol messages go to stdout. |

@@ -1,0 +1,14 @@
+{"type":"session","version":3,"id":"01a1fa21-3264-713b-a9e2-bbc29df88f2e","timestamp":"2026-11-20T18:04:02.021Z","cwd":"/work"}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending","timestamp":1795000000001}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"Where does it add?"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":1}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"{\"summary\":\"Sums no longer wrap.\"}\n{\"decision\":{\"stake\":\"API\","}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"\"says\":\"Sums that don't fit fail now.\",\"proof\":[{\"path\":\"src/sum.rs\",\"lines\":\"2\"}]}}\n{\"do"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"ne\":true}"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":1,"content":"{\"summary\":\"Sums no longer wrap.\"}\n{\"decision\":{\"stake\":\"API\",\"says\":\"Sums that don't fit fail now.\",\"proof\":[{\"path\":\"src/sum.rs\",\"lines\":\"2\"}]}}\n{\"done\":true}"}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Where does it add?"},{"type":"text","text":"{\"summary\":\"Sums no longer wrap.\"}\n{\"decision\":{\"stake\":\"API\",\"says\":\"Sums that don't fit fail now.\",\"proof\":[{\"path\":\"src/sum.rs\",\"lines\":\"2\"}]}}\n{\"done\":true}"}],"stopReason":"stop","usage":{"input":30,"output":60,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.01}},"timestamp":1795000000004}}
+{"type":"turn_end","message":{"role":"assistant","content":[],"stopReason":"stop"},"toolResults":[]}
+{"type":"agent_end","messages":[],"willRetry":false}
+{"type":"agent_settled","aborted":false}

@@ -42,6 +42,7 @@ pub(super) mod marks;
 pub(super) mod raised;
 pub(super) mod settle;
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
@@ -234,6 +235,18 @@ impl Read {
             let _ = write!(out, " · {} unread", thousands(self.of - self.opened));
         }
         out
+    }
+
+    /// [`Read::so_far`] for a status bar: `12 given, 3 opened of 95`.
+    pub(crate) fn brief(self) -> String {
+        let of = thousands(self.of);
+        match self.apart {
+            Some([given, opened]) => {
+                let [given, opened] = [given, opened].map(thousands);
+                format!("{given} given, {opened} opened of {of}")
+            }
+            None => format!("{} given or opened of {of}", thousands(self.opened)),
+        }
     }
 
     /// While agents read: `12 given · 3 opened of 95 files`.
@@ -601,14 +614,20 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    pub(crate) fn of(overview: &Overview) -> Self {
+    /// Of `overview`'s change, or of its files `only`.
+    pub(crate) fn of(overview: &Overview, only: Option<&HashSet<BString>>) -> Self {
         let files = overview.files();
-        let touches = overview.touches().into_iter().map(|of| {
-            let paths = of.files.iter().map(|&file| files[file].path.clone());
-            (of.what, paths.collect())
+        let keep = |path: &BString| only.is_none_or(|only| only.contains(path));
+        let touches = overview.touches().into_iter().filter_map(|of| {
+            let paths = of.files.iter().map(|&file| &files[file].path);
+            let paths: Vec<BString> = paths.filter(|path| keep(path)).cloned().collect();
+            (!paths.is_empty()).then_some((of.what, paths))
         });
         Self {
-            size: *overview.size(),
+            size: match only {
+                Some(only) => overview.size_of(|path| only.contains(path)),
+                None => *overview.size(),
+            },
             touches: touches.collect(),
         }
     }

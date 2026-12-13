@@ -226,6 +226,10 @@ fn the_first_run_of_the_checks_is_asked_about() {
 #[test]
 fn without_checks_the_page_says_how_to_have_some() {
     let mut f = Fixture::new();
+    f.keys(":");
+    f.has("whether it works: no checks set up · see");
+    f.has("docs/checks.md");
+    f.press(Key::Esc);
     f.details();
     let how = "none set up: git config --add dffy.check 'test: …' adds one";
     f.has(how);
@@ -798,7 +802,8 @@ fn a_change_not_read_has_what_dffy_is_sure_of() {
         "1 table changed",
         "Dependencies  2 files",
         "Size          +22 -7 in 9 files",
-        "whether it works, or is what you asked for",
+        "whether it works: r runs your checks",
+        "whether it's what you asked for",
         "+ fresh",
     ] {
         f.has(text);

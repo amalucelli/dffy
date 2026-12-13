@@ -125,7 +125,7 @@ These inputs work the same across the diff tools:
 With `uses: true`, each item has `uses`, which `--json` never writes:
 
 ```json
-{"id":"function:pick_one","mark":"new",…,"uses":{"by_name":["src/b.rs function:run","src/b.rs"],"more":false,"ambiguous":false,"still_used":false,"moved":null}}
+{"id":"function:pick_one","mark":"new",…,"uses":{"by_name":["src/b.rs function:run","src/b.rs"],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":null}}
 ```
 
 | Field | Meaning |
@@ -133,6 +133,7 @@ With `uses: true`, each item has `uses`, which `--json` never writes:
 | `by_name` | The changed code that uses the item: the path of its file, then a space and the `id` of the item it's in, or the path alone for lines in no item. Other files come first. At most 20. |
 | `more` | More use it than those listed. With an empty `by_name`, the changed code has the name too often to say who uses it, and `still_used` is `false`. |
 | `ambiguous` | Another item in the diff has its name, so some of these may use that one. |
+| `shared` | How many other items in the diff have its name and make it `ambiguous`: 0 when it isn't. Past 64 others with the name it's 65, for more than 64. |
 | `still_used` | The item is removed, and changed code still uses it. A use that seems to mean another item in the diff with the same name, one that isn't removed, doesn't count. |
 | `moved` | For a `new` or a `removed` item, the `removed` or the `new` one with the same text, `kind` and `container`, its other half: `path`, `id`, `side`, `start` and `end`. `null` without one. A removed item may have moved and be `still_used`. |
 

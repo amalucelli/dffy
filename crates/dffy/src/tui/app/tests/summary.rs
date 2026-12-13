@@ -453,6 +453,75 @@ fn a_change_one_run_reads_has_no_pieces() {
     );
 }
 
+/// Of a large change whose `web` part runs a program: its pieces, `core`
+/// first, then `web`.
+fn large_with_a_power() -> Fixture {
+    let f = large([17_000, 16_000]);
+    let web = f.dir.path().join("web/mod.rs");
+    let runs = "use std::process::Command;\n\npub fn run() {\n    Command::new(\"git\").arg(\"status\");\n}\n";
+    let code = format!("{runs}{}", "pub fn f() {}\n".repeat(16_000));
+    std::fs::write(web, code).expect("write");
+    Fixture::open(f.dir, &[], (140, 40))
+}
+
+/// A piece's page says what dffy is sure of in the piece's files alone:
+/// their size and their facts. The checks are the whole change's, and say
+/// so.
+#[test]
+fn a_pieces_page_is_of_its_own_files() {
+    let mut f = large_with_a_power();
+    f.keys(":");
+    f.press(Key::Enter);
+    let shown = f.screen();
+    for text in [
+        "piece 1 of 2 · core",
+        "+17,000 in 1 file",
+        "of the whole change",
+    ] {
+        assert!(shown.contains(text), "{text}:\n{shown}");
+    }
+    for text in ["runs git", "2 files"] {
+        assert!(!shown.contains(text), "{text}:\n{shown}");
+    }
+    f.press(Key::Esc);
+    f.keys("j");
+    f.press(Key::Enter);
+    let shown = f.screen();
+    for text in ["piece 2 of 2 · web", "+16,005 in 1 file", "runs git"] {
+        assert!(shown.contains(text), "{text}:\n{shown}");
+    }
+}
+
+/// The list of pieces says what's strongest of each before it's read, and
+/// what a read of it would take where earlier runs here say.
+#[test]
+fn the_pieces_list_says_what_each_has_and_would_take() {
+    let f = large_with_a_power();
+    let shown = |f: &mut Fixture| {
+        f.keys(":");
+        f.screen()
+    };
+    let mut f = Fixture::open(f.dir, &[], (140, 40));
+    let screen = shown(&mut f);
+    assert!(screen.contains("1 new power"), "{screen}");
+    assert!(!screen.contains("about "), "{screen}");
+    // An earlier run: a minute and $2.00 for 10,000 lines, by 4 readers.
+    let kept = r#"{"key":"range 0","took":{"ms":60000,"agents":9,"cost":2000000,"whole_cost":true,"lines":10000,"readers":4}}"#;
+    let file = format!(
+        "{{\"version\":{},\"results\":[{kept}]}}\n",
+        crate::listed::VERSION
+    );
+    std::fs::create_dir_all(f.dir.path().join(".git/dffy")).expect("mkdir");
+    std::fs::write(f.dir.path().join(".git/dffy/summaries.json"), file).expect("write");
+    let mut f = Fixture::open(f.dir, &[], (140, 40));
+    let screen = shown(&mut f);
+    // 17,000 lines read by one reader, at 24ms a line, and $0.20 a 1,000.
+    assert!(screen.contains("about 7m · $3"), "{screen}");
+    f.press(Key::Tab);
+    let screen = f.screen();
+    assert!(screen.contains("from 1 earlier run here"), "{screen}");
+}
+
 /// Pressed before the lines are counted, the key waits until it can say how
 /// much is sent.
 #[test]

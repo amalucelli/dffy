@@ -40,8 +40,8 @@ pub use declaration::Declaration;
 pub(crate) use declaration::{Uncut, Whole};
 pub use digest::{changed_lines, digest, item_digests};
 pub use uses::{
-    Came, Codebase, Copied, Mentions, Moved, Reach, Reached, Risk, Silent, Silently, Unused, User,
-    Uses,
+    Came, Codebase, Copied, MOST_ALIKE, Mentions, Moved, Reach, Reached, Risk, Silent, Silently,
+    Unused, User, Uses,
 };
 pub(crate) use uses::{hosts, is_unchecked, several_words};
 
@@ -136,6 +136,10 @@ pub struct Place {
 /// A definition the diff changes, or a type listed for the members under
 /// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is so or not on its own"
+)]
 pub struct Item {
     /// Which definition.
     pub id: Id,
@@ -147,6 +151,9 @@ pub struct Item {
     pub place: Place,
     /// It's a test in a file of other code.
     pub test: bool,
+    /// It's a test, or a module of tests or in one, in any file, by its
+    /// attributes or its module: code never names it.
+    pub marked_test: bool,
     /// The type it's a member of, or the changed module it's in, by its
     /// index in [`Outline::items`], which is before its own.
     pub parent: Option<usize>,
@@ -1413,6 +1420,7 @@ impl<'a> Listing<'a> {
                     lines: s.lines.clone(),
                 },
                 test: group == Group::Code && s.test,
+                marked_test: s.test,
                 parent,
                 hash: hash.0,
                 // Of a statement with other names, its own part is little.

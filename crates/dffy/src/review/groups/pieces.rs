@@ -15,7 +15,7 @@ use std::sync::Arc;
 use dffy_core::bstr::{BStr, BString, ByteSlice as _};
 use dffy_core::git::{Repo, Snapshot};
 use dffy_core::outline::{Group, Uses};
-use dffy_core::overview::{self, Arrow, Link, Overview};
+use dffy_core::overview::{self, Arrow, Kind, Link, Overview};
 
 use super::decisions::marks::Marks;
 use super::decisions::settle::{Basis, Settled};
@@ -23,7 +23,7 @@ use super::decisions::{self, Around, Reads, Sheet, is_read};
 use super::kept;
 use super::summary::split::{self, MOST_LINES};
 use super::summary::{Now, Summary};
-use super::took::{Cost, Took};
+use super::took::{Cost, Pace, Takes, Took};
 use super::{Subject, hash};
 use crate::plugin::json::Value;
 
@@ -346,6 +346,19 @@ impl Subject {
             .collect()
     }
 
+    /// What the runs kept in its repository took for the lines they read,
+    /// those of any change, but for runs that stopped before the end;
+    /// `None` when none says. It reads a file, so it's work for another
+    /// thread than one that draws.
+    pub(crate) fn pace(&self) -> Option<Pace> {
+        let dir = self.store.as_deref()?;
+        let file = dir.join(<Summary as kept::Kept>::FILE);
+        let results = kept::results(&file).ok()?;
+        let whole = (results.iter()).filter(|r| r.get("partial") != Some(&Value::Bool(true)));
+        let took = whole.filter_map(|result| Took::decode(result.get("took")?));
+        Pace::of_runs(&took.collect::<Vec<_>>())
+    }
+
     /// What a run of it would let go of what's kept of other changes, as
     /// more would be kept than are; `None` when that's nothing.
     pub(crate) fn dropping(&self) -> Result<Option<Dropping>, String> {
@@ -399,6 +412,77 @@ pub(crate) struct Made {
     /// None of it was read as it's split now, but some of its files were, in
     /// another piece: it's to be read again.
     pub moved: bool,
+    /// What matters most of what dffy is sure of in its files, or finds
+    /// worth a look, the most first: [`strongest`].
+    pub strongest: Vec<(Strong, usize)>,
+    /// What a read of it would take, as earlier runs here say.
+    pub takes: Option<Takes>,
+}
+
+/// A kind of fact that a piece is told by before it's read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Strong {
+    /// What its code can do now: each kind of power, once for each thing
+    /// it's done to.
+    Powers,
+    TestsRemoved,
+    /// The files that pin a contract.
+    Contract,
+    /// The functions no test names.
+    Untested,
+    /// The tables and columns a migration drops.
+    Dropped,
+}
+
+/// The most kinds a piece is told by.
+const STRONGEST: usize = 4;
+
+/// What matters most of `sure`, each with how many: what it's sure of before
+/// what's worth a look, and else in [`Strong`]'s order. At most
+/// [`STRONGEST`].
+pub(crate) fn strongest(sure: &overview::Sure) -> Vec<(Strong, usize)> {
+    let count = |facts: &[overview::Fact], strong: Strong| -> usize {
+        let of = |kind: Kind| match strong {
+            Strong::Powers => kind.is_power(),
+            Strong::TestsRemoved => kind == Kind::TestRemoved,
+            Strong::Contract => matches!(
+                kind,
+                Kind::ContractDescribed | Kind::ContractPinned | Kind::ContractExported
+            ),
+            Strong::Untested => kind == Kind::Untested,
+            Strong::Dropped => kind == Kind::Dropped,
+        };
+        let places = facts.iter().filter(|fact| of(fact.kind));
+        let places = places.flat_map(|fact| fact.places.iter().map(move |seen| (fact.kind, seen)));
+        match strong {
+            Strong::Powers => {
+                let things = places.map(|(kind, seen)| (kind, seen.about.clone()));
+                things.collect::<HashSet<_>>().len()
+            }
+            Strong::Contract => places
+                .map(|(_, seen)| &seen.path)
+                .collect::<HashSet<_>>()
+                .len(),
+            _ => places.count(),
+        }
+    };
+    let all = [
+        Strong::Powers,
+        Strong::TestsRemoved,
+        Strong::Contract,
+        Strong::Untested,
+        Strong::Dropped,
+    ];
+    let mut out: Vec<(bool, Strong, usize)> = Vec::new();
+    for strong in all {
+        let (sure, look) = (count(&sure.facts, strong), count(&sure.look, strong));
+        if sure + look > 0 {
+            out.push((sure == 0, strong, sure + look));
+        }
+    }
+    out.sort();
+    out.truncate(STRONGEST);
+    out.into_iter().map(|(_, strong, n)| (strong, n)).collect()
 }
 
 impl Made {
@@ -470,6 +554,8 @@ pub(crate) fn kept(
                 settled,
                 failed,
                 moved,
+                strongest: Vec::new(),
+                takes: None,
             }
         })
         .collect()

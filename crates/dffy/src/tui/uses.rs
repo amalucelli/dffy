@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dffy_core::bstr::{BStr, BString, ByteSlice};
-use dffy_core::outline::{Item, Mark, Mentions, Outline, User, Uses};
+use dffy_core::outline::{Item, MOST_ALIKE, Mark, Mentions, Outline, User, Uses};
 
 use crate::render::escape;
 
@@ -69,13 +69,25 @@ pub(crate) struct Moved {
     pub line: usize,
 }
 
+/// `name shared with 2 others in this change`, of a name `others` other
+/// changes have.
+pub(crate) fn shared(others: usize) -> String {
+    let others = match others {
+        1 => "1 other".to_owned(),
+        n if n > MOST_ALIKE => format!("over {MOST_ALIKE} others"),
+        n => format!("{n} others"),
+    };
+    format!("name shared with {others} in this change")
+}
+
 /// The changed code using an item, by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Used {
     /// By these, as a list of names.
     By(String),
-    /// Something uses the name, which other changes have too.
-    Ambiguous,
+    /// Something uses the name, which this many other changes have too, or
+    /// more than [`MOST_ALIKE`].
+    Shared(usize),
     /// Its name is in too much of the changed code to tell who uses it.
     Common,
     /// It's removed, and the changed code of these names it.
@@ -165,11 +177,12 @@ impl Joined {
             // Its name may be another's now.
             return (self.uses.still_used(path, i)).then(|| Used::Still(self.names(&users)));
         }
-        Some(if self.uses.is_ambiguous(path, i) {
-            Used::Ambiguous
-        } else {
-            Used::By(self.names(&users))
-        })
+        match self.uses.sharing(path, i) {
+            0 => Some(Used::By(self.names(&users))),
+            // Code doesn't name a test, and tests' names are often alike.
+            _ if item.marked_test => None,
+            others => Some(Used::Shared(others)),
+        }
     }
 
     /// The names of `users`, each once.

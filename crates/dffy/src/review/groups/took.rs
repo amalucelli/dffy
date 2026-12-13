@@ -27,6 +27,81 @@ pub(crate) struct Took {
     /// How long it took the slowest of them to say something, in
     /// milliseconds: what's kept to tell where the time goes.
     first_word: Option<usize>,
+    /// The changed lines its readers were given, and how many readers
+    /// there were, side by side, for each of its reads.
+    pub read: Option<(usize, usize)>,
+}
+
+/// What earlier runs took for the lines they read, to say what another
+/// would take: [`Pace::of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pace {
+    /// How many runs it's of.
+    pub runs: usize,
+    /// Their time, in milliseconds, and the lines each reader of theirs had,
+    /// summed: readers read side by side, so a run's time goes by those.
+    ms: usize,
+    reader_lines: usize,
+    /// Of those whose cost is known: what they cost, in millionths of a
+    /// dollar, whether that's all of it, and their lines.
+    cost: usize,
+    whole: bool,
+    cost_lines: usize,
+}
+
+/// What a run would take, by a [`Pace`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Takes {
+    pub time: Duration,
+    pub cost: Option<Cost>,
+}
+
+impl Pace {
+    /// Of the runs that took `took`: `None` when none says what it read.
+    pub(crate) fn of_runs<'a>(took: impl IntoIterator<Item = &'a Took>) -> Option<Self> {
+        let mut out = Self {
+            runs: 0,
+            ms: 0,
+            reader_lines: 0,
+            cost: 0,
+            whole: true,
+            cost_lines: 0,
+        };
+        for took in took {
+            let Some((lines, readers)) = took.read.filter(|&(lines, _)| lines > 0) else {
+                continue;
+            };
+            out.runs += 1;
+            out.ms = out.ms.saturating_add(millis(took.time));
+            out.reader_lines += (lines / readers.max(1)).max(1);
+            if let Some(cost) = took.cost {
+                out.cost = out.cost.saturating_add(cost.millionths);
+                out.whole &= cost.whole;
+                out.cost_lines += lines;
+            }
+        }
+        (out.runs > 0).then_some(out)
+    }
+
+    /// What a run of `lines` changed lines, by `readers` side by side,
+    /// would take at this pace.
+    pub(crate) fn of(&self, (lines, readers): (usize, usize)) -> Takes {
+        let each = lines / readers.max(1);
+        let ms = self.ms.saturating_mul(each) / self.reader_lines.max(1);
+        Takes {
+            time: Duration::from_millis(u64::try_from(ms).unwrap_or(u64::MAX)),
+            cost: (self.cost_lines > 0).then(|| Cost {
+                millionths: self.cost.saturating_mul(lines) / self.cost_lines,
+                whole: self.whole,
+            }),
+        }
+    }
+
+    /// For each 1,000 changed lines: how long a reader takes, and what a
+    /// run costs, when that's known.
+    pub(crate) fn per_thousand(&self) -> Takes {
+        self.of((1000, 1))
+    }
 }
 
 /// What a run cost.
@@ -61,6 +136,7 @@ impl Took {
                 whole: known == used.len(),
             }),
             first_word: words.max(),
+            read: None,
         }
     }
 
@@ -75,6 +151,8 @@ impl Took {
             ("turns", self.turns),
             ("tokens", self.tokens),
             ("cost", self.cost.map(|cost| cost.millionths)),
+            ("lines", self.read.map(|(lines, _)| lines)),
+            ("readers", self.read.map(|(_, readers)| readers)),
         ];
         for (key, value) in more {
             fields.extend(value.map(|value| (key, number(value))));
@@ -100,6 +178,7 @@ impl Took {
                 whole: value.get("whole_cost") == Some(&Value::Bool(true)),
             }),
             first_word: of("word_ms"),
+            read: of("lines").zip(of("readers")),
         })
     }
 }

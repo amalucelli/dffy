@@ -102,6 +102,8 @@ keybind = leader:z=toggle_wrap
 | `parent_folder` | `u` |  | Go to the folder holding the file, in the tree |
 | `mark_viewed` | `v` in the tree; `v` on the overview |  | Mark a file in the tree viewed, or on the overview a place looked at, until its code changes; again takes the mark back |
 | `close_file` | `x` in the tree | `)` | Close a file opened outside the diff (from find file), the one selected in the tree or else the one shown; one with comments stays |
+| `show_overview` |  | `2` | The change's overview, from anywhere, or the files again from it |
+| `show_outline` | `1` | `1` | The change's outline, from anywhere, or the files again from it |
 | `tree_wider` | `+` in the tree |  | Widen the tree |
 | `tree_narrower` | `-` in the tree |  | Narrow the tree |
 | `commented_files` | `c` in the tree | `!` | The tree shows only the files with comments, or every file; f/F and n/N keep to them. In the comments panel, it steps through all threads, open ones, drafts and resolved ones, and its capital steps back |
@@ -326,6 +328,8 @@ On the [overview](viewer.md#overview)'s page these keys come first. `f` on anyth
 | `B` | Status bar | `toggle_status_bar` |
 | `=` | All files | `toggle_all_files` |
 | `:` | Overview, outline | `cycle_overview` |
+| `2` | Overview | `show_overview` |
+| `1` | Outline | `show_outline` |
 | `d` | Syntax diff | `toggle_syntax` |
 | `r` | Rendered view | `toggle_rendered` |
 | `I` | Ignore whitespace | `toggle_whitespace` |

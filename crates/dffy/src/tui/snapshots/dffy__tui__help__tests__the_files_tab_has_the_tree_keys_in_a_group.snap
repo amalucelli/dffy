@@ -12,7 +12,7 @@ expression: "shown(&mut help, &keys, 100, 20)"
        │ o                 find file               v                 mark viewed           │
        │ /                 search diff             x                 close file            │
        │ u                 parent folder           a                 toggle all files      │
-       │                                           +                 widen tree            │
+       │ 1                 outline                 +                 widen tree            │
        │                                           -                 narrow tree           │
        │                                           c                 files with comments   │
        │                                                                                   │

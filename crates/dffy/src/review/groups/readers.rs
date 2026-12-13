@@ -274,12 +274,7 @@ impl Asks {
     /// What they're doing, `agent` being whose they are, once that's known,
     /// `opened` how many files of how many they opened and `raised` how many
     /// decisions there are so far.
-    pub(super) fn words(
-        &self,
-        agent: Option<&str>,
-        opened: Option<String>,
-        raised: usize,
-    ) -> String {
+    pub(super) fn words(&self, agent: Option<&str>, opened: Option<&str>, raised: usize) -> String {
         if let Last::Asked(count) = self.last {
             let agent = agent.unwrap_or("the agent");
             return format!("{agent} puts {} in order…", plural(count, "decision"));
@@ -299,13 +294,27 @@ impl Asks {
         let of = self.readers.len();
         let going = self.readers.iter().filter(|r| r.is_going()).count();
         let done = self.readers.iter().filter(|r| r.end.is_some()).count();
-        let _ = write!(words, " {going} readers at it, {done} of {of} done");
-        if let Some(opened) = opened {
-            let _ = write!(words, " · {opened}");
-        }
-        let _ = write!(words, " · {} so far", plural(raised, "decision"));
+        words.push(' ');
+        words.push_str(&progress((going, done, of), opened, raised));
         words
     }
+}
+
+/// How far several readers are, `going` and `done` of `of`, with what they
+/// `opened` and how many decisions they `raised`: `1 reader, 17/18 done ·
+/// 69 given, 27 opened of 70 · 8 decisions so far`. Short, as a status bar
+/// cuts the end, which is the decisions.
+pub(super) fn progress(
+    (going, done, of): (usize, usize, usize),
+    opened: Option<&str>,
+    raised: usize,
+) -> String {
+    let mut out = format!("{}, {done}/{of} done", plural(going, "reader"));
+    if let Some(opened) = opened {
+        let _ = write!(out, " · {opened}");
+    }
+    let _ = write!(out, " · {} so far", plural(raised, "decision"));
+    out
 }
 
 fn ask(prompt: String, ends: Ends) -> Request {

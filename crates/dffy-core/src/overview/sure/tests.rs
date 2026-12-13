@@ -1354,11 +1354,51 @@ fn what_all_the_code_says_is_seen() {
             "DependencyAdded Cargo.toml d = \"2\" d 2",
             "DependencyRemoved Cargo.toml b = \"1\" b",
             "PublicRemoved src/lib.rs pub fn gone() -",
-            "Untested src/copy.rs pub fn copy(a: &mut Vec<u8>) { -",
+            "Untested src/copy.rs pub fn copy(a: &mut Vec<u8>) { copy",
             "Unused src/copy.rs fn lonely() {} -",
             "Unused src/copy.rs pub fn copy(a: &mut Vec<u8>) { -",
         ]
     );
+}
+
+/// Of some of the files, a fact keeps its places in them, and one with none
+/// there goes; what's of the change as a whole isn't said of them.
+#[test]
+fn some_files_have_only_their_own_facts() {
+    let silenced = "#[allow(b)]\nfn a() {}\n";
+    let files = [
+        ("src/a.rs", "", silenced),
+        ("src/b.rs", "", silenced),
+        ("src/c.rs", "", "fn c() {\n    d().unwrap();\n}\n"),
+    ];
+    let diffs: Vec<FileDiff> = (files.iter())
+        .map(|(path, old, new)| diff(path, old, new))
+        .collect();
+    let listed = diffs
+        .iter()
+        .map(|diff| File::new(&diff.change, &Stat::default(), &GRAMMARS));
+    let mut overview = Overview::new(listed.collect());
+    for diff in &diffs {
+        overview.witness(diff.change.path.clone(), Evidence::of(diff, &GRAMMARS));
+    }
+    let mut whole = overview.sure(&Uses::default(), None);
+    whole.apart = vec![vec![0], vec![1]];
+    whole.unread = vec![0, 2];
+    let some = whole.only(overview.files(), |path| path != "src/a.rs");
+    let places = |facts: &[Fact]| -> Vec<String> {
+        let all = facts.iter().flat_map(|fact| {
+            let places = fact.places.iter();
+            places.map(move |seen| format!("{:?} {}", fact.kind, seen.path))
+        });
+        all.collect()
+    };
+    let all = |sure: &Sure| places(&[sure.facts.clone(), sure.look.clone()].concat());
+    assert_eq!(all(&whole).len(), 3);
+    assert_eq!(all(&some), ["Silenced src/b.rs", "Crash src/c.rs"]);
+    assert_eq!(some.unread, [2]);
+    assert_eq!(some.apart, Vec::<Vec<usize>>::new());
+    let none = whole.only(overview.files(), |_| false);
+    assert_eq!(all(&none), [""; 0]);
 }
 
 /// A kind is a fact only in the languages it's proven in.
@@ -1405,7 +1445,7 @@ fn what_may_be_nothing_is_apart_from_the_facts() {
     assert_eq!(
         look,
         [
-            "Untested src/used.rs used_one -",
+            "Untested src/used.rs used_one used_one",
             "ChangedSilently src/used.rs used_one -",
             "Moved src/here.rs pub fn long(a: &mut Vec<u8>) { src/long.rs",
         ]
@@ -1587,40 +1627,13 @@ fn a_description_is_told_by_its_format() {
     );
 }
 
-/// A Go package's names that start with a capital are what others see,
-/// but for a program's, a test's and an internal package's.
+/// A Go package's capitalized names are what other packages see, most of
+/// them the same program's, so changing one says nothing of a contract.
 #[test]
-fn what_a_go_package_exports_is_seen() {
-    let old = "package a\n\nfunc Run() {}\n\nfunc run() {}\n";
-    let new =
-        "package a\n\nfunc Run(b int) {}\n\nfunc run(c int) {}\n\nfunc (s *server) Serve() {}\n";
-    assert_eq!(
-        seen(&[("a/a.go", old, new)]),
-        ["ContractExported a/a.go:3 func Run(b int) {}"]
-    );
-    let one = "package a\n\nconst (\n\tOne = 1\n)\n";
-    let two = "package a\n\nconst (\n\tOne = 1\n\tTwo = 2\n)\n";
-    assert_eq!(
-        seen(&[("a/b.go", one, two)]),
-        ["ContractExported a/b.go:5 Two = 2"]
-    );
-    for path in ["internal/a/a.go", "a/a_test.go"] {
-        assert_eq!(seen(&[(path, old, new)]), [""; 0], "{path}");
-    }
-    let program = new.replace("package a", "package main");
-    assert_eq!(
-        seen(&[(
-            "cmd/a.go",
-            &old.replace("package a", "package main"),
-            &program
-        )]),
-        [""; 0]
-    );
-    let hidden = "package a\n\nfunc run(c int) {}\n\nfunc (s *server) Serve() {}\n";
-    assert_eq!(
-        seen(&[("a/c.go", "package a\n\nfunc run() {}\n", hidden)]),
-        [""; 0]
-    );
+fn what_a_go_package_exports_is_no_contract() {
+    let old = "package a\n\nfunc Run() {}\n\nconst (\n\tOne = 1\n)\n";
+    let new = "package a\n\nfunc Run(b int) {}\n\nconst (\n\tOne = 1\n\tTwo = 2\n)\n";
+    assert_eq!(seen(&[("a/a.go", old, new)]), [""; 0]);
 }
 
 /// JSON that a file of tests names by its path, where tests are kept, is
@@ -1748,8 +1761,33 @@ fn what_no_test_names_is_worth_a_look() {
     assert_eq!(
         untested(look),
         [
-            "Untested src/a.rs pub fn shared() { -",
-            "Untested src/a.rs pub fn untested() { -",
+            "Untested src/a.rs pub fn shared() { shared",
+            "Untested src/a.rs pub fn untested() { untested",
+        ]
+    );
+}
+
+/// What no test names comes in the order to look at it: what other files
+/// use first, then what has a new power in it, then the largest.
+#[test]
+fn what_no_test_names_comes_most_used_first() {
+    let lib = "pub mod a;\npub mod b;\n";
+    let a = "use std::process::Command;\n\npub fn small() {\n    1;\n    2;\n}\n\npub fn big() {\n    1;\n    2;\n    3;\n    4;\n}\n\npub fn powered() {\n    Command::new(\"git\").arg(\"status\");\n    3;\n}\n\npub fn used() {\n    5;\n    6;\n}\n";
+    let b = "pub fn caller() {\n    crate::a::used();\n    7;\n}\n";
+    let old = [("src/lib.rs", lib), ("src/a.rs", "\n"), ("src/b.rs", "\n")];
+    let new = [("src/lib.rs", lib), ("src/a.rs", a), ("src/b.rs", b)];
+    let [_, look] = in_all(&old, &new);
+    let untested: Vec<String> = (look.into_iter())
+        .filter(|seen| seen.starts_with("Untested"))
+        .collect();
+    assert_eq!(
+        untested,
+        [
+            "Untested src/a.rs pub fn used() { used",
+            "Untested src/a.rs pub fn powered() { powered",
+            "Untested src/a.rs pub fn big() { big",
+            "Untested src/a.rs pub fn small() { small",
+            "Untested src/b.rs pub fn caller() { caller",
         ]
     );
 }

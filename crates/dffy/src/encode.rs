@@ -175,7 +175,8 @@ impl Outlines {
     }
 
     /// The `uses` object of item `i` of `path`'s `outline`: who uses it by
-    /// name and whether more may, whether the name may be another's, whether
+    /// name and whether more may, whether the name may be another's and how
+    /// many others have it, whether
     /// it's removed and still used, and the other end of its move. `None`
     /// when it has no such item, or isn't among these.
     pub(crate) fn uses(&self, path: &BStr, i: usize) -> Option<String> {
@@ -199,9 +200,10 @@ impl Outlines {
         }
         let _ = write!(
             s,
-            r#"],"more":{},"ambiguous":{},"still_used":{},"moved":"#,
+            r#"],"more":{},"ambiguous":{},"shared":{},"still_used":{},"moved":"#,
             users.len() > MAX_USERS || self.uses.is_common(path, i),
             self.uses.is_ambiguous(path, i),
+            self.uses.sharing(path, i),
             self.uses.still_used(path, i),
         );
         match self.uses.moved(path, i) {

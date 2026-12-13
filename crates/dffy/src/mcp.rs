@@ -3183,7 +3183,16 @@ fn uses_text(item: &Value, lines: &impl Fn(&Value) -> String, text: &mut String)
         let more = if is("more") { " and more" } else { "" };
         let _ = write!(text, "; {still}used by name in {}{more}", by.join(", "));
         if is("ambiguous") {
-            text.push_str(" (or another of its name is)");
+            let most = dffy_core::outline::MOST_ALIKE;
+            let others = match field(uses, "shared").as_usize() {
+                Some(1) | None => "1 other".to_owned(),
+                Some(n) if n > most => format!("over {most} others"),
+                Some(n) => format!("{n} others"),
+            };
+            let _ = write!(
+                text,
+                " (or another of its name is: the name is shared with {others} in this change)"
+            );
         }
     } else if is("more") {
         text.push_str("; its name is too common to say who uses it");

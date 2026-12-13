@@ -49,13 +49,20 @@ fn the_size_tells_code_from_the_rest() {
         file("Cargo.lock", 5),
     ];
     files[1].state = State::New;
-    let size = *Overview::new(files).size();
+    let overview = Overview::new(files);
+    let size = *overview.size();
     let lines = |lines: Lines| (lines.files, lines.added);
     assert_eq!(lines(size.code), (2, 30));
     assert_eq!(lines(size.new), (1, 20));
     assert_eq!(lines(size.tests), (1, 30));
     assert_eq!(lines(size.docs), (1, 4));
     assert_eq!(lines(size.other), (1, 5));
+    // Of some of the files.
+    let some = overview.size_of(|path| path.starts_with(b"src/"));
+    assert_eq!(lines(some.code), (2, 30));
+    assert_eq!(lines(some.tests), (1, 30));
+    assert_eq!(lines(some.docs), (0, 0));
+    assert_eq!(lines(some.other), (0, 0));
 }
 
 #[test]

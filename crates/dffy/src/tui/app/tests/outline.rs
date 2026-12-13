@@ -435,8 +435,16 @@ fn using() -> [FileDiff; 2] {
     ]
 }
 
-/// The rows of the tree's panel, 33 columns wide.
+/// The rows of the tree's panel, 33 columns wide, the outline's legend left
+/// out.
 fn panel(app: &mut App) -> Vec<String> {
+    let rows = panel_with_legend(app);
+    rows.into_iter()
+        .filter(|row| !row.starts_with("b body"))
+        .collect()
+}
+
+fn panel_with_legend(app: &mut App) -> Vec<String> {
     (screen(app).lines())
         .map(|l| {
             let row: String = l.chars().take(32).collect();
@@ -503,12 +511,71 @@ fn a_row_whose_name_is_another_changes_too_says_so() {
     read_files(&mut app, &files);
     typed(&mut app, "glj");
     app.message = None;
-    assert_eq!(panel(&mut app)[2], "A twin ← ambiguous");
+    let row = &panel(&mut app)[2];
+    assert!(row.starts_with("A twin ← name shared with "), "{row}");
     let said = status(&mut app);
     assert!(
-        said.contains("by name: ambiguous, another change is called twin too"),
+        said.contains("by name: name shared with 1 other in this change"),
         "{said}"
     );
+}
+
+/// `1` goes straight to the outline, from the files or the overview, and
+/// back to the files; the command panel's `2` does the same of the
+/// overview.
+#[test]
+fn a_key_goes_to_the_outline_and_another_to_the_overview() {
+    let files = using();
+    let mut app = app_of_files(&files, (120, 20));
+    let on = |app: &App| (app.tree.outlined(), app.overview_shown());
+    typed(&mut app, "1");
+    assert_eq!(on(&app), (true, false));
+    typed(&mut app, "1");
+    assert_eq!(on(&app), (false, false));
+    typed(&mut app, " 2");
+    assert!(app.overview_shown());
+    typed(&mut app, "1");
+    assert_eq!(on(&app), (true, false));
+    assert!(!app.overview_open());
+    typed(&mut app, " 2");
+    assert!(app.overview_shown());
+    typed(&mut app, " 2");
+    assert_eq!(on(&app), (false, false));
+}
+
+/// Above its rows the outline says what its marks mean, the rarest first,
+/// and a click on a row still selects that row.
+#[test]
+fn the_outline_says_what_its_marks_mean() {
+    let files = using();
+    let mut app = app_of_files(&files, (120, 20));
+    app.outline_at_once();
+    read_files(&mut app, &files);
+    let rows = panel_with_legend(&mut app);
+    assert!(
+        rows[1].starts_with("b body m changed M declaration"),
+        "{rows:?}"
+    );
+    app.event(Event::Input(Input::Click { x: 5, y: 3 }));
+    assert_eq!(app.tree.item(), Some(Item::File(0)), "{rows:?}");
+}
+
+/// Tests and modules of tests aren't used by their names, which are often
+/// the same: their rows say nothing of a name shared.
+#[test]
+fn a_test_says_nothing_of_a_name_it_shares() {
+    let tests = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn works() {}\n}\n";
+    let files = [
+        edit("a.rs", "", tests),
+        edit("b.rs", "", tests),
+        edit("c.rs", "fn main() {}\n", "fn main() { tests::works(); }\n"),
+    ];
+    let mut app = app_of_files(&files, (120, 20));
+    app.outline_at_once();
+    read_files(&mut app, &files);
+    typed(&mut app, "gl");
+    let rows = panel(&mut app);
+    assert_eq!(rows[2..4], ["A tests", "A works"], "{rows:?}");
 }
 
 /// A name that half the diff has and calls: a row of it says why it doesn't
@@ -850,9 +917,10 @@ fn the_more_row_opens_the_rest() {
     assert_eq!(app.tree.item(), more);
     assert!(screen(&mut app).contains("▶ 1 more"));
     key(&mut app, 'l');
-    assert!(screen(&mut app).contains("b b"), "{}", screen(&mut app));
+    let row = |app: &mut App| panel(app).iter().any(|row| row == "b b");
+    assert!(row(&mut app), "{}", screen(&mut app));
     press(&mut app, Key::Enter);
-    assert!(!screen(&mut app).contains("b b"));
+    assert!(!row(&mut app));
     assert_eq!(app.tree.item(), more);
 }
 

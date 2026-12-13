@@ -878,8 +878,12 @@ impl Change {
             let paths = files.iter().map(|&file| &self.files[file].listed.path);
             paths.map(|path| path.to_str_lossy().into_owned()).collect()
         });
+        let given = split.readers.iter().flatten();
         Described {
             place: None,
+            lines: given
+                .map(|&file| split::lines(&self.files[file].listed))
+                .sum(),
             shares: shares.collect(),
             sent,
             left: split.left.len(),

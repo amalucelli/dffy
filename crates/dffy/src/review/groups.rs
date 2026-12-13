@@ -615,7 +615,8 @@ impl Run {
                 let opened = said.and_then(Summary::read_files);
                 let raised = said.and_then(Summary::raised).unwrap_or_default();
                 let agent = self.agent.as_ref().map(|agent| agent.name.as_str());
-                asks.words(agent, opened.map(decisions::Read::so_far), raised.len())
+                let opened = opened.map(decisions::Read::brief);
+                asks.words(agent, opened.as_deref(), raised.len())
             }
         }
     }
@@ -1158,7 +1159,9 @@ impl Taking {
         let at = super::timestamp(SystemTime::now());
         let (mut summary, carried) = told(asks, described, (name, mark), at, earlier.as_deref());
         summary.end(asks.in_order());
-        summary.took = Some(self.took);
+        let mut took = self.took;
+        took.read = Some((described.lines, described.shares.len()));
+        summary.took = Some(took);
         let some = if summary.is_partial() { "some of " } else { "" };
         let mut words = vec![format!("{name} read {some}the change")];
         words.extend(summary.gaps().iter().cloned());

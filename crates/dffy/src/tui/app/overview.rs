@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dffy_core::bstr::BString;
 use dffy_core::document::Source;
 use dffy_core::git::Revisions;
 use dffy_core::overview::Size;
@@ -185,6 +186,8 @@ fn on_page(action: Act) -> On {
         | Act::Help
         | Act::Quit
         | Act::CycleOverview
+        | Act::ShowOverview
+        | Act::ShowOutline
         | Act::SortOutline
         | Act::ReadChange
         | Act::AcceptDecision
@@ -432,6 +435,42 @@ impl App {
             }
             self.say_outline();
         } else {
+            self.leave_outline();
+        }
+    }
+
+    /// The overview's page, or the files again from it.
+    pub(super) fn toggle_overview(&mut self) {
+        if self.piped {
+            return self.message(WHOLE_FILES);
+        }
+        if self.overview_shown() {
+            return self.close_overview();
+        }
+        let Some(overview) = &mut self.overview else {
+            return self.open_overview();
+        };
+        overview.shown = true;
+        if std::mem::take(&mut overview.decide_later) {
+            self.decide_again();
+        }
+        self.forget_land();
+        self.message = None;
+        self.dirty = true;
+        self.kept = false;
+    }
+
+    /// The outline, or the files again from it.
+    pub(super) fn toggle_outline(&mut self) {
+        let on_page = self.overview_shown();
+        if self.show_outline() {
+            if on_page {
+                // The outline alone takes less reading.
+                self.end_overview();
+                self.read_uses();
+            }
+            self.say_outline();
+        } else if !self.piped {
             self.leave_outline();
         }
     }
@@ -878,7 +917,24 @@ impl App {
         let Some(overview) = &mut self.overview else {
             return;
         };
-        if overview.asking.take_if(|job| job.id == id).is_none() {
+        let Some(job) = overview.asking.take_if(|job| job.id == id) else {
+            return;
+        };
+        // Asked for before another piece, or the list, showed: it's asked
+        // for again.
+        let piece = overview.piece.as_ref().map(|piece| &piece.files);
+        let of = |files: &Vec<BString>| {
+            job.only.as_deref().is_some_and(|only| {
+                only.len() == files.len() && files.iter().all(|path| only.contains(path))
+            })
+        };
+        let other = match piece {
+            Some(files) => !of(files),
+            None => job.only.is_some(),
+        };
+        if other {
+            (overview.told, overview.joined) = (0, 0);
+            self.dirty |= overview.shown;
             return;
         }
         let placed = model
@@ -906,7 +962,7 @@ impl App {
             }
             overview.pieces = Some(pieces);
             overview.pieces_made += 1;
-            overview.size = model.sure.size;
+            overview.size = model.size;
         }
         overview.page.set_model(model, counted);
         self.dirty |= overview.shown;

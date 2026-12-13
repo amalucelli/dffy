@@ -33,6 +33,9 @@ pub(in crate::tui) struct Listing {
     /// `HOLD`, and what follows it: `3 decisions`.
     pub state: (String, Role),
     pub more: String,
+    /// Said under it: what matters most of what's sure of it, and what a
+    /// read of it would take. Empty for nothing.
+    pub under: String,
 }
 
 impl Page {
@@ -133,11 +136,23 @@ impl Page {
                 pieces.push(piece(format!("  {}", of.more), Role::Dim));
             }
             put(grid, (x + MARKED, at, end), &row(0, pieces), theme);
-            if i == self.board.piece {
-                mark(grid, (x + 1, at, end), at + 1, theme);
-            }
-            placed.push((at - y..at - y + 1, super::Item::Decision(i)));
+            let top = at;
             at += 1;
+            if !of.under.is_empty() && at < bottom {
+                let inside = MARKED + number + 2;
+                let under = fit_right(&of.under, width.saturating_sub(inside));
+                put(
+                    grid,
+                    (x + inside, at, end),
+                    &row(0, vec![piece(under, Role::Dim)]),
+                    theme,
+                );
+                at += 1;
+            }
+            if i == self.board.piece {
+                mark(grid, (x + 1, top, end), at, theme);
+            }
+            placed.push((top - y..at - y, super::Item::Decision(i)));
         }
         let mut rows: Vec<Row> = Vec::new();
         if let Some(rest) = &listed.rest {

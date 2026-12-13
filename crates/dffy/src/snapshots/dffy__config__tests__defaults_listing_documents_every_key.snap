@@ -322,6 +322,13 @@ expression: text
 <hint>keybind</><dim> = </>:=cycle_overview
 <hint>keybind</><dim> = </>leader::=cycle_overview
 
+<dim># show_overview: the change's overview, from anywhere, or the files again from it</>
+<hint>keybind</><dim> = </>leader:2=show_overview
+
+<dim># show_outline: the change's outline, from anywhere, or the files again from it</>
+<hint>keybind</><dim> = </>1=show_outline
+<hint>keybind</><dim> = </>leader:1=show_outline
+
 <dim># tree_wider: widen the tree</>
 <hint>keybind</><dim> = </>tree:+=tree_wider
 

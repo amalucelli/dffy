@@ -2633,6 +2633,8 @@ impl App {
             | Act::TakeCheckpoint
             | Act::GoToDefinition
             | Act::CycleOverview
+            | Act::ShowOverview
+            | Act::ShowOutline
             | Act::SortOutline => !self.piped,
             Act::RunChecks
             | Act::CopyMap
@@ -2701,6 +2703,8 @@ impl App {
             Act::Quit => return Some(Action::Quit),
             Act::ToggleAllFiles => self.toggle_all_files(),
             Act::CycleOverview => self.cycle_overview(),
+            Act::ShowOverview => self.toggle_overview(),
+            Act::ShowOutline => self.toggle_outline(),
             Act::SortOutline => self.sort_outline(),
             Act::RunChecks => self.run_checks(),
             Act::CopyMap => return self.copy_map(),

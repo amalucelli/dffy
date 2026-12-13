@@ -12,6 +12,7 @@ fn part(name: &str, state: State, added: usize, removed: usize) -> Part {
         added,
         removed,
         paths: Arc::new(HashSet::new()),
+        elsewhere: false,
     }
 }
 

@@ -417,7 +417,7 @@ fn several_read_a_large_change() {
         let code = prompt.matches("\n=== ").count();
         assert_eq!(code, 1, "its own alone");
     }
-    let words = "asking claude… 6 readers at it, 0 of 16 done · 0 decisions so far";
+    let words = "asking claude… 6 readers, 0/16 done · 0 decisions so far";
     let doing = |grouping: &Grouping, words: &str| {
         let asking = State::Asking(words.to_owned());
         assert_eq!(grouping.summary_state(), asking);
@@ -443,7 +443,7 @@ fn several_read_a_large_change() {
     asks.extend(firsts(next));
     doing(
         &grouping,
-        "asking claude… 6 readers at it, 2 of 16 done · 1 given · 1 opened of 8 files · 1 decision so far",
+        "asking claude… 6 readers, 2/16 done · 1 given, 1 opened of 8 · 1 decision so far",
     );
     let api = raises(folder(&asks[0]), "API", 3);
     ends(&mut grouping, &asks[0], &[SAYS, &api, DONE]);
@@ -473,6 +473,19 @@ fn several_read_a_large_change() {
     );
     assert!(!sheet.partial && sheet.notes.is_empty(), "{sheet:?}");
     assert!(sheet.sentence.is_some());
+}
+
+/// How far several readers are says one reader as one, and keeps its parts
+/// short, the decisions last.
+#[test]
+fn how_far_the_readers_are_is_said_short() {
+    let one = super::super::readers::progress((1, 17, 18), Some("69 given, 27 opened of 70"), 8);
+    assert_eq!(
+        one,
+        "1 reader, 17/18 done · 69 given, 27 opened of 70 · 8 decisions so far"
+    );
+    let two = super::super::readers::progress((2, 0, 4), None, 1);
+    assert_eq!(two, "2 readers, 0/4 done · 1 decision so far");
 }
 
 /// Through the prompts: of a change whose code is long for its lines, each

@@ -24,7 +24,7 @@ use dffy_core::highlight::{DefinitionKind, Registry, TagsError};
 use dffy_core::navigate::{self, Navigator, Shared, changes_between};
 use dffy_core::outline::{Codebase, Id, Outline, Unlisted, Uses};
 use dffy_core::overview::{
-    Arrow, Break, Evidence, File, Imports, Overview, Reading, Spot, State, Sure, Why,
+    Arrow, Break, Evidence, File, Imports, Overview, Reading, Size, Spot, State, Sure, Why,
 };
 use dffy_core::view::Side;
 
@@ -38,6 +38,7 @@ use crate::review::groups::Subject;
 use crate::review::groups::decisions::{self, Basis, Reads, Settled};
 use crate::review::groups::pieces;
 use crate::review::groups::summary::{Now, Summary, Words};
+use crate::review::groups::took::Pace;
 use crate::review::session::plural;
 use crate::theme::Role;
 
@@ -242,14 +243,29 @@ impl Gather {
             });
             (joined.places, joined.sure) = (Some(places), Some(sure));
         }
+        let only = whole.and_then(|whole| whole.only);
+        let keep = |path: &BStr| only.is_none_or(|only| only.contains(path));
+        let mut sure = None;
         let told = whole.map(|_| Told {
-            unread: joined.unread.len(),
+            unread: joined
+                .unread
+                .iter()
+                .filter(|path| keep(path.as_bstr()))
+                .count(),
             linked,
-            ..links.told(|uses| Told {
-                places: (joined.places.as_ref())
-                    .map(|spots| places::places(spots, overview, uses, said)),
-                sure: (joined.sure.clone()).unwrap_or_else(|| overview.sure(uses, None)),
-                ..Told::new(overview, uses)
+            ..links.told(|uses| {
+                let all = (joined.sure.clone()).unwrap_or_else(|| overview.sure(uses, None));
+                let told = Told {
+                    places: (joined.places.as_ref())
+                        .map(|spots| places::places(spots, overview, uses, said)),
+                    sure: match only {
+                        Some(_) => all.only(overview.files(), keep),
+                        None => all.clone(),
+                    },
+                    ..Told::new(overview, uses)
+                };
+                sure = Some(all);
+                told
             })
         });
         let now: Vec<Now> = (now.iter())
@@ -269,9 +285,11 @@ impl Gather {
             Settled::read(&basis, Some(said))
         });
         let reads = Reads::of(overview.files());
+        let mut pace = None;
         let pieced = whole.zip(repo).and_then(|(whole, repo)| {
             let subject = whole.subject?;
             let earlier = if reads.is_pieced() {
+                pace = subject.pace();
                 subject.earlier()
             } else {
                 Vec::new()
@@ -279,16 +297,36 @@ impl Gather {
             let arrows = overview.arrows();
             let list = links.told(|uses| pieces::pieces(overview, &arrows, Some(uses), &earlier));
             let sides = (repo, whole.sides.snapshots);
-            Some(pieces::kept(subject, (list, &earlier), sides, &now))
+            let mut made = pieces::kept(subject, (list, &earlier), sides, &now);
+            tell(&mut made, overview, (sure.as_ref(), pace.as_ref()));
+            Some(made)
         });
         Model {
-            sure: decisions::Facts::of(overview),
-            parts: parts(overview, said),
+            sure: decisions::Facts::of(overview, only),
+            size: *overview.size(),
+            parts: parts(overview, said, only),
             reads: Some(reads),
             settled,
             told,
             pieces: pieced,
+            pace,
         }
+    }
+}
+
+/// Gives each of `pieces` of `overview`'s change what matters most of what
+/// `sure` says of its files, and what a read of it would take at `pace`.
+fn tell(
+    pieces: &mut [pieces::Made],
+    overview: &Overview,
+    (sure, pace): (Option<&Sure>, Option<&Pace>),
+) {
+    for made in pieces {
+        let files: HashSet<&BStr> = made.piece.files.iter().map(|p| p.as_bstr()).collect();
+        let of = sure.map(|sure| sure.only(overview.files(), |p| files.contains(p)));
+        made.strongest = of.as_ref().map(pieces::strongest).unwrap_or_default();
+        let reads = made.piece.reads;
+        made.takes = pace.map(|pace| pace.of((reads.lines, reads.readers)));
     }
 }
 
@@ -374,8 +412,11 @@ pub(crate) struct Check {
 /// What the page shows of a change.
 #[derive(Debug, Default)]
 pub(crate) struct Model {
-    /// How large it is, and the kinds of things it changes.
+    /// How large it is, and the kinds of things it changes: of the piece
+    /// shown, if one is.
     pub sure: decisions::Facts,
+    /// How large the whole change is.
+    pub size: Size,
     pub parts: Vec<Part>,
     /// What an agent asked to would read.
     pub reads: Option<Reads>,
@@ -386,6 +427,9 @@ pub(crate) struct Model {
     /// Those of a change that one run doesn't read, none of one that it
     /// does; `None` until every file is read and the diff is known.
     pub pieces: Option<Vec<pieces::Made>>,
+    /// What runs kept here took for the lines they read, which what a read
+    /// of a piece would take is told by: of a change read in pieces alone.
+    pub pace: Option<Pace>,
 }
 
 /// A part of the change, as [`dffy_core::overview::Part`] is.
@@ -401,6 +445,8 @@ pub(crate) struct Part {
     pub removed: usize,
     /// Its files.
     pub paths: Arc<HashSet<BString>>,
+    /// None of its files are the piece shown's.
+    pub elsewhere: bool,
 }
 
 /// What reading the files tells.
@@ -462,7 +508,13 @@ pub(crate) struct Marked {
     pub shown: Vec<Range<usize>>,
 }
 
-fn parts(overview: &Overview, summary: Option<&Summary>) -> Vec<Part> {
+/// The parts of `overview`, with what `summary` says of them, and whether
+/// each has none of the files `only`, those of the piece shown.
+fn parts(
+    overview: &Overview,
+    summary: Option<&Summary>,
+    only: Option<&HashSet<BString>>,
+) -> Vec<Part> {
     let files = overview.files();
     let words = |words: &Words| Words {
         name: escape(words.name.as_bytes()),
@@ -470,6 +522,8 @@ fn parts(overview: &Overview, summary: Option<&Summary>) -> Vec<Part> {
     };
     (overview.parts().iter())
         .map(|part| Part {
+            elsewhere: only
+                .is_some_and(|only| !part.files.iter().any(|&f| only.contains(&files[f].path))),
             path: part.path(),
             name: match &part.name {
                 Some(name) => escape(name.as_bytes()),

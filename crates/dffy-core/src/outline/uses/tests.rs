@@ -451,6 +451,21 @@ fn a_name_two_items_carry_is_ambiguous() {
     assert!(!files.ambiguous("f.cpp", "find"));
 }
 
+/// An ambiguous name says how many other changes have it.
+#[test]
+fn an_ambiguous_name_counts_the_others_that_have_it() {
+    let resolve =
+        |of: &str| format!("struct {of};\nimpl {of} {{\n    fn resolve(&self) {{}}\n}}\n");
+    let files = Files::of(&[
+        ("a.rs", "", &resolve("A")),
+        ("b.rs", "", &resolve("B")),
+        ("c.rs", "", &resolve("C")),
+    ]);
+    let sharing = |path: &str, name: &str| files.uses.sharing(path.into(), files.item(path, name));
+    assert_eq!(sharing("a.rs", "resolve"), 2);
+    assert_eq!(sharing("a.rs", "A"), 0);
+}
+
 /// The re-export is another way to the definition, not another of its name.
 /// One that renames gives its name to something else.
 #[test]

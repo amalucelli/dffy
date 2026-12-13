@@ -145,6 +145,8 @@ pub(super) struct Described {
     pub files: HashMap<String, u64>,
     pub to_read: Vec<String>,
     pub left_out: Vec<String>,
+    /// The changed lines of the files given to the readers.
+    pub lines: usize,
     /// By reader, the files it's given, by path, and those of them that its
     /// prompt has whole.
     pub shares: Vec<Vec<String>>,

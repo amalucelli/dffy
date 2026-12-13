@@ -81,6 +81,8 @@ pub enum Kind {
     TableChanged,
     /// A migration adds a table.
     TableAdded,
+    // From here to `Timed` is what the code can do: a new one of those goes
+    // among them, for `Kind::is_power`.
     /// A key is written out, as whoever gives it out writes those: no
     /// [`Seen`] of any kind has more than the start of it.
     Secret,
@@ -162,7 +164,10 @@ pub enum Kind {
     Unused,
     /// A function the change adds or changes that no test names, of all
     /// the tests there are. One that a test reaches only through code of its
-    /// own file isn't, nor one that may run unnamed.
+    /// own file isn't, nor one that may run unnamed. [`Seen::about`] is its
+    /// name. Its places are in the order to look at them: those that other
+    /// files' changed code uses first, then those that have a new power in
+    /// them, then the longest.
     Untested,
     /// An error is thrown away.
     ErrorDropped,
@@ -187,6 +192,15 @@ pub enum Kind {
     /// Code came from another file as it was, which could be a change of
     /// its own: [`Seen::about`] is that file.
     Moved,
+}
+
+impl Kind {
+    /// Whether it's something the code can do now: a host it talks to, a
+    /// program it runs, files it writes, and the like.
+    #[must_use]
+    pub fn is_power(self) -> bool {
+        (Self::Secret..=Self::Timed).contains(&self)
+    }
 }
 
 /// A place where something was seen.
@@ -233,6 +247,35 @@ pub struct Sure {
     /// of dependencies, copies, code that's of no use, what other packages
     /// could use, and code that changed silently.
     pub whole: bool,
+}
+
+impl Sure {
+    /// What it says of the files whose paths `keep` takes, `files` being the
+    /// change's: each fact with its places in them, and none with no place
+    /// there. Which parts could have been a change each is of the change as
+    /// a whole, so it says none.
+    #[must_use]
+    pub fn only(&self, files: &[super::File], keep: impl Fn(&BStr) -> bool) -> Self {
+        let of = |facts: &[Fact]| -> Vec<Fact> {
+            let kept = facts.iter().map(|fact| Fact {
+                kind: fact.kind,
+                places: (fact.places.iter())
+                    .filter(|seen| keep(seen.path.as_ref()))
+                    .cloned()
+                    .collect(),
+            });
+            kept.filter(|fact| !fact.places.is_empty()).collect()
+        };
+        Self {
+            facts: of(&self.facts),
+            look: of(&self.look),
+            apart: Vec::new(),
+            unread: (self.unread.iter().copied())
+                .filter(|&file| files.get(file).is_some_and(|f| keep(f.path.as_ref())))
+                .collect(),
+            whole: self.whole,
+        }
+    }
 }
 
 /// How many lines a part that could be a change of its own has at least.
@@ -601,9 +644,10 @@ impl Overview {
         for (path, evidence) in &files {
             found.extend((evidence.contract.iter()).map(|sign| (sign.kind, seen(path, sign))));
         }
+        let mut used_elsewhere = FxHashSet::default();
         if let Some(codebase) = codebase {
             found.extend(dependencies(&files, codebase));
-            found.extend(self.of_code(uses, codebase));
+            found.extend(self.of_code(uses, codebase, &mut used_elsewhere));
             for (path, evidence) in &files {
                 let exports = evidence.exports.as_ref();
                 let exported = exports.filter(|_| codebase.is_entry(path));
@@ -621,6 +665,7 @@ impl Overview {
                 }
             }
         }
+        untested_in_order(&mut found, &used_elsewhere);
         let (facts, look) = found.into_iter().partition(|(kind, seen)| {
             let evidence = self.evidence.get(&seen.path);
             proof::is_sure(*kind, evidence.map_or("", |of| &of.language))
@@ -710,7 +755,8 @@ impl Overview {
     }
 }
 
-/// What was `found`, each kind once, in their order.
+/// What was `found`, each kind once, in their order. The places of each are
+/// by path and line, but for [`Kind::Untested`]'s, which stay as they are.
 fn by_kind(found: Vec<(Kind, Seen)>) -> Vec<Fact> {
     let mut kinds: BTreeMap<Kind, Vec<Seen>> = BTreeMap::new();
     for (kind, seen) in found {
@@ -718,10 +764,46 @@ fn by_kind(found: Vec<(Kind, Seen)>) -> Vec<Fact> {
     }
     (kinds.into_iter())
         .map(|(kind, mut places)| {
-            places.sort_by(|a, b| (&a.path, a.lines.start).cmp(&(&b.path, b.lines.start)));
+            if kind != Kind::Untested {
+                places.sort_by(|a, b| (&a.path, a.lines.start).cmp(&(&b.path, b.lines.start)));
+            }
             Fact { kind, places }
         })
         .collect()
+}
+
+/// Puts what no test names among `found` in the order to look at it: what
+/// other files use, as `used` has them by path and first line, then what has
+/// a new power of `found` in it, then the longest.
+fn untested_in_order(found: &mut Vec<(Kind, Seen)>, used: &FxHashSet<(BString, usize)>) {
+    let all: Vec<(Kind, Seen)> = found
+        .extract_if(.., |(kind, _)| *kind == Kind::Untested)
+        .collect();
+    let powers: Vec<&Seen> = (found.iter())
+        .filter(|(kind, seen)| kind.is_power() && seen.side == Side::New)
+        .map(|(_, seen)| seen)
+        .collect();
+    let has_power = |seen: &Seen| {
+        (powers.iter()).any(|of| of.path == seen.path && seen.lines.contains(&of.lines.start))
+    };
+    let mut untested: Vec<(bool, bool, Seen)> = (all.into_iter())
+        .map(|(_, seen)| {
+            let is_used = used.contains(&(seen.path.clone(), seen.lines.start));
+            (is_used, has_power(&seen), seen)
+        })
+        .collect();
+    untested.sort_by(|(used_a, power_a, a), (used_b, power_b, b)| {
+        let key = |used: bool, power: bool, seen: &Seen| {
+            let at = (seen.path.clone(), seen.lines.start);
+            (!used, !power, std::cmp::Reverse(seen.lines.len()), at)
+        };
+        key(*used_a, *power_a, a).cmp(&key(*used_b, *power_b, b))
+    });
+    found.extend(
+        untested
+            .into_iter()
+            .map(|(.., seen)| (Kind::Untested, seen)),
+    );
 }
 
 impl Overview {
@@ -739,8 +821,14 @@ impl Overview {
     }
 
     /// What all the code there is, `codebase`, says of the change's, by
-    /// what `uses` has of it.
-    fn of_code(&self, uses: &Uses, codebase: &Codebase) -> Vec<(Kind, Seen)> {
+    /// what `uses` has of it. Of what no test names, those that other files
+    /// use go in `elsewhere`, by path and first line.
+    fn of_code(
+        &self,
+        uses: &Uses,
+        codebase: &Codebase,
+        elsewhere: &mut FxHashSet<(BString, usize)>,
+    ) -> Vec<(Kind, Seen)> {
         let mut out: Vec<(Kind, Seen)> = Vec::new();
         let written = |path: &BStr| {
             let file = self.by_path.get(path).map(|&file| &self.files[file]);
@@ -774,7 +862,11 @@ impl Overview {
                 Reach::Directly | Reach::Unknown => false,
             } && !codebase.is_named_in_tests(&of.id.name);
             if untested && written(of.path) && self.is_code(of.path) {
-                let mut seen = self.definition(of.path, of.place, None);
+                if uses.files_using(of.path, of.item) > 0 {
+                    elsewhere.insert((of.path.to_owned(), of.place.lines.start));
+                }
+                let name = Some(of.id.name.clone());
+                let mut seen = self.definition(of.path, of.place, name);
                 // Only a new one's first line is kept.
                 if seen.text.is_empty() {
                     seen.text.clone_from(&of.id.name);

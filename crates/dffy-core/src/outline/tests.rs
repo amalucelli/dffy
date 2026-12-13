@@ -355,6 +355,12 @@ mod tests {
     assert_eq!(shown("src/lib.rs", old, new), want);
     let in_tests = outline("tests/lib.rs", old, new);
     assert!(!in_tests.items.iter().any(|item| item.test));
+    // Of any file, what its attributes or its module make tests.
+    for outline in [outline("src/lib.rs", old, new), in_tests] {
+        let tests = outline.items.iter().filter(|item| item.marked_test);
+        let names: Vec<&str> = tests.map(|item| &*item.id.name).collect();
+        assert_eq!(names, ["alone", "tests", "helper", "works", "gone"]);
+    }
 }
 
 /// Two definitions of one name, kind and type: the one whose text is the

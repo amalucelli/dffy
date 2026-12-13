@@ -184,7 +184,7 @@ pub(super) fn pieces_of(path: &Path, change: &str) -> Result<Vec<(String, Vec<St
 }
 
 /// The results in the file, the oldest first; none without one.
-fn results(path: &Path) -> Result<Vec<Value>, String> {
+pub(super) fn results(path: &Path) -> Result<Vec<Value>, String> {
     listed::read_as(path, "results")
 }
 

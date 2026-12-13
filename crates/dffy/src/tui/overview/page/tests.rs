@@ -15,6 +15,7 @@ fn part(name: &str, state: State, added: usize, removed: usize) -> Part {
         added,
         removed,
         paths: Arc::new(HashSet::from([format!("{name}/a.rs").into()])),
+        elsewhere: false,
     }
 }
 
@@ -193,7 +194,7 @@ pub(super) fn model() -> Model {
             places: Some(places),
             ..Told::default()
         }),
-        pieces: None,
+        ..Model::default()
     }
 }
 
@@ -1281,6 +1282,77 @@ fn what_differs_is_emphasized() {
     assert_eq!(emphasized(Role::Added), ", keys: booloutline: bool, ");
     // What's gone, whole: the rest lost nothing.
     assert_eq!(emphasized(Role::Removed), "pub session: bool");
+}
+
+/// The details list the first functions no test calls by name, each where
+/// it is, for `enter` to open, and how many more there are.
+#[test]
+fn the_details_name_the_first_untested_functions() {
+    let mut model = model();
+    let seen = |i: usize| overview::Seen {
+        path: format!("src/f{i}.rs").into(),
+        side: Side::New,
+        lines: 2..6,
+        text: format!("fn f{i}() {{").into(),
+        about: Some(format!("f{i}").into()),
+    };
+    let sure = &mut model.told.as_mut().expect("told").sure;
+    sure.look = vec![overview::Fact {
+        kind: overview::Kind::Untested,
+        places: (0..7).map(seen).collect(),
+    }];
+    let mut page = page(model);
+    let rows = shown(&mut page, (116, 60)).join("\n");
+    for text in [
+        "7 new functions no test calls directly",
+        "f0  src/f0.rs:3",
+        "f4  src/f4.rs:3",
+        "… and 2 more",
+    ] {
+        assert!(rows.contains(text), "{text}:\n{rows}");
+    }
+    assert!(!rows.contains("src/f5.rs:3"), "{rows}");
+    let place = Spot::Place("src/f1.rs".into(), 3);
+    for _ in 0..60 {
+        if page.spot() == Some(&place) {
+            break;
+        }
+        page.step(1);
+        shown(&mut page, (116, 60));
+    }
+    assert!(
+        matches!(page.goes(), Some(Goes::Line { path, line: 3, .. }) if path == "src/f1.rs"),
+        "{:?}",
+        page.spot()
+    );
+}
+
+/// On a piece's page the map has all the parts, those of other pieces
+/// dimmed, and says so.
+#[test]
+fn a_pieces_map_dims_the_other_pieces_parts() {
+    let theme = Theme::default_theme();
+    let (width, height) = (211, 93);
+    let mut model = model();
+    model.parts[3].elsewhere = true;
+    let mut grid = Grid::new(width, height);
+    page(model).draw(&mut grid, (0, 0), (width, height), &theme);
+    let style_of = |name: &str| {
+        let y = (0..height).find(|&y| grid.row_text(y).contains(&format!("~ {name}")));
+        let y = y.unwrap_or_else(|| panic!("no {name}"));
+        let text = grid.row_text(y);
+        let at = text.find(&format!("~ {name}")).expect("there");
+        let column = text[..at].chars().count() + 2;
+        grid.row(y)[column].style()
+    };
+    let dim = theme.style(Role::Dim);
+    assert_eq!(style_of("plugins"), dim);
+    assert_ne!(style_of("tui/tree"), dim);
+    let rows: Vec<String> = (0..height).map(|y| grid.row_text(y)).collect();
+    assert!(
+        rows.iter().any(|row| row.contains("dim: other pieces")),
+        "{rows:#?}"
+    );
 }
 
 /// Without color the selection shows, as its arrow or the box's outline,

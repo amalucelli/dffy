@@ -521,7 +521,7 @@ const ITEMS: [u32; 2] = [0, u32::MAX];
 /// Past this many items with one text, none says where it moved, and past
 /// this many others with one name, it's ambiguous and not still used: each
 /// would be told from all the others anew.
-const MOST_ALIKE: usize = 64;
+pub const MOST_ALIKE: usize = 64;
 
 /// How many uses of a name are read at most, over all the items that have
 /// it: each asks whether every one is its own.
@@ -640,6 +640,16 @@ impl Uses {
     #[must_use]
     pub fn is_ambiguous(&self, path: &BStr, item: usize) -> bool {
         (self.def(path, item)).is_some_and(|(at, def)| self.ambiguous(at, def))
+    }
+
+    /// How many other items of the diff have the name of item `item` of
+    /// `path` and may be what uses of it mean, as [`Uses::is_ambiguous`]
+    /// tells: none where it isn't ambiguous. Past [`MOST_ALIKE`] others with
+    /// the name none are told apart, and it's one more than that.
+    #[must_use]
+    pub fn sharing(&self, path: &BStr, item: usize) -> usize {
+        let shared = |(at, def)| self.shared(at, def, usize::MAX);
+        self.def(path, item).map_or(0, shared)
     }
 
     /// Whether changed code still uses item `item` of `path`, which is
@@ -856,16 +866,31 @@ impl Uses {
     }
 
     fn ambiguous(&self, at: At, def: &Def) -> bool {
+        self.shared(at, def, 1) > 0
+    }
+
+    /// How many of the others that make item `at`, `def`, ambiguous there
+    /// are, counted up to `most`. A name more than [`MOST_ALIKE`] others
+    /// have counts as many more than that.
+    fn shared(&self, at: At, def: &Def, most: usize) -> usize {
         let end = self.other_end(at, def);
         let others = (self.others(at, def))
             .filter(|(_, of)| !of.reexports || def.kind == DefinitionKind::Reexport);
-        others.enumerate().any(|(n, (other, of))| {
+        let mut out = 0;
+        for (n, (other, of)) in others.enumerate() {
             // The rest aren't asked of a name this common.
-            n == MOST_ALIKE
-                || (!self.is_same((at, def), (other, of))
-                    && Some(other) != end
-                    && (def.removed() || !of.removed()))
-        })
+            if n == MOST_ALIKE {
+                return MOST_ALIKE + 1;
+            }
+            let another = !self.is_same((at, def), (other, of))
+                && Some(other) != end
+                && (def.removed() || !of.removed());
+            out += usize::from(another);
+            if out == most {
+                break;
+            }
+        }
+        out
     }
 
     /// Whether `other`, `of`, which has the name of item `at`, `def`, is

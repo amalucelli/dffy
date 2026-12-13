@@ -507,7 +507,7 @@ impl Outlines {
         let used = said.used.as_ref().map(|used| {
             let words = match used {
                 Used::By(names) => format!("used by {names}"),
-                Used::Ambiguous => format!("ambiguous, another change is called {} too", name()),
+                Used::Shared(others) => crate::tui::uses::shared(*others),
                 Used::Common => format!("{} is in too many places to tell what uses it", name()),
                 Used::Still(names) => format!("still named in changed code, in {names}"),
             };
@@ -854,7 +854,7 @@ fn brief(said: &Said, mark: Option<Mark>) -> Option<String> {
     }
     Some(match said.used.as_ref()? {
         Used::By(names) => format!("← {names}"),
-        Used::Ambiguous => "← ambiguous".to_owned(),
+        Used::Shared(others) => format!("← {}", crate::tui::uses::shared(*others)),
         Used::Common => "← too many places".to_owned(),
         Used::Still(_) => "still named in changed code".to_owned(),
     })

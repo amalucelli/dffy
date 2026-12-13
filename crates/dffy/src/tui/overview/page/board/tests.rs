@@ -606,6 +606,20 @@ fn model_without_places() -> crate::tui::overview::Model {
     model
 }
 
+/// Where the map would say nothing of the change, its pane says why in
+/// place of standing empty.
+#[test]
+fn a_map_with_nothing_to_say_says_so() {
+    let mut page = page(not_read());
+    page.set_model(crate::tui::overview::page::tests::without_map(), true);
+    page.say(not_read());
+    let rows = shown(&mut page, LARGE).join("\n");
+    assert!(
+        rows.contains("No map: no part of the change is new or gone"),
+        "{rows}"
+    );
+}
+
 /// A file that couldn't be read is what isn't known.
 #[test]
 fn a_file_that_isnt_read_isnt_known() {

@@ -47,6 +47,9 @@ pub(in crate::tui::overview::page) struct Fact {
     pub under: Under,
     /// What of it is bad news, whoever read the change.
     pub bad: Option<String>,
+    /// Its places are named by [`Fact::about`], the first of them to look
+    /// at first, and the details list the first few.
+    pub named: bool,
 }
 
 /// What a fact is listed under.
@@ -397,10 +400,10 @@ fn plain(sure: &[overview::Fact], under: Under, out: &mut Vec<Fact>) {
         let (code, rest): (Vec<&Seen>, Vec<&Seen>) =
             all.partition(|seen| is_unsafe_code(fact.kind, seen));
         let parts = [rest, code].into_iter().filter(|part| !part.is_empty());
-        parts.map(|places| (words(fact.kind, &places), places))
+        parts.map(|places| (words(fact.kind, &places), places, fact.kind))
     });
-    let mut told: Vec<(Words, Vec<&Seen>)> = parts
-        .filter(|(words, _)| match under {
+    let mut told: Vec<(Words, Vec<&Seen>, Kind)> = parts
+        .filter(|(words, ..)| match under {
             Under::Sure => matches!(words, Words::Counts(..)),
             Under::Powers => matches!(words, Words::Can(_)),
             Under::Look => true,
@@ -408,11 +411,11 @@ fn plain(sure: &[overview::Fact], under: Under, out: &mut Vec<Fact>) {
         .collect();
     if under == Under::Powers {
         let first = |words: &Words| matches!(words, Words::Can(Power { first: true, .. }));
-        told.sort_by_key(|(words, _)| !first(words));
+        told.sort_by_key(|(words, ..)| !first(words));
     }
     let mut last: Option<String> = None;
     let mut counted = None;
-    for (words, places) in told {
+    for (words, places, kind) in told {
         let (what, bad) = match words {
             Words::Counts(Of(what, _), _, bad) => (what.to_owned(), bad),
             Words::Can(power) if power.first => (format!("{} first", power.what), power.bad),
@@ -428,6 +431,7 @@ fn plain(sure: &[overview::Fact], under: Under, out: &mut Vec<Fact>) {
             last = Some(what);
         }
         let Some(to) = out.last_mut() else { continue };
+        to.named |= kind == Kind::Untested;
         if !to.says.is_empty() {
             to.says.push(piece(", ", Role::Plain));
         }
@@ -608,8 +612,15 @@ pub(super) fn rows(
     out.extend(last.map(|_| one(Vec::new())));
     out.push(one(vec![strong("NOT KNOWN", Role::Dim)]));
     let files = format!("what's in {} dffy couldn't read", plural(unread, "file"));
-    let unknown = std::iter::once(UNKNOWN).chain((unread > 0).then_some(&*files));
-    let lines = unknown.flat_map(|text| cut(text, width.saturating_sub(MARKED), 2));
+    let works = said.works.as_ref().map(|how| {
+        [
+            format!("whether it works: {how}"),
+            "whether it's what you asked for".to_owned(),
+        ]
+    });
+    let unknown = works.map_or_else(|| vec![UNKNOWN.to_owned()], Vec::from);
+    let unknown = unknown.into_iter().chain((unread > 0).then_some(files));
+    let lines = unknown.flat_map(|text| cut(&text, width.saturating_sub(MARKED), 2));
     out.extend(lines.map(|line| one(vec![piece(line, Role::Plain)])));
     let headline = &said.headline;
     out.extend(headline.key.as_ref().map(|key| {

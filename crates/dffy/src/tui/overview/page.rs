@@ -60,6 +60,8 @@ pub(in crate::tui) enum Spot {
     /// What's plain from the change or worth a look, by what it's listed
     /// under and what it's of.
     Fact(board::facts::Under, String),
+    /// One of a fact's places listed by name: its path and line, from 1.
+    Place(BString, usize),
     /// All that there's no room for.
     Rest,
 }

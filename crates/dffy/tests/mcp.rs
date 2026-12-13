@@ -1911,8 +1911,8 @@ fn outline_says_who_uses_what_it_lists() {
       new function:trim_end 1-4; moved from src/a.rs old 9-12
     ");
     for says in [
-        r#""id":"function:pick_one","mark":"new","kind":"function","name":"pick_one","container":null,"side":"new","start":5,"end":7,"parent":null,"test":false,"uses":{"by_name":["src/b.rs function:run","src/b.rs","tests/t.rs function:it_picks"],"more":false,"ambiguous":false,"still_used":false,"moved":null}}"#,
-        r#""uses":{"by_name":[],"more":false,"ambiguous":false,"still_used":false,"moved":{"path":"src/c.rs","id":"function:trim_end","side":"new","start":1,"end":4}}"#,
+        r#""id":"function:pick_one","mark":"new","kind":"function","name":"pick_one","container":null,"side":"new","start":5,"end":7,"parent":null,"test":false,"uses":{"by_name":["src/b.rs function:run","src/b.rs","tests/t.rs function:it_picks"],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":null}}"#,
+        r#""uses":{"by_name":[],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":{"path":"src/c.rs","id":"function:trim_end","side":"new","start":1,"end":4}}"#,
     ] {
         assert!(
             call.raw_structured().contains(says),
@@ -1978,7 +1978,7 @@ impl {name} {{
     3 files (code) changed in the uncommitted changes
     M src/text.rs +0 -6
       removed struct:Text old 1
-        removed method:Text:is_empty old 4-6; still used by name in src/user.rs function:run (or another of its name is)
+        removed method:Text:is_empty old 4-6; still used by name in src/user.rs function:run (or another of its name is: the name is shared with 1 other in this change)
       outside, old lines: 3, 7
     M src/user.rs +1 -1
       body_only function:run 1-4
@@ -1987,7 +1987,7 @@ impl {name} {{
         new method:Zed:is_empty 4-6
       outside, new lines: 3, 7
     ");
-    let says = r#""uses":{"by_name":["src/user.rs function:run"],"more":false,"ambiguous":true,"still_used":true,"moved":null}}"#;
+    let says = r#""uses":{"by_name":["src/user.rs function:run"],"more":false,"ambiguous":true,"shared":1,"still_used":true,"moved":null}}"#;
     assert!(
         call.raw_structured().contains(says),
         "{}",

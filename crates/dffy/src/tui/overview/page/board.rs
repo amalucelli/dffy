@@ -86,6 +86,9 @@ pub(in crate::tui) struct Said {
     pub unread: Option<Arc<Vec<String>>>,
     /// What the checks say.
     pub checks: Vec<Ran>,
+    /// How to know whether it works, where nothing says yet: that no check
+    /// is set up, or the key that runs them.
+    pub works: Option<String>,
     /// Those still open first.
     pub decisions: Vec<Decision>,
     /// Why dffy can't say that it can go in, though nothing's left.
@@ -1170,9 +1173,20 @@ impl Page {
         let drawing = self.drawing(width);
         let drawing: Option<&Drawing> = (drawing.as_ref()).filter(|d| fits(d, height));
         let section = self.map(width, drawing);
-        let block = section.map_or_else(Block::default, |section| {
-            (section.show)(height.min(section.wish))
-        });
+        let block = match (section, self.no_map()) {
+            (Some(section), _) => (section.show)(height.min(section.wish)),
+            // Where it would be, why it isn't.
+            (None, Some(why)) => {
+                let room = width.saturating_sub(MARK).min(READ);
+                let lines = dffy_graph::wrap(why, room).into_iter();
+                Block::of(
+                    lines
+                        .map(|line| row(MARK, vec![piece(line, Role::Dim)]))
+                        .collect(),
+                )
+            }
+            (None, None) => Block::default(),
+        };
         self.board.map = Some(MapPane {
             of,
             laid: Laid {

@@ -359,6 +359,36 @@ fn a_piece_read_before_is_known_by_its_files() {
     assert_eq!(known, [false, true]);
 }
 
+/// What a read of a piece would take is told by the runs kept here that say
+/// what they read and that read to the end: in time by the lines each
+/// reader had, and in cost by all the lines.
+#[test]
+fn what_a_read_takes_is_told_by_the_runs_kept() {
+    let f = Fixture::new();
+    let subject = f.subject();
+    assert_eq!(subject.pace(), None, "no runs kept");
+    let run = |key: &str, read: &str, partial: bool| {
+        format!(
+            r#"{{"key":"{key}","partial":{partial},"took":{{"ms":60000,"agents":9,"cost":2000000,"whole_cost":true{read}}}}}"#
+        )
+    };
+    let text = format!(
+        r#"{{"version":{},"results":[{},{},{}]}}"#,
+        crate::listed::VERSION,
+        run("one", r#","lines":10000,"readers":4"#, false),
+        run("before lines were kept", "", false),
+        run("stopped", r#","lines":10,"readers":1"#, true),
+    );
+    let dir = f.0.path().join(".git/dffy");
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(dir.join("summaries.json"), text).expect("write");
+    let pace = subject.pace().expect("one run says");
+    assert_eq!(pace.runs, 1);
+    let takes = pace.of((17_000, 1));
+    assert_eq!(takes.time.as_secs(), 408);
+    assert_eq!(takes.cost.map(|cost| cost.millionths), Some(3_400_000));
+}
+
 /// A range's pieces are kept by the revisions as given: the same after new
 /// commits move it, and others of another range over the same files.
 #[test]

@@ -26,10 +26,10 @@ use crate::review::groups::decisions::{
     Sheet, State as Decided,
 };
 use crate::review::groups::looked::{Looked, Marking};
-use crate::review::groups::pieces;
+use crate::review::groups::pieces::{self, Strong};
 use crate::review::groups::request::Diff;
 use crate::review::groups::summary::MAX_ASKED;
-use crate::review::groups::took::{Cost, Took};
+use crate::review::groups::took::{Cost, Takes, Took};
 use crate::review::model::{Comments, text};
 use crate::review::session::{Standing, plural};
 use crate::review::{Op, Target};
@@ -714,6 +714,7 @@ impl App {
                 .filter(|_| !self.summing_up() || self.several_read() && sheet.partial)
                 .map(|_| Arc::clone(&sheet.unread)),
             checks: self.checks_ran(&checks),
+            works: self.how_to_know_it_works(),
             decisions: sheet.decisions.iter().map(|of| self.decision(of)).collect(),
             why: match &sheet.headline {
                 Headline::YourCall(why) if done => {
@@ -826,6 +827,7 @@ impl App {
                 lines: made.piece.code,
                 state: (word.to_owned(), role),
                 more,
+                under: piece_under(made),
             }
         });
         let pieces: Vec<said::Listing> = pieces.collect();
@@ -1068,7 +1070,14 @@ impl App {
         if sheet.headline == Headline::Ready && self.reviewing.waits_for_review() {
             out.push(("waits for your approval".to_owned(), Role::Hint));
         }
-        out.extend(self.checks_note(checks));
+        let whole = if self.shows_piece() {
+            " · of the whole change"
+        } else {
+            ""
+        };
+        out.extend(
+            (self.checks_note(checks)).map(|(words, role)| (format!("{words}{whole}"), role)),
+        );
         if overview.is_some_and(|overview| !overview.is_settled()) {
             out.push(("checking what changed…".to_owned(), Role::Dim));
         } else if let Some(files) = sheet.since.filter(|&files| files > 0) {
@@ -1119,7 +1128,18 @@ impl App {
     }
 
     /// What the checks say, a fact each: the code host's, and the user's.
+    /// On a piece's page they say that they're of the whole change.
     fn checks_ran(&self, checks: &[Check]) -> Vec<Ran> {
+        let mut out = self.all_ran(checks);
+        if self.shows_piece() {
+            for ran in &mut out {
+                ran.says.push_str(" · of the whole change");
+            }
+        }
+        out
+    }
+
+    fn all_ran(&self, checks: &[Check]) -> Vec<Ran> {
         let mut out = Vec::new();
         let host = (self.reviewing.host_says()).filter(|host| host.standing != Standing::None);
         if host.is_some()
@@ -1161,6 +1181,20 @@ impl App {
             });
         }
         out
+    }
+
+    /// What would tell whether the change works, while nothing does: with
+    /// no check set up and no CI on a host, where to read how to set one
+    /// up, and with checks that haven't run, the key that runs them.
+    fn how_to_know_it_works(&self) -> Option<String> {
+        let checks = self.checks.as_ref().filter(|checks| checks.read())?;
+        let host = (self.reviewing.host_says()).filter(|host| host.standing != Standing::None);
+        if Check::all(checks).is_empty() {
+            return host
+                .is_none()
+                .then(|| "no checks set up · see docs/checks.md".to_owned());
+        }
+        self.run_key().map(|key| format!("{key} runs your checks"))
     }
 
     /// The key that runs the user's checks, when one of them hasn't.
@@ -1794,6 +1828,51 @@ fn summed_by(by: &By, hidden: &[String]) -> Vec<(String, Role)> {
         out.push(format!("not shown: {hidden}"));
     }
     out.into_iter().map(|words| (words, Role::Dim)).collect()
+}
+
+/// What's said under a piece in the list: `2 new powers · 41 untested ·
+/// a read: about 1m · $2`.
+fn piece_under(made: &pieces::Made) -> String {
+    let some = |n: usize, one: &str, many: &str| {
+        let what = if n == 1 { one } else { many };
+        format!("{} {what}", thousands(n))
+    };
+    let mut out: Vec<String> = (made.strongest.iter())
+        .map(|&(strong, n)| match strong {
+            Strong::Powers => some(n, "new power", "new powers"),
+            Strong::TestsRemoved => some(n, "test removed", "tests removed"),
+            Strong::Contract => format!("contract {}", thousands(n)),
+            Strong::Untested => format!("{} untested", thousands(n)),
+            Strong::Dropped => some(n, "table dropped", "tables dropped"),
+        })
+        .collect();
+    out.extend(
+        made.takes
+            .as_ref()
+            .map(|takes| format!("a read: {}", about(takes))),
+    );
+    out.join(" · ")
+}
+
+/// `about 1m · $2`.
+pub(super) fn about(takes: &Takes) -> String {
+    let minutes = (takes.time.as_secs() + 30) / 60;
+    let time = match minutes {
+        0 => "under 1m".to_owned(),
+        m if m < 60 => format!("{m}m"),
+        m => format!("{}h {}m", m / 60, m % 60),
+    };
+    let cost = takes.cost.as_ref().map(|cost| match cost.millionths {
+        m if m >= 1_000_000 => {
+            let least = if cost.whole { "" } else { "at least " };
+            format!("{least}${}", (m + 500_000) / 1_000_000)
+        }
+        _ => dollars(cost),
+    });
+    match cost {
+        Some(cost) => format!("about {time} · {cost}"),
+        None => format!("about {time}"),
+    }
 }
 
 /// `took 2m 10s · 3 agents · 61 turns · $0.84 · first decision after 38s`,

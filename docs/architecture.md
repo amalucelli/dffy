@@ -169,7 +169,7 @@ The asking file is parsed only for a lookup with a place, once, and the last 4 a
 
 - `used_by`: the changed code using it, matched by name between languages that see each other's. A function is used where it's called. A type's member is used where it's reached through something, and one whose name is a single word only where the changed code of the file names the type too. A call on a kept line uses only what changed its declaration or is removed.
 - `is_common`: its name is in too much of the changed code to read. `used_by` then lists none, and `still_used` says no.
-- `is_ambiguous`: another changed item has its name. A re-export doesn't make the definition it names ambiguous. `still_used`: it's removed, and changed code uses it.
+- `is_ambiguous`: another changed item has its name. A re-export doesn't make the definition it names ambiguous. `sharing` counts those items. `still_used`: it's removed, and changed code uses it.
 - `moved`: the new or removed item with its text, ignoring whitespace, when that's 3 lines or 40 bytes long. `Item::hash` is that text's.
 - `shown_first`: `Outline::shown_first` with new items that other files use, and without what moved. What only tests use doesn't count, but for a test's own helpers.
 

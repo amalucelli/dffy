@@ -21,7 +21,7 @@ use super::{
     piece, row,
 };
 use crate::columns::Columns as _;
-use crate::render::thousands;
+use crate::render::{escape, thousands};
 use crate::review::session::plural;
 use crate::theme::Role;
 use crate::tui::overview::proof::Place;
@@ -154,6 +154,9 @@ impl Page {
             };
             let spot = Spot::Fact(under, fact.what.clone());
             block.entry(Kind::Sure, (spot, goes), rows, width);
+            if fact.named {
+                named(&mut block, fact, width);
+            }
         }
         let rows = block.rows.len();
         (rows > 1).then(|| Section::of(rows, move |_| block.clone()))
@@ -223,6 +226,30 @@ impl Page {
             }),
             width,
         ));
+        if let Some(pace) = &self.model.pace {
+            let each = pace.per_thousand();
+            let secs = each.time.as_secs();
+            let time = if secs < 60 {
+                format!("{secs}s")
+            } else {
+                format!("{}m {}s", secs / 60, secs % 60)
+            };
+            let cost = each.cost.map_or(String::new(), |cost| {
+                let least = if cost.whole { "" } else { "at least " };
+                let cents = (cost.millionths + 5_000) / 10_000;
+                format!(
+                    ", and a run costs {least}${}.{:02} for each 1,000, read twice",
+                    cents / 100,
+                    cents % 100
+                )
+            });
+            let runs = plural(pace.runs, "earlier run");
+            let words = format!(
+                "What a read of a piece takes is from {runs} here: a reader takes {time} for each 1,000 changed lines it has{cost}. Readers read side by side, so the time goes by the lines each has."
+            );
+            let lines = dffy_graph::wrap(&words, width.min(PROSE));
+            out.extend(lines.into_iter().map(|line| row(0, vec![dim(line)])));
+        }
         let unread = self.model.told.as_ref().map_or(0, |told| told.unread);
         if unread > 0 {
             let words = format!(
@@ -271,14 +298,37 @@ impl Page {
     }
 
     /// Whether the map says something of the change: a part or an arrow of
-    /// it is new or gone, or an agent says what a part is.
+    /// it is new or gone, an agent says what a part is, or it shows which
+    /// parts are a piece's.
     pub(super) fn maps(&self) -> bool {
         let parts = &self.model.parts;
         let mut arrows = self.model.told.iter().flat_map(|told| &told.arrows);
         let says = |part: &Part| part.state != State::Changed || part.words.is_some();
         self.counted
             && parts.len() >= FEWEST_PARTS
-            && (parts.iter().any(says) || arrows.any(|arrow| arrow.link != Link::Kept))
+            && (parts.iter().any(says)
+                || self.pieced()
+                || arrows.any(|arrow| arrow.link != Link::Kept))
+    }
+
+    /// Why there's no map, in words, while there isn't one.
+    pub(super) fn no_map(&self) -> Option<&'static str> {
+        let parts = self.model.parts.len();
+        Some(match () {
+            () if self.maps() => return None,
+            () if !self.counted => "The map comes once the lines are counted.",
+            () if parts == 0 => "No map: the change has no code.",
+            () if parts < FEWEST_PARTS => "No map: all of the change's code is in one part.",
+            () if self.model.told.is_none() => {
+                "No part of the change is new or gone. Whether an import between its parts is, which a map would show, is known once every file is read."
+            }
+            () if self.model.told.as_ref().is_some_and(|told| !told.linked) => {
+                "No map: no part of the change is new or gone, and which part imports which isn't known here."
+            }
+            () => {
+                "No map: no part of the change is new or gone, and no import between its parts is, so a map would say nothing of it. tab has its size and what could break."
+            }
+        })
     }
 
     /// The map as Markdown for a pull request's description, with what that
@@ -427,8 +477,13 @@ impl Page {
             }
             _ => "A ──▶ B: A imports B    + new  ~ changed  - removed",
         };
+        let note = if self.pieced() {
+            format!("{note}  dim: other pieces")
+        } else {
+            note.to_owned()
+        };
         let mut out = Block::default();
-        out.rows.push(heading("MAP", note, width));
+        out.rows.push(heading("MAP", &note, width));
         out.rows.extend(self.lines(drawing));
         let hint = "Select a part to see what it imports and what imports it.";
         let hint = fit_right(hint, width.saturating_sub(INDENT));
@@ -481,9 +536,28 @@ impl Page {
                     let inside = pieces.iter_mut().filter(|(x, _)| columns.contains(x));
                     inside.for_each(|(_, piece)| piece.role = Role::Dim);
                 }
+                for (part, at) in self.model.parts.iter().zip(&drawing.boxes) {
+                    if !(at.y..at.y + at.height).contains(&y) || !self.pieced() {
+                        continue;
+                    }
+                    let columns = INDENT + at.x..INDENT + at.x + at.width;
+                    let inside = pieces.iter_mut().filter(|(x, _)| columns.contains(x));
+                    for (_, piece) in inside {
+                        if part.elsewhere {
+                            (piece.role, piece.bold) = (Role::Dim, false);
+                        } else {
+                            piece.bold = true;
+                        }
+                    }
+                }
                 pieces
             })
             .collect()
+    }
+
+    /// Whether the map is a piece's, whose parts stand out from the others.
+    fn pieced(&self) -> bool {
+        self.model.parts.iter().any(|part| part.elsewhere)
     }
 
     /// Where, in the boxes of `drawing` with an agent's name for the part,
@@ -613,7 +687,11 @@ impl Page {
             rows.saturating_sub(2)
         };
         let mut out = Block::default();
-        let note = "+ new  ~ changed  - removed";
+        let note = if self.pieced() {
+            "+ new  ~ changed  - removed  dim: other pieces"
+        } else {
+            "+ new  ~ changed  - removed"
+        };
         out.rows.push(heading("MAP", note, width));
         // Those new or gone are what it's there for.
         let mut order: Vec<usize> = (0..parts.len()).collect();
@@ -651,6 +729,11 @@ impl Page {
                 (at, piece(lines, Role::Plain)),
                 (after, piece(says, Role::Dim)),
             ]);
+            if part.elsewhere {
+                for (_, piece) in &mut line {
+                    (piece.role, piece.bold) = (Role::Dim, false);
+                }
+            }
             out.entry(Kind::Map, self.part(i), vec![line], width);
         }
         if some < parts.len() {
@@ -680,6 +763,39 @@ impl Page {
                 (!names.is_empty()).then(|| format!("{does} {}", names.join(", ")))
             })
             .collect()
+    }
+}
+
+/// The most places of a fact that are listed by name under it.
+const NAMED: usize = 5;
+
+/// Adds the first [`NAMED`] places of `fact` to `block`, each its name and
+/// where it is, an entry that goes there, and how many more there are.
+fn named(block: &mut Block, fact: &facts::Fact, width: usize) {
+    let at = INDENT + 2;
+    let room = width.saturating_sub(at);
+    let shown = fact.places.iter().zip(&fact.about).take(NAMED);
+    for (place, name) in shown {
+        let line = place.lines.as_ref().map_or(1, |lines| lines.start + 1);
+        let path = format!("{}:{line}", escape(&place.path));
+        let name = fit_right(name, room / 2);
+        let path = fit_left(&path, room.saturating_sub(name.width() + 2));
+        let pieces = vec![
+            piece(name, Role::Plain),
+            piece(format!("  {path}"), Role::Dim),
+        ];
+        let goes = Goes::Line {
+            path: place.path.to_string(),
+            side: place.side,
+            line,
+        };
+        let spot = Spot::Place(place.path.clone(), line);
+        block.entry(Kind::Sure, (spot, goes), vec![row(at, pieces)], width);
+    }
+    let more = fact.places.len().saturating_sub(NAMED);
+    if more > 0 {
+        let words = format!("… and {} more", thousands(more));
+        block.rows.push(row(at, vec![piece(words, Role::Dim)]));
     }
 }
 

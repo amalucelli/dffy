@@ -468,6 +468,27 @@ fn draw_shown(
     }
 }
 
+/// What the outline's marks mean, the rarest first, in columns `x..end` of
+/// screen line `line`, as far as they fit.
+fn draw_legend(grid: &mut Grid, (x, line, end): (usize, usize, usize), theme: &Theme) {
+    let marks = [
+        ("b", Role::Warn, "body"),
+        ("m", Role::Warn, "changed"),
+        ("M", Role::Warn, "declaration"),
+        ("»", Role::Moved, "moved"),
+        ("A", Role::Added, "new"),
+        ("D", Role::Removed, "removed"),
+    ];
+    let mut at = x;
+    for (letter, role, means) in marks {
+        if at + letter.width() + 1 + means.width() > end {
+            break;
+        }
+        at = grid.put_str(at, line, end, letter, theme.style(role)) + 1;
+        at = grid.put_str(at, line, end, means, theme.style(Role::Dim)) + 1;
+    }
+}
+
 /// `n` within `digits` columns: in thousands or millions when it's longer.
 fn short(n: usize, digits: usize) -> String {
     [(1, ""), (1000, "k"), (1_000_000, "M")]
@@ -477,6 +498,10 @@ fn short(n: usize, digits: usize) -> String {
         .unwrap_or_else(|| "∞".to_owned())
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is so or not on its own"
+)]
 pub(super) struct Tree {
     nodes: Vec<Node>,
     /// Where paths are inserted: the root, or the last commit's node.
@@ -499,6 +524,8 @@ pub(super) struct Tree {
     /// Rows the panel showed last, for paging and keeping the selection in
     /// view.
     height: usize,
+    /// The panel's first row is the outline's legend, above the rows.
+    legend: bool,
     /// The fuzzy filter, lowercase; empty shows every file. Files it
     /// keeps show with their folders, and moving between files keeps to
     /// them.
@@ -618,6 +645,7 @@ impl Default for Tree {
             selected_node: None,
             scroll: 0,
             height: 1,
+            legend: false,
             filter: String::new(),
             editing: false,
             hits: Vec::new(),
@@ -2080,6 +2108,7 @@ impl Tree {
             return self.item().filter(|_| there);
         }
         self.refresh();
+        let y = y.checked_sub(usize::from(self.legend))?;
         let row = self.scroll + y;
         if row >= self.rows.len() || y >= self.height {
             return None;
@@ -2110,7 +2139,9 @@ impl Tree {
         if height < 3 || width < 4 {
             return;
         }
-        self.height = height - 2;
+        // Where it leaves the rows enough.
+        self.legend = self.outline.is_some() && !self.grouped() && height >= 12;
+        self.height = height - 2 - usize::from(self.legend);
         self.refresh();
         self.clamp_scroll();
         self.draw_frame(
@@ -2125,6 +2156,10 @@ impl Tree {
         if self.grouped() {
             self.draw_groups(grid, (top + 1, width - 1), files, (theme, focused));
             return;
+        }
+        let top = top + usize::from(self.legend);
+        if self.legend {
+            draw_legend(grid, (2, top, width - 1), theme);
         }
         for (y, row) in self
             .rows
@@ -2929,8 +2964,9 @@ fn fresh() {}
             })
         );
         tree.toggle_rest(0);
-        insta::assert_snapshot!(draw(&mut tree, files, 12), @r"
+        insta::assert_snapshot!(draw(&mut tree, files, 13), @r"
         ┌ Outline · 1 +3 -1 ─────────────┐
+        │ b body m changed M declaration │
         │ ▼ src/                         │
         │   M lib.rs          A1  M3  D1 │
         │     · Store                    │
@@ -3271,8 +3307,9 @@ fn fresh() {}
         draw(&mut tree, doc.files(), 12);
         let top = tree.files_on_screen().next().expect("a file");
         let wanted = tree.outlines_wanted(doc.files());
-        assert_eq!(wanted.len(), 31, "{wanted:?}");
-        assert_eq!((wanted[0], wanted[30]), (top, 0));
+        // Nine rows to a screen, under the legend.
+        assert_eq!(wanted.len(), 28, "{wanted:?}");
+        assert_eq!((wanted[0], wanted[27]), (top, 0));
         read(&mut tree, doc.files(), top, "", "fn a() {}\n");
         assert!(!tree.outlines_wanted(doc.files()).contains(&top));
         doc.reread(top);
@@ -3298,7 +3335,8 @@ fn fresh() {}
         Tree::all_files(version(paths), files, (side, "v".to_owned(), false), None)
     }
 
-    /// The tree's rows as drawn, the border's left and right edges cut.
+    /// The tree's rows as drawn, the border's left and right edges cut, and
+    /// the outline's legend under them left out.
     fn rows(tree: &mut Tree, files: &[Entry], height: usize) -> Vec<String> {
         (draw(tree, files, height).lines())
             .skip(1)
@@ -3308,7 +3346,7 @@ fn fresh() {}
                     .trim()
                     .to_owned()
             })
-            .filter(|l| !l.is_empty() && !l.starts_with('└'))
+            .filter(|l| !l.is_empty() && !l.starts_with('└') && !l.starts_with("b body"))
             .collect()
     }
 

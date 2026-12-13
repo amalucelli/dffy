@@ -142,6 +142,25 @@ pub struct Size {
     pub other: Lines,
 }
 
+impl Size {
+    fn of<'a>(files: impl IntoIterator<Item = &'a File>) -> Self {
+        let mut out = Self::default();
+        for file in files {
+            let lines = match file.group {
+                Group::Code => &mut out.code,
+                Group::Tests => &mut out.tests,
+                Group::Docs => &mut out.docs,
+                Group::Other => &mut out.other,
+            };
+            lines.add(file);
+            if file.group == Group::Code && file.state == State::New {
+                out.new.add(file);
+            }
+        }
+        out
+    }
+}
+
 /// A part under one in this many of the code's lines is little.
 const LITTLE: usize = 20;
 
@@ -227,19 +246,7 @@ impl Overview {
     /// Counts the files, whose groups changed, anew.
     fn count(&mut self) {
         self.parts = OnceLock::new();
-        self.size = Size::default();
-        for file in &self.files {
-            let lines = match file.group {
-                Group::Code => &mut self.size.code,
-                Group::Tests => &mut self.size.tests,
-                Group::Docs => &mut self.size.docs,
-                Group::Other => &mut self.size.other,
-            };
-            lines.add(file);
-            if file.group == Group::Code && file.state == State::New {
-                self.size.new.add(file);
-            }
-        }
+        self.size = Size::of(&self.files);
     }
 
     fn parted(&self) -> &Parts {
@@ -256,6 +263,12 @@ impl Overview {
     #[must_use]
     pub fn size(&self) -> &Size {
         &self.size
+    }
+
+    /// How large the files whose paths `keep` takes are.
+    #[must_use]
+    pub fn size_of(&self, keep: impl Fn(&BStr) -> bool) -> Size {
+        Size::of(self.files.iter().filter(|file| keep(file.path.as_ref())))
     }
 
     /// How many of [`Size::other`]'s files and lines are generated: lock

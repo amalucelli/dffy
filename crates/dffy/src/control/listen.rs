@@ -2,8 +2,9 @@
 //! hand over, and `dffy comments listening`, what the session says it did.
 //!
 //! An agent's monitor runs `listen` and takes its exit, whatever the status,
-//! for something to react to. So it only ends with its session, and waits
-//! out everything else: no repository, no dffyd, one too old to know it.
+//! for something to react to. So it only ends with its session or when
+//! `dffy daemon stop --all` ends it, and waits out everything else: no
+//! repository, no dffyd, one too old to know it.
 
 use std::collections::HashSet;
 use std::io::{self, Write as _};
@@ -14,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::client::{self, Client};
-use super::{object, text};
+use super::{number, object, text};
 use crate::Error;
 use crate::plugin::json::Value;
 
@@ -47,7 +48,10 @@ pub(crate) fn listen(dir: Option<&Path>, name: &str, key: Option<&str>) -> Resul
             thread::park();
         }
     };
-    let mut params = vec![("worktree", text(worktree))];
+    let mut params = vec![
+        ("worktree", text(worktree)),
+        ("pid", number(u64::from(std::process::id()))),
+    ];
     params.extend(key.map(|k| ("key", text(k))));
     let params = object(params);
     let mut said = HashSet::new();
@@ -55,7 +59,11 @@ pub(crate) fn listen(dir: Option<&Path>, name: &str, key: Option<&str>) -> Resul
     loop {
         let since = Instant::now();
         match client::connect_or_start(name) {
-            Ok(mut client) => attend(&mut client, &params, &mut said)?,
+            Ok(mut client) => {
+                if attend(&mut client, &params, &mut said)? {
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
             Err(e) => say(
                 &mut said,
                 format!("dffyd can't be reached ({e}); trying again"),
@@ -69,13 +77,14 @@ pub(crate) fn listen(dir: Option<&Path>, name: &str, key: Option<&str>) -> Resul
     }
 }
 
-/// Prints the prompts handed over on `client` until its dffyd is gone.
-fn attend(client: &mut Client, params: &Value, said: &mut HashSet<String>) -> io::Result<()> {
+/// Prints the prompts handed over on `client` until its dffyd is gone, or
+/// until it says to stop listening, which is true.
+fn attend(client: &mut Client, params: &Value, said: &mut HashSet<String>) -> io::Result<bool> {
     loop {
         match client.call("comments/listen", params.clone()) {
             Ok(result) => {
                 let Some(prompt) = result.get("prompt").and_then(Value::as_str) else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 let mut out = io::stdout().lock();
                 writeln!(out, "{}", crate::render::plain(prompt))?;
@@ -89,9 +98,13 @@ fn attend(client: &mut Client, params: &Value, said: &mut HashSet<String>) -> io
                         .to_owned(),
                 );
                 client.wait_gone();
-                return Ok(());
+                return Ok(false);
             }
-            Err(_) => return Ok(()),
+            Err(fault) if fault.code == "stopped" => {
+                say(said, fault.message);
+                return Ok(true);
+            }
+            Err(_) => return Ok(false),
         }
     }
 }

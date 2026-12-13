@@ -993,7 +993,7 @@ fn run(cli: Cli, ctx: &Ctx) -> Result<ExitCode, Error> {
             let mut c = Canvas::default();
             match action {
                 DaemonAction::Status => daemon::status(&mut c)?,
-                DaemonAction::Stop => daemon::stop(&mut c)?,
+                DaemonAction::Stop { all } => daemon::stop(all, &mut c)?,
                 DaemonAction::Run => {
                     daemon::broker::run()?;
                     return Ok(ExitCode::SUCCESS);

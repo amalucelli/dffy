@@ -38,7 +38,7 @@ use crate::plugin::json::{self, Value};
 pub(crate) const VERSION: usize = 1;
 
 /// Every request dffyd answers, itself or through a view.
-pub(crate) const METHODS: [&str; 11] = [
+pub(crate) const METHODS: [&str; 13] = [
     "views/list",
     "views/register",
     "subscribe",
@@ -50,6 +50,8 @@ pub(crate) const METHODS: [&str; 11] = [
     "comments/applySuggestion",
     "comments/listen",
     "comments/listening",
+    "listeners/list",
+    "listeners/stop",
 ];
 
 /// The notifications a client can subscribe to.
@@ -69,7 +71,7 @@ pub(crate) fn lock_path(dir: &Path) -> PathBuf {
 }
 
 /// The error codes, as [`SCHEMA`] lists them.
-const CODES: [&str; 9] = [
+const CODES: [&str; 10] = [
     "parse_error",
     "invalid_request",
     "unknown_method",
@@ -79,6 +81,7 @@ const CODES: [&str; 9] = [
     "not_found",
     "failed",
     "unsupported_version",
+    "stopped",
 ];
 
 /// An error code read off the wire; one of another version is `failed`.
@@ -186,7 +189,7 @@ pub(crate) const SCHEMA: &str = r##"{
     "request": {"type": "object", "properties": {"id": {"type": ["integer", "string"]}, "method": {"type": "string"}, "params": {"type": "object"}, "client": {"type": "string", "description": "On a request dffyd hands a viewer: the asking client's name from its hello, when it gave one."}}, "required": ["id", "method"]},
     "answer": {"type": "object", "properties": {"id": {"type": ["integer", "string"]}, "result": {"type": "object"}, "error": {"$ref": "#/$defs/error"}}, "required": ["id"], "oneOf": [{"required": ["result"]}, {"required": ["error"]}]},
     "notification": {"type": "object", "properties": {"method": {"type": "string"}, "params": {"type": "object"}}, "required": ["method", "params"], "not": {"required": ["id"]}},
-    "error": {"type": "object", "properties": {"code": {"enum": ["parse_error", "invalid_request", "unknown_method", "invalid_params", "no_view", "viewer_gone", "not_found", "failed", "unsupported_version"]}, "message": {"type": "string"}}, "required": ["code", "message"]},
+    "error": {"type": "object", "properties": {"code": {"enum": ["parse_error", "invalid_request", "unknown_method", "invalid_params", "no_view", "viewer_gone", "not_found", "failed", "unsupported_version", "stopped"]}, "message": {"type": "string"}}, "required": ["code", "message"]},
     "side": {"enum": ["old", "new"]},
     "lines": {"type": "object", "description": "A row's line on each side, null on a side it hasn't.", "properties": {"old": {"type": ["integer", "null"]}, "new": {"type": ["integer", "null"]}}, "required": ["old", "new"]},
     "view": {"type": "object", "properties": {"view": {"type": "integer"}, "pid": {"type": "integer"}, "worktree": {"type": "string"}, "repository": {"type": "string", "description": "The git directory the repository's worktrees share."}, "diff": {"type": "string", "description": "What the view compares, as its title says."}}, "required": ["view", "pid", "worktree", "repository", "diff"]},
@@ -201,8 +204,11 @@ pub(crate) const SCHEMA: &str = r##"{
     "view/focusThread": {"description": "Shows and focuses a comment thread, named by any of its comments' ids.", "properties": {"params": {"type": "object", "properties": {"view": {"type": "integer"}, "id": {"type": "string"}}, "required": ["view", "id"]}, "result": {"type": "object", "properties": {"view": {"type": "integer"}, "thread": {"type": "string"}, "path": {"type": "string"}, "focused": {"type": "boolean", "description": "false while its file's diff or the thread's place is on its way: it's focused once there."}}, "required": ["view", "thread", "path", "focused"]}}},
     "comments/add": {"description": "Adds a comment on a line, as the viewer's c would, to the comments file the view shows; the view shows it.", "properties": {"params": {"type": "object", "properties": {"view": {"type": "integer"}, "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1}, "side": {"$ref": "#/$defs/side", "default": "new"}, "text": {"type": "string", "minLength": 1}}, "required": ["view", "path", "line", "text"]}, "result": {"type": "object", "properties": {"view": {"type": "integer"}, "id": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer"}, "side": {"$ref": "#/$defs/side"}, "listed": {"const": false, "description": "Present only when the diff doesn't list the file, which opened whole at side."}}, "required": ["view", "id", "path", "line", "side"]}}},
     "comments/applySuggestion": {"description": "Puts a suggestion in place of its thread's lines in the working tree, as the viewer's s would: the suggestion of comment id, or of the last comment with one in the thread it names. Answered once it's written, or with why it was refused.", "properties": {"params": {"type": "object", "properties": {"view": {"type": "integer"}, "id": {"type": "string"}}, "required": ["view", "id"]}, "result": {"type": "object", "properties": {"view": {"type": "integer"}, "thread": {"type": "string"}, "comment": {"type": "string", "description": "The comment whose suggestion went in."}, "path": {"type": "string"}, "start": {"type": "integer", "description": "The first line replaced, as the file was."}, "end": {"type": "integer", "description": "The last line replaced, as the file was."}, "lines": {"type": "integer", "description": "How many lines went in their place; 0 deleted them."}}, "required": ["view", "thread", "comment", "path", "start", "end", "lines"]}}},
-    "comments/listen": {"description": "Waits for a hand-over of comment threads from a viewer of worktree: answered by the first view there that hands over, whenever that is. A connection waits for one at a time, and asks again after each.", "properties": {"params": {"type": "object", "properties": {"worktree": {"type": "string", "description": "The working tree's canonical root, as views/list has it."}, "key": {"type": "string", "description": "The client's own name for the session that listens, which comments/listening names it by."}, "listener": {"type": "integer", "description": "On the request dffyd hands a viewer: the listener's connection, the same on each of its requests."}, "started": {"type": "integer", "description": "On the request dffyd hands a viewer: when the connection first listened, in seconds since 1970."}, "edited": {"type": ["integer", "null"], "description": "On the request dffyd hands a viewer: when its session last edited, as comments/listening said."}, "prompted": {"type": ["integer", "null"], "description": "On the request dffyd hands a viewer: when its session was last prompted, as comments/listening said."}}, "required": ["worktree"]}, "result": {"type": "object", "properties": {"view": {"type": "integer"}, "prompt": {"type": "string", "description": "What to do, as the user would say it to an agent."}}, "required": ["view", "prompt"]}}},
+    "comments/listen": {"description": "Waits for a hand-over of comment threads from a viewer of worktree: answered by the first view there that hands over, whenever that is. A connection waits for one at a time, and asks again after each.", "properties": {"params": {"type": "object", "properties": {"worktree": {"type": "string", "description": "The working tree's canonical root, as views/list has it."}, "key": {"type": "string", "description": "The client's own name for the session that listens, which comments/listening names it by."}, "pid": {"type": "integer", "description": "The listening process, which listeners/list lists."}, "listener": {"type": "integer", "description": "On the request dffyd hands a viewer: the listener's connection, the same on each of its requests."}, "started": {"type": "integer", "description": "On the request dffyd hands a viewer: when the connection first listened, in seconds since 1970."}, "edited": {"type": ["integer", "null"], "description": "On the request dffyd hands a viewer: when its session last edited, as comments/listening said."}, "prompted": {"type": ["integer", "null"], "description": "On the request dffyd hands a viewer: when its session was last prompted, as comments/listening said."}}, "required": ["worktree"]}, "result": {"type": "object", "properties": {"view": {"type": "integer"}, "prompt": {"type": "string", "description": "What to do, as the user would say it to an agent."}}, "required": ["view", "prompt"]}}},
     "comments/listening": {"description": "Says that the session listening with key just edited a file, or was just prompted.", "properties": {"params": {"type": "object", "properties": {"key": {"type": "string", "minLength": 1}, "edited": {"type": "boolean", "description": "false when it was prompted."}}, "required": ["key", "edited"]}, "result": {"type": "object", "properties": {"listeners": {"type": "integer", "description": "How many listeners have that key."}}, "required": ["listeners"]}}},
+    "listener": {"type": "object", "properties": {"client": {"type": ["string", "null"], "description": "The name from its hello."}, "pid": {"type": ["integer", "null"], "description": "As comments/listen gave it."}, "worktree": {"type": "string"}}, "required": ["client", "pid", "worktree"]},
+    "listeners/list": {"description": "The connections that listen, in the order of their last comments/listen.", "properties": {"params": {"type": "object"}, "result": {"type": "object", "properties": {"listeners": {"type": "array", "items": {"$ref": "#/$defs/listener"}}}, "required": ["listeners"]}}},
+    "listeners/stop": {"description": "Ends every listener: its waiting comments/listen, or its next, is answered with the error stopped. Answered once they've hung up, or after a second.", "properties": {"params": {"type": "object"}, "result": {"type": "object", "properties": {"listeners": {"type": "array", "items": {"$ref": "#/$defs/listener"}, "description": "Those stopped."}}, "required": ["listeners"]}}},
     "selection/changed": {"description": "Pushed to subscribers, debounced.", "properties": {"params": {"type": "object", "properties": {"view": {"type": "integer"}, "selection": {"$ref": "#/$defs/selection"}}, "required": ["view", "selection"]}}},
     "view/changed": {"description": "Pushed to subscribers, debounced: the state when the file or the top row moved.", "properties": {"params": {"$ref": "#/$defs/state"}}},
     "view/closed": {"description": "Pushed to subscribers when their view's viewer leaves.", "properties": {"params": {"type": "object", "properties": {"view": {"type": "integer"}}, "required": ["view"]}}},

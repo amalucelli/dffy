@@ -30,7 +30,7 @@ dffy ctl views | open <path>[:<line>[:old]] | focus <id> | selection | state | c
 dffy agents setup [--agent <agent>] [--project] [--dry-run] [--force] | agents status|remove [--agent <agent>] [--project] | agents show
 dffy rex install|status|remove
 dffy checkpoint
-dffy themes | doctor [--json | --verbose] | daemon status|stop | completions <shell>
+dffy themes | doctor [--json | --verbose] | daemon status|stop [--all] | completions <shell>
 ```
 
 Without a subcommand dffy runs `diff`, so `dffy main..HEAD` is `dffy diff main..HEAD`. A revision named like a subcommand needs the explicit form: `dffy diff config`.
@@ -272,7 +272,7 @@ Colors a diff read from stdin and changes nothing else: one output line per inpu
 | `ctl` | Drives a running viewer: `ctl open src/lib.rs:42` shows a line, `ctl focus <id>` shows a thread, `ctl selection` prints what's selected. It talks to the viewer in this working tree, or the one `--view <id>` names. See [control.md](control.md). |
 | `agents` | `setup` installs a skill that teaches Claude Code, Codex, Pi and Amp to use dffy. `status` checks it, `remove` deletes it, and `show` prints the guide it points to. See [agents.md](agents.md). |
 | `rex` | `install` puts dffy's actions in the command palette of the Rex terminal, `status` checks them, and `remove` takes them out. See [viewer.md](viewer.md#rexs-command-palette). |
-| `daemon status`, `daemon stop` | Inspect or stop the watch broker. See [watch.md](watch.md#dffyd). |
+| `daemon status`, `daemon stop` | Inspect or stop the watch broker, and with `--all` the listening sessions too. See [watch.md](watch.md#dffyd). |
 | `completions <shell>` | A completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`. See [install.md](install.md#shell-completions). |
 
 ## Global options

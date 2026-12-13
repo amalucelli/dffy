@@ -105,6 +105,7 @@ A coding agent's session asks `comments/listen` and gets an answer when the user
 - The connection is the listener. dffyd stamps when it first asked, and when its session last edited and was last prompted, until the connection closes.
 - `comments/listening` reports that activity by `key`, for every listener with that key. The key is the client's own, and dffyd doesn't interpret it. The views holding the listeners are told with `listener/changed`.
 - The name a viewer shows for a listener is the client's name from its hello.
+- `listeners/list` lists the listeners, and `listeners/stop` ends them, as `dffy daemon status` and `dffy daemon stop --all` do ([watch.md](watch.md#dffyd)).
 
 ## Protocol
 
@@ -116,7 +117,7 @@ The client's first line names the protocol version and the client. Comments the 
 
 ```json
 {"version":1,"client":"my-editor 0.3"}
-{"version":1,"server":"dffyd","build":"0.2.1+c2500b15","capabilities":{"methods":["views/list","views/register","subscribe","view/state","view/selection","view/open","view/focusThread","comments/add","comments/applySuggestion","comments/listen","comments/listening"],"events":["selection/changed","view/changed"]}}
+{"version":1,"server":"dffyd","build":"0.2.1+c2500b15","capabilities":{"methods":["views/list","views/register","subscribe","view/state","view/selection","view/open","view/focusThread","comments/add","comments/applySuggestion","comments/listen","comments/listening","listeners/list","listeners/stop"],"events":["selection/changed","view/changed"]}}
 ```
 
 A hello with another version gets `{"error":{"code":"unsupported_version",…},"versions":[1]}`, and dffyd hangs up. The socket name carries the version, so dffyds of other versions serve their own sockets.
@@ -144,8 +145,10 @@ Lines are 1-based. Times are seconds since 1970. Every request on a view names i
 | `view/focusThread` | `view`, `id` | `{"view","thread","path","focused"}`. `thread` is the thread's first comment. `focused` is false until the thread's place in the diff has loaded. |
 | `comments/add` | `view`, `path`, `line`, `side`? (`new`), `text` | `{"view","id","path","line","side","listed"?}`. `id` is the new comment's. A file the diff doesn't list opens as for `view/open`, and `listed` says so. |
 | `comments/applySuggestion` | `view`, `id` | `{"view","thread","comment","path","start","end","lines"}`, once written. `comment` is the comment whose suggestion went in. `start` and `end` are the replaced lines as the file was. `lines` is how many lines replaced them, 0 for a deletion. |
-| `comments/listen` | `worktree`, `key`? | `{"view","prompt"}`, once a viewer of `worktree` hands threads over, however long that takes. `worktree` is the working tree's canonical root, as `views/list` has it. `prompt` is what to do, as the user would say it to an agent. |
+| `comments/listen` | `worktree`, `key`?, `pid`? | `{"view","prompt"}`, once a viewer of `worktree` hands threads over, however long that takes. `worktree` is the working tree's canonical root, as `views/list` has it. `pid` is the listening process's, for `listeners/list`. `prompt` is what to do, as the user would say it to an agent. |
 | `comments/listening` | `key`, `edited` | `{"listeners"}`, how many listeners have that key. `edited` is true when the session just edited a file, false when it was just prompted. |
+| `listeners/list` | | `{"listeners":[{"client","pid","worktree"}]}`, in the order of their last `comments/listen`. `client` is the name from the hello and `pid` the one `comments/listen` gave, each null when not given. |
+| `listeners/stop` | | `{"listeners":[…]}`, the listeners stopped, as `listeners/list` lists them. Each one's waiting `comments/listen`, or its next, is answered with `stopped`. The answer comes once they've all hung up, or after a second. |
 | `subscribe` | `view`, `events` | `{"view","events"}`. The events are pushed to this connection until it closes. |
 
 ### Events
@@ -170,6 +173,7 @@ A subscriber gets each event once right after subscribing, with the current stat
 | `viewer_gone` | The viewer exited before it answered. |
 | `not_found` | No file is at that path and side, the line isn't in the file, or the comment isn't among those the view shows. |
 | `failed` | It couldn't be done, for example because the viewer has no comments file. The message says why. |
+| `stopped` | `listeners/stop` ended this listener, which is to stop listening rather than ask again. |
 
 ### The viewer's side
 

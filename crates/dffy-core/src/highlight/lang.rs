@@ -87,8 +87,10 @@ struct Entry {
     loaded: OnceLock<tree_sitter::Language>,
     compiled: OnceLock<Option<Compiled>>,
     scopes: OnceLock<Option<ScopeQuery>>,
-    tags: OnceLock<Option<Result<TagsQuery, TagsError>>>,
-    outline: OnceLock<Result<TagsQuery, TagsError>>,
+    /// This and `outline` are boxed: every language of the registry has the
+    /// slots, and most runs fill few or none.
+    tags: OnceLock<Option<Box<Result<TagsQuery, TagsError>>>>,
+    outline: OnceLock<Box<Result<TagsQuery, TagsError>>>,
     locals: OnceLock<Option<LocalsQuery>>,
     identity: OnceLock<ObjectId>,
     tags_identity: OnceLock<ObjectId>,
@@ -287,9 +289,9 @@ impl Language {
             .tags
             .get_or_init(|| {
                 (!g.tags.is_empty())
-                    .then(|| TagsQuery::new(self.grammar(), &g.name, &g.tags.concat()))
+                    .then(|| Box::new(TagsQuery::new(self.grammar(), &g.name, &g.tags.concat())))
             })
-            .as_ref()
+            .as_deref()
             .map(Result::as_ref)
     }
 
@@ -304,9 +306,9 @@ impl Language {
         // outline's says more of it.
         let query = self.0.outline.get_or_init(|| {
             let source = [g.outline.concat(), g.tags.concat()].concat();
-            TagsQuery::outline(self.grammar(), &g.name, &source)
+            Box::new(TagsQuery::outline(self.grammar(), &g.name, &source))
         });
-        Some(query.as_ref())
+        Some(Result::as_ref(query))
     }
 
     #[cfg(test)]

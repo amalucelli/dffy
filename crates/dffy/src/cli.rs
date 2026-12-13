@@ -622,10 +622,14 @@ pub(crate) enum RexAction {
 
 #[derive(Debug, Clone, Subcommand)]
 pub(crate) enum DaemonAction {
-    /// Show whether dffyd is running and what it watches
+    /// Show whether dffyd is running, what it watches and who uses it
     Status,
     /// Stop dffyd; views watching through it carry on by themselves
-    Stop,
+    Stop {
+        /// Stop the listening sessions too, which would start it again
+        #[arg(long)]
+        all: bool,
+    },
     /// Run the broker in the foreground (dffy starts it by itself)
     #[command(hide = true)]
     Run,

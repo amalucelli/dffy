@@ -31,6 +31,8 @@ use std::time::Duration;
 
 use protocol::{Message, Report, VERSION};
 
+use crate::control;
+use crate::plugin::json::Value;
 use crate::render::{Canvas, escape};
 use crate::theme::Role;
 
@@ -152,21 +154,133 @@ pub(crate) fn other_brokers() -> Vec<u32> {
     versions
 }
 
+/// The clients that start dffyd again once it's gone, as its control API
+/// lists them: registered viewers and listening sessions.
+#[derive(Default)]
+struct Clients {
+    /// The viewers' pids.
+    viewers: Vec<u64>,
+    sessions: Vec<Session>,
+}
+
+struct Session {
+    /// The client's name from its hello.
+    name: Option<String>,
+    /// Unknown for a listener from before listeners gave it.
+    pid: Option<u64>,
+}
+
+impl Clients {
+    /// What's connected to the control API, as `client` lists it. A dffyd
+    /// too old to list listeners has none.
+    fn listed(client: &mut control::client::Client) -> Self {
+        let viewers = control::client::views(client).unwrap_or_default();
+        Self {
+            viewers: viewers.iter().map(|v| v.pid).collect(),
+            sessions: sessions(client.call("listeners/list", control::object(Vec::new()))),
+        }
+    }
+
+    /// How many of each, as in `1 viewer and 2 listening sessions`, and who
+    /// they are; `None` for nobody.
+    fn said(&self) -> Option<(String, String)> {
+        let counted = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        let counts: Vec<String> = [
+            (self.viewers.len(), "viewer"),
+            (self.sessions.len(), "listening session"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| counted(n, what))
+        .collect();
+        if counts.is_empty() {
+            return None;
+        }
+        let viewers = (self.viewers.iter()).map(|pid| format!("viewer (pid {pid})"));
+        let sessions = self.sessions.iter().map(|s| {
+            let name = s
+                .name
+                .as_deref()
+                .map_or_else(|| "a session".to_owned(), |n| escape(n.as_bytes()));
+            match s.pid {
+                Some(pid) => format!("{name} (pid {pid})"),
+                None => name,
+            }
+        });
+        let names: Vec<String> = viewers.chain(sessions).collect();
+        Some((counts.join(" and "), names.join(", ")))
+    }
+}
+
+/// The listeners in an answer to `listeners/list` or `listeners/stop`.
+fn sessions(answer: Result<Value, control::Fault>) -> Vec<Session> {
+    let Ok(answer) = answer else {
+        return Vec::new();
+    };
+    (answer.get("listeners").and_then(Value::as_array))
+        .unwrap_or_default()
+        .iter()
+        .map(|l| Session {
+            name: l.get("client").and_then(Value::as_str).map(str::to_owned),
+            pid: l.get("pid").and_then(Value::as_usize).map(|p| p as u64),
+        })
+        .collect()
+}
+
+/// A connection to the running dffyd's control API, `None` when none
+/// serves it.
+fn control_api() -> Option<control::client::Client> {
+    control::client::connect("dffy daemon").ok().flatten()
+}
+
 /// `dffy daemon status`.
 pub(crate) fn status(c: &mut Canvas) -> io::Result<()> {
     match report()? {
-        Some(report) => render(&report, c),
+        Some(report) => {
+            let clients = control_api().map(|mut client| Clients::listed(&mut client));
+            render(&report, &clients.unwrap_or_default(), c);
+        }
         None => not_running(c),
     }
     Ok(())
 }
 
-/// `dffy daemon stop`.
-pub(crate) fn stop(c: &mut Canvas) -> io::Result<()> {
+/// `dffy daemon stop`, after ending the listening sessions with `all`.
+pub(crate) fn stop(all: bool, c: &mut Canvas) -> io::Result<()> {
+    let (mut stopped, mut starters) = (Clients::default(), Clients::default());
+    let mut too_old = false;
+    if let Some(mut client) = control_api() {
+        let mut unstopped = Vec::new();
+        if all {
+            let told = client.call("listeners/stop", control::object(Vec::new()));
+            too_old = told.as_ref().is_err_and(|f| f.code == "unknown_method");
+            let told = sessions(told);
+            // A listener without a pid is from a dffy older than `stopped`,
+            // which hangs up on it and listens again at once.
+            (stopped.sessions, unstopped) = told.into_iter().partition(|s| s.pid.is_some());
+        }
+        starters = Clients::listed(&mut client);
+        starters.sessions.extend(unstopped);
+    }
     match request(&Message::Stop)? {
         Some(Message::Stopping { pid }) => {
+            let and = (stopped.said()).map(|(count, names)| format!(" and {count}: {names}"));
+            let again = (starters.said())
+                .map(|(count, names)| format!("; {count} will start it again: {names}"));
+            let left = if too_old {
+                "; this dffyd can't stop listening sessions: they'll start it again"
+            } else {
+                ""
+            };
             c.push(Role::Ok, "stopped");
-            c.line(Role::Plain, &format!(" dffyd (pid {pid})"));
+            c.line(
+                Role::Plain,
+                &format!(
+                    " dffyd (pid {pid}){}{}{left}",
+                    and.unwrap_or_default(),
+                    again.unwrap_or_default()
+                ),
+            );
         }
         Some(other) => return Err(unexpected(&other)),
         None => not_running(c),
@@ -187,7 +301,7 @@ fn not_running(c: &mut Canvas) {
     );
 }
 
-fn render(report: &Report, c: &mut Canvas) {
+fn render(report: &Report, clients: &Clients, c: &mut Canvas) {
     let path = |p: &Path| escape(p.as_os_str().as_bytes());
     let text = |s: &str| escape(s.as_bytes());
     c.push(Role::Plain, "dffyd ");
@@ -211,6 +325,10 @@ fn render(report: &Report, c: &mut Canvas) {
     }
     c.push(Role::Dim, "socket ");
     c.line(Role::Plain, &path(&socket_path(&runtime_path())));
+    if let Some((count, names)) = clients.said() {
+        c.push(Role::Plain, &count);
+        c.line(Role::Dim, &format!(": {names}"));
+    }
     let roots = report.roots.len();
     c.line(
         Role::Dim,
@@ -294,7 +412,7 @@ mod tests {
             ..Report::default()
         };
         let mut c = Canvas::default();
-        render(&report, &mut c);
+        render(&report, &Clients::default(), &mut c);
         let mut out = Vec::new();
         c.write_to(&mut out, None).expect("write");
         let text = String::from_utf8(out).expect("utf-8");

@@ -21,6 +21,7 @@ The big changes in each release. Plugins and features marked experimental can st
 
 ### Changed
 
+- `dffy daemon stop` and `dffy daemon status` name the viewers and listening sessions that start dffyd again once it's gone, with their process ids, and `dffy daemon stop --all` ends the listening sessions too. The control API lists and stops them with `listeners/list` and `listeners/stop`. See [docs/watch.md](docs/watch.md#dffyd).
 - What's held back from an agent as it may hold secrets is a file with a provider's token or a private key in it, or one a tool keeps credentials in by its own name, such as `.env` or `id_rsa`, case aside. A word such as `secret` or `password` in a path or a key no longer holds a file back. See [docs/plugins.md](docs/plugins.md#summing-up-a-change).
 - Go to definition, the outline and the overview tell tests, generated and vendored code apart by the rules of the tools that run or write them, such as Go's `_test.go`, Jest's `.test.` and Cargo's `tests/` and `benches/`, and lock files by the names package managers write, rather than by words in a path. Rust's `tests.rs` counts as a test's too.
 - The MCP server stops answering a request its client cancels.

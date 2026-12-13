@@ -130,7 +130,7 @@ dffy comments listen --as claude --key $PPID
 | `--as <name>` | The agent's name, which viewers show. Required, with the same rules as for `apply`. |
 | `--key <key>` | The session's own name, which `dffy comments listening` reports by. Any string, such as the agent's process id. |
 
-It ends when it's killed, when the reader of its stdout goes, or when the process that started it exits, so an agent's end doesn't leave it behind. Run it directly or with a shell's `exec`: a shell that stays between it and the agent may outlive the agent, and one that starts it with `&` and ends takes it along. On systems other than macOS and Linux (5.3 or later) it doesn't see the process that started it exit.
+It ends when it's killed, when the reader of its stdout goes, or when the process that started it exits, so an agent's end doesn't leave it behind. `dffy daemon stop --all` ends it too, with status 0 and a line on stderr that says so ([watch.md](watch.md#dffyd)). Run it directly or with a shell's `exec`: a shell that stays between it and the agent may outlive the agent, and one that starts it with `&` and ends takes it along. On systems other than macOS and Linux (5.3 or later) it doesn't see the process that started it exit.
 
 It waits out everything else, since an agent may act on its exit:
 

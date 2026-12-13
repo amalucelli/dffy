@@ -122,7 +122,7 @@ A side is one of:
 |---|---|
 | `complete` | The whole file was diffed by syntax. |
 | `partial` | Some changed regions were too large to match in time. They keep the line diff's emphasis and marks. |
-| `unknown_language` | No bundled grammar. The file has the line diff. |
+| `unknown_language` | No bundled grammar, or one for only part of the file, as an Astro component's script. The file has the line diff. |
 | `too_large` | A side is over 2MB. The file has the line diff. |
 | `parse_timeout` | A side took too long to parse. The file has the line diff. |
 

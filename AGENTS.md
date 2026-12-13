@@ -29,3 +29,5 @@ Read [docs/design.md](docs/design.md) before changing behavior. It has the rules
 - Failing test first when behavior changes.
 - Stub programs in tests are files under `tests/fixtures/stubs/`, never shell inline in a test.
 - Docs state the current contract. History and measurements go in commits and pull requests.
+- The CHANGELOG says what changed for users, one line each: never why it was decided, what was weighed, or how it was measured.
+- A brief that hands docs or CHANGELOG work to another agent restates the two rules above.

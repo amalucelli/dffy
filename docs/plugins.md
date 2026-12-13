@@ -909,7 +909,7 @@ Each change is kept with a hash of it, whitespace included: one that changed sin
 
 dffy can also have an agent read a whole change, and say what it is and what to decide before it goes in. Like grouping, it's an `ask` the plugin knows nothing of, or for a large change several. The answer is JSON, which dffy takes as the agent says it. Only one of the two runs at a time.
 
-**A large change** is read by several agents side by side, each in an ask of its own, so that it takes about as long as a small one:
+**A large change** is read by several agents side by side, each in an ask of its own:
 
 - There's one reader for about 2,500 changed lines of code, and one alone reads up to 3,500. There are at most 12.
 - Each reader's share is read twice, by two asks with the same prompt that know nothing of each other, the two side by side. 6 asks run at once, the next starting as one ends.
@@ -927,7 +927,7 @@ dffy can also have an agent read a whole change, and say what it is and what to 
 
 **What it reads.** It's to read every file that changes but documentation, lock files and binary ones, whatever it's called: code, tests, configuration and workflows, scripts, what's vendored or generated, and what the change removes. What it wasn't to read is named beside how much it read.
 
-The prompt has what changes in these files, as the agent takes a while for each that it opens: each file whole, all of a new one included, with the number of every line. Up to 236 KiB of it fits, less what the project's rules take, the riskiest file first. Not in it are:
+The prompt has what changes in these files: each file whole, all of a new one included, with the number of every line. Up to 236 KiB of it fits, less what the project's rules take, the riskiest file first. Not in it are:
 
 - a file that may hold secrets, or one too large for dffy to hold
 - more than 8 KiB of a file that says a program wrote it
@@ -1037,7 +1037,7 @@ A run on the same diff finds the decisions of the one before again: with the sam
 
 **Without an agent** there are no decisions. What dffy can tell from the code by itself doesn't say what's at stake.
 
-**What's kept.** The last summary of each of the last 20 diffs is in `dffy/summaries.json`, by the same rules as the groups, until it's asked for again. A piece's is kept with its change's key as `change`, and the pieces of one change count as one of the 20. Nothing that a run paid for goes unsaid: when a run would let go of what's kept of older changes, the question before it says how many and what their runs cost, as `drops kept results of 2 older changes ($14.00)`, or the count alone where no cost is known. It has the decisions with the lines that prove them and which of the two reads raised each, the files the agents were given, those they opened and those they read either way, what the run took, and a hash of each file's changes, which says how many files changed since. What the user decided is in `dffy/decided.json`, with a digest of the code it was decided on. Digests of both are in `$XDG_STATE_HOME/dffy/made.json` under the repository's path. They tell them from what came with the repository: what's decided there isn't taken for the user's, and what's said there never makes a change ready, nor spares an agent any reading.
+**What's kept.** The last summary of each of the last 20 diffs is in `dffy/summaries.json`, by the same rules as the groups, until it's asked for again. A piece's is kept with its change's key as `change`, and the pieces of one change count as one of the 20. When a run would let go of what's kept of older changes, the question before it says how many and what their runs cost, as `drops kept results of 2 older changes ($14.00)`, or the count alone where no cost is known. It has the decisions with the lines that prove them and which of the two reads raised each, the files the agents were given, those they opened and those they read either way, what the run took, and a hash of each file's changes, which says how many files changed since. What the user decided is in `dffy/decided.json`, with a digest of the code it was decided on. Digests of both are in `$XDG_STATE_HOME/dffy/made.json` under the repository's path. They tell them from what came with the repository: what's decided there isn't taken for the user's, and what's said there never makes a change ready, nor spares an agent any reading.
 
 #### Handoffs
 

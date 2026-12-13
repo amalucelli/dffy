@@ -169,13 +169,13 @@ As git's pager, `dffy` streams the whole 48MB patch in 3.1MB of its own memory, 
 
 **Reading diffs**
 - 🪟 [Split or unified](docs/config.md#settings), picked by terminal width.
-- 🌈 Syntax highlighting for 30 languages, with [changed words emphasized](docs/viewer.md#modified-lines).
+- 🌈 Syntax highlighting for 30 languages and Astro components' scripts, with [changed words emphasized](docs/viewer.md#modified-lines).
 - 🌳 [A syntax-aware diff](docs/architecture.md#the-engine) (`d`) that marks reformatted (`~`) and moved (`»`) code.
 - 🔁 Renames detected the way git detects them.
 
 **Reading code**
 - 📖 [File view](docs/viewer.md#file-view) (`l`) shows each file whole at either version, with its changes marked and opened in place.
-- 🔎 [Go to definition](docs/viewer.md#go-to-definition) (`K`) at either version, with the lines using a name, in 18 languages and without a language server.
+- 🔎 [Go to definition](docs/viewer.md#go-to-definition) (`K`) at either version, with the lines using a name, in 18 languages and Astro components' scripts, without a language server.
 - 🗃️ [Any file of the repository](docs/viewer.md#opening-files), from the picker or [a tree of all files](docs/viewer.md#all-files), at either version.
 
 **Navigation**

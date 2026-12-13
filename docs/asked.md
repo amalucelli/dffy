@@ -31,7 +31,7 @@ Prompts can hold secrets, such as a token in a log you paste. This is what's kep
 | Where | `dffy/asked.json` in the working tree's git directory: `.git/dffy/asked.json`, or `.git/worktrees/<name>/dffy/asked.json` in a linked worktree. Only you can read it. |
 | Until when | 30 days, or until 200 later ones came. What's older is deleted the next time the viewer closes there, or dffy reads or writes the file. Deleting the worktree deletes it too. |
 | How much | Up to 8KB of each prompt. The middle of a longer one is left out. Text you write by hand is kept whole, up to 64KB, and longer text isn't taken. |
-| Who gets it | No one, until you have an agent [read a change](viewer.md#decisions-by-an-agent). Then what you asked for goes to that agent with the change, and the question before it starts says so: `enter: claude reads 61 files, your prompts · a few minutes`. It never goes to a code host, and dffy itself never sends anything over the network. |
+| Who gets it | No one, until you have an agent [read a change](viewer.md#decisions-by-an-agent). Then what you asked for goes to that agent with the change, and the question before it starts says so: `enter: sends the change's 61 files twice to claude, in a few minutes, with your prompts`. It never goes to a code host, and dffy itself never sends anything over the network. |
 
 dffy leaves out what it can tell isn't a request of yours:
 

@@ -1,4 +1,4 @@
-//! The agent plugin (experimental): `dffy-agent` on PATH, which asks a
+//! The agent plugin (experimental): `dffy-agent`, which asks a
 //! coding agent the user already runs about a review thread and hands back
 //! its answer, for dffy to write as the agent's reply, and says how to
 //! start each agent on a thread for Fix with agent. One long-lived process
@@ -27,8 +27,13 @@ use super::review::{self, Check};
 use super::rpc::{self, Pending};
 use crate::copy::{ChangeCopy, Dir};
 
-/// The program, found on PATH as review plugins are.
+/// The program, found as review plugins are.
 pub(crate) const PROGRAM: &str = "dffy-agent";
+
+/// [`PROGRAM`] is this, then [`NAME`], the plugin's name in the `plugins`
+/// setting.
+pub(crate) const PREFIX: &str = "dffy-";
+pub(crate) const NAME: &str = "agent";
 
 /// The argument a handoff's prompt takes the place of.
 const PROMPT: &str = "{prompt}";
@@ -37,9 +42,19 @@ const PROMPT: &str = "{prompt}";
 /// plugin of another version is refused.
 pub(crate) const PROTOCOL: usize = 1;
 
-/// The plugin, in an absolute directory of PATH.
+/// The plugin, where [`super::find`] finds it.
 pub(crate) fn find() -> Option<Program> {
-    super::find("dffy-", "agent")
+    super::find(PREFIX, NAME)
+}
+
+/// Why [`find`] finds no plugin: the `plugins` setting leaves it out, or
+/// it isn't installed.
+pub(crate) fn missing() -> String {
+    if super::allowed(NAME) {
+        format!("{PROGRAM} isn't installed")
+    } else {
+        format!("{PROGRAM} is off in plugins")
+    }
 }
 
 /// How long `close` waits for the plugin to exit: it kills the asks still
@@ -437,7 +452,7 @@ pub(crate) enum Said {
     Progress(String),
     Answered(Result<Answer, String>),
     Checks(Result<Vec<Check>, String>),
-    /// The plugin isn't on PATH: nothing was asked.
+    /// The plugin isn't found: nothing was asked.
     NotInstalled,
 }
 

@@ -12,8 +12,10 @@
 //! sides before anything uses it.
 //!
 //! Review plugins are in [`review`] and the agent plugin in [`agent`], each
-//! over the long-lived JSON-RPC process of [`rpc`]. Finding plugins on PATH,
-//! and the review plugin the `review` setting picks, are here.
+//! over the long-lived JSON-RPC process of [`rpc`]. Finding plugins, in the
+//! folder released beside dffy and then on PATH, the `plugins` setting that
+//! hides the rest, and the review plugin the `review` setting picks, are
+//! here.
 
 pub(crate) mod agent;
 pub(crate) mod json;
@@ -27,9 +29,9 @@ use std::ops::Range;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError, mpsc};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError, mpsc};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rustix::process::{Pid, WaitId, WaitIdOptions};
@@ -105,6 +107,16 @@ impl Renderers {
         self.0.is_empty()
     }
 
+    /// The pairs whose renderer the `plugins` setting lets dffy use.
+    pub(crate) fn allowed(&self) -> Self {
+        Self(
+            (self.0.iter())
+                .filter(|(_, name)| allowed(name))
+                .cloned()
+                .collect(),
+        )
+    }
+
     /// `(extension, name)` pairs as configured.
     pub(crate) fn pairs(&self) -> &[(String, String)] {
         &self.0
@@ -175,26 +187,169 @@ impl std::fmt::Display for Review {
 }
 
 impl Review {
-    /// The plugin's name, or `None` for none. A name is taken whether it's
-    /// installed or not, and what runs the plugin says when it isn't.
-    /// `auto` looks at PATH ([`installed`]), so only what would use the
-    /// plugin resolves it.
+    /// The plugin's name, or `None` for none and for one the `plugins`
+    /// setting leaves out. A name is taken whether it's installed or not,
+    /// and what runs the plugin says when it isn't. `auto` looks for the
+    /// plugins ([`pick_review`]), so only what would use the plugin
+    /// resolves it.
     pub(crate) fn resolve(&self, cache: Option<&Cache>) -> Option<String> {
-        self.resolve_in(&std::env::var_os("PATH").unwrap_or_default(), cache)
+        self.resolve_in(bundled(), &places(), cache)
     }
 
-    fn resolve_in(&self, path: &OsStr, cache: Option<&Cache>) -> Option<String> {
+    fn resolve_in(
+        &self,
+        bundled: Option<&Path>,
+        dirs: &[PathBuf],
+        cache: Option<&Cache>,
+    ) -> Option<String> {
         match self {
             Self::Off => None,
-            Self::Named(name) => Some(name.clone()),
-            Self::Auto => {
-                match <[String; 1]>::try_from(installed(REVIEW_PREFIX, path, cache, false)) {
-                    Ok([only]) => Some(only),
-                    Err(_) => None,
-                }
-            }
+            Self::Named(name) => allowed(name).then(|| name.clone()),
+            Self::Auto => match pick_review(bundled, dirs, cache, false) {
+                Picked::One { name, .. } => Some(name),
+                Picked::None | Picked::Several(_) => None,
+            },
         }
     }
+}
+
+/// What `review = auto` makes of the review plugins found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Picked {
+    None,
+    /// The one used, and the plugins released with dffy it's used over.
+    One {
+        name: String,
+        over: Vec<String>,
+    },
+    /// Several of the same standing, so none is used.
+    Several(Vec<String>),
+}
+
+/// [`pick_review`] among the plugins found now, listed afresh with
+/// `fresh`.
+pub(crate) fn auto_review(cache: Option<&Cache>, fresh: bool) -> Picked {
+    pick_review(bundled(), &places(), cache, fresh)
+}
+
+/// `auto`'s review plugin among those in `dirs`, `bundled` being the
+/// folder released beside dffy: the only one found elsewhere, as one the
+/// user installed wins over those released with dffy and an upgrade that
+/// adds one changes nothing for them, else the only one in the folder. A
+/// copy elsewhere of a plugin in the folder is that plugin.
+fn pick_review(
+    bundled: Option<&Path>,
+    dirs: &[PathBuf],
+    cache: Option<&Cache>,
+    fresh: bool,
+) -> Picked {
+    let in_folder = |name: &String| {
+        find_in(REVIEW_PREFIX, name, dirs)
+            .is_some_and(|program| bundled.is_some_and(|b| program.path.parent() == Some(b)))
+    };
+    let (built_in, yours): (Vec<String>, Vec<String>) =
+        installed(REVIEW_PREFIX, dirs, cache, fresh)
+            .into_iter()
+            .partition(in_folder);
+    let (from, over) = if yours.is_empty() {
+        (built_in, Vec::new())
+    } else {
+        (yours, built_in)
+    };
+    match <[String; 1]>::try_from(from) {
+        Ok([name]) => Picked::One { name, over },
+        Err(names) if names.is_empty() => Picked::None,
+        Err(names) => Picked::Several(names),
+    }
+}
+
+/// The `plugins` setting: the names of the only plugins dffy uses, as the
+/// `render` and `review` settings name them and `agent` for the agent
+/// plugin, or every plugin when unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Allowed(Option<Vec<String>>);
+
+impl Allowed {
+    /// Space-separated names, each as [`check_name`] takes it. Empty is
+    /// unset.
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        let mut names = Vec::new();
+        for name in value.split_whitespace() {
+            check_name(name)?;
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(Self((!names.is_empty()).then_some(names)))
+    }
+
+    pub(crate) fn allows(&self, name: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|names| names.iter().any(|n| n == name))
+    }
+
+    /// The names listed; `None` when unset.
+    pub(crate) fn names(&self) -> Option<&[String]> {
+        self.0.as_deref()
+    }
+}
+
+impl std::fmt::Display for Allowed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.names().unwrap_or_default().join(" "))
+    }
+}
+
+static ALLOWED: OnceLock<Allowed> = OnceLock::new();
+
+/// Sets the `plugins` setting for the rest of the run, before anything
+/// looks for a plugin. A plugin it leaves out isn't found, and a renderer
+/// or review plugin naming one is as if unset.
+pub(crate) fn allow(allowed: Allowed) {
+    ALLOWED.set(allowed).ok();
+}
+
+/// Whether the `plugins` setting lets dffy use the plugin `name`.
+pub(crate) fn allowed(name: &str) -> bool {
+    ALLOWED.get().is_none_or(|allowed| allowed.allows(name))
+}
+
+/// The folder beside dffy's executable that holds the plugins released
+/// with it.
+const FOLDER: &str = "dffy-plugins";
+
+/// Where plugins are looked for, in order: the folder released beside
+/// dffy, which comes first so that an older copy on PATH can't stand in
+/// for the plugin released with it, then each absolute directory of PATH.
+/// Empty and relative entries are skipped: they'd resolve inside the
+/// repository being viewed, which could then supply the program.
+pub(crate) fn places() -> Vec<PathBuf> {
+    places_in(bundled(), &std::env::var_os("PATH").unwrap_or_default())
+}
+
+fn places_in(bundled: Option<&Path>, path: &OsStr) -> Vec<PathBuf> {
+    let path = std::env::split_paths(path).filter(|dir| dir.is_absolute());
+    bundled
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(path)
+        .collect()
+}
+
+/// The folder beside this dffy, looked for once.
+fn bundled() -> Option<&'static Path> {
+    static BUNDLED: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BUNDLED
+        .get_or_init(|| std::env::current_exe().ok().and_then(|exe| beside(&exe)))
+        .as_deref()
+}
+
+/// The plugin folder beside the file `exe` is or links to: Homebrew links
+/// its `bin/dffy` to the binary it unpacked, with the folder beside it.
+fn beside(exe: &Path) -> Option<PathBuf> {
+    let dir = std::fs::canonicalize(exe).ok()?.parent()?.join(FOLDER);
+    dir.is_dir().then_some(dir)
 }
 
 /// An installed plugin: its executable, and a stamp of it (modification
@@ -206,27 +361,34 @@ pub(crate) struct Program {
     stamp: (u128, u64),
 }
 
-/// The first executable `<prefix><name>` in an absolute directory of
-/// `PATH`. Empty and relative entries are skipped: they'd resolve inside
-/// the repository being viewed, which could then supply the program.
+/// The plugin `<prefix><name>` in the first of [`places`] that has it,
+/// unless the `plugins` setting leaves it out.
 pub(crate) fn find(prefix: &str, name: &str) -> Option<Program> {
-    find_in(prefix, name, &std::env::var_os("PATH")?)
+    allowed(name)
+        .then(|| find_in(prefix, name, &places()))
+        .flatten()
 }
 
-/// [`find`] in `path`, a value of `PATH`.
-fn find_in(prefix: &str, name: &str, path: &OsStr) -> Option<Program> {
-    let file = format!("{prefix}{name}");
-    std::env::split_paths(path).find_map(|dir| {
-        if !dir.is_absolute() {
-            return None;
-        }
-        let path = dir.join(&file);
-        let meta = std::fs::metadata(&path).ok()?;
-        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then(|| Program {
+/// The executable `<prefix><name>` in the first of `dirs` that has it.
+fn find_in(prefix: &str, name: &str, dirs: &[PathBuf]) -> Option<Program> {
+    copies(&format!("{prefix}{name}"), dirs)
+        .next()
+        .map(|(path, meta)| Program {
             name: name.to_owned(),
             path,
             stamp: (modified(&meta), meta.len()),
         })
+}
+
+/// The executable `file` in each of `dirs` that has it, in their order.
+fn copies<'a>(
+    file: &'a str,
+    dirs: &'a [PathBuf],
+) -> impl Iterator<Item = (PathBuf, std::fs::Metadata)> + 'a {
+    dirs.iter().filter_map(move |dir| {
+        let path = dir.join(file);
+        let meta = std::fs::metadata(&path).ok()?;
+        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some((path, meta))
     })
 }
 
@@ -237,32 +399,29 @@ fn modified(meta: &std::fs::Metadata) -> u128 {
         .map_or(0, |d| d.as_nanos())
 }
 
-/// The names of the plugins installed as `<prefix><name>` in the absolute
-/// directories of `path`, a value of `PATH`: each name once, sorted, and
-/// only while [`find`] finds it, so a program made executable after the
-/// listing counts.
+/// The names of the plugins installed as `<prefix><name>` in `dirs`, as
+/// [`places`] gives them, that the `plugins` setting lets dffy use: each
+/// name once, sorted, and only while [`find`] finds it, so a program made
+/// executable after the listing counts.
 ///
 /// Listing the directories reads every entry of each, a few milliseconds
-/// on a long PATH, so the names are kept in `cache` under PATH and each
-/// directory's modification time, which changes when a file is added to
-/// it, removed or renamed. A hit costs a stat per directory. `fresh` lists
-/// them anyway and replaces the entry.
+/// on a long PATH, so the names are kept in `cache` under the directories
+/// and each one's modification time, which changes when a file is added
+/// to it, removed or renamed. A hit costs a stat per directory. `fresh`
+/// lists them anyway and replaces the entry.
 pub(crate) fn installed(
     prefix: &str,
-    path: &OsStr,
+    dirs: &[PathBuf],
     cache: Option<&Cache>,
     fresh: bool,
 ) -> Vec<String> {
-    let dirs: Vec<PathBuf> = std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute())
-        .collect();
     let keyed = cache.map(|cache| {
-        let mut key = Vec::with_capacity(path.len() + 16 * dirs.len() + 32);
+        let mut key = Vec::with_capacity(prefix.len() + 80 * dirs.len());
         key.extend_from_slice(prefix.as_bytes());
         key.push(0);
-        key.extend_from_slice(path.as_bytes());
-        key.push(0);
-        for dir in &dirs {
+        for dir in dirs {
+            key.extend_from_slice(dir.as_os_str().as_bytes());
+            key.push(0);
             let stamp = std::fs::metadata(dir).map_or(0, |meta| modified(&meta));
             key.extend_from_slice(&stamp.to_le_bytes());
         }
@@ -275,7 +434,7 @@ pub(crate) fn installed(
             .map(str::to_owned)
             .collect()
     } else {
-        let names = listed(prefix, &dirs);
+        let names = listed(prefix, dirs);
         if let Some((cache, key)) = &keyed {
             cache.put(cache::Kind::Plugins, key, names.join("\n").as_bytes());
         }
@@ -283,7 +442,44 @@ pub(crate) fn installed(
     };
     names
         .into_iter()
-        .filter(|name| find_in(prefix, name, path).is_some())
+        .filter(|name| allowed(name) && find_in(prefix, name, dirs).is_some())
+        .collect()
+}
+
+/// A plugin program found, for `dffy doctor`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Found {
+    /// Its name, as the settings name it.
+    pub name: String,
+    /// The program's file name.
+    pub program: String,
+    /// Each copy, in [`places`]' order: dffy runs the first.
+    pub paths: Vec<PathBuf>,
+    /// The `plugins` setting leaves it out.
+    pub off: bool,
+}
+
+/// Every renderer, review plugin and agent plugin in [`places`], whether
+/// the `plugins` setting leaves it out or not, listed afresh.
+pub(crate) fn every() -> Vec<Found> {
+    let dirs = places();
+    let mut named: Vec<(&str, String)> = [PREFIX, REVIEW_PREFIX]
+        .into_iter()
+        .flat_map(|prefix| listed(prefix, &dirs).into_iter().map(move |n| (prefix, n)))
+        .collect();
+    named.push((agent::PREFIX, agent::NAME.to_owned()));
+    named
+        .into_iter()
+        .filter_map(|(prefix, name)| {
+            let program = format!("{prefix}{name}");
+            let paths: Vec<PathBuf> = copies(&program, &dirs).map(|(path, _)| path).collect();
+            (!paths.is_empty()).then(|| Found {
+                off: !allowed(&name),
+                name,
+                program,
+                paths,
+            })
+        })
         .collect()
 }
 

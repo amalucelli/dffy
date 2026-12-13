@@ -27,7 +27,7 @@ dffy            # in any git repository: everything you haven't committed
 
 ## Install
 
-dffy is a single binary for Linux and macOS, on x86_64 and arm64.
+dffy is a native binary for Linux and macOS, on x86_64 and arm64. Its [plugins](#plugins) come with it.
 
 ```sh
 brew install --cask amalucelli/tap/dffy
@@ -96,11 +96,7 @@ Then, with `claude` and `dffy` open in the same working tree:
 
 ### Ask or start an agent from the viewer
 
-The `dffy-agent` plugin (experimental) runs Claude Code, Codex, Pi or Amp for you, with no session open:
-
-```sh
-brew install --cask amalucelli/tap/dffy-agent
-```
+The `dffy-agent` plugin (experimental), which comes with dffy, runs Claude Code, Codex, Pi or Amp for you, with no session open.
 
 - `a` on a thread asks an agent about it. The answer comes as a reply in the thread, read-only, with a suggestion when it proposes a change, and `s` applies the suggestion to the working tree.
 - `f` and `h` with no session listening start your agent in a new tab, pointed at the threads.
@@ -111,10 +107,9 @@ It needs `claude`, `codex` or `pi` logged in. [agents.md](docs/agents.md) and [v
 
 ## Review pull requests
 
-The `dffy-review-github` plugin (experimental) brings GitHub pull requests into the viewer. It needs [`gh`](https://cli.github.com), logged in.
+The `dffy-review-github` plugin (experimental), which comes with dffy, brings GitHub pull requests into the viewer. It needs [`gh`](https://cli.github.com), logged in.
 
 ```sh
-brew install --cask amalucelli/tap/dffy-review-github
 dffy pr 123
 ```
 
@@ -210,7 +205,7 @@ As git's pager, `dffy` streams the whole 48MB patch in 3.1MB of its own memory, 
 
 ## Plugins
 
-Plugins are separate programs that dffy runs. All are experimental.
+Plugins are separate programs that dffy runs, and these four come with it, in a folder beside the binary. All are experimental.
 
 | Plugin | What it adds |
 |---|---|
@@ -219,29 +214,13 @@ Plugins are separate programs that dffy runs. All are experimental.
 | `dffy-review-github` | [GitHub pull request reviews](#review-pull-requests) |
 | `dffy-agent` | [Asking and starting coding agents](#ask-or-start-an-agent-from-the-viewer) |
 
-All four at once:
-
-```sh
-brew install --cask \
-  amalucelli/tap/dffy-render-markdown \
-  amalucelli/tap/dffy-render-mermaid \
-  amalucelli/tap/dffy-review-github \
-  amalucelli/tap/dffy-agent
-# or
-curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh -s -- \
-  --plugin markdown \
-  --plugin mermaid \
-  --plugin review-github \
-  --plugin agent
-```
-
 The renderers need one line in `~/.config/dffy/config`, then `r` switches a file between its lines and its rendered form:
 
 ```
 render = md:markdown mmd:mermaid mermaid:mermaid
 ```
 
-`dffy-review-github` and `dffy-agent` work once they're on `PATH`. `dffy doctor` checks that each plugin is found, and that `gh` and the agents are logged in. [plugins.md](docs/plugins.md) has the details.
+`dffy-review-github` and `dffy-agent` need nothing more. `plugins = markdown mermaid` in the config has dffy use only the plugins it lists. `dffy doctor` lists each plugin it finds, and checks that `gh` and the agents are logged in. Plugins of your own go on `PATH`. [plugins.md](docs/plugins.md) has the details.
 
 ## Docs
 

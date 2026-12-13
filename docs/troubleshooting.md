@@ -24,9 +24,10 @@ terminal
   ✓ config       ~/.config/dffy/config (not present) · theme default · pager less -RFX
   ✓ cache        ~/.cache/dffy · 12.0MB of 256.0MB
 plugins
+  ✓ installed    markdown · mermaid · github · agent
   ✓ render       markdown .md
   ✓ review       github · gh 2.62.0 · logged in as octocat
-agents           dffy-agent ~/.local/bin/dffy-agent
+agents           dffy-agent ~/.local/bin/dffy-plugins/dffy-agent
   ✓ claude       2.1.329 · read-only: Read, Grep, Glob · logged in
   ! codex        0.44.0 · doesn't know --ephemeral: upgrade codex · logged in
   ✓ skill        current in ~/.claude/skills, ~/.agents/skills
@@ -112,15 +113,16 @@ dffy restores the terminal when it exits, panics or is interrupted. If it was ki
 | `pager` | The pager printed output goes through | Never. |
 | `cache` | The disk cache's location, size and budget | It can't be read. |
 | `dffyd` | The watch broker, its build, the repositories it polls, and brokers of other dffy versions | The broker doesn't answer (a stale socket), or comes from another build of dffy than the one running doctor. See [An old broker](#an-old-broker). |
-| `render`, `review` | The renderer plugins set, the review plugin in use, and the review plugin's own checks ([plugins.md](plugins.md)) | A plugin isn't on `PATH`, one of its checks fails, or `review` is unset with several review plugins on `PATH`, so none is used. |
+| `installed` | Every plugin found, in the `dffy-plugins` folder beside dffy or on `PATH`, with each other copy that isn't used, and those the `plugins` setting leaves out as off ([plugins.md](plugins.md#where-dffy-finds-plugins)) | `plugins` lists a name that no plugin found has. No row when no plugin is found. |
+| `render`, `review` | The renderer plugins set, the review plugin in use, and the review plugin's own checks ([plugins.md](plugins.md)) | A plugin isn't found, one of its checks fails, or `review` is unset with several review plugins on `PATH`, so none is used. |
 | `agents`, an agent's name | The agent plugin, then each agent it knows: its version, its recipe, and whether it's logged in ([plugins.md](plugins.md#the-agents-and-their-recipes)) | The agent's CLI doesn't know a flag its recipe uses (upgrade it), it isn't logged in, or the config names one that isn't installed. |
 | `skill` | dffy's skill in each place agents read skills, in the home directory and the repository ([agents.md](agents.md)) | It's outdated. `dffy agents setup` updates it. A missing one is information only. |
 
 `dffy doctor --json` prints the same checks as one JSON object, without color, for bug reports and scripts:
 
 - `checks` is a list. Each entry has `name`, `status` (`ok`, `warn`, `fail` or `info`), `detail`, `notes` and `hints`.
-- The data behind the checks is under `git`, `repository`, `watch`, `speed`, `dffy_check`, `terminal`, `config`, `cache`, `dffyd`, `renderers`, `skills`, `review` and `agent`.
-- Every key is always present, `null` when it doesn't apply. `review.installed` lists the review plugins on `PATH` when `review` is unset and there are several, so none is used.
+- The data behind the checks is under `git`, `repository`, `watch`, `speed`, `dffy_check`, `terminal`, `config`, `cache`, `dffyd`, `plugins`, `renderers`, `skills`, `review` and `agent`.
+- Every key is always present, `null` when it doesn't apply. `review.installed` lists the review plugins found when `review` is unset and there are several, so none is used. `review.over` lists the plugins that came with dffy that `auto` passed over for one you installed. `plugins.found` lists each plugin found with its `name`, `program`, `paths`, the one used first, and whether it's `off`. `plugins.missing` lists the names `plugins` sets that none has.
 - Durations are milliseconds as numbers (`"all_changes_ms": 127.4`).
 
 ### Repository counts

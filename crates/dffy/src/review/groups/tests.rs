@@ -1278,7 +1278,7 @@ fn a_failed_run_says_why_and_keeps_what_there_was() {
         ),
         (
             Said::NotInstalled,
-            "dffy-agent isn't on PATH (see docs/plugins.md)",
+            "dffy-agent isn't installed (see docs/plugins.md)",
         ),
     ] {
         f.run(&mut grouping, &comments, 2);

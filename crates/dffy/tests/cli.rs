@@ -20,7 +20,11 @@ fn dffy(dir: &Path, args: &[&str]) -> Output {
 }
 
 fn dffy_cmd(dir: &Path, args: &[&str]) -> Command {
-    let mut cmd = common::dffy();
+    in_repo(common::dffy(), dir, args)
+}
+
+/// `cmd`, a dffy, on `dir` with `args` and an empty config, state and cache.
+fn in_repo(mut cmd: Command, dir: &Path, args: &[&str]) -> Command {
     cmd.current_dir(dir)
         .args(args)
         .env("XDG_CONFIG_HOME", dir.join(".no-config"))
@@ -1590,7 +1594,7 @@ fn doctor_reports_each_check() {
         "{text}"
     );
     assert!(
-        text.contains("\nagents           dffy-agent isn't on PATH\n"),
+        text.contains("\nagents           dffy-agent isn't installed\n"),
         "{text}"
     );
     assert!(
@@ -1707,9 +1711,164 @@ fn doctor_finds_the_review_plugin_on_path() {
     );
     let text = doctor(format!("{}:{system}", renderers.path().display()), false);
     assert!(
-        text.contains("! review       dffy-review-test isn't on PATH"),
+        text.contains("! review       dffy-review-test isn't installed"),
         "{text}"
     );
+}
+
+/// dffy found through a link to it, as Homebrew links its `bin/dffy`: the
+/// binary, hard-linked into `real` with the folder `dffy-plugins` beside
+/// it, and `link/dffy` leading to it.
+fn linked_dffy() -> tempfile::TempDir {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+    std::fs::create_dir_all(real.join("dffy-plugins")).expect("mkdir");
+    std::fs::create_dir(&link).expect("mkdir");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_dffy"), real.join("dffy")).expect("hard link");
+    std::os::unix::fs::symlink(real.join("dffy"), link.join("dffy")).expect("link");
+    dir
+}
+
+/// An executable `file`, which the tests using it never run.
+fn program(file: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(file, include_str!("fixtures/stubs/renderer.sh")).expect("write");
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// Doctor lists every plugin found: the one in the folder beside dffy is
+/// used before a copy on PATH, which it names as not used. Those the
+/// `plugins` setting leaves out are off, and a name it lists that no
+/// plugin has is said.
+#[test]
+fn doctor_lists_the_plugins_beside_dffy_before_path() {
+    let repo = repo();
+    let dffy = linked_dffy();
+    let bundled = dffy.path().join("real/dffy-plugins");
+    program(&bundled.join("dffy-render-test"));
+    let bin = tempfile::tempdir().expect("tempdir");
+    program(&bin.path().join("dffy-render-test"));
+    program(&bin.path().join("dffy-render-other"));
+    let config = tempfile::tempdir().expect("tempdir");
+    let doctor = |plugins: &str| {
+        write(config.path(), "dffy/config", plugins);
+        let linked = common::dffy_at(&dffy.path().join("link/dffy"));
+        let out = in_repo(
+            linked,
+            repo.path(),
+            &["--color=never", "doctor", "--verbose"],
+        )
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+        .env("XDG_CONFIG_HOME", config.path())
+        .output()
+        .expect("spawn dffy");
+        stdout(&out)
+    };
+    let all = doctor("");
+    let bundled = bundled.canonicalize().expect("canonical");
+    assert!(
+        all.contains(&format!(
+            "✓ plugin       dffy-render-test: {}\n      also {}, not used\n",
+            bundled.join("dffy-render-test").display(),
+            bin.path().join("dffy-render-test").display(),
+        )),
+        "{all}"
+    );
+    assert!(
+        all.contains(&format!(
+            "✓ plugin       dffy-render-other: {}\n",
+            bin.path().join("dffy-render-other").display(),
+        )),
+        "{all}"
+    );
+    let some = doctor("plugins = test missing\n");
+    assert!(
+        some.contains("· plugin       dffy-render-other: ") && some.contains(", off\n"),
+        "{some}"
+    );
+    assert!(
+        some.contains("! plugin       plugins lists missing, which isn't installed"),
+        "{some}"
+    );
+}
+
+/// A review plugin the `plugins` setting leaves out is as if it weren't
+/// there: it adds no command, and doctor shows no review plugin in use.
+/// The agent plugin left out isn't started, and doctor says it's off.
+#[test]
+fn the_plugins_setting_leaves_a_review_plugin_out() {
+    let repo = repo();
+    let bin = describing_plugin(MERGE_REQUEST);
+    program(&bin.path().join("dffy-agent"));
+    let config = tempfile::tempdir().expect("tempdir");
+    write(config.path(), "dffy/config", "plugins = markdown\n");
+    let run = |args: &[&str]| {
+        dffy_cmd(repo.path(), args)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+            .env("XDG_CONFIG_HOME", config.path())
+            .output()
+            .expect("spawn dffy")
+    };
+    let help = stdout(&run(&["--help"]));
+    assert!(!help.contains("Review a merge request"), "{help}");
+    let mr = run(&["mr", "7"]);
+    assert!(stderr(&mr).contains("'mr'"), "{}", stderr(&mr));
+    let named = stdout(&run(&["--review", "test", "--help"]));
+    assert!(!named.contains("Review a merge request"), "{named}");
+    let doctor = stdout(&run(&["--color=never", "doctor"]));
+    assert!(!doctor.contains(" review "), "{doctor}");
+    assert!(doctor.contains(" installed    test off · "), "{doctor}");
+    assert!(
+        doctor.contains("\nagents           dffy-agent is off in plugins\n"),
+        "{doctor}"
+    );
+}
+
+/// With `review` unset, a review plugin you installed on PATH is used over
+/// the one beside dffy, and doctor says so; `review = <name>` picks the one
+/// beside dffy.
+#[test]
+fn your_review_plugin_is_used_over_the_one_beside_dffy() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = repo();
+    let dffy = linked_dffy();
+    let bundled = dffy.path().join("real/dffy-plugins");
+    let builtin = bundled.join("dffy-review-builtin");
+    std::fs::write(&builtin, include_str!("fixtures/stubs/review-plugin.sh")).expect("write");
+    std::fs::set_permissions(&builtin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::write(
+        bundled.join("initialize.out"),
+        concat!(
+            r#"{"jsonrpc":"2.0","id":@ID@,"result":{"protocol":1,"command":"pr","noun":"pull request","nouns":"pull requests"}}"#,
+            "\n"
+        ),
+    )
+    .expect("write");
+    let bin = describing_plugin(MERGE_REQUEST);
+    let config = tempfile::tempdir().expect("tempdir");
+    let run = |config_text: &str, args: &[&str]| {
+        write(config.path(), "dffy/config", config_text);
+        let linked = common::dffy_at(&dffy.path().join("link/dffy"));
+        stdout(
+            &in_repo(linked, repo.path(), args)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+                .env("XDG_CONFIG_HOME", config.path())
+                .output()
+                .expect("spawn dffy"),
+        )
+    };
+    let help = run("", &["--help"]);
+    assert!(help.contains("Review a merge request"), "{help}");
+    let doctor = run("", &["--color=never", "doctor", "--verbose"]);
+    assert!(
+        doctor.contains(
+            " dffy-review-test, which you installed, is used over the built-in builtin; review = builtin uses that\n"
+        ),
+        "{doctor}"
+    );
+    let help = run("review = builtin\n", &["--help"]);
+    assert!(help.contains("Review a pull request"), "{help}");
+    assert!(!help.contains("Review a merge request"), "{help}");
 }
 
 /// The test review plugin as `dffy-review-test` in its own directory:
@@ -1870,7 +2029,7 @@ fn the_only_review_plugin_on_path_is_used_unless_review_is_none() {
     assert!(!help.contains(listed), "{help}");
     let doctor = stdout(&run(&["--color=never", "doctor", "--verbose"], None));
     assert!(
-        doctor.contains("! review       review plugins on PATH: other, test, so none is used"),
+        doctor.contains("! review       review plugins found: other, test, so none is used"),
         "{doctor}"
     );
     assert!(

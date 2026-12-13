@@ -494,9 +494,9 @@ A reply or an edit whose thread goes while you write it, as when an update remov
 
 ## Asking an agent
 
-Experimental. The agent plugin, `dffy-agent` on `PATH` ([plugins.md](plugins.md#agent-plugins)), asks Claude Code, Codex, Pi or a command of yours about a thread. The `agent` setting picks which. The plugin runs the agent read-only, and neither it nor dffy edits a file. To have an agent change the code, apply its suggestion ([Applying a suggestion](#applying-a-suggestion)) or hand the thread to your own agent session ([Fixing with an agent](#fixing-with-an-agent)).
+Experimental. The agent plugin, `dffy-agent`, which comes with dffy ([plugins.md](plugins.md#agent-plugins)), asks Claude Code, Codex, Pi or a command of yours about a thread. The `agent` setting picks which. The plugin runs the agent read-only, and neither it nor dffy edits a file. To have an agent change the code, apply its suggestion ([Applying a suggestion](#applying-a-suggestion)) or hand the thread to your own agent session ([Fixing with an agent](#fixing-with-an-agent)).
 
-Without the plugin on `PATH`, `a` says so at once, before any question is written.
+Without the plugin, `a` says so at once, before any question is written.
 
 `a` on a focused thread, or one selected in the comments panel, opens a reply in it for your question. The status bar says what each key does: `enter asks claude · empty asks now · esc keeps it`. It says `enter asks` alone until the plugin names its agent.
 

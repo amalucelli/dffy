@@ -1968,8 +1968,8 @@ impl Session<'_> {
             Err(_) => refuse(
                 &events,
                 format!(
-                    "{} isn't on PATH, so no agent can take {} (see docs/plugins.md)",
-                    agent::PROGRAM,
+                    "{}, so no agent can take {} (see docs/plugins.md)",
+                    agent::missing(),
                     if open.is_some() {
                         "the threads"
                     } else {
@@ -2184,7 +2184,7 @@ impl Session<'_> {
             let root = (self.files.as_ref().and_then(Repo::workdir))
                 .ok_or("there's no working tree to run the review plugin in")?;
             let program = crate::plugin::find(crate::plugin::REVIEW_PREFIX, &name)
-                .ok_or_else(|| format!("{full} isn't on PATH (see docs/plugins.md)"))?;
+                .ok_or_else(|| format!("{full} isn't installed (see docs/plugins.md)"))?;
             let reviews =
                 (self.files.as_ref()).and_then(|repo| crate::review::reviews_dir(repo, &name));
             let plugin = review::Plugin::start(&program, (Some(root), reviews), self.cache.clone())

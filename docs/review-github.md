@@ -11,10 +11,10 @@ dffy opens and draws the PR. The plugin talks to GitHub and git. Run it in a clo
 - **The repository.** The plugin takes the remote `gh` takes: the one `gh repo set-default` marked (`remote.<name>.gh-resolved`), else `upstream` when it's on a GitHub host, as in a fork's clone, else `origin`. URLs are read as git rewrites them (`url.<base>.insteadOf`). The plugin fetches from that remote, and its URL names the host, owner and repository.
 - **Hosts.** A host is GitHub's when it's github.com, `GH_HOST`, or one `gh auth status --hostname <host>` lists. gh answers that without asking a host it has no login for. The answer is kept in `host.json` for a day, or until gh's program or its `hosts.yml` changes. Every `gh api` call names the host with `--hostname`. Without such a remote, `detect` answers `{"review":null}` without touching the network, and the other requests fail naming the remote and host they found.
 - **`gh`.** The plugin reaches GitHub only through the [GitHub CLI](https://cli.github.com), logged in to the repository's host. `doctor` checks that host, or outside a repository gh's own host, `GH_HOST` or github.com. It runs `gh --version` and `gh auth status` side by side, killing either after 2 seconds and failing its row (`` `gh auth status` didn't answer in 2s ``). Requests don't check gh first. The first one that calls it finds out:
-  - without `gh` on `PATH`: `dffy-review-github needs the GitHub CLI (gh): https://cli.github.com`;
+  - without `gh` on `PATH`, whatever the remote's host: ``the GitHub CLI, gh, isn't installed; install it from https://cli.github.com (`brew install gh` with Homebrew), then run `gh auth login` ``;
   - logged out, or with a token GitHub refuses: ``gh isn't logged in to github.com; run `gh auth login` ``.
 
-  A `prepare` that has to ask GitHub then sends no session. One answered from its kept session still opens, and the error follows.
+  `detect` answers `{"review":null}` instead, as plain `dffy` asks it on every start whether gh is set up or not. A `prepare` that has to ask GitHub then sends no session. One answered from its kept session still opens, and the error follows.
 - **Rate limits.** When the rate limit is used up, the error says when it resets (`resets at 14:05 UTC`). The time comes from the answer's `X-RateLimit-Reset`, or for GraphQL from the `rate_limit` endpoint, which costs no rate limit. A secondary limit shows GitHub's message alone.
 
 ## Storage

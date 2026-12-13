@@ -382,9 +382,27 @@ fn a_missing_renderer_gives_a_hint() {
     term.send("r");
     term.wait_for("the hint", |t| {
         t.status()
-            .contains("dffy-render-nothere isn't on PATH (see docs/plugins.md)")
+            .contains("dffy-render-nothere isn't installed (see docs/plugins.md)")
     });
     assert!(!term.status().contains("rendered"));
+    term.quit();
+}
+
+/// A renderer the `plugins` setting leaves out is as if `render` didn't
+/// name it, though it's installed, and it never runs.
+#[test]
+fn a_renderer_left_out_of_plugins_is_as_if_unset() {
+    let repo = repo(OLD, NEW);
+    let bin = renderer("answers");
+    let config = "render = md:answers\nplugins = other\n";
+    let mut term = Term::spawn(repo.path(), config, bin.path());
+    term.wait_for("the line diff", |t| t.contains("# Title"));
+    term.send("r");
+    term.wait_for("the hint", |t| {
+        t.status()
+            .contains("no renderer for .md (see docs/plugins.md)")
+    });
+    assert!(!bin.path().join("runs").exists(), "the renderer ran");
     term.quit();
 }
 

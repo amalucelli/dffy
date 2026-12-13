@@ -1,6 +1,6 @@
 # Install
 
-dffy is a single binary for Linux and macOS. Install it with Homebrew or the install script:
+dffy is a binary for Linux and macOS, with its [plugins](#plugins) in a folder beside it. Install it with Homebrew or the install script:
 
 ```sh
 brew install --cask amalucelli/tap/dffy
@@ -8,33 +8,16 @@ brew install --cask amalucelli/tap/dffy
 curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh
 ```
 
-With every [plugin](#plugins):
-
-```sh
-brew install --cask \
-  amalucelli/tap/dffy \
-  amalucelli/tap/dffy-render-markdown \
-  amalucelli/tap/dffy-render-mermaid \
-  amalucelli/tap/dffy-review-github \
-  amalucelli/tap/dffy-agent
-# or
-curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh -s -- \
-  --plugin markdown \
-  --plugin mermaid \
-  --plugin review-github \
-  --plugin agent
-```
-
 ## Install script
 
-The script downloads the release archive for your OS and architecture, checks it against the release's `checksums.txt`, and puts `dffy` in `~/.local/bin`. It needs `curl` or `wget`, and `sha256sum` or `shasum`. It never asks for root.
+The script downloads the release archive for your OS and architecture, checks it against the release's `checksums.txt`, and puts `dffy` in `~/.local/bin` with its plugins in `~/.local/bin/dffy-plugins`. It removes the copies of those plugins that older versions of the script put in `~/.local/bin` itself. It needs `curl` or `wget`, and `sha256sum` or `shasum`. It never asks for root.
 
 | Option or variable | Default | Sets |
 |---|---|---|
-| `--plugin <name>` | none | A plugin to install next to dffy: `markdown`, `mermaid`, `review-github` or `agent`. Repeatable. See [Plugins](#plugins). |
 | `DFFY_VERSION` | the latest release | A release tag such as `v0.1.0` |
-| `DFFY_INSTALL_DIR` | `~/.local/bin` | Where the binaries go |
-| `DFFY_PLUGINS` | none | Plugins to install, as with `--plugin`, separated by spaces or commas |
+| `DFFY_INSTALL_DIR` | `~/.local/bin` | Where `dffy` and its `dffy-plugins` folder go |
+
+`--plugin <name>` and `DFFY_PLUGINS` are accepted and ignored, with a note: every plugin comes with dffy, and the [`plugins` setting](plugins.md#choosing-plugins) picks the ones it uses.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | DFFY_VERSION=v0.1.0 sh
@@ -48,7 +31,7 @@ The Linux binaries link glibc, so the script stops on musl systems such as Alpin
 mise use -g github:amalucelli/dffy
 ```
 
-mise installs from the same GitHub release archives. [Plugins](#plugins) has the config that adds the plugins.
+mise installs from the same GitHub release archives, the plugins with dffy.
 
 ## From source
 
@@ -58,55 +41,24 @@ dffy builds with stable Rust 1.90 or newer.
 cargo install --locked --git https://github.com/amalucelli/dffy dffy
 ```
 
-That puts `dffy` in `~/.cargo/bin`. From a clone, `task install` runs `cargo install --path crates/dffy --root ~/.local`, which puts it in `~/.local/bin`. Either directory must be on your `PATH`.
+That puts `dffy` in `~/.cargo/bin`, without the plugins. Build them the same way, and they're found on `PATH`:
+
+```sh
+cargo install --locked --git https://github.com/amalucelli/dffy \
+  dffy-render-markdown dffy-render-mermaid dffy-review-github dffy-agent
+```
+
+From a clone, `task install` puts `dffy` in `~/.local/bin` and the plugins in `~/.local/bin/dffy-plugins`, as a release does. Either directory must be on your `PATH`.
 
 ## Plugins
 
-The experimental plugins are separate binaries: the renderers `dffy-render-markdown` and `dffy-render-mermaid`, the review plugin `dffy-review-github`, and the agent plugin `dffy-agent`. Each dffy release ships them at the same version, outside dffy's archive and cask. Install the ones you want:
+The experimental plugins come with dffy, in the `dffy-plugins` folder beside its binary: the renderers `dffy-render-markdown` and `dffy-render-mermaid`, the review plugin `dffy-review-github`, and the agent plugin `dffy-agent`. Each is a separate program released at dffy's version, so a plugin is never older than the dffy that runs it.
 
-```sh
-brew install --cask \
-  amalucelli/tap/dffy-render-markdown \
-  amalucelli/tap/dffy-render-mermaid \
-  amalucelli/tap/dffy-review-github \
-  amalucelli/tap/dffy-agent
-# or
-curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh -s -- \
-  --plugin markdown \
-  --plugin mermaid \
-  --plugin review-github \
-  --plugin agent
-# or
-cargo install --locked --git https://github.com/amalucelli/dffy \
-  dffy-render-markdown \
-  dffy-render-mermaid \
-  dffy-review-github \
-  dffy-agent
-```
-
-With mise, each plugin gets a name of its own for dffy's repository, in `~/.config/mise/config.toml`, then `mise install`:
-
-```toml
-[tool_alias]
-dffy-render-markdown = "github:amalucelli/dffy"
-dffy-render-mermaid = "github:amalucelli/dffy"
-dffy-review-github = "github:amalucelli/dffy"
-dffy-agent = "github:amalucelli/dffy"
-
-[tools]
-"github:amalucelli/dffy" = { version = "latest", matching = "dffy_" }
-dffy-render-markdown = { version = "latest", matching = "dffy-render-markdown_" }
-dffy-render-mermaid = { version = "latest", matching = "dffy-render-mermaid_" }
-dffy-review-github = { version = "latest", matching = "dffy-review-github_" }
-dffy-agent = { version = "latest", matching = "dffy-agent_" }
-```
-
-From a clone, `task install:plugins` puts all four in `~/.local/bin`.
-
-- The script installs the plugins next to dffy and checks them against the release's `checksums.txt`.
-- dffy finds plugins on your `PATH`.
-- `dffy-review-github` needs the GitHub CLI, [`gh`](https://cli.github.com), logged in with `gh auth login`. `dffy doctor` checks both once it's on `PATH`.
+- dffy finds them beside itself first, then plugins of your own on your `PATH` ([plugins.md](plugins.md#where-dffy-finds-plugins)).
+- The `plugins` setting picks the ones dffy uses. Unset, it uses all of them ([plugins.md](plugins.md#choosing-plugins)).
+- `dffy-review-github` needs the GitHub CLI, [`gh`](https://cli.github.com), logged in with `gh auth login`. Install gh yourself, such as with `brew install gh`. `dffy doctor` checks both.
 - `dffy-agent` needs Claude Code (`claude`), Codex (`codex`) or Pi (`pi`), logged in.
+- The Homebrew casks `dffy-render-markdown`, `dffy-render-mermaid`, `dffy-review-github` and `dffy-agent` are deprecated. Remove them with `brew uninstall --cask <name>`. While installed, `dffy doctor` names their copies as not used.
 
 [plugins.md](plugins.md) covers turning them on.
 

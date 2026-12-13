@@ -9,7 +9,7 @@ use clap::ValueEnum;
 use dffy_core::diff::Whitespace;
 
 use crate::keys::{self, Keys};
-use crate::plugin::{Renderers, Review, agent};
+use crate::plugin::{Allowed, Renderers, Review, agent};
 use crate::render::{Canvas, escape_lines};
 use crate::theme::Role;
 
@@ -296,8 +296,13 @@ pub(crate) const KEYS: &[Key] = &[
         default: "false",
     },
     Key {
+        name: "plugins",
+        doc: "The only plugins dffy uses, as space-separated names: a renderer's or review plugin's name as render and review name it (markdown, mermaid, github), and agent for the agent plugin. Those left out are as if not installed: no keys, hints or commands of theirs, and dffy doctor shows them as off. Unset uses every plugin found, in the dffy-plugins folder beside dffy first, then on PATH. See docs/plugins.md.",
+        default: "",
+    },
+    Key {
         name: "render",
-        doc: "Experimental: renderer plugins by file extension, as space-separated extension:name pairs (md:markdown csv:csv). A file of a listed type can show rendered in the viewer, with `r`, by the program dffy-render-<name> on PATH, which is looked up and run only then. See docs/plugins.md.",
+        doc: "Experimental: renderer plugins by file extension, as space-separated extension:name pairs (md:markdown csv:csv). A file of a listed type can show rendered in the viewer, with `r`, by the program dffy-render-<name>, which is looked up and run only then. See docs/plugins.md.",
         default: "",
     },
     Key {
@@ -307,12 +312,12 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         name: "review",
-        doc: "Experimental: the review plugin, the program dffy-review-<name> on PATH. It adds the command it names to open one of the code host's reviews in the viewer, and plain `dffy` asks it for the branch's. auto uses the only such program on PATH, and no plugin when there are several (dffy doctor lists them). none, or empty, means no plugin and no such command. --review <name|auto|none> sets it for one run. See docs/plugins.md.",
+        doc: "Experimental: the review plugin, the program dffy-review-<name>. It adds the command it names to open one of the code host's reviews in the viewer, and plain `dffy` asks it for the branch's. auto uses the only such program found, one you installed on PATH over one that came with dffy, and no plugin when there are several (dffy doctor lists them). none, or empty, means no plugin and no such command. --review <name|auto|none> sets it for one run. See docs/plugins.md.",
         default: "auto",
     },
     Key {
         name: "agent",
-        doc: "Experimental: which coding agent the agent plugin, dffy-agent on PATH, asks about a thread (`a`, or a comment starting @<name>), handed to it unread: claude, codex or pi picks the default, and a command with arguments, split at spaces, runs in their place with the prompt on its stdin. Empty leaves the pick to the plugin, Claude Code first. Fix with agent (`f`) starts the one this names of those the plugin can hand a thread to (claude, codex, pi or amp, when on PATH), else the first it lists. See docs/plugins.md.",
+        doc: "Experimental: which coding agent the agent plugin, dffy-agent, asks about a thread (`a`, or a comment starting @<name>), handed to it unread: claude, codex or pi picks the default, and a command with arguments, split at spaces, runs in their place with the prompt on its stdin. Empty leaves the pick to the plugin, Claude Code first. Fix with agent (`f`) starts the one this names of those the plugin can hand a thread to (claude, codex, pi or amp, when on PATH), else the first it lists. See docs/plugins.md.",
         default: "",
     },
     Key {
@@ -422,6 +427,7 @@ pub(crate) struct Config {
     pub renames: bool,
     pub highlight: bool,
     pub syntax_diff: bool,
+    pub plugins: Allowed,
     pub render: Renderers,
     pub rendered: bool,
     pub review: Review,
@@ -470,6 +476,7 @@ impl Default for Config {
             renames: true,
             highlight: true,
             syntax_diff: false,
+            plugins: Allowed::default(),
             render: Renderers::default(),
             rendered: false,
             review: Review::Auto,
@@ -544,6 +551,7 @@ impl Config {
             "renames" => self.renames = boolean(value)?,
             "highlight" => self.highlight = boolean(value)?,
             "syntax-diff" => self.syntax_diff = boolean(value)?,
+            "plugins" => self.plugins = Allowed::parse(value)?,
             "render" => self.render = Renderers::parse(value)?,
             "rendered" => self.rendered = boolean(value)?,
             "review" => self.review = value.parse()?,
@@ -596,6 +604,7 @@ impl Config {
             "renames" => self.renames.to_string(),
             "highlight" => self.highlight.to_string(),
             "syntax-diff" => self.syntax_diff.to_string(),
+            "plugins" => self.plugins.to_string(),
             "render" => self.render.to_string(),
             "rendered" => self.rendered.to_string(),
             "review" => self.review.to_string(),

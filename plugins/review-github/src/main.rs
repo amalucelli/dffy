@@ -304,6 +304,11 @@ fn remote() -> Result<Remote, String> {
          or the one `gh repo set-default` picked",
     )?;
     if !github_host(&remote) {
+        // Without gh, no host but github.com and GH_HOST can be known as
+        // GitHub's, so the host isn't what's wrong.
+        if !github::installed() {
+            return Err(github::NO_GH.to_owned());
+        }
         return Err(format!(
             "{}'s host {} isn't github.com, GH_HOST, or a host gh is logged in to",
             remote.git_name, remote.host
@@ -913,7 +918,13 @@ fn detected(remote: &Remote, branch: &str) -> Result<Value, String> {
     {
         return Ok(Value::Null);
     }
-    let Some(mut found) = github::detect(remote, &head)? else {
+    let found = match github::detect(remote, &head) {
+        // Every start of plain `dffy` asks, set up or not: `dffy pr` and
+        // `doctor` are where a missing gh or login is said.
+        Err(Error::Setup(_)) => return Ok(Value::Null),
+        found => found?,
+    };
+    let Some(mut found) = found else {
         let mut none = none;
         none["at"] = json!(now());
         write_json(&dir, "detect.json", &none)?;

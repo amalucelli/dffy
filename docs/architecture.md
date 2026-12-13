@@ -271,7 +271,7 @@ The `dffy` binary: CLI, printed output, pager mode, the viewer, the MCP server a
 | `control` | The control API ([control.md](control.md)): its newline-delimited JSON on the `plugin` module's JSON, the handshake, capabilities and schema. `control::server` is dffyd's side: registered views, requests handed to their viewers and answers back, the sessions listening for threads, subscriptions. `control::viewer` is a viewer's registration, made again when dffyd goes. It holds the connection on its own threads, turns requests into commands for the viewer's loop and encodes what the view answers. `control::client` connects from outside and finds the view a command means, for `dffy ctl` and the MCP server. `control::listen` is `dffy comments listen` and `listening`, an agent's session waiting for threads and reporting what it did. |
 | `no_index` | Deciding when two arguments are paths to compare rather than revisions, and naming the comparison (`git difftool`'s temporary copies included). |
 | `pager` | Pager mode: the stdin reader and line splitting, streaming the core's `patch` events into rendered rows, and `--color-only`. |
-| `plugin` | Renderer plugins: the `render` setting, finding `dffy-render-<name>` on `PATH`, running one with a timeout, the protocol's JSON. Its submodules are below the table. |
+| `plugin` | Finding plugins, in the `dffy-plugins` folder beside dffy's executable and then on `PATH`, and the `plugins` setting that leaves some out. Renderer plugins: the `render` setting, running one with a timeout, the protocol's JSON. Its submodules are below the table. |
 | `review` | Review comments: the comments file's format and the operations that write it under a lock. Its submodules are below the table. Nothing in it draws or reads keys. A word that points to an action carries a `Hint`, and the frontend says it with the key it binds. |
 | `checks` | The user's own commands that check a change ([checks.md](checks.md)), as a state machine for a frontend: what's read on another thread, what may run and why not, the run and what it says. `checks::command` reads the commands. `checks::code` is the digest of the code a result is of: every file's path, mode and content, from the index and the status scan for the working tree, or from a tree. `checks::run` is `dffy __check`, the process between dffy and a check that leaves the terminal's session, so nothing the check does reaches it, and ends what the check started with the check or with dffy. `checks::kept` keeps results in `dffy/checks.json` of the shared git directory, and what the user agreed to run in the state directory. |
 | `asked` | What the user asked their coding agent for ([asked.md](asked.md)). `asked::hear` is `dffy asked add`, an agent's hook. `asked::kept` keeps the prompts, and what's written by hand for a diff, in `dffy/asked.json` of the worktree's own git directory. `asked::about` says which of them a diff is about. What a frontend gets is `Asked`: all of them, the few to show, and the text for an agent. |
@@ -645,7 +645,10 @@ goreleaser builds the release from `.goreleaser.yaml`:
 
 - macOS (x86_64, aarch64) with the native toolchain;
 - Linux (x86_64, aarch64) through cargo-zigbuild;
-- a Homebrew cask pushed to `amalucelli/homebrew-tap`.
+- one archive per OS and architecture, `dffy_<os>_<arch>.tar.gz`, holding `dffy` and the built-in plugins in its `dffy-plugins` folder;
+- the Homebrew cask `dffy`, pushed to `amalucelli/homebrew-tap`. It unpacks the archive and links only `dffy` into Homebrew's `bin`, and dffy finds the folder beside the file the link leads to.
+
+The install script and mise install the same archive, the folder beside the binary. dffy looks in that folder before `PATH`, so the plugins that run are the ones released with it.
 
 ```sh
 task bump VERSION=0.3.0    # set the version in every Cargo.toml and Cargo.lock, then commit

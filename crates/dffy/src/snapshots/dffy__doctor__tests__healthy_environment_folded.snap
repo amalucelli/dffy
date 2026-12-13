@@ -16,5 +16,5 @@ expression: folded(&facts())
   <ok>✓</> config       ~/.config/dffy/config · theme default · pager less
   <ok>✓</> cache        ~/.cache/dffy · 12.0MB of 256.0MB
 <file-header>plugins</>
-  <warn>!</> render       markdown .md · .csv → csv: dffy-render-csv isn't on PATH
+  <warn>!</> render       markdown .md · .csv → csv: dffy-render-csv isn't installed
       <hint>hint:</> install it, or see docs/plugins.md; files of this type show as lines

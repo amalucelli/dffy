@@ -7261,10 +7261,43 @@ fn f_without_the_agent_plugin_says_so() {
     term.send("f");
     term.wait_for("the refusal", |t| {
         t.status()
-            .contains("dffy-agent isn't on PATH, so no agent can take the thread")
+            .contains("dffy-agent isn't installed, so no agent can take the thread")
     });
     term.send("q");
     assert!(term.wait_exit().success());
+}
+
+/// The agent plugin the `plugins` setting leaves out isn't started, and
+/// `f` says it's off rather than missing.
+#[test]
+fn f_with_the_agent_plugin_off_says_so() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let repo = repo();
+    let bin = tempfile::tempdir().expect("tempdir");
+    let plugin = bin.path().join("dffy-agent");
+    std::fs::write(&plugin, include_str!("fixtures/stubs/review-plugin.sh")).expect("write");
+    std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    stub_agent(bin.path(), &["claude"]);
+    let config = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(config.path().join("dffy")).expect("mkdir");
+    std::fs::write(config.path().join("dffy/config"), "plugins = markdown\n").expect("write");
+    let path = format!("{}:{TOOLS}", bin.path().display());
+    let config_home = config.path().to_str().expect("utf-8 path");
+    let env = [("PATH", path.as_str()), ("XDG_CONFIG_HOME", config_home)];
+    let mut term = Term::spawn(repo.path(), 120, 30, &env);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send("c");
+    term.send("Spell it out");
+    term.send("\x1b");
+    term.wait_for("the thread", |t| t.contains("you · just now"));
+    term.send("f");
+    term.wait_for("the refusal", |t| {
+        t.status()
+            .contains("dffy-agent is off in plugins, so no agent can take the thread")
+    });
+    term.send("q");
+    assert!(term.wait_exit().success());
+    assert!(!bin.path().join("calls").exists(), "the plugin started");
 }
 
 /// The navigator helpers the viewer `viewer` started: `dffy __navigate`

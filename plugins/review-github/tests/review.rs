@@ -1240,7 +1240,8 @@ fn initialize_names_the_command_from_nothing_but_itself() {
     assert!(described["outdated_reply_warning"].is_string());
 }
 
-const NO_GH: &str = "dffy-review-github needs the GitHub CLI (gh): https://cli.github.com";
+const NO_GH: &str = "the GitHub CLI, gh, isn't installed; install it from \
+     https://cli.github.com (`brew install gh` with Homebrew), then run `gh auth login`";
 
 const LOGGED_OUT: &str = "gh isn't logged in to github.com; run `gh auth login`";
 
@@ -1254,6 +1255,15 @@ fn gh_missing_or_logged_out_is_said_plainly() {
         assert_eq!(run.code, Some(1), "{args:?}");
         assert_eq!(run.lines, [json!({"error": NO_GH})], "{args:?}");
     }
+    // On a host only gh could say is GitHub's, gh is still what's missing.
+    let work = f.work();
+    let ghe = "git@ghe.example.com:acme/widgets.git";
+    git(&work, &["remote", "set-url", "origin", ghe]);
+    for args in [&["list"][..], &["prepare", PR]] {
+        let run = f.run_without_gh(args);
+        assert_eq!(run.lines, [json!({"error": NO_GH})], "{args:?}");
+    }
+    git(&work, &["remote", "set-url", "origin", ORIGIN]);
     // A token GitHub refuses reads as logged out too.
     fs::write(f.path("stub/gh/bad-token"), "").expect("write");
     let run = f.run(&["list"]);
@@ -2943,6 +2953,22 @@ fn detect_finds_the_pr_of_the_branch_from_its_session_else_by_one_query() {
 
     git(&f.work(), &["checkout", "-q", "--detach"]);
     assert_eq!(f.run(&["detect"]).lines, [json!({"review": null})]);
+}
+
+/// Plain `dffy` asks on every start, whether or not the user set gh up, so
+/// `detect` finds no PR without gh or a login rather than failing: `dffy
+/// pr` and `doctor` say what's missing.
+#[test]
+fn detect_finds_no_pr_until_gh_is_set_up() {
+    let f = Fixture::new();
+    git(&f.work(), &["checkout", "-q", "-b", "five"]);
+    let run = f.run_without_gh(&["detect"]);
+    run.ok();
+    assert_eq!(run.lines, [json!({"review": null})]);
+    f.log_out();
+    let run = f.run(&["detect"]);
+    run.ok();
+    assert_eq!(run.lines, [json!({"review": null})]);
 }
 
 /// A session kept for a branch name answers only while the branch holds

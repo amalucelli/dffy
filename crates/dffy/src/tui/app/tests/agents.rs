@@ -737,7 +737,7 @@ fn a_without_the_plugin_says_so_before_any_question() {
     key(&mut app, 'a');
     assert!(app.doc.writing().is_none());
     let shown = note(&mut app).unwrap_or_default();
-    assert!(shown.starts_with("dffy-agent isn't on PATH"), "{shown}");
+    assert!(shown.starts_with("dffy-agent isn't installed"), "{shown}");
     esc(&mut app);
     key(&mut app, 'v');
     key(&mut app, 'a');

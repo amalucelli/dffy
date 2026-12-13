@@ -1,6 +1,6 @@
 # Plugins
 
-Plugins are programs on `PATH` that dffy starts and talks to over stdin and stdout. This page covers installing them and the three protocols, for users and for plugin authors.
+Plugins are programs that dffy starts and talks to over stdin and stdout. This page covers finding them, choosing which ones dffy uses, and the three protocols, for users and for plugin authors.
 
 | Kind | Program | Does |
 |---|---|---|
@@ -8,7 +8,32 @@ Plugins are programs on `PATH` that dffy starts and talks to over stdin and stdo
 | [Review](#review-plugins) | `dffy-review-<name>` | Keeps review comments in step with a code host. |
 | [Agent](#agent-plugins) | `dffy-agent` | Asks a coding agent about a review thread. |
 
-Plugins are experimental, and their protocols and settings may change. None is built in or installed by default.
+Plugins are experimental, and their protocols and settings may change.
+
+## Where dffy finds plugins
+
+The plugins built in this repository come with dffy: `dffy-render-markdown`, `dffy-render-mermaid`, `dffy-review-github` and `dffy-agent`. Each is a program of its own that speaks the same protocol as any other plugin. A release puts them in the `dffy-plugins` folder beside the `dffy` binary, and every way to [install](install.md) dffy from a release installs them.
+
+dffy looks for a plugin in two places, in order:
+
+1. The `dffy-plugins` folder beside its own executable. When `dffy` is a link, as Homebrew's is, the folder is beside the file the link leads to.
+2. Each absolute directory of `PATH`. Empty and relative entries are skipped, so the repository being viewed can't supply a plugin.
+
+The first copy found is the one that runs. A plugin that came with dffy is always the version released with it, even with an older copy on `PATH`. Plugins of your own go on `PATH`.
+
+`dffy doctor` lists every plugin found, where it is, each other copy that isn't used, and which ones are off.
+
+### Choosing plugins
+
+Every plugin found is used. The `plugins` setting lists the only ones dffy uses, by name:
+
+```
+plugins = markdown mermaid
+```
+
+A plugin's name is what follows its kind's prefix: `markdown` for `dffy-render-markdown`, `github` for `dffy-review-github`, as the `render` and `review` settings name them, and `agent` for `dffy-agent`. The list covers your own plugins too.
+
+dffy acts as if a plugin left out weren't installed. A renderer it leaves out renders nothing. A review plugin it leaves out adds no command, such as `dffy pr`, and plain `dffy` doesn't ask it for the branch's review, even when `review` or `--review` names it. Nothing offers to ask an agent without the agent plugin, and a key that asks one says `dffy-agent is off in plugins`. `dffy doctor` shows the plugins left out as off, and warns about a name that no plugin found has.
 
 ## Renderer plugins
 
@@ -20,26 +45,14 @@ A renderer draws a file in its rendered form, such as Markdown with its headings
 
 ### Enabling a renderer
 
-1. Install it. This repository has two renderers:
+1. Pick a renderer. Two come with dffy:
 
    | Plugin | Draws |
    |---|---|
    | `dffy-render-markdown` | Markdown files, with ```` ```mermaid ```` fences drawn as diagrams. |
    | `dffy-render-mermaid` | Mermaid files (`.mmd`, `.mermaid`): [flowcharts and sequence diagrams](#the-mermaid-plugin) drawn in text. |
 
-   Each dffy release ships both as separate downloads:
-
-   ```sh
-   brew install --cask \
-     amalucelli/tap/dffy-render-markdown \
-     amalucelli/tap/dffy-render-mermaid
-   # or
-   curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh -s -- \
-     --plugin markdown \
-     --plugin mermaid
-   ```
-
-   The program must be on `PATH`. [install.md](install.md#plugins) also covers `cargo install --git`. From a clone, `task install:plugins` puts every plugin in `~/.local/bin`.
+   A renderer of your own goes on `PATH` ([Writing your own](#writing-your-own)).
 
 2. Map file types to it by extension in the config file:
 
@@ -47,13 +60,13 @@ A renderer draws a file in its rendered form, such as Markdown with its headings
    render = md:markdown
    ```
 
-   Each pair is `extension:name`, and the name picks the program `dffy-render-<name>` on `PATH`. Separate pairs with spaces. `render = md:markdown markdown:markdown` also covers `.markdown` files, and `render = md:markdown mmd:mermaid mermaid:mermaid` adds Mermaid files.
+   Each pair is `extension:name`, and the name picks the program `dffy-render-<name>`, found as [above](#where-dffy-finds-plugins). Separate pairs with spaces. `render = md:markdown markdown:markdown` also covers `.markdown` files, and `render = md:markdown mmd:mermaid mermaid:mermaid` adds Mermaid files.
 
 3. Press `r` on a file of that type in the viewer, and `r` again to go back to the lines. The status bar says `rendered` while it's on.
 
    dffy remembers the choice (`rendered` in the state file). It applies to every file whose type has a renderer. Other files keep their lines.
 
-`dffy doctor` lists each configured renderer and whether its program is on `PATH`, with `!` when it isn't.
+`dffy doctor` lists each configured renderer and whether its program is found, with `!` when it isn't.
 
 In the rendered view:
 
@@ -65,7 +78,7 @@ In the rendered view:
 When a file can't be rendered, its lines show and the status bar says why:
 
 - No renderer handles its type.
-- The program isn't on `PATH`.
+- The program isn't found.
 - The renderer failed.
 - The file is binary, too large, or not UTF-8 text. dffy never sends such a file.
 
@@ -227,7 +240,7 @@ print(json.dumps({"version": 1, "old": blocks(request["old"]), "new": blocks(req
 #### When renderers run
 
 - Without a `render` setting, nothing about renderers happens.
-- With one, dffy looks for a renderer's program on `PATH` only when a file of its type is about to show rendered: when you press `r`, or when such a file comes up with the rendered view remembered as on.
+- With one, dffy looks for a renderer's program only when a file of its type is about to show rendered: when you press `r`, or when such a file comes up with the rendered view remembered as on.
 - dffy keeps the answer for the session.
 
 #### The viewer never waits
@@ -265,19 +278,13 @@ dffy runs one plugin process in the background for as long as it shows the repos
 
 ### Enabling one
 
-1. Install it. `dffy-review-github` comes from this repository, and [install.md](install.md#plugins) has every way to install it. It needs [`gh`](https://cli.github.com), logged in.
-
-   ```sh
-   brew install --cask amalucelli/tap/dffy-review-github
-   # or
-   curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh -s -- --plugin review-github
-   ```
+1. `dffy-review-github` comes with dffy. It needs the GitHub CLI, [`gh`](https://cli.github.com), logged in with `gh auth login`. dffy doesn't install gh. Without it, `dffy pr` says so and how to install it (`brew install gh` with Homebrew).
 
 2. Open a review with the plugin's command: `dffy pr <number>` for dffy-review-github, or `dffy pr` for the current branch's. [viewer.md](viewer.md#code-host-reviews) covers reviewing it.
 
-With `review` unset, or `review = auto`, dffy uses the only `dffy-review-<name>` program on `PATH`. With several installed it uses none, and `dffy doctor` lists them. `review = <name>` picks one, `review = none` turns review plugins off, and `--review <name|auto|none>` does either for one run. The flag wins over the config.
+With `review` unset, or `review = auto`, dffy uses the only `dffy-review-<name>` program it [finds](#where-dffy-finds-plugins). One you installed, on `PATH`, is used over dffy-review-github, which comes with dffy, so a plugin of your own stays in use when dffy gains one. A copy on `PATH` of a plugin that comes with dffy doesn't count as yours. With several of yours, or several that came with dffy and none of yours, it uses none, and `dffy doctor` lists them. `dffy doctor` says which plugin is used over which. `review = <name>` picks one, `review = none` turns review plugins off, and `--review <name|auto|none>` does either for one run. The flag wins over the config.
 
-`dffy doctor` lists the review plugin in use, whether its program is on `PATH`, the command it adds, and the plugin's own checks under it, with `!` for each that fails. For dffy-review-github the checks are whether `gh` is installed and logged in.
+`dffy doctor` lists the review plugin in use, whether its program is found, the command it adds, and the plugin's own checks under it, with `!` for each that fails. For dffy-review-github the checks are whether `gh` is installed and logged in.
 
 ### The review command
 
@@ -287,7 +294,7 @@ The plugin's words appear wherever dffy names what it reviews: the noun ("pull r
 
 - dffy refuses a command that isn't lowercase letters, digits and `-` starting with a letter, or that's one of its own subcommands or their aliases (`diff`, `show`, `config`, `doctor`, `help`…). `dffy doctor` says why there's no command.
 - When the arguments could name the command (help, or a first word that isn't a dffy subcommand and could be a command name), dffy starts the plugin for its `initialize` before reading them, and stops it once answered. Otherwise the viewer asks once its first frame is out, without waiting. Other runs ask only when they use the plugin.
-- Under `auto`, dffy looks for the plugin at those same moments, and printed output never looks. The names it finds are cached on disk (`cache`), keyed by `PATH` and each of its directories' modification time, so a later run costs a look at each directory. Adding, removing or renaming a program in one lists them again. `dffy doctor` always lists them again.
+- Under `auto`, dffy looks for the plugin at those same moments, and printed output never looks. The names it finds are cached on disk (`cache`), keyed by the directories it looks in and each one's modification time, so a later run costs a look at each directory. Adding, removing or renaming a program in one lists them again. `dffy doctor` always lists them again.
 - The answer is cached on disk (`cache`), keyed by the plugin program's path, modification time and size. Replacing the program asks again, and every `initialize` dffy sends refreshes the entry.
 - A failure, or no answer within 2 seconds, is cached too, as why there's no command. When the command's word is then read as a revision, the error names the plugin.
 - `dffy doctor` always asks again, and caches what it's told.
@@ -309,7 +316,7 @@ The protocol is experimental and may change. It knows nothing of any host. The p
 
 [design.md](design.md#designed-for) has how [the checks](#the-checks) map onto GitLab and Gerrit.
 
-**Program.** An executable named `dffy-review-<name>`, found on `PATH` as renderers are. Names are lowercase letters, digits, `-` and `_`, and relative or empty `PATH` entries are skipped.
+**Program.** An executable named `dffy-review-<name>`, found as renderers are ([Where dffy finds plugins](#where-dffy-finds-plugins)). Names are lowercase letters, digits, `-` and `_`.
 
 **Framing.** [JSON-RPC 2.0](https://www.jsonrpc.org/specification) over the plugin's stdin and stdout, one message per line: a JSON object with its line breaks escaped as JSON escapes them in strings, then `\n`. Lines instead of `Content-Length` headers let any language read messages with its line reader, a shell script included. Requests carry an `id` (dffy's are numbers) and get one answer each, a `result` or an `error`. Notifications carry no `id` and get no answer. stderr isn't shown, except that its last line goes in dffy's message when the process exits.
 
@@ -614,15 +621,7 @@ The agent can read and search, but can't write, run arbitrary commands or reach 
 
 For [Fix with agent](viewer.md#fixing-with-an-agent), the plugin also says how to start each installed agent interactively on a thread, in its normal mode. Claude Code, Codex and Pi get the thread's prompt as their argument, and Amp gets it on the clipboard. dffy knows no agent by name, so Fix with agent needs the plugin too.
 
-`dffy-agent` comes from this repository, and [install.md](install.md#plugins) has every way to install it:
-
-```sh
-brew install --cask amalucelli/tap/dffy-agent
-# or
-curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh -s -- --plugin agent
-```
-
-It needs `claude`, `codex` or `pi` on `PATH`, logged in, and nothing else: no SDK, no Node.
+`dffy-agent` comes with dffy. It needs `claude`, `codex` or `pi` on `PATH`, logged in, and nothing else: no SDK, no Node.
 
 ### The agents and their recipes
 
@@ -710,7 +709,7 @@ The programs are found in absolute `PATH` entries only, so the reviewed reposito
 
 The protocol is experimental, and changes in place as the review protocol does.
 
-**Program.** The executable `dffy-agent`, found on `PATH` as review plugins are.
+**Program.** The executable `dffy-agent`, found as review plugins are ([Where dffy finds plugins](#where-dffy-finds-plugins)).
 
 **Framing.** As in [the review protocol](#the-review-protocol-version-1): JSON-RPC 2.0 on stdin and stdout, one message per line.
 

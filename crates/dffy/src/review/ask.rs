@@ -209,10 +209,7 @@ impl Asking {
                     return out;
                 }
                 return vec![
-                    Effect::Fail(format!(
-                        "{} isn't on PATH (see docs/plugins.md)",
-                        agent::PROGRAM
-                    )),
+                    Effect::Fail(format!("{} (see docs/plugins.md)", agent::missing())),
                     Effect::Redraw,
                 ];
             }

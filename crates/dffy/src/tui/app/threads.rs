@@ -983,8 +983,8 @@ impl App {
         let found = self.agent_found;
         if !found {
             self.message(format!(
-                "{} isn't on PATH, so nothing can answer (see docs/plugins.md)",
-                crate::plugin::agent::PROGRAM
+                "{}, so nothing can answer (see docs/plugins.md)",
+                crate::plugin::agent::missing()
             ));
         }
         found

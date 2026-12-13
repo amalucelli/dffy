@@ -213,8 +213,19 @@ const MORE_CHECKS: &str = concat!(
     check_contexts!()
 );
 
-pub(crate) const NO_GH: &str =
-    "dffy-review-github needs the GitHub CLI (gh): https://cli.github.com";
+pub(crate) const NO_GH: &str = "the GitHub CLI, gh, isn't installed; install it from \
+     https://cli.github.com (`brew install gh` with Homebrew), then run `gh auth login`";
+
+/// Whether an executable `gh` is in an absolute directory of PATH, as
+/// running it would find it.
+pub(crate) fn installed() -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| std::fs::metadata(dir.join("gh")).ok())
+        .any(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
 
 /// gh's own host when it's given none: `GH_HOST`, else github.com.
 pub(crate) fn default_host() -> String {

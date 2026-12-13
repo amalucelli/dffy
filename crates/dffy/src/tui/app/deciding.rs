@@ -1222,7 +1222,7 @@ impl App {
         }
         if !self.agent_found {
             let looked = self.overview.as_ref().is_some_and(|o| o.agent_looked_for);
-            let why = format!("no agent can: {} isn't on PATH", agent::PROGRAM);
+            let why = format!("no agent can: {}", agent::missing());
             return Some((None, if looked { why } else { String::new() }));
         }
         let key = self.read_key()?;
@@ -1346,8 +1346,8 @@ impl App {
         }
         if !self.agent_found && !self.listeners.any {
             return Some(format!(
-                "{} isn't on PATH, so no agent can fix it (see docs/plugins.md)",
-                agent::PROGRAM
+                "{}, so no agent can fix it (see docs/plugins.md)",
+                agent::missing()
             ));
         }
         let Some(checkout) = self.checkout() else {

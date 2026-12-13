@@ -10,7 +10,7 @@ curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | s
 
 ## Install script
 
-The script downloads the release archive for your OS and architecture, checks it against the release's `checksums.txt`, and puts `dffy` in `~/.local/bin` with its plugins in `~/.local/bin/dffy-plugins`. It removes the copies of those plugins that older versions of the script put in `~/.local/bin` itself. It needs `curl` or `wget`, and `sha256sum` or `shasum`. It never asks for root.
+The script downloads the release archive for your OS and architecture, checks it against the release's `checksums.txt`, and puts `dffy` in `~/.local/bin` with its plugins in `~/.local/bin/dffy-plugins`. It removes copies of those plugins from `~/.local/bin` itself, which dffy would list as not used. It needs `curl` or `wget`, and `sha256sum` or `shasum`. It never asks for root.
 
 | Option or variable | Default | Sets |
 |---|---|---|

@@ -47,10 +47,22 @@ fn detect(path: &str, content: &str) -> Option<&'static str> {
         .map(Language::name)
 }
 
+/// An Astro component's script is TypeScript's colors, and its template
+/// stays plain, with its tokens split as text's are.
+#[test]
+fn astro_highlights_its_script_alone() {
+    let source = "---\nconst a = \"b\";\n---\n<p>const c = \"d\";</p>\n";
+    assert_eq!(
+        highlight("astro", source),
+        "---\n<keyword>const</> a <operator>=</> <string>\"b\"</><punctuation>;</>\n---\n<p>const c = \"d\";</p>\n"
+    );
+    assert_eq!(detect("src/pages/index.astro", ""), Some("astro"));
+}
+
 #[test]
 fn every_bundled_query_compiles() {
     let grammars = Registry::builtin();
-    assert_eq!(grammars.languages().len(), 30);
+    assert_eq!(grammars.languages().len(), 31);
     for lang in grammars.languages() {
         assert!(lang.compiled().is_some(), "{}", lang.name());
     }
@@ -559,7 +571,11 @@ fn oversized_sides_are_not_parsed() {
 /// A small file in each bundled language, without parse errors, using the
 /// constructs its grammar's external scanner handles (heredocs, raw and
 /// template strings, indentation, comments that nest).
-const SOURCES: [(&str, &str); 30] = [
+const SOURCES: [(&str, &str); 31] = [
+    (
+        "astro",
+        "---\nimport Card from \"./Card.astro\";\nconst { title } = Astro.props;\nconst names = [`a ${title}`, \"b\"];\n---\n<main>\n  {names.map((name) => <Card title={name} />)}\n</main>\n",
+    ),
     (
         "bash",
         "#!/bin/sh\n# build it\nset -eu\nname=\"${1:-dffy}\"\nfor f in *.rs; do\n\techo \"$f: $(wc -l < \"$f\")\"\ndone\ncat <<EOF\nhello $name\nEOF\nif [ -n \"$name\" ]; then\n  exit 0\nfi\n",

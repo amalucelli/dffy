@@ -482,7 +482,7 @@ impl App {
         let Some((ask, text)) = self.ask_from(pos.file, side, line) else {
             return;
         };
-        let names = navigate::names_at(&text, ask.origin.language.name());
+        let names = navigate::names_at(&text, ask.origin.language.reads_as());
         if names.is_empty() {
             self.message("no names on this line");
             return;
@@ -1602,7 +1602,7 @@ impl App {
             Side::New => &diff.new,
         };
         let language = crate::grammars().detect(&diff.change.path, b"");
-        let language = language.map_or("", Language::name);
+        let language = language.map_or("", Language::reads_as);
         // Its name may come after its attributes.
         let at = (lines.clone().take_while(|&line| line < text.len()))
             .take(NAME_WITHIN)

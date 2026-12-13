@@ -25,7 +25,9 @@ use std::time::{Duration, Instant};
 use rustc_hash::FxHashMap;
 use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
-pub use lang::{Grammar, Language, LanguageSource, Registry, SNIFF_BYTES, Words, reads_as_cpp};
+pub use lang::{
+    Embedded, Grammar, Language, LanguageSource, Registry, SNIFF_BYTES, Words, reads_as_cpp,
+};
 pub use locals::{Call, Local, Receiver};
 pub use scope::Scopes;
 pub(crate) use shapes::{
@@ -184,7 +186,14 @@ pub(crate) fn local_at(
     at: Range<usize>,
     stop: &dyn Fn() -> bool,
 ) -> Option<Local> {
-    locals::resolve(lang.locals_query()?, lang.name(), tree, source, at, stop)
+    locals::resolve(
+        lang.locals_query()?,
+        lang.reads_as(),
+        tree,
+        source,
+        at,
+        stop,
+    )
 }
 
 /// The receiver of the member at bytes `at` of `source`, in `lang` and
@@ -197,7 +206,7 @@ pub(crate) fn receiver_at(
     at: Range<usize>,
     stop: &dyn Fn() -> bool,
 ) -> Option<Receiver> {
-    locals::receiver(lang.locals_query(), lang.name(), tree, source, at, stop)
+    locals::receiver(lang.locals_query(), lang.reads_as(), tree, source, at, stop)
 }
 
 /// Whether the name at bytes `at` of the source parsed as `tree` is a
@@ -208,7 +217,9 @@ pub(crate) fn is_member(tree: &Tree, at: Range<usize>) -> bool {
 
 /// The syntax tree of `source`, or `None` when parsing takes longer than
 /// `budget`. With `old`, a tree of an earlier text edited into `source`'s
-/// shape by [`edit`], whose untouched subtrees are reused.
+/// shape by [`edit`], whose untouched subtrees are reused. Of a language
+/// that [`Language::embeds`] its code, the tree is of the code alone, at the
+/// bytes and rows it has in `source`.
 pub(crate) fn parse_tree(
     lang: &Language,
     source: &[u8],
@@ -217,6 +228,17 @@ pub(crate) fn parse_tree(
 ) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(lang.grammar()).ok()?;
+    if lang.embeds() {
+        let code = lang.code(source);
+        let at = |byte: usize| advance(Point::new(0, 0), &source[..byte]);
+        let range = tree_sitter::Range {
+            start_byte: code.start,
+            end_byte: code.end,
+            start_point: at(code.start),
+            end_point: at(code.end),
+        };
+        parser.set_included_ranges(&[range]).ok()?;
+    }
     let started = Instant::now();
     let mut over_budget = |_: &tree_sitter::ParseState| {
         if started.elapsed() > budget {

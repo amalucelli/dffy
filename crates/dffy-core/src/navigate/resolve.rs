@@ -118,7 +118,7 @@ impl Navigator {
             cancel,
             deadline: Instant::now() + self.local_budget,
         };
-        let language = origin.language.name();
+        let language = origin.language.reads_as();
         self.generated_last(repo, candidates);
         if language == "rust" {
             self.declared_modules(candidates);
@@ -338,7 +338,7 @@ impl Navigator {
 impl Navigator {
     /// What the asking file of `origin` imports, by name.
     fn imports_of(&self, repo: &Repo, origin: &Origin) -> Option<Arc<Asking>> {
-        let language = origin.language.name();
+        let language = origin.language.reads_as();
         if !matches!(
             language,
             "javascript"
@@ -409,7 +409,7 @@ impl Navigator {
                 ..found
             })
         };
-        let language = origin.language.name();
+        let language = origin.language.reads_as();
         let on_import = at.is_some_and(|at| at.line == import.line);
         let Some(original) = &import.original else {
             let module = match (language, import.files.first()) {
@@ -429,6 +429,10 @@ impl Navigator {
         let mut wanted = Vec::new();
         if original == "default" {
             for &l in &import.files {
+                // Astro has a component's file export the component.
+                if self.language_of(l).is_some_and(|of| of.name() == "astro") {
+                    return vec![at_line(l, 0, Some(DefinitionKind::Module))];
+                }
                 let Some((line, exported)) = self.text(repo, l).and_then(|t| default_export(&t))
                 else {
                     continue;
@@ -448,7 +452,7 @@ impl Navigator {
     /// followed to where it's from, up to [`HOPS`] re-exports away.
     fn followed(&self, ask: &Ask, mut wanted: Vec<(Vec<u32>, String)>) -> Vec<Candidate> {
         let &Ask { repo, cache, .. } = ask;
-        let language = ask.origin.language.name();
+        let language = ask.origin.language.reads_as();
         let (mut seen, mut out) = (FxHashSet::default(), Vec::new());
         // The files named, then those each re-export names.
         for _ in 0..=HOPS {
@@ -525,7 +529,7 @@ impl Navigator {
                 d.returns.map(str::to_owned)
             });
         }
-        let language = origin.language.name();
+        let language = origin.language.reads_as();
         let mut files = self.posting(&call.name);
         if let Some(container) = &call.container {
             let with = self.posting(container);
@@ -533,7 +537,7 @@ impl Navigator {
         }
         files.retain(|&f| {
             let of = &self.languages[usize::from(self.indexed[f as usize].language)];
-            shares_definitions(language, of.name())
+            shares_definitions(language, of.reads_as())
         });
         if files.len() > READ || ask.stopped() {
             return None;

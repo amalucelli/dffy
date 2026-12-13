@@ -65,6 +65,7 @@ fn every_bundled_scope_query_compiles() {
     assert_eq!(
         with,
         [
+            "astro",
             "c",
             "cpp",
             "go",

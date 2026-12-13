@@ -620,6 +620,38 @@ fn a_map_with_nothing_to_say_says_so() {
     );
 }
 
+/// A change with no code dffy knows of isn't said to have none where some
+/// of its files are in languages dffy doesn't read: the pane names them, at
+/// most three, and so does `y`.
+#[test]
+fn a_map_of_files_dffy_doesnt_read_names_them() {
+    let cases: [(&[&str], &str); 3] = [
+        (&[], "the change has no code"),
+        (
+            &[".vue", ".svelte"],
+            "dffy doesn't read .vue or .svelte yet",
+        ),
+        (
+            &[".a", ".b", ".c", ".d", ".e"],
+            "dffy doesn't read .a, .b, .c and 2 more yet",
+        ),
+    ];
+    for (unknown, said) in cases {
+        let mut model = model();
+        model.parts.clear();
+        model.unknown = unknown.iter().map(|of| (*of).to_owned()).collect();
+        let mut page = page(not_read());
+        page.set_model(model, true);
+        page.say(not_read());
+        let rows = shown(&mut page, LARGE).join("\n");
+        assert!(rows.contains(&format!("No map: {said}.")), "{rows}");
+        assert_eq!(
+            page.map_markdown().err(),
+            Some(format!("{said}, so no map"))
+        );
+    }
+}
+
 /// A file that couldn't be read is what isn't known.
 #[test]
 fn a_file_that_isnt_read_isnt_known() {

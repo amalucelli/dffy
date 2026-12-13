@@ -1178,7 +1178,7 @@ impl Page {
             // Where it would be, why it isn't.
             (None, Some(why)) => {
                 let room = width.saturating_sub(MARK).min(READ);
-                let lines = dffy_graph::wrap(why, room).into_iter();
+                let lines = dffy_graph::wrap(&why, room).into_iter();
                 Block::of(
                     lines
                         .map(|line| row(MARK, vec![piece(line, Role::Dim)]))

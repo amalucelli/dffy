@@ -219,7 +219,7 @@ impl Joined {
         match &item.id.container {
             Some(container) => {
                 let language = crate::grammars().detect(user.path, b"");
-                let apart = match language.map(dffy_core::highlight::Language::name) {
+                let apart = match language.map(dffy_core::highlight::Language::reads_as) {
                     Some("rust" | "cpp" | "php") => "::",
                     _ => ".",
                 };

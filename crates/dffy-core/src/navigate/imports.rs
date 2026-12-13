@@ -8,7 +8,7 @@
 
 use gix::bstr::{BStr, BString, ByteSlice};
 
-use crate::highlight::{DefinitionKind, MAX_TAGS_BYTES};
+use crate::highlight::{DefinitionKind, Language, MAX_TAGS_BYTES};
 
 use super::{MAX_INCLUDED, Navigator, Related, folder, joined};
 use crate::git::Repo;
@@ -79,6 +79,7 @@ impl Navigator {
         if text.len() > MAX_TAGS_BYTES {
             return Vec::new();
         }
+        let text = self.importing(from, text);
         let path = self.listed[from as usize].path.clone();
         let path = path.as_ref();
         let mut out = Vec::new();
@@ -439,20 +440,35 @@ impl Navigator {
         let Some(text) = self.text(repo, l) else {
             return Vec::new();
         };
+        let text = self.importing(l, &text);
         let mut out = Found::default();
         match language {
             "javascript" | "typescript" | "tsx" => {
-                for spec in reexported_from(&text) {
+                for spec in reexported_from(text) {
                     self.script(path, spec, &mut out);
                 }
             }
             "python" if &path[folder(path).len()..] == b"__init__.py" => {
-                self.python(path, &text, &mut out);
+                self.python(path, text, &mut out);
             }
-            "rust" => out.files = self.used(path, &public_uses(&text)),
+            "rust" => out.files = self.used(path, &public_uses(text)),
             _ => {}
         }
         out.files
+    }
+
+    /// What of `text`, the file `l`'s, its imports are read in: all of it,
+    /// or of a language that embeds its code in other text, what comes up
+    /// to that code's end, whose lines are the file's.
+    fn importing<'t>(&self, l: u32, text: &'t [u8]) -> &'t [u8] {
+        (self.language_of(l)).map_or(text, |language| &text[..language.code(text).end])
+    }
+
+    /// The language of file `l`, where its definitions are read.
+    pub(super) fn language_of(&self, l: u32) -> Option<&Language> {
+        let indexed = self.listed[l as usize].indexed;
+        let indexed = indexed.map(|f| &self.indexed[f as usize]);
+        indexed.map(|of| &self.languages[usize::from(of.language)])
     }
 }
 
@@ -728,17 +744,18 @@ impl Navigator {
             let Some(text) = self.text(repo, l) else {
                 continue;
             };
+            let text = self.importing(l, &text);
             let mut out = Found::default();
             match language {
                 "javascript" | "typescript" | "tsx" => {
-                    for spec in reexported_from(&text) {
+                    for spec in reexported_from(text) {
                         self.script(path, spec, &mut out);
                     }
                 }
                 "python" if &path[folder(path).len()..] == b"__init__.py" => {
-                    self.python(path, &text, &mut out);
+                    self.python(path, text, &mut out);
                 }
-                "rust" => out.files = self.used(path, &public_uses(&text)),
+                "rust" => out.files = self.used(path, &public_uses(text)),
                 _ => {}
             }
             for f in out.files {
@@ -772,6 +789,7 @@ impl Navigator {
     ///   the root.
     pub(super) fn imported(&self, repo: &Repo, from: u32, language: &str, text: &[u8]) -> Vec<u32> {
         let path = self.listed[from as usize].path.as_ref();
+        let text = self.importing(from, text);
         let mut out = Found::default();
         match language {
             "javascript" | "typescript" | "tsx" => {

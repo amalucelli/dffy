@@ -537,7 +537,7 @@ impl<'a> Half<'a> {
             let Some(lang) = lang.filter(|_| !half.text.is_empty()) else {
                 continue;
             };
-            half.language = lang.name().into();
+            half.language = lang.reads_as().into();
             // Only what's new is told the copies of.
             let anew = |lines: &Range<usize>| half.side == Side::New && half.has_all(lines);
             let found = shapes(lang, half.text.bytes(), lists(path, lang), &anew, budget)?;
@@ -772,8 +772,8 @@ impl<'a> Half<'a> {
 /// grammar misread.
 fn lists(path: &BStr, lang: &Language) -> impl Fn(DefinitionKind, &str, bool) -> bool {
     let (reexports, header) = (reexports(path), is_header(path));
-    let c = matches!(lang.name(), "c" | "cpp");
-    let language = lang.name().to_owned();
+    let c = matches!(lang.reads_as(), "c" | "cpp");
+    let language = lang.reads_as().to_owned();
     move |kind, name, declares| {
         (reexports || kind != DefinitionKind::Reexport)
             && (header || !declares)

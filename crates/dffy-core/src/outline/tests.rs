@@ -95,6 +95,28 @@ fn shown(path: &str, old: &str, new: &str) -> String {
     show(&outline(path, old, new))
 }
 
+/// An Astro component lists what its script changes, at its lines in the
+/// file, and a changed line of its template is outside every definition.
+#[test]
+fn an_astro_component_lists_its_script() {
+    let old = "---\nfunction a() {\n  return 1;\n}\n---\n<p>{a()}</p>\n";
+    let new = "---\nfunction a() {\n  return 2;\n}\nconst b = 3;\n---\n<p>{a()} {b}</p>\n";
+    assert_eq!(
+        shown("src/pages/index.astro", old, new),
+        "  body function a +2-4
+  new constant b +5-5
+  outside -6-6 +7-7
+"
+    );
+    // Only the script is code that may not parse.
+    let errors = |new| outline("src/pages/index.astro", old, new).parse_errors;
+    assert_eq!(errors("---\nconst = ;\n---\n<p>{a()}</p>\n"), [false, true]);
+    assert_eq!(
+        errors("---\nconst a = 1;\n---\n<p {{ =</p>\n"),
+        [false, false]
+    );
+}
+
 /// A new enum with methods, its variants left to it, a function whose
 /// return type changed, one whose body did and one that's gone.
 #[test]

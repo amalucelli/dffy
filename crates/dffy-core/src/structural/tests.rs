@@ -208,6 +208,17 @@ fn unknown_languages_and_oversized_sides_are_unavailable() {
         diff(&GRAMMARS, b"big.c", &old, &big, &h).err(),
         Some(Unavailable::TooLarge)
     );
+    // Its tree has only the script, so a change to the template would seem
+    // to be none.
+    let (old, new) = texts(
+        "---\nconst a = 1;\n---\n<p>a</p>\n",
+        "---\nconst a = 1;\n---\n<p>b</p>\n",
+    );
+    let h = line_hunks(&old, &new);
+    assert_eq!(
+        diff(&GRAMMARS, b"src/pages/index.astro", &old, &new, &h).err(),
+        Some(Unavailable::Language)
+    );
 }
 
 #[test]

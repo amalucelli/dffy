@@ -149,7 +149,7 @@ fn syntax_flag_marks_moved_code_and_notes_unknown_languages() {
 
     modified: notes.txt
     ───────────────────
-    no syntax diff: unknown language
+    no syntax diff for this language
     @@ -1 +1 @@
     1   │-one
       1 │+two

@@ -258,15 +258,17 @@ impl References {
             let language = listed.indexed.map(|i| {
                 let indexed = &navigator.indexed[i as usize];
                 let language = &navigator.languages[usize::from(indexed.language)];
-                // A header's is what its text reads as.
-                (i, language.of_text(path, &text).name())
+                // A header's is what its text reads as. Text around embedded
+                // code has no strings and comments of the code's.
+                let language = language.of_text(path, &text);
+                (i, (!language.embeds()).then(|| language.reads_as()))
             });
             let file = File {
                 text: &text,
                 name: &self.name,
                 finder: &self.finder,
                 calls_only: self.filter.calls_only,
-                language: language.map(|(_, name)| name),
+                language: language.and_then(|(_, name)| name),
                 defining: (language.map(|(i, _)| i))
                     .filter(|i| defined_in.binary_search(i).is_ok())
                     .map_or_else(Vec::new, |i| navigator.defining(i, &self.name)),

@@ -255,7 +255,7 @@ impl App {
         let path = &self.doc.document.files()[file].change().path;
         let language = crate::grammars()
             .detect(path, b"")
-            .map_or("", Language::name);
+            .map_or("", Language::reads_as);
         let named = named_in_code(&name, language).map(str::to_owned);
         if named.is_none() {
             let name = escape(name.as_bytes());

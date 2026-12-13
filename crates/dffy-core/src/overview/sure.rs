@@ -398,19 +398,16 @@ impl Evidence {
         let groups = paths.map(|path| Group::of(path, registry));
         let languages = [(paths[0], &diff.old), (paths[1], &diff.new)]
             .map(|(path, text)| registry.detect(path, text.bytes()));
-        let names = languages.map(|of| of.map_or("", highlight::Language::name));
+        let names = languages.map(|of| of.map_or("", highlight::Language::reads_as));
         let mut readers =
             [(Side::Old, &diff.old, 0), (Side::New, &diff.new, 1)].map(|(side, text, i)| {
                 let of = (paths[i], names[i]);
                 Reader::new(side, of, text, changed(diff, side))
             });
+        // What's proven of a language isn't of another that embeds it.
+        let own = languages[usize::from(!diff.new.is_empty())];
         let mut out = Self {
-            language: (if diff.new.is_empty() {
-                names[0]
-            } else {
-                names[1]
-            })
-            .into(),
+            language: own.map_or("", highlight::Language::name).into(),
             ..Self::default()
         };
         let tested = (0..2).any(|side| {

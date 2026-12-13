@@ -58,7 +58,7 @@ fn imports<'n>(
     if text.is_empty() || text.len() > MAX_TAGS_BYTES || Group::of(path, registry) != Group::Code {
         return Vec::new();
     }
-    let language = registry.detect(path, text).map(Language::name);
+    let language = registry.detect(path, text).map(Language::reads_as);
     language.map_or_else(Vec::new, |language| {
         navigator.direct_imports(repo, path, language, text)
     })

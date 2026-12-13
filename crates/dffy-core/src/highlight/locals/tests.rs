@@ -65,6 +65,7 @@ fn every_bundled_locals_query_compiles() {
     assert_eq!(
         with,
         [
+            "astro",
             "bash",
             "c",
             "cpp",

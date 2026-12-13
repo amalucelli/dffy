@@ -151,7 +151,7 @@ impl Mentions {
         let language = (registry.detect(path, text.bytes()))
             .filter(|lang| lang.has_tags() && outline.unlisted != Some(Unlisted::Conflicted));
         Self {
-            names: language.map_or_else(Box::default, |lang| names(diff, outline, lang.name())),
+            names: language.map_or_else(Box::default, |lang| names(diff, outline, lang)),
             runs: outline.group == Group::Tests && reach::runs_program(diff.new.bytes()),
             digest: Some(digest(diff, changed_lines(diff))),
             digests: item_digests(diff, &outline.items).into(),
@@ -160,9 +160,11 @@ impl Mentions {
     }
 }
 
-/// [`Mentions::names`] of `diff`'s file, in `language`.
-fn names(diff: &FileDiff, outline: &Outline, language: &str) -> Box<[(u32, Mention)]> {
-    let text = &diff.new;
+/// [`Mentions::names`] of `diff`'s file, in `lang`: of its code alone, where
+/// it embeds that in other text.
+fn names(diff: &FileDiff, outline: &Outline, lang: &Language) -> Box<[(u32, Mention)]> {
+    let (text, language) = (&diff.new, lang.reads_as());
+    let code = lang.code(text.bytes());
     let mut owners = Owners::new(outline);
     // The line's owner may be another of the items it declares.
     let mut declared: FxHashSet<(usize, &[u8])> = (outline.items.iter())
@@ -174,6 +176,9 @@ fn names(diff: &FileDiff, outline: &Outline, language: &str) -> Box<[(u32, Menti
     let mut locals: FxHashSet<(Option<usize>, u32)> = FxHashSet::default();
     let mut read = 0;
     for (line, kept) in lines(diff, outline) {
+        if !code.contains(&text.offset(line)) {
+            continue;
+        }
         comments.skip(&text.bytes()[text.offset(read)..text.offset(line)]);
         read = line + 1;
         let bytes = text.line(line);
@@ -502,7 +507,10 @@ impl File {
     }
 
     fn language(&self) -> &str {
-        self.mentions.language.as_ref().map_or("", Language::name)
+        self.mentions
+            .language
+            .as_ref()
+            .map_or("", Language::reads_as)
     }
 }
 

@@ -1341,14 +1341,14 @@ impl Navigator {
             });
         }
         let related = self.related(repo, origin, cancel)?;
-        let language = origin.language.name();
+        let language = origin.language.reads_as();
         // With no asking file, a host asks once per language: each answers
         // for its own files only.
-        let sees = |of: &str| {
+        let sees = |of: &Language| {
             if origin.path.is_empty() {
-                of == language
+                of.name() == origin.language.name()
             } else {
-                shares_definitions(language, of)
+                shares_definitions(language, of.reads_as())
             }
         };
         let mut local: Vec<u32> = (related.files.iter())
@@ -1357,10 +1357,7 @@ impl Navigator {
             .collect();
         let diffed = Arc::clone(&self.diffed.lock().unwrap_or_else(PoisonError::into_inner));
         let mut changed: Vec<(Reverse<usize>, u32)> = (diffed.iter())
-            .filter(|&&f| {
-                let of = &self.languages[usize::from(self.indexed[f as usize].language)];
-                sees(of.name())
-            })
+            .filter(|&&f| sees(&self.languages[usize::from(self.indexed[f as usize].language)]))
             .map(|&f| {
                 let path = &self.listed[self.indexed[f as usize].listed as usize].path;
                 (Reverse(shared_folders(path, &origin.path)), f)
@@ -1394,8 +1391,7 @@ impl Navigator {
                 .filter_map(|f| match state.slots.get(f as usize) {
                     Some(&Slot::Found(Some(at))) => {
                         let indexed = &self.indexed[f as usize];
-                        let of = self.languages[usize::from(indexed.language)].name();
-                        sees(of).then_some((f, at))
+                        sees(&self.languages[usize::from(indexed.language)]).then_some((f, at))
                     }
                     _ => None,
                 })
@@ -1565,7 +1561,7 @@ impl Navigator {
             Some(0) => Rank::SameFile,
             Some(_) => Rank::Imported,
             None if folder(path) == folder(origin.path.as_ref())
-                || (origin.language.name() == "rust"
+                || (origin.language.reads_as() == "rust"
                     && self.crate_of(path).is_some()
                     && self.crate_of(path) == self.crate_of(origin.path.as_ref())) =>
             {
@@ -1689,7 +1685,7 @@ impl Navigator {
             related.files.push((l, 0));
             let text = self.text(repo, l).unwrap_or_default();
             related.words = words(&text);
-            match origin.language.name() {
+            match origin.language.reads_as() {
                 "c" | "cpp" => self.included(repo, l, &mut related, cancel)?,
                 "rust" => {
                     for l in self.used(origin.path.as_ref(), &text) {
@@ -1704,7 +1700,7 @@ impl Navigator {
                     }
                 }
             }
-            self.follow_reexports(repo, origin.language.name(), &mut related);
+            self.follow_reexports(repo, origin.language.reads_as(), &mut related);
         }
         let related = Arc::new(related);
         (self.state().related).insert(origin.path.clone(), Arc::clone(&related));

@@ -8,6 +8,7 @@
 //!    [`Page::sections`] or [`Page::beside`], which a wide page has beside
 //!    each other.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use dffy_core::overview::{Lines, Link, State, Touch};
@@ -312,12 +313,12 @@ impl Page {
     }
 
     /// Why there's no map, in words, while there isn't one.
-    pub(super) fn no_map(&self) -> Option<&'static str> {
+    pub(super) fn no_map(&self) -> Option<Cow<'static, str>> {
         let parts = self.model.parts.len();
-        Some(match () {
+        Some(Cow::Borrowed(match () {
             () if self.maps() => return None,
             () if !self.counted => "The map comes once the lines are counted.",
-            () if parts == 0 => "No map: the change has no code.",
+            () if parts == 0 => return Some(format!("No map: {}.", self.no_code()).into()),
             () if parts < FEWEST_PARTS => "No map: all of the change's code is in one part.",
             () if self.model.told.is_none() => {
                 "No part of the change is new or gone. Whether an import between its parts is, which a map would show, is known once every file is read."
@@ -328,19 +329,32 @@ impl Page {
             () => {
                 "No map: no part of the change is new or gone, and no import between its parts is, so a map would say nothing of it. tab has its size and what could break."
             }
-        })
+        }))
+    }
+
+    /// Why a change has no part: it has no code, or what may be its code is
+    /// in languages dffy doesn't read, which it names, at most three.
+    fn no_code(&self) -> String {
+        let listed = match &self.model.unknown[..] {
+            [] => return "the change has no code".to_owned(),
+            [one] => one.clone(),
+            [a, b] => format!("{a} or {b}"),
+            [a, b, c] => format!("{a}, {b} or {c}"),
+            [a, b, c, rest @ ..] => format!("{a}, {b}, {c} and {} more", rest.len()),
+        };
+        format!("dffy doesn't read {listed} yet")
     }
 
     /// The map as Markdown for a pull request's description, with what that
     /// holds in words, or why there's none yet.
-    pub(in crate::tui) fn map_markdown(&self) -> Result<(String, String), &'static str> {
+    pub(in crate::tui) fn map_markdown(&self) -> Result<(String, String), String> {
         let parts = &self.model.parts;
         let told = match &self.model.told {
-            _ if !self.counted => return Err("the map comes once the lines are counted"),
-            _ if parts.is_empty() => return Err("the change has no code, so no map"),
-            None => return Err("the map comes once every file is read"),
+            _ if !self.counted => return Err("the map comes once the lines are counted".into()),
+            _ if parts.is_empty() => return Err(format!("{}, so no map", self.no_code())),
+            None => return Err("the map comes once every file is read".into()),
             Some(told) if !told.linked => {
-                return Err("which part imports which isn't known here, so there's no map");
+                return Err("which part imports which isn't known here, so there's no map".into());
             }
             Some(told) => told,
         };

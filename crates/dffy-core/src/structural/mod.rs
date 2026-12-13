@@ -61,7 +61,8 @@ const PARSE_BUDGET: Duration = Duration::from_millis(400);
 /// Why a file has no structural diff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unavailable {
-    /// No bundled grammar for the file's language.
+    /// No bundled grammar for the file's language, or one for only the code
+    /// that it embeds in other text.
     Language,
     /// A side is over [`MAX_BYTES`].
     TooLarge,
@@ -74,7 +75,7 @@ impl Unavailable {
     #[must_use]
     pub fn note(self) -> &'static str {
         match self {
-            Self::Language => "no syntax diff: unknown language",
+            Self::Language => "no syntax diff for this language",
             Self::TooLarge => "no syntax diff: file too large",
             Self::Parse => "no syntax diff: parsing took too long",
         }
@@ -180,6 +181,11 @@ pub(crate) fn diff_with(
 ) -> Result<Structural, Unavailable> {
     let head = &new.bytes()[..new.bytes().len().min(SNIFF_BYTES)];
     let lang = grammars.detect(path, head).ok_or(Unavailable::Language)?;
+    // Its tree has no tokens of the text around the code, whose changes it
+    // would miss.
+    if lang.embeds() {
+        return Err(Unavailable::Language);
+    }
     if old.bytes().len() > MAX_BYTES || new.bytes().len() > MAX_BYTES {
         return Err(Unavailable::TooLarge);
     }

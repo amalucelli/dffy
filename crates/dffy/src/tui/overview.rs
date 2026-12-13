@@ -304,6 +304,12 @@ impl Gather {
         Model {
             sure: decisions::Facts::of(overview, only),
             size: *overview.size(),
+            // Only a change with no code says what it may be.
+            unknown: if overview.parts().is_empty() {
+                overview.unknown(registry)
+            } else {
+                Vec::new()
+            },
             parts: parts(overview, said, only),
             reads: Some(reads),
             settled,
@@ -417,6 +423,8 @@ pub(crate) struct Model {
     pub sure: decisions::Facts,
     /// How large the whole change is.
     pub size: Size,
+    /// [`dffy_core::overview::Overview::unknown`], of a change with no part.
+    pub unknown: Vec<String>,
     pub parts: Vec<Part>,
     /// What an agent asked to would read.
     pub reads: Option<Reads>,

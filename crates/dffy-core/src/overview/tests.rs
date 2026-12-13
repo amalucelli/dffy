@@ -39,6 +39,88 @@ fn shown(overview: &Overview) -> Vec<String> {
         .collect()
 }
 
+/// What can't be said to have no code: the files in no language dffy knows,
+/// by their extensions, those of the most files first. Docs, data and
+/// generated files are in one it knows, a binary file changes no line, and
+/// one without an extension has none to say.
+#[test]
+fn files_in_no_known_language_go_by_their_extensions() {
+    let mut files: Vec<File> = [
+        "src/App.vue",
+        "src/Button.svelte",
+        "src/Nav.vue",
+        "src/pages/index.astro",
+        "README.md",
+        "guide.rst",
+        "data.json",
+        "LICENSE",
+        ".gitignore",
+        "web/vendor.bin",
+        "logo.png",
+    ]
+    .iter()
+    .map(|path| file(path, 1))
+    .collect();
+    files[9].generated = true;
+    files[10].added = 0;
+    let overview = Overview::new(files);
+    assert_eq!(overview.unknown(&Registry::builtin()), [".vue", ".svelte"]);
+    let known = Overview::new(vec![file("README.md", 1), file("a.json", 1)]);
+    assert_eq!(known.unknown(&Registry::builtin()), [""; 0]);
+}
+
+/// An Astro site's change: each component's script is TypeScript, so the
+/// components are code, in parts, with an arrow where one imports another.
+/// What a script can do is worth a look, as it isn't proven for Astro.
+#[test]
+fn an_astro_change_is_read_by_its_scripts() {
+    let card = "---\ninterface Props {\n  title: string;\n}\nconst { title } = Astro.props;\n---\n<h2>{title}</h2>\n";
+    let layout =
+        "---\nconst { title } = Astro.props;\n---\n<html><title>{title}</title><slot /></html>\n";
+    let page = "---\nimport Layout from \"../layouts/Base.astro\";\nimport Card from \"../components/Card.astro\";\nconst posts = await fetch(\"https://api.acme.io/posts\");\n---\n<Layout title=\"Home\"><Card title=\"a\" /></Layout>\n<p>fetch(\"https://other.acme.io\")</p>\n";
+    let post = "---\ntitle: Hello\n---\nimport Card from \"../../components/Card.astro\";\n\n# Hello\n\n<Card title=\"b\" />\n";
+    let change = Change::of(
+        &[],
+        &[
+            ("src/components/Card.astro", card),
+            ("src/layouts/Base.astro", layout),
+            ("src/pages/index.astro", page),
+            ("src/content/blog/hello.mdx", post),
+        ],
+    );
+    assert_eq!(
+        shown(&change.overview),
+        [
+            "components/Card: src/components/Card.astro",
+            "pages: src/pages/index.astro",
+            "layouts/Base: src/layouts/Base.astro",
+        ]
+    );
+    assert_eq!(
+        change.arrows(),
+        ["pages -> components/Card new", "pages -> layouts/Base new"]
+    );
+    let sure = change.overview.sure(&change.uses, change.codebase.as_ref());
+    let hosts = |facts: &[Fact]| -> Vec<String> {
+        let hosts = facts
+            .iter()
+            .filter(|fact| matches!(fact.kind, Kind::Host | Kind::HostFirst));
+        let places = hosts.flat_map(|fact| &fact.places);
+        places
+            .map(|seen| {
+                format!(
+                    "{}:{} {}",
+                    seen.path,
+                    seen.lines.start + 1,
+                    seen.about.as_deref().unwrap_or_default()
+                )
+            })
+            .collect()
+    };
+    assert_eq!(hosts(&sure.facts), [""; 0]);
+    assert_eq!(hosts(&sure.look), ["src/pages/index.astro:4 api.acme.io"]);
+}
+
 #[test]
 fn the_size_tells_code_from_the_rest() {
     let mut files = vec![

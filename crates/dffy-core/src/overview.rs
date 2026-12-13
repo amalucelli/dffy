@@ -14,7 +14,7 @@
 use std::cmp::Reverse;
 use std::sync::OnceLock;
 
-use gix::bstr::{BStr, BString};
+use gix::bstr::{BStr, BString, ByteSlice};
 use rustc_hash::FxHashMap;
 
 use crate::git::{FileChange, Repo, Stat, Status};
@@ -281,6 +281,34 @@ impl Overview {
             out.add(file);
         }
         out
+    }
+
+    /// The extensions of the change's files that are in no language dffy
+    /// knows, each once with its `.`, those of the most files first: what
+    /// may be code that isn't read. Docs and generated files aren't, nor is
+    /// one with no line changed, as a binary file, nor one whose name has no
+    /// extension, as `.gitignore`.
+    #[must_use]
+    pub fn unknown(&self, registry: &Registry) -> Vec<String> {
+        let mut counts: FxHashMap<&[u8], usize> = FxHashMap::default();
+        for file in &self.files {
+            let path: &BStr = file.path.as_ref();
+            let name = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
+            let extension = name.rsplit_once_str(".");
+            let extension = extension.filter(|(stem, of)| !stem.is_empty() && !of.is_empty());
+            let unknown = !file.generated
+                && file.group != Group::Docs
+                && file.added + file.removed > 0
+                && registry.detect(path, b"").is_none();
+            if let Some((_, extension)) = extension.filter(|_| unknown) {
+                *counts.entry(extension).or_default() += 1;
+            }
+        }
+        let mut out: Vec<(&[u8], usize)> = counts.into_iter().collect();
+        out.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        (out.into_iter())
+            .map(|(extension, _)| format!(".{}", extension.as_bstr()))
+            .collect()
     }
 
     /// Whether the file at `path`, one of those listed, is code to read.

@@ -108,6 +108,60 @@ fn a_typescript_import_ranks_the_imported_file_first() {
     );
 }
 
+/// An Astro component imports by its script alone: what its template says
+/// is text, though it reads as an import.
+#[test]
+fn an_astro_component_imports_by_its_script() {
+    let format = "export function format(n: number) {\n  return n;\n}\n";
+    let found = ranked(
+        &[
+            (
+                "src/pages/index.astro",
+                "---\nimport { format } from \"../../z/util\";\n---\n<pre>\nimport { format } from \"../../a/util\";\n</pre>\n<p>{format(1)}</p>\n",
+            ),
+            ("z/util.ts", format),
+            ("a/util.ts", format),
+        ],
+        "src/pages/index.astro",
+        "format",
+    );
+    assert_eq!(
+        found,
+        owned(&[
+            ("z/util.ts", Rank::Imported),
+            ("a/util.ts", Rank::Elsewhere)
+        ])
+    );
+}
+
+/// What an Astro component's file exports by default is the component, as
+/// Astro defines it: its file, before another of the name.
+#[test]
+fn an_astro_components_default_export_is_its_file() {
+    let found = listed(
+        &[
+            (
+                "src/pages/index.astro",
+                "---\nimport Card from \"../components/Card.astro\";\n---\n<Card />\n",
+            ),
+            (
+                "src/components/Card.astro",
+                "---\nconst a = 1;\n---\n<p>{a}</p>\n",
+            ),
+            ("src/other/Card.ts", "export const Card = 1;\n"),
+        ],
+        "src/pages/index.astro",
+        "Card",
+    );
+    assert_eq!(
+        found,
+        [
+            "src/components/Card.astro:1 module",
+            "src/other/Card.ts:1 constant"
+        ]
+    );
+}
+
 /// A package import from a file in a folder below the package's root,
 /// and a relative import of a sibling module.
 #[test]

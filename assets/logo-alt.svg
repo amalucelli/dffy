@@ -18,14 +18,14 @@
       <stop offset="1" stop-color="#ffffff" stop-opacity="0.14"/>
     </linearGradient>
     <linearGradient id="old-fill" gradientUnits="userSpaceOnUse" x1="130" y1="93" x2="220" y2="393">
-      <stop offset="0" stop-color="#ffad9f"/>
-      <stop offset="0.5" stop-color="#ee5f5a"/>
-      <stop offset="1" stop-color="#cf3f4c"/>
+      <stop offset="0" stop-color="#e8766b"/>
+      <stop offset="0.5" stop-color="#c94440"/>
+      <stop offset="1" stop-color="#9c2c31"/>
     </linearGradient>
     <linearGradient id="new-fill" gradientUnits="userSpaceOnUse" x1="382" y1="93" x2="292" y2="393">
-      <stop offset="0" stop-color="#a9e6b8"/>
-      <stop offset="0.5" stop-color="#47b877"/>
-      <stop offset="1" stop-color="#178f55"/>
+      <stop offset="0" stop-color="#6fc98a"/>
+      <stop offset="0.5" stop-color="#2f9e5a"/>
+      <stop offset="1" stop-color="#1a7442"/>
     </linearGradient>
     <radialGradient id="warm" gradientUnits="userSpaceOnUse" cx="140" cy="110" r="180">
       <stop offset="0" stop-color="#fff4d6" stop-opacity="0.55"/>

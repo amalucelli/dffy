@@ -335,8 +335,13 @@ impl Language {
         self.0
             .tags
             .get_or_init(|| {
-                (!g.tags.is_empty())
-                    .then(|| Box::new(TagsQuery::new(self.grammar(), self.reads_as(), &g.tags.concat())))
+                (!g.tags.is_empty()).then(|| {
+                    Box::new(TagsQuery::new(
+                        self.grammar(),
+                        self.reads_as(),
+                        &g.tags.concat(),
+                    ))
+                })
             })
             .as_deref()
             .map(Result::as_ref)

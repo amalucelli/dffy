@@ -10,26 +10,26 @@ expression: "shown(page, size).join(\"\\n\")"
 
 
   SURE                                        │ MAP              A ──▶ B: A imports B    + new  ~ changed  - removed
-  1 table changed                             │   ┌───────────────────────┐  ┌────────────────────────┐
-  CI            ✓ passed                      │   │      ~ tui/tree       │  │       ~ plugins        │
-  Checks        not run · r runs them         │   │ +3,154 -68 · 27 edits │  │ +59 -1,869 · 117 edits │
-  Dependencies  3 files                       │   └─────┬───────────┬─────┘  └────────────┬───────────┘
-  Size          +26,217 -2,339 in 144 files   │         │           │                     │
-                                              │         └───────┐   └─────┐           ┌───┘
-  NOT KNOWN                                   │                 │         │          new
-  whether it works, or is what you asked for  │                 │         ▼           ▼
-   `  has claude read it                      │                 │  ┌────────────────────────┐
-                                              │                 │  │      ~ dffy-core       │
-                                              │                 │  │ +2,760 -114 · 35 edits │
-                                              │                 │  └────────────┬───────────┘
-                                              │                 │               │
-                                              │                 └───┐       ┌───┘
-                                              │                     ▼       ▼
-                                              │                ┌────────────────┐
-                                              │                │ + core/outline │
-                                              │                │  +2,378 · new  │
-                                              │                └────────────────┘
+  1 table changed                             │   ┌───────────────────────┐  ┌──────────────────────┐
+  CI            ✓ passed                      │   │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
+  Dependencies  3 files                       │   └─────┬───────────┬─────┘  └───────────┬──────────┘
+  Size          +26,217 -2,339 in 144 files   │         │           │                    │
+                                              │         └──────┐    └────┐           ┌───┘
+  NOT KNOWN                                   │                │         │          new
+  whether it works, or is what you asked for  │                │         ▼           ▼
+   `  has claude read it                      │                │  ┌─────────────────────────┐
+                                              │                │  │ ~ dffy-core +2,760 -114 │
+                                              │                │  └────────────┬────────────┘
+                                              │                │               │
+                                              │                └─┐           ┌─┘
+                                              │                  ▼           ▼
+                                              │            ┌───────────────────────┐
+                                              │            │ + core/outline +2,378 │
+                                              │            └───────────────────────┘
                                               │   Select a part to see what it imports and what imports it.
+                                              │
+                                              │
+                                              │
                                               │
                                               │
                                               │

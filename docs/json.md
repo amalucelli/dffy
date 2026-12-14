@@ -122,7 +122,7 @@ A side is one of:
 |---|---|
 | `complete` | The whole file was diffed by syntax. |
 | `partial` | Some changed regions were too large to match in time. They keep the line diff's emphasis and marks. |
-| `unknown_language` | No bundled grammar, or one for only part of the file, as an Astro component's script. The file has the line diff. |
+| `unknown_language` | No bundled grammar. The file has the line diff. |
 | `too_large` | A side is over 2MB. The file has the line diff. |
 | `parse_timeout` | A side took too long to parse. The file has the line diff. |
 
@@ -166,7 +166,7 @@ dffy --json --outline --name-only main..HEAD
 
 | Field | Meaning |
 |---|---|
-| `group` | What the file is for, by its name and folders: `code`, `tests` (with their fixtures and benchmarks), `docs`, or `other` (configuration, data and unknown languages). A script that only its `#!` line says is code is `other`, as its name is all that's read. |
+| `group` | What the file is for, by its name and folders: `code`, `tests` (with their fixtures and benchmarks), `docs`, or `other` (configuration, data and unknown languages). A script that only its `#!` line says is code is `other`, as its name is all that's read. Code whose test framework marks tests in it on either side, such as C#'s `[Fact]`, JUnit's `@Test` or a class that inherits `XCTestCase`, or that imports a test framework's own module, such as `XCTest`, `org.junit` or `pytest` beside functions called `test…`, is `tests` whatever its name. |
 | `unlisted` | Why the file's definitions aren't listed. `null` when they are. A file with no `items` then changed only the lines in `outside`. See below. |
 | `parse_errors` | The sides with code the grammar can't parse, `old` or `new`, where a definition may be missing. C files often have both, for the macros they use. |
 | `items` | The definitions that changed, in the file's order: a removed one where it was, and a type's members right after it. A new or removed type's own fields and variants aren't listed. What a C or C++ header declares has items too. |

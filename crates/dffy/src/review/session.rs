@@ -49,8 +49,13 @@ pub(crate) enum Effect {
     Finished(String),
     /// Ask the plugin `request`; what it says comes back under `id`.
     Ask { id: u64, request: Request },
-    /// Ask the agent plugin `request`; what it says comes back under `id`.
-    Agent { id: u64, request: agent::Request },
+    /// Ask the agent plugin `request`, its agent running in `cwd`; what it
+    /// says comes back under `id`.
+    Agent {
+        id: u64,
+        request: agent::Request,
+        cwd: agent::Cwd,
+    },
     /// Tell the agent plugin to stop these asks.
     StopAgents(Vec<u64>),
     /// Show `range` when given, and `comments` when it's another file.

@@ -2,27 +2,25 @@
 source: crates/dffy/src/tui/overview/page/tests.rs
 expression: "rows.join(\"\\n\")"
 ---
-CHECKS        ✓ lint passed   ✗ test failed: 3 tests failed   r runs them                                               MAP                                     A ──▶ B: A imports B    + new  ~ changed  - removed
-                                                                                                                          ┌───────────────────────┐  ┌────────────────────────┐
-LOOK AT  8 of 8 left                                                                        v marks one as looked at      │      ~ tui/tree       │  │       ~ plugins        │
-❯ ○ App::input            a click that opens something now also selects it                                                │ +3,154 -68 · 27 edits │  │ +59 -1,869 · 117 edits │
-    same signature, used by 21 functions · no test reaches it · tui/app.rs                                                └─────┬───────────┬─────┘  └────────────┬───────────┘
-  ○ Tree::follow          callers must now say whether the tree has the keys                                                    │           │                     │
-    3 other files use it · tui/tree.rs                                                                                          └───────┐   └─────┐           ┌───┘
-  ○ core/outline          new, +2,378 lines                                                                                             │         │          new
-    new, and 2 other parts use it                                                                                                       │         ▼           ▼
-  ○ Config::keep_prompts  what's asked of an agent is kept unless it's turned off                                                       │  ┌────────────────────────┐
-    used by 4 functions · no test reaches it · src/config.rs                                                                            │  │      ~ dffy-core       │
-  ○ MAX_BYTES             is 256 << 10 now, not 128 << 10                                                                               │  │ +2,760 -114 · 35 edits │
-    used by 5 functions · groups/request.rs                                                                                             │  └────────────┬───────────┘
-  ○ Session::run          checks and prompts are read as the page opens                                                                 │               │
-    same signature, used by 2 functions · no test reaches it · tui/mod.rs                                                               └───┐       ┌───┘
-  ○ state::write          it keeps another key                                                                                              ▼       ▼
-    same signature, used by 6 functions · src/state.rs                                                                                 ┌────────────────┐
-  ○ plugin::stop_all      it waits for what it stops                                                                                   │ + core/outline │
-    used by 3 functions · plugin/mod.rs                                                                                                │  +2,378 · new  │
-                                                                                                                                       └────────────────┘
-Code +16,545 -2,277 in 73 files, 74% of it new · Tests +8,844 -19 · Docs and other +828 -43                               Select a part to see what it imports and what imports it.
+LOOK AT  8 of 8 left                                                                        v marks one as looked at    MAP                                     A ──▶ B: A imports B    + new  ~ changed  - removed
+❯ ○ App::input            a click that opens something now also selects it                                                ┌───────────────────────┐  ┌──────────────────────┐
+    same signature, used by 21 functions · no test reaches it · tui/app.rs                                                │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
+  ○ Tree::follow          callers must now say whether the tree has the keys                                              └─────┬───────────┬─────┘  └───────────┬──────────┘
+    3 other files use it · tui/tree.rs                                                                                          │           │                    │
+  ○ core/outline          new, +2,378 lines                                                                                     └──────┐    └────┐           ┌───┘
+    new, and 2 other parts use it                                                                                                      │         │          new
+  ○ Config::keep_prompts  what's asked of an agent is kept unless it's turned off                                                      │         ▼           ▼
+    used by 4 functions · no test reaches it · src/config.rs                                                                           │  ┌─────────────────────────┐
+  ○ MAX_BYTES             is 256 << 10 now, not 128 << 10                                                                              │  │ ~ dffy-core +2,760 -114 │
+    used by 5 functions · groups/request.rs                                                                                            │  └────────────┬────────────┘
+  ○ Session::run          checks and prompts are read as the page opens                                                                │               │
+    same signature, used by 2 functions · no test reaches it · tui/mod.rs                                                              └─┐           ┌─┘
+  ○ state::write          it keeps another key                                                                                           ▼           ▼
+    same signature, used by 6 functions · src/state.rs                                                                             ┌───────────────────────┐
+  ○ plugin::stop_all      it waits for what it stops                                                                               │ + core/outline +2,378 │
+    used by 3 functions · plugin/mod.rs                                                                                            └───────────────────────┘
+                                                                                                                          Select a part to see what it imports and what imports it.
+Code +16,545 -2,277 in 73 files, 74% of it new · Tests +8,844 -19 · Docs and other +828 -43
 
                                                                                                                         COULD BREAK                                5 of 99 changed declarations used in other files
                                                                                                                           Tree::follow          - (&mut self, file: usize)

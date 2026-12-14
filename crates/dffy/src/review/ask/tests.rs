@@ -55,7 +55,8 @@ fn an_answer_is_the_agents_reply_in_its_thread() {
                     agent: None,
                     prompt: "the prompt".to_owned(),
                     ends: agent::Ends::default(),
-                }
+                },
+                cwd: agent::Cwd::Worktree,
             },
             Effect::Redraw
         ]

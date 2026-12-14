@@ -159,6 +159,21 @@ fn colon_turns_the_tree_into_the_outline_and_back() {
     );
 }
 
+/// A file whose code marks tests moves to the tests once its outline is
+/// read, whatever its name: until then its path places it.
+#[test]
+fn a_file_of_marked_tests_goes_to_the_tests_once_read() {
+    let tests = "public class FooTests {\n    [Fact]\n    public void A() {}\n}\n";
+    let files = [lib(), edit("App.Tests/FooTests.cs", "", tests)];
+    let mut app = app_of_files(&files, (120, 20));
+    app.outline_at_once();
+    let shown = screen(&mut app);
+    assert!(!shown.contains("Tests (1)"), "{shown}");
+    read_files(&mut app, &files);
+    let shown = screen(&mut app);
+    assert!(shown.contains("▶ Tests (1)"), "{shown}");
+}
+
 /// `l` opens a file to its changes, and moving onto one shows its lines in
 /// the diff, on the side it's on. The diff following the tree leaves the
 /// tree on it, until the diff is on another file. `h` closes the file.
@@ -416,20 +431,22 @@ fn a_row_of_an_older_outline_waits_for_the_newer_one() {
 
 /// Changes that use each other: `src/flags.rs` with two new functions, one
 /// used by the other file, another gone that's still named there and one
-/// moved there, and a declaration changed.
+/// moved there, and a declaration changed. The other file imports all of
+/// it, so what it names there is matched by name.
 fn using() -> [FileDiff; 2] {
     let moved = "fn carried(x: u8) {\n    let y = x;\n    let z = y;\n}\n";
+    let main = "use crate::flags::*;\nstruct Config;\nimpl Config {\n";
     [
         edit(
             "src/flags.rs",
-            &format!("fn flags() {{}}\nfn gone() {{}}\n{moved}"),
-            "fn flags(x: u8) {}\nfn early_flags() {}\nfn own() { early_flags(); }\n",
+            &format!("fn flags() {{}}\npub fn gone() {{}}\n{moved}"),
+            "fn flags(x: u8) {}\npub fn early_flags() {}\nfn own() { early_flags(); }\n",
         ),
         edit(
             "src/main.rs",
-            "struct Config;\nimpl Config {\n    fn load() {}\n}\nfn main() {}\n",
+            &format!("{main}    fn load() {{}}\n}}\nfn main() {{}}\n"),
             &format!(
-                "struct Config;\nimpl Config {{\n    fn load() {{ early_flags(); }}\n}}\nfn main() {{ early_flags(); gone(); }}\n{moved}"
+                "{main}    fn load() {{ early_flags(); }}\n}}\nfn main() {{ early_flags(); gone(); }}\n{moved}"
             ),
         ),
     ]
@@ -470,7 +487,7 @@ fn a_row_says_who_uses_it() {
             "M flags.rs       A2  M1  D1",
             "D gone still named in ch…",
             "M flags",
-            "A early_flags ← Config::…",
+            "A early_flags ← 3 uses: …",
             "▶ 2 more",
             "M main.rs            M2",
         ]
@@ -483,19 +500,139 @@ fn a_row_says_who_uses_it() {
         "{said}"
     );
     typed(&mut app, "jj");
+    // The glob import names `early_flags`'s module.
     let said = status(&mut app);
-    assert!(
-        said.contains("by name: used by Config::load, main, own"),
-        "{said}"
-    );
+    assert!(said.contains("used by Config::load, main, own"), "{said}");
+    assert!(!said.contains("by name: used"), "{said}");
     typed(&mut app, "jl");
     assert_eq!(
         panel(&mut app)[6..9],
-        ["▼ 2 more", "» carried to main.rs:6", "A own"]
+        ["▼ 2 more", "» carried to main.rs:7", "A own"]
     );
     key(&mut app, 'j');
     let said = status(&mut app);
-    assert!(said.contains("moved to src/main.rs:6"), "{said}");
+    assert!(said.contains("moved to src/main.rs:7"), "{said}");
+}
+
+/// A new file lists first what other files use and what it exports, and
+/// folds what only it can use into one row. A row counts its uses before it
+/// names them, and the status bar says uses its language's rules pin aren't
+/// matched by name.
+#[test]
+fn a_new_file_shows_what_it_gives_first() {
+    let files = [
+        edit(
+            "src/a.rs",
+            "",
+            "pub fn shown() {}\n\npub(crate) fn used() {}\n\nfn helper() {}\n\nfn other() {\n    helper();\n}\n",
+        ),
+        edit(
+            "src/b.rs",
+            "fn b() {}\n",
+            "use crate::a::used;\n\nfn b() {\n    used();\n}\n",
+        ),
+    ];
+    let mut app = app_of_files(&files, (120, 20));
+    app.outline_at_once();
+    read_files(&mut app, &files);
+    typed(&mut app, "gjl");
+    let rows = panel(&mut app);
+    assert_eq!(
+        rows[2..6],
+        [
+            "M a.rs           A4",
+            "A shown",
+            "A used ← 2 uses: b, b.rs",
+            "▶ 2 used only here",
+        ],
+        "{rows:?}"
+    );
+    typed(&mut app, "jj");
+    app.message = None;
+    let said = status(&mut app);
+    assert!(said.contains("used by b, b.rs"), "{said}");
+    assert!(!said.contains("by name"), "{said}");
+}
+
+/// A use matched by name, which its language's rules don't tell, reads apart
+/// from those they do: the row counts it as a maybe and marks its name, and
+/// the status bar names it after `by name:`.
+#[test]
+fn a_use_matched_by_name_reads_as_a_maybe() {
+    let files = [
+        edit(
+            "src/a.rs",
+            "pub struct Store;\n",
+            "pub struct Store;\n\nimpl Store {\n    pub fn open_all(&self) {}\n}\n",
+        ),
+        edit(
+            "src/b.rs",
+            "",
+            "use crate::a::Store;\n\nfn exact(s: &Store) {\n    Store::open_all(s);\n}\n",
+        ),
+        edit(
+            "src/c.rs",
+            "",
+            "fn guess(s: Thing) {\n    s.open_all();\n}\n",
+        ),
+    ];
+    let mut app = app_of_files(&files, (220, 20));
+    app.outline_at_once();
+    read_files(&mut app, &files);
+    typed(&mut app, "gjl");
+    let shown = screen(&mut app);
+    assert!(
+        shown.contains("A open_all ← 2 uses, 1 maybe: exact, ?guess"),
+        "{shown}"
+    );
+    typed(&mut app, "jj");
+    app.message = None;
+    let said = status(&mut app);
+    assert!(said.contains("used by exact · by name: guess"), "{said}");
+}
+
+/// A file of code lists its code first, and folds its tests and what only
+/// they use into one row that counts them and names a removed one. A test
+/// whose name is a sentence reads with spaces.
+#[test]
+fn a_files_tests_fold_after_its_code() {
+    let old = "pub fn code() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn the_old_check_runs() {}\n}\n";
+    let new = "pub fn code(x: u8) {}\n\nfn helper() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn aCheckOfTheCodeIsListed() {\n        helper();\n    }\n}\n";
+    let files = [edit("src/lib.rs", old, new)];
+    let mut app = app_of_files(&files, (120, 20));
+    app.outline_at_once();
+    read_files(&mut app, &files);
+    typed(&mut app, "gjl");
+    let rows = panel(&mut app);
+    assert_eq!(
+        rows[3..5],
+        ["M code", "▶ tests: 2 added, 1 chan…"],
+        "{rows:?}"
+    );
+    app.resize(220, 20);
+    let shown = screen(&mut app);
+    let row = shown
+        .lines()
+        .find(|l| l.contains("tests:"))
+        .unwrap_or_default();
+    assert!(
+        row.contains("▶ tests: 2 added, 1 changed, 1 removed: the old ch"),
+        "{shown}"
+    );
+    app.resize(120, 20);
+    typed(&mut app, "jjl");
+    let rows = panel(&mut app);
+    assert_eq!(
+        rows[4..9],
+        [
+            "▼ tests: 2 added, 1 chan…",
+            "A helper ← 1 use, 1 mayb…",
+            "m tests",
+            "D the old check runs",
+            "A a check of the code …",
+        ],
+        "{rows:?}"
+    );
 }
 
 /// Two changes of one name: what uses it isn't said to use either.
@@ -573,9 +710,13 @@ fn a_test_says_nothing_of_a_name_it_shares() {
     let mut app = app_of_files(&files, (120, 20));
     app.outline_at_once();
     read_files(&mut app, &files);
-    typed(&mut app, "gl");
+    typed(&mut app, "gljl");
     let rows = panel(&mut app);
-    assert_eq!(rows[2..4], ["A tests", "A works"], "{rows:?}");
+    assert_eq!(
+        rows[2..5],
+        ["▼ tests: 2 added", "A tests", "A works"],
+        "{rows:?}"
+    );
 }
 
 /// A name that half the diff has and calls: a row of it says why it doesn't
@@ -758,7 +899,7 @@ fn an_open_files_rows_wait_for_the_whole_diff() {
         }
         uses(&mut app);
         let now = panel(&mut app);
-        assert!(now[5].starts_with("A early_flags ← Config"), "{now:?}");
+        assert!(now[5].starts_with("A early_flags ← 3 uses"), "{now:?}");
         // Read again, it keeps them until what it uses is known anew.
         app.doc.document.reread(0);
         let flags = outline(&app, 0);

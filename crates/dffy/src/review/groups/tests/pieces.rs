@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use dffy_core::git::Stat;
 use dffy_core::overview::{self, Arrow, Link, Overview};
 
-use super::super::pieces::{Earlier, Piece, pieces};
+use super::super::decisions::Reads;
+use super::super::pieces::{Earlier, Piece, is_still_of, pieces};
 use super::super::summary::split::{self, MOST_LINES};
 use super::*;
 
@@ -129,7 +130,11 @@ fn a_test_goes_with_the_code_it_uses() {
     let diffs = [
         diff("a/lib.rs", "", "pub fn alpha() {}\n"),
         diff("b/lib.rs", "", "pub fn beta() {}\n"),
-        diff("b/tests/t.rs", "", "fn t() {\n    alpha();\n}\n"),
+        diff(
+            "b/tests/t.rs",
+            "",
+            "use a::alpha;\n\nfn t() {\n    alpha();\n}\n",
+        ),
     ];
     let mut uses = Uses::default();
     let stat = Stat {
@@ -279,6 +284,7 @@ fn a_piece_read_before_keeps_its_files() {
     assert_eq!(names(&read), ["p1/a, p2/a", "p3/a, p4/a"]);
     let earlier: Vec<Earlier> = (read.iter())
         .map(|piece| Earlier {
+            key: piece.name.clone(),
             files: piece.files.clone(),
             whole: true,
         })
@@ -308,13 +314,55 @@ fn what_a_piece_read_first_leaves_keeps_its_order() {
         .map(|at| imports(&overview, &format!("p{}/a", at + 1), &format!("p{at}/a")))
         .collect();
     let earlier = [Earlier {
+        key: "p3".to_owned(),
         files: vec!["p3/a.rs".into(), "p4/a.rs".into()],
         whole: true,
     }];
-    let pieces = pieces(&overview, &arrows, None, &earlier);
-    whole(&overview, &pieces);
-    let names: Vec<&str> = pieces.iter().map(|piece| piece.name.as_str()).collect();
+    let pieced = pieces(&overview, &arrows, None, &earlier);
+    whole(&overview, &pieced);
+    let names: Vec<&str> = pieced.iter().map(|piece| piece.name.as_str()).collect();
     assert_eq!(names, ["p1/a, p2/a", "p3/a, p4/a", "p5/a"]);
+
+    // One of its files no longer changed, it keeps the others.
+    let earlier = [Earlier {
+        files: vec!["p3/a.rs".into(), "p4/a.rs".into(), "p9/gone.rs".into()],
+        ..earlier[0].clone()
+    }];
+    assert_eq!(pieces(&overview, &arrows, None, &earlier), pieced);
+}
+
+/// What was read of a piece is still of one that has three quarters of its
+/// files, which hold three quarters of the lines to read, and of no other.
+#[test]
+fn a_reading_is_of_the_piece_that_still_has_most_of_it() {
+    let piece = |files: &[(&str, usize)]| Piece {
+        name: String::new(),
+        files: files.iter().map(|&(path, _)| path.into()).collect(),
+        lines: files.iter().map(|&(_, lines)| lines).collect(),
+        code: 0,
+        reads: Reads::of(&[]),
+    };
+    let read: Vec<BString> = ["a.rs", "b.rs", "c.rs", "d.rs"].map(BString::from).to_vec();
+    let still = |files: &[(&str, usize)]| is_still_of(&read, &piece(files));
+    assert!(still(&[
+        ("a.rs", 9),
+        ("b.rs", 9),
+        ("c.rs", 9),
+        ("d.rs", 9),
+        ("e.rs", 1)
+    ]));
+    assert!(
+        still(&[("a.rs", 9), ("b.rs", 9), ("c.rs", 9), ("e.rs", 1)]),
+        "one gone"
+    );
+    assert!(
+        !still(&[("a.rs", 9), ("b.rs", 9), ("e.rs", 1)]),
+        "half gone"
+    );
+    assert!(
+        !still(&[("a.rs", 1), ("b.rs", 1), ("c.rs", 1), ("e.rs", 9)]),
+        "most lines new"
+    );
 }
 
 /// A piece is a diff of its own, kept by its files.
@@ -331,37 +379,47 @@ fn a_piece_is_kept_by_its_files() {
 
 /// A piece read before is known as it was only when what's kept of it
 /// lists all its files: what's kept lists those it read changes of, which
-/// an image's piece has more of.
+/// an image's piece has more of, and of one that took another's reading,
+/// the piece's own.
 #[test]
 fn a_piece_read_before_is_known_by_its_files() {
     let f = Fixture::new();
     let subject = f.subject();
     let files: [BString; 2] = ["a.rs".into(), "logo.png".into()];
     let [short, whole] = [subject.piece(&files), subject.piece(&files[..1])];
-    let result = |piece: &Subject| {
+    let result = |piece: &Subject, of: &str| {
         let change = piece.change.as_deref().expect("a change");
         format!(
-            r#"{{"key":"{}","change":"{change}","files":[{{"path":"a.rs","hash":"00"}}]}}"#,
+            r#"{{"key":"{}","change":"{change}","files":[{{"path":"a.rs","hash":"00"}}]{of}}}"#,
             piece.key
         )
     };
+    let taken = r#","piece":["a.rs","logo.png"]"#;
     let text = format!(
-        r#"{{"version":{},"results":[{},{}]}}"#,
+        r#"{{"version":{},"results":[{},{},{}]}}"#,
         crate::listed::VERSION,
-        result(&short),
-        result(&whole)
+        result(&short, ""),
+        result(&whole, ""),
+        result(&short, taken).replace(&short.key, &format!("{}x", short.key)),
     );
     let dir = f.0.path().join(".git/dffy");
     fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(dir.join("summaries.json"), &text).expect("write");
+    let earlier = subject.earlier();
+    let known: Vec<bool> = earlier.iter().map(|of| of.whole).collect();
+    assert_eq!(known, [false, true, false], "of another piece's key");
+    let text = text.replace(&format!("{}x", short.key), &short.key);
+    let text = text.replacen(&format!(r#""key":"{}""#, short.key), r#""key":"gone""#, 1);
     fs::write(dir.join("summaries.json"), text).expect("write");
     let earlier = subject.earlier();
     let known: Vec<bool> = earlier.iter().map(|of| of.whole).collect();
-    assert_eq!(known, [false, true]);
+    assert_eq!(known, [false, true, true]);
+    assert_eq!(earlier[2].files, files);
 }
 
 /// What a read of a piece would take is told by the runs kept here that say
 /// what they read and that read to the end: in time by the lines each
-/// reader had, and in cost by all the lines.
+/// reader had, and in cost by all the lines, of runs on an API key alone.
 #[test]
 fn what_a_read_takes_is_told_by_the_runs_kept() {
     let f = Fixture::new();
@@ -369,7 +427,7 @@ fn what_a_read_takes_is_told_by_the_runs_kept() {
     assert_eq!(subject.pace(), None, "no runs kept");
     let run = |key: &str, read: &str, partial: bool| {
         format!(
-            r#"{{"key":"{key}","partial":{partial},"took":{{"ms":60000,"agents":9,"cost":2000000,"whole_cost":true{read}}}}}"#
+            r#"{{"key":"{key}","partial":{partial},"took":{{"ms":60000,"agents":9,"cost":2000000,"whole_cost":true,"api_key":true{read}}}}}"#
         )
     };
     let text = format!(

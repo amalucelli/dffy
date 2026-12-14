@@ -29,8 +29,8 @@ pub(crate) struct Settled {
     of: Option<Which>,
     /// Those whose code is still there, none of them decided yet.
     pub(super) decisions: Vec<Decision>,
-    /// How many went with their code.
-    pub(super) gone: usize,
+    /// Those that went with their code, as it was when they were raised.
+    pub(super) gone: Vec<Decision>,
     /// How many files changed since the agent answered.
     pub(super) files: usize,
 }
@@ -59,14 +59,15 @@ impl Settled {
             (path, now.entry.id.as_str(), now.start)
         });
         let mut code = Code::new(&load, changes);
-        let decisions: Vec<Decision> = (summary.all())
-            .filter_map(|(raised, unsaid)| {
-                let settled = code.settle(raised)?;
-                Some(Decision { unsaid, ..settled })
-            })
-            .collect();
+        let (mut decisions, mut gone) = (Vec::new(), Vec::new());
+        for (raised, unsaid) in summary.all() {
+            match code.settle(raised) {
+                Some(settled) => decisions.push(Decision { unsaid, ..settled }),
+                None => gone.push(as_raised((raised, unsaid))),
+            }
+        }
         Self {
-            gone: of.1.len() - decisions.len(),
+            gone,
             of: Some(of),
             files: summary.changed_since(basis.now),
             decisions,

@@ -49,7 +49,10 @@ mod references;
 mod resolve;
 mod store;
 
-pub(crate) use imports::{reexports, shares_definitions};
+pub(crate) use imports::{
+    aliased_uses, go_aliased_imports, is_package, quoted_after, reexports, shares_definitions,
+    statement,
+};
 pub(crate) use manifests::{Manifest, Needed, is_major, is_manifest};
 pub(crate) use names::{Comments, each_name, is_keyword};
 pub use names::{name_at, names, names_at};
@@ -1341,14 +1344,14 @@ impl Navigator {
             });
         }
         let related = self.related(repo, origin, cancel)?;
-        let language = origin.language.reads_as();
+        let language = origin.language.name();
         // With no asking file, a host asks once per language: each answers
         // for its own files only.
         let sees = |of: &Language| {
             if origin.path.is_empty() {
                 of.name() == origin.language.name()
             } else {
-                shares_definitions(language, of.reads_as())
+                shares_definitions(language, of.name())
             }
         };
         let mut local: Vec<u32> = (related.files.iter())
@@ -1561,7 +1564,7 @@ impl Navigator {
             Some(0) => Rank::SameFile,
             Some(_) => Rank::Imported,
             None if folder(path) == folder(origin.path.as_ref())
-                || (origin.language.reads_as() == "rust"
+                || (origin.language.name() == "rust"
                     && self.crate_of(path).is_some()
                     && self.crate_of(path) == self.crate_of(origin.path.as_ref())) =>
             {
@@ -1685,7 +1688,7 @@ impl Navigator {
             related.files.push((l, 0));
             let text = self.text(repo, l).unwrap_or_default();
             related.words = words(&text);
-            match origin.language.reads_as() {
+            match origin.language.name() {
                 "c" | "cpp" => self.included(repo, l, &mut related, cancel)?,
                 "rust" => {
                     for l in self.used(origin.path.as_ref(), &text) {
@@ -1700,7 +1703,7 @@ impl Navigator {
                     }
                 }
             }
-            self.follow_reexports(repo, origin.language.reads_as(), &mut related);
+            self.follow_reexports(repo, origin.language.name(), &mut related);
         }
         let related = Arc::new(related);
         (self.state().related).insert(origin.path.clone(), Arc::clone(&related));

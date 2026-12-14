@@ -92,6 +92,9 @@ pub(crate) struct Entry {
     id: String,
     /// Of what changed: another one, another change.
     hash: u64,
+    /// Of all that changes in its file, the same whether or not its
+    /// definitions could be read: another one, the file changed.
+    file: u64,
 }
 
 impl Entry {
@@ -115,11 +118,13 @@ pub(crate) enum What {
 /// What changed in the file of `diff`, whose outline is `outline`: never
 /// nothing. A type listed only to hold its members isn't a change.
 pub(crate) fn entries(diff: &FileDiff, outline: &Outline) -> Vec<Entry> {
+    let file = outline::digest(diff, outline::changed_lines(diff));
     let entry = |what, id: String, hash| Entry {
         path: diff.change.path.clone(),
         what,
         id,
         hash,
+        file,
     };
     let digests = outline::item_digests(diff, &outline.items);
     let items = outline.items.iter().zip(digests).enumerate();
@@ -128,8 +133,7 @@ pub(crate) fn entries(diff: &FileDiff, outline: &Outline) -> Vec<Entry> {
         .map(|(i, (item, hash))| entry(What::Item(i), encode::item_id(&item.id), hash))
         .collect();
     if out.is_empty() {
-        let hash = outline::digest(diff, outline::changed_lines(diff));
-        out.push(entry(What::File, "file".to_owned(), hash));
+        out.push(entry(What::File, "file".to_owned(), file));
     } else if !outline.outside.is_empty() {
         let lines = (outline.outside.iter())
             .flat_map(|place| place.lines.clone().map(|line| (place.side, line)));
@@ -146,6 +150,7 @@ pub(crate) fn unread(path: BString) -> Entry {
         what: What::File,
         id: "file".to_owned(),
         hash: 0,
+        file: 0,
     }
 }
 
@@ -212,6 +217,8 @@ struct Put {
     id: String,
     /// [`Entry::hash`].
     hash: u64,
+    /// [`Entry::file`]; `None` in what was kept without it.
+    file: Option<u64>,
     to: To,
 }
 
@@ -246,10 +253,27 @@ impl Sorted {
     /// `entries`, all the diff has now, sorted as `groups` has them. An
     /// entry is in the group it was put in while its hash is the same; a
     /// group none of whose entries are left isn't there.
+    ///
+    /// A file whose changes are all as they were is told so by its
+    /// [`Entry::file`], however its definitions were read then and now: one
+    /// read cut short has the whole file as its one entry. An entry not
+    /// among those put goes where its file's were, to the riskiest of
+    /// their groups, else among those left out or not sent.
     pub(crate) fn new<'a>(groups: &Groups, entries: impl IntoIterator<Item = &'a Entry>) -> Self {
         let put: HashMap<(&str, &str), &Put> = (groups.put.iter())
             .map(|put| ((put.path.as_str(), put.id.as_str()), put))
             .collect();
+        // By path, where the file's changes went, when they all were of the
+        // same file hash.
+        let mut files: HashMap<&str, Option<(u64, To)>> = HashMap::new();
+        for put in &groups.put {
+            let file = files
+                .entry(put.path.as_str())
+                .or_insert_with(|| put.file.map(|file| (file, put.to)));
+            *file = file
+                .filter(|&(file, _)| put.file == Some(file))
+                .map(|(file, to)| (file, riskier(to, put.to)));
+        }
         let mut sorted: Vec<(Group, Vec<usize>)> = (groups.listed.iter())
             .map(|group| (group.clone(), Vec::new()))
             .collect();
@@ -258,7 +282,11 @@ impl Sorted {
             let path = entry.path.to_str_lossy();
             let to = (put.get(&(&*path, entry.id.as_str())))
                 .filter(|put| put.hash == entry.hash)
-                .map(|put| put.to);
+                .map(|put| put.to)
+                .or_else(|| {
+                    let (file, to) = files.get(&*path).copied().flatten()?;
+                    (file == entry.file).then_some(to)
+                });
             let why = match to {
                 Some(To::Group(group)) if group < sorted.len() => {
                     sorted[group].1.push(i);
@@ -285,6 +313,18 @@ impl Sorted {
     /// The entries in none, by index: `Not sorted`.
     pub(crate) fn rest(&self) -> &[(usize, Why)] {
         &self.rest
+    }
+}
+
+/// Of two places changes went, the one a change of both goes: the riskier
+/// group, as groups are listed riskiest first.
+fn riskier(a: To, b: To) -> To {
+    match (a, b) {
+        (To::Group(a), To::Group(b)) => To::Group(a.min(b)),
+        (To::Group(_), _) => a,
+        (_, To::Group(_)) => b,
+        (To::LeftOut, _) | (_, To::LeftOut) => To::LeftOut,
+        (To::NotSent, To::NotSent) => To::NotSent,
     }
 }
 
@@ -1230,6 +1270,7 @@ impl Taking {
                     path: entry.path.to_str_lossy().into_owned(),
                     id: entry.id.clone(),
                     hash: entry.hash,
+                    file: Some(entry.file),
                     to,
                 })
                 .collect(),
@@ -1293,6 +1334,7 @@ impl Groups {
                     path: entry.path.to_str_lossy().into_owned(),
                     id: entry.id.clone(),
                     hash: entry.hash,
+                    file: Some(entry.file),
                     to: To::Group(i % n),
                 })
                 .collect(),

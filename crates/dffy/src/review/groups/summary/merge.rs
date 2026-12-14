@@ -100,6 +100,7 @@ impl Summary {
             files: described.files.clone(),
             decisions: (decided || !decisions.is_empty()).then_some(decisions),
             unsaid: Vec::new(),
+            gone: Vec::new(),
             lost: dropped.decisions(),
             to_read: described.to_read.clone(),
             left_out: described.left_out.clone(),

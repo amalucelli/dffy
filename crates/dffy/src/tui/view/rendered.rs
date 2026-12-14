@@ -74,7 +74,8 @@ fn highlighted(grammars: &Registry, block: &plugin::Block) -> Option<Vec<Vec<Pai
         bytes.push(b'\n');
     }
     let text = Text::new(bytes);
-    let spans = highlight::parse(lang, text.bytes())?.spans(&text, 0..text.len());
+    let spans =
+        highlight::parse(lang, text.bytes(), highlight::PARSE_BUDGET)?.spans(&text, 0..text.len());
     Some(
         (0..text.len())
             .map(|i| {

@@ -17,7 +17,7 @@ use super::groups::{Sorting, Then};
 use super::jumps::Place;
 use super::{Action, App, Errand, Pane};
 use crate::asked;
-use crate::keys::Action as Act;
+use crate::keys::{Action as Act, Chord};
 use crate::render::{escape, thousands};
 use crate::review::groups::Subject;
 use crate::review::groups::decisions::{Reads, Settled, Sheet};
@@ -191,14 +191,17 @@ fn on_page(action: Act) -> On {
         | Act::SortOutline
         | Act::ReadChange
         | Act::AcceptDecision
-        | Act::AskAuthor
+        | Act::CommentDecision
+        | Act::AskAboutDecision
+        | Act::SuggestFix
         | Act::UndoDecision
         | Act::SendFixes
         | Act::ShowDetails
         | Act::ScrollProofDown
         | Act::ScrollProofUp
-        | Act::RunChecks
+        | Act::NextProof
         | Act::CopyMap
+        | Act::ShowMap
         | Act::OpenPicker
         | Act::OpenTerminal
         | Act::ToggleWatch
@@ -396,11 +399,6 @@ impl Overview {
     /// Whether the page shows, with the box of a decision open.
     pub(super) fn writes(&self) -> bool {
         self.shown && self.page.writes()
-    }
-
-    /// Whether all of the question whether to run the checks was on screen.
-    pub(super) fn question_seen(&self) -> bool {
-        self.page.question_seen()
     }
 
     /// Whether the user's told on screen, for the first time, how their
@@ -662,7 +660,6 @@ impl App {
             overview.proving = None;
             overview.page.prove_again();
         }
-        self.check_again();
     }
 
     /// Takes what a worker read of `file` for the overview. False when it
@@ -790,7 +787,8 @@ impl App {
 
     /// Gives the page what one decides by.
     pub(super) fn sync_deciding(&mut self) {
-        let (asked, checks) = (self.page_asked(), self.page_checks());
+        self.relate_checkout();
+        let asked = self.page_asked();
         let (sheet, said) = self.page_says();
         let summed = self.page_summed(&sheet);
         let made = self.sync_pieces();
@@ -804,7 +802,6 @@ impl App {
         page.set_unsettled(!overview.places_settled);
         page.set_summed(summed);
         page.set_asked(asked);
-        page.set_checks(checks);
         page.say(said);
         if made || page.lists_pieces() != listing {
             let said = overview.pieces_said.as_ref().filter(|_| listing);
@@ -1006,8 +1003,16 @@ impl App {
                     usize::from(cx).checked_sub(x),
                     usize::from(cy).checked_sub(y),
                 );
+                let on_page = usize::from(cy) + 1 < self.screen.height();
+                // A click on a key in the decision's pane presses it.
+                let key = (at.0.zip(at.1))
+                    .filter(|_| on_page && matches!(input, Input::Click { .. }))
+                    .and_then(|(x, y)| Chord::parse(&page.key_at(x, y)?).ok());
+                if let Some(chord) = key {
+                    return self.overview_key(chord.key, chord.mods);
+                }
                 if let (Some(x), Some(y)) = at
-                    && usize::from(cy) + 1 < self.screen.height()
+                    && on_page
                     && page.click(x, y)
                     && matches!(input, Input::Click { .. })
                 {
@@ -1070,13 +1075,14 @@ impl App {
             Act::PageUp | Act::HalfPageUp => page.page(false),
             Act::Open => return self.open_selected(key == Key::Enter),
             Act::Collapse => drop(page.shallower()),
-            // Back out of what's over the decisions, then of the page.
+            // Back out of what's over the decisions or the details, then of
+            // the page.
+            Act::Cancel | Act::JumpBack if page.shows_map() => drop(page.shallower()),
             Act::Cancel | Act::JumpBack if !page.decides() => page.turn(true),
             Act::Cancel | Act::JumpBack if page.shallower() => {}
             Act::Cancel if self.summing_up() => {
                 self.stop_sorting();
             }
-            Act::Cancel if self.stop_checks() => {}
             Act::Cancel | Act::JumpBack if self.shows_piece() => self.back_to_pieces(),
             Act::Cancel | Act::JumpBack => self.close_overview(),
             Act::Quit if !mods.contains(Mods::CTRL) => self.close_overview(),
@@ -1114,7 +1120,7 @@ impl App {
         None
     }
 
-    /// A key while what a check printed shows.
+    /// A key while what's said of the change shows whole.
     fn output_key(&mut self, key: Key, mods: Mods) -> Option<Action> {
         let action = match key {
             Key::Esc => Act::Cancel,
@@ -1176,21 +1182,10 @@ impl App {
         let Some(goes) = goes else {
             return;
         };
-        let whole = match (&goes, &mut self.overview) {
-            (Goes::Output(command), _) => Some(self.check_output(command)),
-            (Goes::Words, Some(overview)) => {
-                let (title, lines) = overview.page.words();
-                Some(Ok(Output::of(title.to_owned(), lines)))
-            }
-            _ => None,
-        };
-        match (whole, &mut self.overview) {
-            (Some(Ok(output)), Some(overview)) => {
-                overview.output = Some(output);
-                return;
-            }
-            (Some(Err(why)), _) => return self.message(why),
-            (None, _) | (Some(Ok(_)), None) => {}
+        if let (Goes::Words, Some(overview)) = (&goes, &mut self.overview) {
+            let (title, lines) = overview.page.words();
+            overview.output = Some(Output::of(title.to_owned(), lines));
+            return;
         }
         self.leave_overview();
         // The entries are of files, not of an agent's groups.
@@ -1224,7 +1219,7 @@ impl App {
                     self.land_at(side, line..line + 1, None);
                 }
             }
-            Goes::Output(_) | Goes::Words => {}
+            Goes::Words => {}
             Goes::Change { path, id, place } => {
                 let file = self.listed_entry(path.as_ref());
                 if self.land_in_outline(file, Some(&id)) {
@@ -1266,6 +1261,23 @@ impl App {
                 None
             }
         }
+    }
+
+    /// `m` on the page: the map across all of it, or why there's none.
+    pub(super) fn show_map(&mut self) {
+        let Some(overview) = self.overview.as_mut() else {
+            return;
+        };
+        let page = overview.page();
+        if page.show_map() {
+            self.dirty = true;
+            return self.message("the map across the page · esc goes back");
+        }
+        let why = (page.no_map()).map_or_else(
+            || "no map while the page lists the pieces".to_owned(),
+            std::borrow::Cow::into_owned,
+        );
+        self.message(why);
     }
 
     /// Where the page's first cell is on screen.

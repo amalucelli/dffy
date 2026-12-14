@@ -17,6 +17,7 @@ mod locals;
 mod scope;
 mod shapes;
 mod tags;
+pub(crate) mod tested;
 
 use std::ops::{ControlFlow, Range};
 use std::sync::OnceLock;
@@ -25,9 +26,7 @@ use std::time::{Duration, Instant};
 use rustc_hash::FxHashMap;
 use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
-pub use lang::{
-    Embedded, Grammar, Language, LanguageSource, Registry, SNIFF_BYTES, Words, reads_as_cpp,
-};
+pub use lang::{Grammar, Language, LanguageSource, Registry, SNIFF_BYTES, Words, reads_as_cpp};
 pub use locals::{Call, Local, Receiver};
 pub use scope::Scopes;
 pub(crate) use shapes::{
@@ -50,9 +49,10 @@ use crate::view::{Run, Spans, Syntax, content_len, len_u32};
 /// 250ms to parse and 86MB to hold; this keeps the parse under about 80ms.
 pub const MAX_HIGHLIGHT_BYTES: usize = 512 << 10;
 
-/// A parse that takes longer than this is abandoned and the side stays
-/// plain, whatever its size: pathological input, or a slow machine.
-const PARSE_BUDGET: Duration = Duration::from_millis(200);
+/// How long a host gives a highlight's parse: one that takes longer is
+/// abandoned and the side stays plain, whatever its size: pathological
+/// input, or a slow machine.
+pub const PARSE_BUDGET: Duration = Duration::from_millis(200);
 
 /// Sides at least this large get their whole-file spans stored in the disk
 /// cache, where a hit beats the parse it replaces (see [`Highlighter`]).
@@ -136,22 +136,23 @@ pub struct Parsed {
 }
 
 /// Parses `source` as `lang`. `None` when it's larger than
-/// [`MAX_HIGHLIGHT_BYTES`], the parse runs past its time budget, or the
+/// [`MAX_HIGHLIGHT_BYTES`], the parse takes longer than `budget`
+/// ([`PARSE_BUDGET`] for a host's; [`Duration::MAX`] is no limit), or the
 /// language's query doesn't compile.
 #[must_use]
-pub fn parse(lang: &Language, source: &[u8]) -> Option<Parsed> {
+pub fn parse(lang: &Language, source: &[u8], budget: Duration) -> Option<Parsed> {
     if source.len() > MAX_HIGHLIGHT_BYTES {
         return None;
     }
     let tree = if lang.is_compiled() {
         lang.compiled()?;
-        parse_tree(lang, source, PARSE_BUDGET, None)?
+        parse_tree(lang, source, budget, None)?
     } else {
         // The language's first parse compiles its query beside it, rather
         // than waiting the compile out first.
         std::thread::scope(|s| {
             let query = std::thread::Builder::new().spawn_scoped(s, || lang.compiled().is_some());
-            let tree = parse_tree(lang, source, PARSE_BUDGET, None);
+            let tree = parse_tree(lang, source, budget, None);
             let query = match query {
                 Ok(query) => query
                     .join()
@@ -186,14 +187,7 @@ pub(crate) fn local_at(
     at: Range<usize>,
     stop: &dyn Fn() -> bool,
 ) -> Option<Local> {
-    locals::resolve(
-        lang.locals_query()?,
-        lang.reads_as(),
-        tree,
-        source,
-        at,
-        stop,
-    )
+    locals::resolve(lang.locals_query()?, lang.name(), tree, source, at, stop)
 }
 
 /// The receiver of the member at bytes `at` of `source`, in `lang` and
@@ -206,7 +200,7 @@ pub(crate) fn receiver_at(
     at: Range<usize>,
     stop: &dyn Fn() -> bool,
 ) -> Option<Receiver> {
-    locals::receiver(lang.locals_query(), lang.reads_as(), tree, source, at, stop)
+    locals::receiver(lang.locals_query(), lang.name(), tree, source, at, stop)
 }
 
 /// Whether the name at bytes `at` of the source parsed as `tree` is a
@@ -217,9 +211,7 @@ pub(crate) fn is_member(tree: &Tree, at: Range<usize>) -> bool {
 
 /// The syntax tree of `source`, or `None` when parsing takes longer than
 /// `budget`. With `old`, a tree of an earlier text edited into `source`'s
-/// shape by [`edit`], whose untouched subtrees are reused. Of a language
-/// that [`Language::embeds`] its code, the tree is of the code alone, at the
-/// bytes and rows it has in `source`.
+/// shape by [`edit`], whose untouched subtrees are reused.
 pub(crate) fn parse_tree(
     lang: &Language,
     source: &[u8],
@@ -228,17 +220,6 @@ pub(crate) fn parse_tree(
 ) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(lang.grammar()).ok()?;
-    if lang.embeds() {
-        let code = lang.code(source);
-        let at = |byte: usize| advance(Point::new(0, 0), &source[..byte]);
-        let range = tree_sitter::Range {
-            start_byte: code.start,
-            end_byte: code.end,
-            start_point: at(code.start),
-            end_point: at(code.end),
-        };
-        parser.set_included_ranges(&[range]).ok()?;
-    }
     let started = Instant::now();
     let mut over_budget = |_: &tree_sitter::ParseState| {
         if started.elapsed() > budget {
@@ -352,9 +333,9 @@ fn advance(from: Point, bytes: &[u8]) -> Point {
 }
 
 impl Parsed {
-    /// [`parse`] of `new` in this side's language, from this side's tree of
-    /// `old`: only the lines `hunks` change are parsed again, with the
-    /// nodes that span them.
+    /// [`parse`] of `new` in this side's language, within `budget`, from
+    /// this side's tree of `old`: only the lines `hunks` change are parsed
+    /// again, with the nodes that span them.
     ///
     /// The tree must come out as a parse from scratch makes it, which
     /// tree-sitter's reuse gives only where no error recovery is involved:
@@ -364,7 +345,13 @@ impl Parsed {
     /// has one, and when `hunks` don't account for every byte of `new` (see
     /// `edit`).
     #[must_use]
-    pub fn reparse(&self, old: &Text, new: &Text, hunks: &[Hunk]) -> Option<Self> {
+    pub fn reparse(
+        &self,
+        old: &Text,
+        new: &Text,
+        hunks: &[Hunk],
+        budget: Duration,
+    ) -> Option<Self> {
         if new.bytes().len() > MAX_HIGHLIGHT_BYTES {
             return None;
         }
@@ -374,15 +361,15 @@ impl Parsed {
         // per-file incremental-vs-fresh sweep without the error checks here
         // and below; drop them if it finds no mismatch.
         if self.tree.root_node().has_error() {
-            return parse(&self.lang, new.bytes());
+            return parse(&self.lang, new.bytes(), budget);
         }
         let mut tree = self.tree.clone();
         if !edit(&mut tree, old, new, hunks) {
-            return parse(&self.lang, new.bytes());
+            return parse(&self.lang, new.bytes(), budget);
         }
-        let tree = parse_tree(&self.lang, new.bytes(), PARSE_BUDGET, Some(&tree))?;
+        let tree = parse_tree(&self.lang, new.bytes(), budget, Some(&tree))?;
         if tree.root_node().has_error() {
-            return parse(&self.lang, new.bytes());
+            return parse(&self.lang, new.bytes(), budget);
         }
         Some(Self {
             tree,
@@ -394,14 +381,14 @@ impl Parsed {
 /// The definitions of `text` in `lang`, from a parse made for them alone,
 /// for a host that holds no tree of it: the highlight query isn't
 /// compiled. `None` when the language has no scope query, and as for
-/// [`parse`].
+/// [`parse`] with `budget`.
 #[must_use]
-pub fn scopes(lang: &Language, text: &Text) -> Option<Scopes> {
+pub fn scopes(lang: &Language, text: &Text, budget: Duration) -> Option<Scopes> {
     let query = lang.scope_query()?;
     if text.bytes().len() > MAX_HIGHLIGHT_BYTES {
         return None;
     }
-    let tree = parse_tree(lang, text.bytes(), PARSE_BUDGET, None)?;
+    let tree = parse_tree(lang, text.bytes(), budget, None)?;
     Some(scope::extract(query, &tree, text))
 }
 
@@ -652,7 +639,7 @@ impl Highlighter {
     /// Prepares the side `text` (blob `id`, if known) of a `lang` file.
     /// With `store`, a large side's whole-file spans go to `cache` after the
     /// parse; without, only an existing entry is used. `None` when the side
-    /// can't be highlighted (see [`parse`]).
+    /// can't be highlighted (see [`parse`], which gets `budget`).
     #[must_use]
     pub fn prepare(
         lang: &Language,
@@ -660,10 +647,14 @@ impl Highlighter {
         id: Option<ObjectId>,
         cache: Option<&Cache>,
         store: bool,
+        budget: Duration,
     ) -> Option<Self> {
         match Self::lookup(lang, text, id, cache)? {
             Lookup::Hit(cached) => Some(Self::Cached(cached)),
-            Lookup::Miss(key) => Some(Self::finish(parse(lang, text.bytes())?, text, key, store)),
+            Lookup::Miss(key) => {
+                let parsed = parse(lang, text.bytes(), budget)?;
+                Some(Self::finish(parsed, text, key, store))
+            }
         }
     }
 
@@ -727,8 +718,9 @@ impl Highlighter {
         side: Source,
         cache: Option<&Cache>,
         store: bool,
+        budget: Duration,
     ) -> Option<Self> {
-        Self::after(grammars, side, None, cache, store)
+        Self::after(grammars, side, None, cache, store, budget)
     }
 
     /// [`Highlighter::for_side`] for the new side of a file, given its old
@@ -743,6 +735,7 @@ impl Highlighter {
         old: Option<(&Self, &Text, &[Hunk])>,
         cache: Option<&Cache>,
         store: bool,
+        budget: Duration,
     ) -> Option<Self> {
         let bytes = new.text.bytes();
         let lang = grammars.detect(new.path, &bytes[..bytes.len().min(SNIFF_BYTES)])?;
@@ -755,9 +748,9 @@ impl Highlighter {
         };
         let parsed = match old {
             Some((Self::Tree(old, _), old_text, hunks)) if old.lang == *lang => {
-                old.reparse(old_text, new.text, hunks)
+                old.reparse(old_text, new.text, hunks, budget)
             }
-            _ => parse(lang, bytes),
+            _ => parse(lang, bytes, budget),
         };
         Some(Self::finish(parsed?, new.text, key, store))
     }
@@ -849,9 +842,10 @@ impl FileSyntax {
     /// [`PARALLEL_PARSE_BYTES`], otherwise one after the other, the new
     /// side from the old side's tree (see [`Highlighter::after`]; `hunks`
     /// are the line diff's). With `store`, large sides' spans go to `cache`
-    /// (see [`Highlighter::prepare`]). A side's definitions come with its
-    /// cached spans; a parsed side's wait for [`FileSyntax::find_scopes`],
-    /// so the highlighting is ready without them.
+    /// (see [`Highlighter::prepare`]). Each parse gets `budget`. A side's
+    /// definitions come with its cached spans; a parsed side's wait for
+    /// [`FileSyntax::find_scopes`], so the highlighting is ready without
+    /// them.
     #[must_use]
     pub fn new(
         grammars: &Registry,
@@ -859,15 +853,16 @@ impl FileSyntax {
         hunks: &[Hunk],
         cache: Option<&Cache>,
         store: bool,
+        budget: Duration,
     ) -> Self {
         if old.text.bytes().len().min(new.text.bytes().len()) < PARALLEL_PARSE_BYTES {
-            let old_h = Highlighter::for_side(grammars, old, cache, store);
+            let old_h = Highlighter::for_side(grammars, old, cache, store, budget);
             let seed = old_h.as_ref().map(|h| (h, old.text, hunks));
-            let new = Highlighter::after(grammars, new, seed, cache, store);
+            let new = Highlighter::after(grammars, new, seed, cache, store, budget);
             return Self { old: old_h, new };
         }
-        let old = || Highlighter::for_side(grammars, old, cache, store);
-        let new = || Highlighter::for_side(grammars, new, cache, store);
+        let old = || Highlighter::for_side(grammars, old, cache, store, budget);
+        let new = || Highlighter::for_side(grammars, new, cache, store, budget);
         std::thread::scope(|s| {
             let spawned = std::thread::Builder::new().spawn_scoped(s, old);
             let new = new();

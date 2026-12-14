@@ -14,7 +14,7 @@ use dffy_core::diff::Options;
 use dffy_core::document::{Counts, Source};
 use dffy_core::git::{Repo, Revisions, Snapshot};
 
-use super::deciding::{Errand, dollars, last_time};
+use super::deciding::{Errand, last_time};
 use super::listeners::NOTHING_SENT;
 use super::{App, Confirmed, Pane};
 use crate::columns::Columns as _;
@@ -587,13 +587,8 @@ impl App {
             Job::Summary => {
                 let reads = self.overview_reads()?;
                 // What goes besides the code.
-                let (checks, asked) = self.evidence();
-                let more = match (!checks.is_empty(), asked.is_some()) {
-                    (true, true) => Some("your checks and prompts"),
-                    (true, false) => Some("your checks"),
-                    (false, true) => Some("your prompts"),
-                    (false, false) => None,
-                };
+                let (_, asked) = self.evidence();
+                let more = asked.is_some().then_some("your prompts");
                 let more = |lead: &str| more.map_or(String::new(), |more| format!("{lead}{more}"));
                 let agent = agent("an agent");
                 let before = self.grouping.summary();
@@ -633,10 +628,7 @@ impl App {
                 let dropping = self.overview.as_ref().and_then(|o| o.dropping);
                 let drops = dropping.map_or(String::new(), |of| {
                     let changes = plural(of.changes, "older change");
-                    let cost = of
-                        .cost
-                        .map_or(String::new(), |cost| format!(" ({})", dollars(&cost)));
-                    format!(" · drops kept results of {changes}{cost}")
+                    format!(" · drops kept results of {changes}")
                 });
                 let fits = [
                     format!("enter: {words}{drops} · esc: no"),

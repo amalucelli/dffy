@@ -14,15 +14,19 @@ use tree_sitter::{Node, Tree};
 
 use super::Language;
 use super::tags::{self, DefinitionKind, Found, Parts, Skipped, TagsError};
+use super::tested;
 
 /// The definitions of one source.
 #[derive(Debug, Default)]
 pub(crate) struct Shapes {
     /// In the file's order, each after those around it.
-    pub(crate) shapes: Vec<Shape>,
+    pub(crate) definitions: Vec<Shape>,
     /// The lines of what the grammar couldn't all parse, in order, where
     /// some may be missing.
     pub(crate) errors: Vec<Range<usize>>,
+    /// A test framework marks tests in it ([`tested::has_tests`]), where
+    /// the definitions read may not all be.
+    pub(crate) tests: bool,
 }
 
 /// A definition and its parts. Lines are 0-based, bytes the source's.
@@ -65,7 +69,8 @@ pub(crate) struct Shape {
     /// The innermost definition around it, by index.
     pub(crate) around: Option<usize>,
     /// It's a test in a file of other code: by its attributes, or in a
-    /// module named for tests.
+    /// module named for tests. Or a test framework marks it a test, or one
+    /// that holds tests, or it's in one ([`super::tested`]).
     pub(crate) test: bool,
     /// It's what a trait asks for, in an `impl` of the trait, or the trait's
     /// own.
@@ -124,9 +129,9 @@ pub(crate) fn shapes(
     let Some(query) = lang.outline_query().transpose().map_err(Clone::clone)? else {
         return Ok(None);
     };
-    let until = Instant::now() + budget;
+    let until = Instant::now().checked_add(budget);
     let read = tags::read(query, lang, source, budget, |tree, source| {
-        let mut found = tags::find(query, tree, source, Some(until), |parts| parts)?;
+        let mut found = tags::find(query, tree, source, until, |parts| parts)?;
         found.retain(|f| {
             let declares = f.parts.node.kind() == "declaration"
                 && f.container.is_none()
@@ -135,8 +140,9 @@ pub(crate) fn shapes(
                 && !(declares && is_misread(f.parts.node, &f.name, f.kind))
         });
         Some(Shapes {
-            shapes: Walk::new(tree, source, &found, twins, until).run()?,
+            definitions: Walk::new(tree, source, lang.name(), &found, twins, until).run()?,
             errors: errors(tree),
+            tests: tested::has_tests(tree, source, lang.name()),
         })
     });
     Ok(Some(
@@ -202,6 +208,7 @@ struct Frame<'t> {
 struct Walk<'a, 't> {
     tree: &'t Tree,
     source: &'a [u8],
+    language: &'a str,
     found: &'a [Found<Parts<'t>>],
     /// The definitions' nodes, by id, each with its index.
     nodes: Vec<(usize, usize)>,
@@ -211,17 +218,18 @@ struct Walk<'a, 't> {
     marks_bodies: bool,
     /// The lines of the functions to tell the copies of.
     twins: &'a dyn Fn(&Range<usize>) -> bool,
-    /// When it's abandoned.
-    until: Instant,
+    /// When it's abandoned, if ever.
+    until: Option<Instant>,
 }
 
 impl<'a, 't> Walk<'a, 't> {
     fn new(
         tree: &'t Tree,
         source: &'a [u8],
+        language: &'a str,
         found: &'a [Found<Parts<'t>>],
         twins: &'a dyn Fn(&Range<usize>) -> bool,
-        until: Instant,
+        until: Option<Instant>,
     ) -> Self {
         let mut nodes: Vec<_> = (found.iter().enumerate())
             .map(|(i, f)| (f.parts.node.id(), i))
@@ -232,6 +240,7 @@ impl<'a, 't> Walk<'a, 't> {
         Self {
             tree,
             source,
+            language,
             found,
             nodes,
             starts,
@@ -280,7 +289,7 @@ impl<'a, 't> Walk<'a, 't> {
                 let first = self.nodes.partition_point(|&(id, _)| id < node.id());
                 let here = self.nodes[first..].partition_point(|&(id, _)| id == node.id());
                 if here > 0 {
-                    if Instant::now() >= self.until {
+                    if self.until.is_some_and(|until| Instant::now() >= until) {
                         return None;
                     }
                     let outer = around.last().map(|&(_, i)| i);
@@ -361,6 +370,7 @@ impl<'a, 't> Walk<'a, 't> {
         let start = self.written_before(*start, run.as_ref().map_or(0, |r| r.bytes.end));
         let leading = run.as_ref().map_or(start, |r| r.bytes.start);
         let node = self.found[here[0].1].parts.node;
+        let marked = tested::marked(node, self.source, self.language).is_some();
         let above = run.as_ref().map(|r| r.hash.clone()).unwrap_or_default();
         let shared = here.len() > 1;
         let mut names: Vec<(usize, usize)> = (here.iter().enumerate())
@@ -408,6 +418,7 @@ impl<'a, 't> Walk<'a, 't> {
             let module =
                 found.kind == DefinitionKind::Module && matches!(&*found.name, "tests" | "test");
             let test = module
+                || marked
                 || run.as_ref().is_some_and(|r| r.test)
                 || around.is_some_and(|i| out[i].test);
             let lines = found.lines.0 as usize..found.lines.1 as usize + 1;

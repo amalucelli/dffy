@@ -1,21 +1,18 @@
 //! The sections of the details that one decides by: what the change is, what
-//! was asked for and what the checks say, and the places to look at.
+//! was asked for, and the places to look at.
 
 use super::sections::flow;
 use super::{
-    Block, Entry, Goes, INDENT, Kind, PROSE, Page, Piece, Row, Section, Spot, at, bold, piece, row,
+    Block, Entry, Goes, INDENT, Kind, PROSE, Page, Row, Section, Spot, at, bold, piece, row,
 };
 use crate::columns::Columns as _;
 use crate::render::thousands;
 use crate::theme::Role;
-use crate::tui::overview::{Asked, Check, Checks, Place, Purpose};
+use crate::tui::overview::{Asked, Place, Purpose};
 use crate::tui::tree::{fit_left, fit_right};
 
 /// Where the words start of a row that says left of them what it's of.
 const WORDS: usize = INDENT + "YOU ASKED".len() + 3;
-
-/// A page this wide has room for a command beside what it's of.
-const BESIDE: usize = 4 * WORDS;
 
 /// The fewest rows a summary is of use in.
 const SUMMARY: usize = 3;
@@ -134,19 +131,10 @@ impl Page {
         ("What the change is", out)
     }
 
-    /// What was asked for, and what the checks say.
+    /// What was asked for.
     fn facts(&self, width: usize) -> Option<Section<'_>> {
         let asked = self.asked.as_ref();
         let asked = asked.map_or_else(Vec::new, |asked| asked_rows(asked, width));
-        let mut checks = Block::default();
-        match &self.checks {
-            Some(of) => checks_rows(of, &mut checks, width),
-            // Its place, until they're read.
-            None if self.reading.is_some() || self.model.told.is_some() => {
-                (checks.rows).push(labeled("CHECKS", "reading…", Role::Dim, width));
-            }
-            None => {}
-        }
         // How prompts are kept is said whole, or else the first one tells.
         let told = matches!(&self.asked, Some(Asked::For { first: true, .. }));
         let fewest = if told {
@@ -154,13 +142,11 @@ impl Page {
         } else {
             asked.len().min(1)
         };
-        let rows = asked.len() + checks.rows.len();
-        (rows > 0).then(|| Section {
-            least: fewest + checks.rows.len(),
-            ..Section::of(rows, move |rows| {
-                let some = &asked[..rows.saturating_sub(checks.rows.len()).min(asked.len())];
-                let mut out = checks.clone().moved(some.len(), 0);
-                out.rows.splice(0..0, some.iter().cloned());
+        (!asked.is_empty()).then(|| Section {
+            least: fewest,
+            ..Section::of(asked.len(), move |rows| {
+                let some = &asked[..rows.min(asked.len())];
+                let mut out = Block::of(some.to_vec());
                 out.notice = (told && some.len() == asked.len()).then_some(0..some.len());
                 out
             })
@@ -451,106 +437,6 @@ fn asked_rows(asked: &Asked, width: usize) -> Vec<Row> {
 
 /// What's said of the prompts the first time they show.
 const KEPT: &str = "Kept only on this machine for 30 days. dffy asked rm --all deletes them, keep-prompts = false stops it";
-
-/// Adds what `checks` say: on one row where they fit.
-fn checks_rows(checks: &Checks, out: &mut Block, width: usize) {
-    let label = "CHECKS";
-    if checks.listed.is_empty() {
-        out.rows
-            .push(labeled(label, &checks.note, Role::Dim, width));
-        return;
-    }
-    if let Some(root) = &checks.asking {
-        let top = out.rows.len();
-        let words = format!("enter runs these in {root}, esc doesn't:");
-        // Whole, however little room there is: it's what the user agrees
-        // to.
-        let x = if width >= BESIDE {
-            out.rows.push(labeled(label, &words, Role::Hint, width));
-            WORDS + INDENT
-        } else {
-            out.rows.push(row(0, vec![bold(label)]));
-            let lines = dffy_graph::wrap(&words, width).into_iter();
-            let lines = lines.map(|line| row(0, vec![piece(line, Role::Hint)]));
-            out.rows.extend(lines);
-            INDENT
-        };
-        for check in &checks.listed {
-            let room = width.saturating_sub(x).max(1);
-            let lines = dffy_graph::wrap(&check.command, room).into_iter();
-            out.rows.extend(lines.map(|line| row(x, vec![bold(line)])));
-        }
-        out.question = Some(top..out.rows.len());
-        return;
-    }
-    let says = |check: &Check| {
-        vec![
-            piece(format!("{} ", check.sign), check.role),
-            bold(check.name.as_str()),
-            piece(format!(" {}", check.says), check.role),
-        ]
-    };
-    let wide = |pieces: &[Piece]| pieces.iter().map(|piece| piece.text.width()).sum::<usize>();
-    // Each with room left of it for the selection's mark.
-    let start = WORDS - INDENT;
-    let all: usize = (checks.listed.iter())
-        .map(|check| INDENT + wide(&says(check)) + 1)
-        .sum();
-    let note = checks.note.width();
-    if start + all + INDENT + note <= width {
-        let top = out.rows.len();
-        let mut line = vec![(0, bold(label))];
-        let mut x = start;
-        for check in &checks.listed {
-            let pieces = says(check);
-            let end = x + INDENT + wide(&pieces);
-            line.extend(row(x + INDENT, pieces));
-            out.entries.push(Entry {
-                section: Kind::Checks,
-                spot: Spot::Check(check.command.clone()),
-                goes: Goes::Output(check.command.clone()),
-                rows: top..top + 1,
-                columns: x..end,
-                boxed: false,
-            });
-            x = end + 1;
-        }
-        line.push((x + INDENT, piece(checks.note.as_str(), Role::Dim)));
-        out.rows.push(line);
-        return;
-    }
-    let names = checks.listed.iter().map(|check| check.name.width()).max();
-    let names = names.unwrap_or(0).min(width / 4);
-    for (i, check) in checks.listed.iter().enumerate() {
-        let top = out.rows.len();
-        let x = WORDS + 2;
-        let after = x + names + 1;
-        let mut room = width.saturating_sub(after);
-        let mut line = Row::new();
-        if i == 0 {
-            line.push((0, bold(label)));
-            // At the right of the first.
-            if room > 2 * note {
-                line.push((width - note, piece(checks.note.as_str(), Role::Dim)));
-                room -= note + 2;
-            }
-        }
-        line.extend([
-            (WORDS, piece(check.sign, check.role)),
-            (x, bold(fit_right(&check.name, names))),
-            (after, piece(fit_right(&check.says, room), check.role)),
-        ]);
-        out.rows.push(line);
-        out.entries.push(Entry {
-            section: Kind::Checks,
-            spot: Spot::Check(check.command.clone()),
-            goes: Goes::Output(check.command.clone()),
-            rows: top..top + 1,
-            columns: start.min(width)..width,
-            boxed: false,
-        });
-    }
-}
 
 /// `place` in one row or `two`: what it means beside its name, and why it's
 /// one under that or after it.

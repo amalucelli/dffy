@@ -233,10 +233,12 @@ fn sorting(
     stop: &AtomicBool,
 ) -> Result<Prepared, String> {
     let mut changes = diff.changes;
-    // Code is held first, and listed first.
+    // Code is held first, by its path, and listed first, by what reading it
+    // says it is.
     let registry = crate::grammars();
     changes.sort_by_key(|change| rank(Group::of(change.path.as_bstr(), registry)));
-    let (files, uses) = read(repo, changes, &diff.options, stop).ok_or(STOPPED)?;
+    let (mut files, uses) = read(repo, changes, &diff.options, stop).ok_or(STOPPED)?;
+    files.sort_by_key(|file| rank(file.group));
     let prompt = prompt(&files, &uses, cwd, claims, stop).ok_or(STOPPED)?;
     let mut changes = Changes {
         sent: Vec::new(),
@@ -440,10 +442,9 @@ impl File {
     /// The file of `diff`, and what it mentions.
     pub(super) fn new(diff: FileDiff) -> (Self, Mentions) {
         let registry = crate::grammars();
-        let group = Group::of(diff.change.path.as_bstr(), registry);
         // A language whose query doesn't compile is one it has no items in.
         let outline = Outline::of(&diff, registry).unwrap_or_else(|_| Outline {
-            group,
+            group: Group::of(diff.change.path.as_bstr(), registry),
             items: Vec::new(),
             outside: Vec::new(),
             unlisted: Some(Unlisted::NoLanguage),
@@ -453,7 +454,7 @@ impl File {
         let secret = keeps_secrets(&diff);
         let file = Self {
             change: diff.change.clone(),
-            group,
+            group: outline.group,
             entries: entries(&diff, &outline),
             outline: Some(outline),
             diff: (!secret).then_some(diff),

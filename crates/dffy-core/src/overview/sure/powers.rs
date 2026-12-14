@@ -929,8 +929,10 @@ impl<'a> Reader<'a> {
     fn next_route(&mut self, node: Node) {
         let mut folders = self.path.split(|&b| b == b'/');
         let file = folders.next_back().unwrap_or_default();
-        if !matches!(file, b"route.ts" | b"route.js" | b"route.tsx")
-            || !folders.any(|folder| folder == b"app")
+        if !matches!(
+            file,
+            b"route.ts" | b"route.js" | b"route.tsx" | b"route.jsx"
+        ) || !folders.any(|folder| folder == b"app")
         {
             return;
         }
@@ -949,6 +951,62 @@ impl<'a> Reader<'a> {
         let start = path.find(b"app/").map_or(0, |at| at + 3).min(end);
         let route = [self.slice(name), b" ", &path[start..end]].concat();
         self.mark(Kind::RouteAdded, &[name], Some(&route));
+    }
+
+    /// Whether the script `node` is in declares `name` itself, as a variable
+    /// or a function, which a call by the name alone is then to. A variable
+    /// that a `require` gives is the module's, as an import is.
+    fn declares(&self, node: Node, name: &[u8]) -> bool {
+        let mut root = node;
+        while let Some(parent) = root.parent() {
+            root = parent;
+        }
+        let names = |bound: Node| {
+            let mut cursor = bound.walk();
+            loop {
+                let at = cursor.node();
+                let named = matches!(
+                    at.kind(),
+                    "identifier" | "shorthand_property_identifier_pattern"
+                );
+                if named && self.slice(at) == name {
+                    return true;
+                }
+                if cursor.goto_first_child() {
+                    continue;
+                }
+                while !cursor.goto_next_sibling() {
+                    if !cursor.goto_parent() {
+                        return false;
+                    }
+                }
+            }
+        };
+        let mut cursor = root.walk();
+        loop {
+            let at = cursor.node();
+            let required = at.child_by_field_name("value").is_some_and(|value| {
+                value.kind() == "call_expression"
+                    && (value.child_by_field_name("function"))
+                        .is_some_and(|of| self.slice(of) == b"require")
+            });
+            let bound = match at.kind() {
+                "variable_declarator" if !required => at.child_by_field_name("name"),
+                "function_declaration" => at.child_by_field_name("name"),
+                _ => None,
+            };
+            if bound.is_some_and(names) {
+                return true;
+            }
+            if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return false;
+                }
+            }
+        }
     }
 
     fn javascript_call(&mut self, call: &Call) {
@@ -976,6 +1034,7 @@ impl<'a> Reader<'a> {
             {
                 self.mark(Kind::WeakSecret, at, None);
             }
+            (b"", b"setInterval" | b"setCookie") if self.declares(call.node, call.called) => {}
             (b"" | b"window" | b"globalThis", b"setInterval") | (b"cron", b"schedule") => {
                 self.mark(Kind::Timed, at, None);
             }

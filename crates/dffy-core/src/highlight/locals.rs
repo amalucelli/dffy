@@ -433,24 +433,31 @@ fn in_scopes<'t>(
             return None;
         }
         let (start, end) = (node.start_byte(), node.end_byte());
-        while next < scopes.len() && scopes[next].range.start <= start {
+        while next < scopes.len() && weigh(scopes[next].range.start <= start) {
             while open
                 .last()
-                .is_some_and(|&i| scopes[i].range.end <= scopes[next].range.start)
+                .is_some_and(|&i| weigh(scopes[i].range.end <= scopes[next].range.start))
             {
                 open.pop();
             }
             open.push(next);
             next += 1;
         }
-        while open.last().is_some_and(|&i| scopes[i].range.end < end) {
+        while open
+            .last()
+            .is_some_and(|&i| weigh(scopes[i].range.end < end))
+        {
             open.pop();
         }
         // A function's name belongs to the scope around the function, and a
         // `var` to the function around its blocks.
-        let holds = |i: usize| match says {
-            Says::Hoisted => !is_block(scopes[i].node.kind()),
-            _ => (scopes[i].node.child_by_field_name("name")).is_none_or(|n| n.id() != node.id()),
+        let holds = |i: usize| {
+            weigh(match says {
+                Says::Hoisted => !is_block(scopes[i].node.kind()),
+                _ => {
+                    (scopes[i].node.child_by_field_name("name")).is_none_or(|n| n.id() != node.id())
+                }
+            })
         };
         // Only the scopes around the use count: those past the first that
         // isn't one aren't reached.
@@ -473,6 +480,20 @@ fn in_scopes<'t>(
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`in_scopes`] weighed a scope against a definition or
+    /// another scope, on this thread.
+    pub(super) static WEIGHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `is`, counted as one step of [`in_scopes`]' sweep in tests.
+fn weigh(is: bool) -> bool {
+    #[cfg(test)]
+    WEIGHED.set(WEIGHED.get() + 1);
+    is
 }
 
 /// Whether a scope of `kind` is a block within a JavaScript function.

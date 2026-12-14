@@ -60,7 +60,6 @@ fn every_bundled_tags_query_compiles() {
     assert_eq!(
         with,
         [
-            "astro",
             "bash",
             "c",
             "cpp",
@@ -344,7 +343,6 @@ const FIXTURES: &[(&str, &str)] = &[
     ("lua", include_str!("fixtures/fixture.lua")),
     ("elixir", include_str!("fixtures/fixture.ex")),
     ("bash", include_str!("fixtures/fixture.sh")),
-    ("astro", include_str!("fixtures/fixture.astro")),
 ];
 
 fn fixture(lang: &str) -> &'static str {
@@ -395,30 +393,6 @@ fn typescript_definitions_leave_out_signatures_and_locals() {
 ";
     assert_eq!(outline("typescript", fixture("typescript")), want);
     assert_eq!(outline("tsx", fixture("typescript")), want);
-}
-
-/// An Astro component's script, between the `---` lines at its top, is
-/// TypeScript, at the lines it has in the file. The template under it is
-/// text, a `<script>` in it too, and a file with no closed script at its
-/// top defines nothing.
-#[test]
-fn astro_definitions_are_its_scripts_alone() {
-    assert_eq!(
-        outline("astro", fixture("astro")),
-        "\
-5-7 interface Props
-6-6 field title in Props
-10-12 function heading
-13-13 constant items
-"
-    );
-    assert_eq!(outline("astro", "<p>{a}</p>\nconst b = 1;\n"), "");
-    assert_eq!(outline("astro", "---\nconst a = 1;\n"), "");
-    assert_eq!(outline("astro", "\n---\nconst a = 1;\n---\n"), "");
-    assert_eq!(
-        outline("astro", "---\r\nconst a = 1;\r\n---  \r\n<p/>\n"),
-        "2-2 constant a\n"
-    );
 }
 
 /// Class fields holding a function are methods, JSX doesn't hide what's
@@ -707,7 +681,6 @@ fn c_with(tags: &'static str, outline: &'static str) -> Registry {
         outline: Cow::Owned(vec![Cow::Borrowed(outline)]),
         locals: Cow::Owned(Vec::new()),
         indentation_is_syntax: false,
-        embeds: None,
     }])
 }
 
@@ -726,11 +699,11 @@ fn an_outlines_patterns_are_its_own() {
     let [without, with] = registries.each_ref().map(|r| r.named("c").expect("c"));
     let source = b"#define A 1\nstruct b {};\n";
     let all = |_, _: &str, _| true;
-    let shapes = crate::highlight::shapes(with, source, all, &|_| false, TAGS_PARSE_BUDGET)
+    let shapes = crate::highlight::shapes(with, source, all, &|_| false, Duration::MAX)
         .expect("compiles")
         .expect("a tags query")
         .expect("parsed")
-        .shapes;
+        .definitions;
     let names: Vec<_> = shapes.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["A", "b"]);
     assert_eq!(definitions(with, source), definitions(without, source));
@@ -756,11 +729,11 @@ fn an_outline_lists_every_definition() {
         let all = |_, _: &str, _| true;
         let source_bytes = source.as_bytes();
         let none = |_: &Range<usize>| false;
-        let shapes = crate::highlight::shapes(lang, source_bytes, all, &none, TAGS_PARSE_BUDGET)
+        let shapes = crate::highlight::shapes(lang, source_bytes, all, &none, Duration::MAX)
             .expect("compiles")
             .expect("a tags query")
             .expect("parsed")
-            .shapes;
+            .definitions;
         let looked_up = |name: &str| {
             let suffixes = rules(lang.name()).map_or(&[][..], |r| r.name_suffixes);
             name.trim_end_matches(suffixes).to_owned()
@@ -1082,7 +1055,7 @@ fn tags_version_follows_what_extraction_finds() {
     let digest = cache::digest(&yielded).to_hex().to_string();
     assert_eq!(
         (TAGS_VERSION, digest.as_str()),
-        (8, "549c6a9ba5e4c165c73bb8cb1fad47f71236ef47"),
+        (8, "e584a8f5937998d9b6d47a4e926c88d145b550a5"),
         "the fixtures yield something else: bump TAGS_VERSION and update the digest"
     );
 }

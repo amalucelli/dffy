@@ -542,15 +542,18 @@ fn a_reader_opens_only_what_no_prompt_holds() {
 }
 
 /// What a run took is of all its agents, and kept: a cost that one of them
-/// doesn't say is the least it was, and the rest isn't known then.
+/// doesn't say is the least it was, and the rest isn't known then. It's
+/// what an API key was charged only when every agent ran on one.
 #[test]
 fn a_run_says_what_it_took() {
-    let used = |cost| Used {
+    let keyed = |cost, api_key| Used {
         first_ms: Some(1000),
         turns: Some(20),
         tokens: Some(1500),
         cost,
+        api_key,
     };
+    let used = |cost| keyed(cost, true);
     let took = |spent: [Option<Used>; 2]| {
         let f = Fixture::large(2);
         let mut grouping = Grouping::default();
@@ -575,13 +578,21 @@ fn a_run_says_what_it_took() {
         (4, Some(80), Some(6000))
     );
     let cost = all.cost.expect("known");
-    assert_eq!((cost.millionths, cost.whole), (1_680_000, true));
+    assert_eq!(
+        (cost.millionths, cost.whole, cost.api_key),
+        (1_680_000, true, true)
+    );
     assert!(all.first.is_some_and(|first| first <= all.time), "{all:?}");
+    let plan = took([Some(used(Some(1))), Some(keyed(Some(1), false))]);
+    assert!(!plan.cost.expect("known").api_key);
 
     let some = took([Some(used(Some(500_000))), None]);
     assert_eq!((some.turns, some.tokens), (None, None));
     let cost = some.cost.expect("in part");
-    assert_eq!((cost.millionths, cost.whole), (1_000_000, false));
+    assert_eq!(
+        (cost.millionths, cost.whole, cost.api_key),
+        (1_000_000, false, false)
+    );
     assert_eq!(took([None, None]).cost, None);
     assert_eq!(took([Some(used(None)); 2]).turns, Some(80));
 }

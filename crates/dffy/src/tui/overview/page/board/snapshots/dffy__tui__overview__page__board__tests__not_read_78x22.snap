@@ -9,13 +9,13 @@ expression: "shown(page, size).join(\"\\n\")"
   SURE
   1 table changed
   CI            ✓ passed
-  Checks        not run · r runs them
   Dependencies  3 files
   Size          +26,217 -2,339 in 144 files
 
   NOT KNOWN
   whether it works, or is what you asked for
    `  has claude read it
+
 
 
 

@@ -671,7 +671,7 @@ And what it says that it took, besides how long that was:
 
 | Agent | How often its model answered | Tokens | Cost |
 |---|---|---|---|
-| Claude | `num_turns` of its `result` | Its `usage` | Its `total_cost_usd`, Claude Code's own estimate |
+| Claude | `num_turns` of its `result` | Its `usage` | Its `total_cost_usd`, Claude Code's own estimate, with `api_key` when its `init` event's `apiKeySource` is `user`, `project`, `org` or `temporary` rather than `oauth` |
 | Codex | Not known: its one turn is all of the run | `usage` of `turn.completed` | Not known |
 | Pi | Each message of the model's | The `usage` of each | The `cost` of each, unless they're all 0, as of a model without a price |
 | A command of yours | Not known | Not known | Not known |
@@ -771,6 +771,7 @@ The answer's last ```` ```suggestion ```` fenced block, closed by a fence at lea
 | `turns` | How often its model answered, each time after a round trip. |
 | `sent_tokens`, `wrote_tokens` | The tokens its model was sent, those it had cached too, and those it wrote. |
 | `usd` | What that cost, in dollars, as the agent's program says. |
+| `api_key` | `true` when every run of the agent's program said it ran on an API key, so that `usd` is what the key is charged. Absent otherwise, as of a login to a plan. |
 
 An ask that fails has it in the error's `data`, as `{"took":{…}}`, when the agent ran.
 
@@ -921,7 +922,7 @@ dffy can also have an agent read a whole change, and say what it is and what to 
 - A decision that both reads raise, the same at stake on some of the same lines of what changes, is raised by both. One that only one raises goes after those, before what's past the seventh is left out.
 - One that fails leaves its files not read, those it was sent too, and the others go on. The run fails when all of them do.
 
-**A change too large for one run**, more than 31,000 changed lines to read, the most that 12 readers read, is read in pieces. They're the parts of the overview's map, each after the parts it imports, the imports that the change removes aside, and of parts that import each other the one that waits for the fewest first. Parts next to each other in that order join while their lines fit in one run, and a part that doesn't fit is cut along its folders. Tests, docs and other files go with the code whose definitions they use, else with the code in their folder or the nearest around it. No agent says what they are. Each piece is a diff of its own: one run, of its files alone, with its own decisions and whether it's ready. It's kept by the paths of its files, whatever else changes: after new commits too, also of a diff between two revisions. The hashes of what changes in each file, kept with it, say whether that's still what was read: a piece whose files are as they were keeps its decisions and whether it's ready, and one whose files changed, or whose files the split moved from other pieces, is `changed since read` and is read again first. All the pieces of a change count as one of the 20 diffs kept, and go together. The change is ready once every piece is.
+**A change too large for one run**, more than 31,000 changed lines to read, the most that 12 readers read, is read in pieces. They're the parts of the overview's map, each after the parts it imports, the imports that the change removes aside, and of parts that import each other the one that waits for the fewest first. Parts next to each other in that order join while their lines fit in one run, and a part that doesn't fit is cut along its folders. Tests, docs and other files go with the code whose definitions they use, else with the code in their folder or the nearest around it. No agent says what they are. Each piece is a diff of its own: one run, of its files alone, with its own decisions and whether it's ready. It's kept by the paths of its files, whatever else changes: after new commits too, also of a diff between two revisions. The hashes of what changes in each file, kept with it, say whether that's still what was read: a piece whose files are as they were keeps its decisions and whether it's ready, and one whose files changed, or whose files the split moved from other pieces, is `changed since read` and is read again first. A piece with nothing kept by its paths takes what's kept of the last piece read whose files it still mostly has: at least three quarters of them, holding at least three quarters of its lines to read. That's kept by its paths from then on, the reading, what was decided of it and what was looked at, and the reading lists the piece's paths under `piece`, beside the files it read. All the pieces of a change count as one of the 20 diffs kept, and go together. The change is ready once every piece is.
 
 **Run again** on a change that it read before, an agent reads only the files that changed since, and the code in their folders. The decisions in the other files stay, and may take one more ask to put all in order. When that's more than half of the code, or nothing changed, all of it is read again. A decision that was left, in what it read again, and that it doesn't raise stays as one that's left, and says so: it goes once it's accepted, or once the code it's about changes.
 
@@ -960,7 +961,7 @@ Once the agent answered, a file is given when its prompt had it whole, and opene
 
 1. What to do, what to look for, what's a decision and what isn't, and the JSON to say it in. Of several agents, only the first is asked what the change is, and whether it should be several changes.
 2. That others read the rest, when they do. Where the agent is, and where the diffs and the old versions are.
-3. What the checks say, the user's own and the review host's: each passed, failed, running or not run, and whether the code changed since. For one that failed, the last 40 lines of what it printed, at most 3 KiB, and at most 6 KiB for all of them.
+3. What the review host's CI says: each check passed, failed, running or not run, and whether the code changed since, at most 6 KiB in all. With no CI, that none ran.
 4. What was asked for, when dffy knows, at most 6 KiB. The agent is told that more may have been.
 5. The project's own rules: the repository's `AGENTS.md`, else its `CLAUDE.md`, as the revision the change starts from has it, so a change can't rewrite the rules it's held to. For uncommitted changes that's `HEAD`'s. A file that's only `@` and a path, as a `CLAUDE.md` of `@AGENTS.md`, is the file at that path, followed once. At most 16 KiB of it, cut after a whole line and saying so, which the code's share gives up. The agent is told to check the change against them, that a decision may cite one by quoting it, and that a rule the change breaks is a decision only where its code shows that. Without such a file there's nothing here.
 6. How large the change is, then the review's description and the commits' messages, at most 10 KiB. With all that follows, they're marked as the authors' claims rather than instructions.
@@ -1017,7 +1018,7 @@ dffy takes what's whole and passes over the rest:
 - An answer with neither a summary nor a decision is a failure, and dffy says why.
 - The words are the agent's, plain text that may hold anything. dffy escapes them only where it draws them.
 
-**What it took** is of all its agents together: from the key that started it until the last of them answered, and until the first decision. What one of them doesn't say isn't known of the run, but for the cost, which is then said to be at least what the others cost.
+**What it took** is of all its agents together: from the key that started it until the last of them answered, and until the first decision. What one of them doesn't say isn't known of the run, but for the cost, which is then at least what the others cost. The cost is kept, and shown, as `$0.84 at API prices`, only where every agent ran on an API key. Else it's what a run would cost at those prices, which isn't what a plan's subscriber pays, and dffy shows no amount.
 
 A run that fails or is stopped, also by quitting, keeps what it said until then, as a part of an answer, with what the run before it raised in the files that it didn't finish. Stopping a run stops all of its agents.
 
@@ -1025,10 +1026,10 @@ A run that fails or is stopped, also by quitting, keeps what it said until then,
 
 | dffy says | When |
 |---|---|
-| Failing | A check failed on this code, the user's own or the review host's. |
+| Failing | A check of the review host's CI failed on this code. |
 | Not read | No agent read the change, or the one that did hasn't said what there is to decide. |
 | Hold | A decision is left. |
-| Ready | All of these:<br>- The agent was sent every file it was to read, or dffy saw it open them.<br>- At least one check passed, and none is failing, running, not run, of other code or unknown.<br>- No file changed since.<br>- The answer is whole, the user's own dffy got it, and no decision was dropped or couldn't be read.<br>- The code of everything that was to be fixed changed, and somebody answered every question to the author on the review's host, or it was resolved.<br>- Of a review, its host doesn't say that it can't be merged, but for the user's own review that it waits for, and has no newer commits than these. |
+| Ready | All of these:<br>- The agent was sent every file it was to read, or dffy saw it open them.<br>- At least one check of the review host's CI passed, and none is failing, running, not run, of other code or unknown. With no CI, as of uncommitted changes, a branch with no review or a host that reports none, it can't be ready.<br>- No file changed since.<br>- The answer is whole, the user's own dffy got it, and no decision was dropped or couldn't be read.<br>- The code of everything that was to be fixed changed, and somebody answered every question to the author on the review's host, or it was resolved.<br>- Of a review, its host doesn't say that it can't be merged, but for the user's own review that it waits for, and has no newer commits than these. |
 | Your call, with the reason | Anything else. |
 
 **What's decided.** The user accepts a decision, has it fixed or asks the change's author about it. To be fixed, it becomes a private thread at its code ([comments.md](comments.md#problems-an-agent-found)). A question is a draft of the user's, in a review only, and posts with the review. Its words are the agent's, so the page shows them before it's drafted, and what a code host would act on, such as a mention, a command, a link or markup, is in it as code. Either way it's decided, until its code changes or its thread is removed. A thread is started only on the code that was shown. A decision whose code is gone from the change goes with it, and dffy says how many did.
@@ -1037,7 +1038,7 @@ A run on the same diff finds the decisions of the one before again: with the sam
 
 **Without an agent** there are no decisions. What dffy can tell from the code by itself doesn't say what's at stake.
 
-**What's kept.** The last summary of each of the last 20 diffs is in `dffy/summaries.json`, by the same rules as the groups, until it's asked for again. A piece's is kept with its change's key as `change`, and the pieces of one change count as one of the 20. When a run would let go of what's kept of older changes, the question before it says how many and what their runs cost, as `drops kept results of 2 older changes ($14.00)`, or the count alone where no cost is known. It has the decisions with the lines that prove them and which of the two reads raised each, the files the agents were given, those they opened and those they read either way, what the run took, and a hash of each file's changes, which says how many files changed since. What the user decided is in `dffy/decided.json`, with a digest of the code it was decided on. Digests of both are in `$XDG_STATE_HOME/dffy/made.json` under the repository's path. They tell them from what came with the repository: what's decided there isn't taken for the user's, and what's said there never makes a change ready, nor spares an agent any reading.
+**What's kept.** The last summary of each of the last 20 diffs is in `dffy/summaries.json`, by the same rules as the groups, until it's asked for again. A piece's is kept with its change's key as `change`, and the pieces of one change count as one of the 20. When a run would let go of what's kept of older changes, the question before it says how many, as `drops kept results of 2 older changes`. It has the decisions with the lines that prove them and which of the two reads raised each, the files the agents were given, those they opened and those they read either way, what the run took, and a hash of each file's changes, which says how many files changed since. What the user decided is in `dffy/decided.json`, with a digest of the code it was decided on. Digests of both are in `$XDG_STATE_HOME/dffy/made.json` under the repository's path. They tell them from what came with the repository: what's decided there isn't taken for the user's, and what's said there never makes a change ready, nor spares an agent any reading.
 
 #### Handoffs
 

@@ -166,6 +166,12 @@ impl App {
         }
         let entry = &self.doc.document.files()[file];
         self.dirty |= self.tree.outline_read(file, entry, read) && self.tree_shown;
+        // Its content may say it's tests, which its path doesn't.
+        let path = entry.change().path.as_ref();
+        if self.tree.misplaced(file, path) {
+            self.resort_tree();
+            self.dirty |= self.tree_shown;
+        }
     }
 
     /// `done` is of a file that changed since: if it's an outline, the file
@@ -239,6 +245,7 @@ impl App {
                 self.land_at(side, start..end, None);
             }
             Under::More => self.tree.toggle_rest(file),
+            Under::Tests => self.tree.toggle_tests(file),
             Under::Note => self.open(file),
         }
     }
@@ -255,7 +262,7 @@ impl App {
         let path = &self.doc.document.files()[file].change().path;
         let language = crate::grammars()
             .detect(path, b"")
-            .map_or("", Language::reads_as);
+            .map_or("", Language::name);
         let named = named_in_code(&name, language).map(str::to_owned);
         if named.is_none() {
             let name = escape(name.as_bytes());

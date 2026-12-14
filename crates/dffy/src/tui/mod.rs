@@ -50,12 +50,11 @@ use dffy_core::watch::{Change, Notice, Plain, Root, Watcher};
 
 pub(crate) use app::{
     Action, App, Checkout, Errand, FoundAsked, HandTo, Handed, Handoff, Kept, Listening, Reached,
-    Sorting, Suggestion, Then, To, Uncommitted, Wrote,
+    Relation, Sorting, Suggestion, Then, To, Uncommitted, Wrote,
 };
 pub(crate) use tree::bench_all_files;
 pub(crate) use worker::Done;
 
-use crate::checks;
 use crate::control::viewer::{Inbound, Reply};
 use crate::control::{object, text};
 use crate::daemon::client::{self, Subscription};
@@ -191,10 +190,12 @@ pub(crate) enum Event {
         id: u64,
         taken: Result<Box<Taken>, String>,
     },
-    /// The user's checks were read.
-    ChecksRead(Box<checks::Look>),
-    /// This happened as they ran.
-    Checks(checks::Said),
+    /// Where HEAD's commit is from the review's head, of `of`, which are
+    /// those two; `None` when that can't be told.
+    Related {
+        of: [String; 2],
+        relation: Option<Relation>,
+    },
     /// What the diff shown as [`App::diffs`] was `diff` was asked for, or
     /// why that can't be read.
     Asked {
@@ -2295,7 +2296,6 @@ impl Session<'_> {
         let Some(repo) = &self.files else {
             return;
         };
-        let events = self.events.clone();
         let spawn = |work: Box<dyn FnOnce() -> Option<Event> + Send>| {
             let events = self.events.clone();
             std::thread::Builder::new()
@@ -2308,17 +2308,12 @@ impl Session<'_> {
                 .map(Some)
         };
         let started = match errand {
-            Errand::Read => match app.checks_reading(repo) {
-                Some(reading) => spawn(Box::new(|| {
-                    Some(Event::ChecksRead(Box::new(reading.read())))
-                })),
-                None => Ok(None),
-            },
-            Errand::Run(go) => {
-                app.start_checks(go, repo, move |said| {
-                    events.send(Event::Checks(said)).ok();
-                });
-                Ok(None)
+            Errand::Relate(of) => {
+                let repo = repo.without_object_cache();
+                spawn(Box::new(move || {
+                    let relation = app::relation(&repo, &of);
+                    Some(Event::Related { of, relation })
+                }))
             }
             Errand::Asked { diff, wrote } => {
                 let (repo, prompts) = (repo.without_object_cache(), self.keep_prompts);

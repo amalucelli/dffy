@@ -503,6 +503,24 @@ fn every_language_has_its_own_answers() {
             ("b(x)", "b(y)"),
         ),
         (
+            "App.Tests/ATests.cs",
+            "class ATests {\n  [TestMethod]\n  public void A() {\n    Assert.AreEqual(2, B(x));\n  }\n}\n",
+            ("(2,", "(3,"),
+            ("B(x)", "B(y)"),
+        ),
+        (
+            "App.Tests/BTests.cs",
+            "class BTests {\n  [Test]\n  public void A() {\n    StringAssert.Contains(\"b\", B(x));\n  }\n}\n",
+            ("\"b\"", "\"c\""),
+            ("B(x)", "B(y)"),
+        ),
+        (
+            "AppTests/ATests.swift",
+            "class ATests: XCTestCase {\n  func testA() {\n    XCTAssertEqual(b(x), 2)\n  }\n}\n",
+            (", 2)", ", 3)"),
+            ("b(x)", "b(y)"),
+        ),
+        (
             "ATest.kt",
             "class ATest {\n  @Test\n  fun a() {\n    assertEquals(2, b(x))\n  }\n}\n",
             ("(2,", "(3,"),
@@ -539,6 +557,12 @@ fn test_of(path: &str, body: &str) -> String {
         "a_test.go" => format!("func TestA(t *testing.T) {{\n\t{body}\n}}\n"),
         "test_a.py" => format!("def test_a(self):\n    {body}\n"),
         "a.test.ts" => format!("it('a', async () => {{\n  {body}\n}});\n"),
+        "AppTests/ATests.swift" => {
+            format!("final class ATests: XCTestCase {{\n  func testA() {{\n    {body}\n  }}\n}}\n")
+        }
+        "App.Tests/ATests.cs" => {
+            format!("class ATests {{\n  [Fact]\n  public void A() {{\n    {body}\n  }}\n}}\n")
+        }
         _ => format!("#[test]\nfn a() {{\n    {body}\n}}\n"),
     }
 }
@@ -553,6 +577,30 @@ fn what_a_check_says_when_it_fails_is_no_answer() {
         (
             "a.test.ts",
             "assert.equal(x, 1, 'msg');",
+            ("1", "2"),
+            ("msg", "more"),
+        ),
+        (
+            "AppTests/ATests.swift",
+            "XCTAssertEqual(x, 1, \"msg\")",
+            ("1", "2"),
+            ("msg", "more"),
+        ),
+        (
+            "AppTests/ATests.swift",
+            "#expect(x == 1, \"msg\")",
+            ("1", "2"),
+            ("msg", "more"),
+        ),
+        (
+            "App.Tests/ATests.cs",
+            "Assert.AreEqual(1, x, \"msg\");",
+            ("1", "2"),
+            ("msg", "more"),
+        ),
+        (
+            "App.Tests/ATests.cs",
+            "Assert.True(x == 1, \"msg\");",
             ("1", "2"),
             ("msg", "more"),
         ),
@@ -918,6 +966,54 @@ fn every_language_has_tests_of_its_own() {
             ("    b(1)", "    throw XCTSkip(\"slow\")\n    b(1)"),
         ),
         (
+            "App.Tests/ATests.cs",
+            "public class ATests {\n  [Test, Category(\"x\")]\n  public void A() {\n    B(1);\n    C(2);\n  }\n",
+            "  [TestMethod]\n  public void D() {\n    E();\n    F(3);\n  }\n}\n",
+            ("[Test, Category", "[Test, Ignore(\"slow\"), Category"),
+        ),
+        (
+            "App.Tests/BTests.cs",
+            "public class BTests {\n  [Xunit.Theory]\n  public void A() {\n    B(1);\n    C(2);\n  }\n",
+            "  [TestCase(1)]\n  public void D(int a) {\n    E();\n    F(3);\n  }\n}\n",
+            ("[Xunit.Theory]", "[Xunit.Theory(Skip = \"slow\")]"),
+        ),
+        (
+            "AppTests/ATests.swift",
+            "final class ATests: XCTestCase {\n  func testA() {\n    b(1)\n    c(2)\n  }\n",
+            "  func testD() throws {\n    e()\n    f(3)\n  }\n}\n",
+            ("    b(1)", "    throw XCTSkip(\"slow\")\n    b(1)"),
+        ),
+        (
+            "AppTests/Checks.swift",
+            "struct Checks {\n  @Test func a() {\n    b(1)\n    c(2)\n  }\n",
+            "  @Test(\"d\") func d() async {\n    e()\n    f(3)\n  }\n}\n",
+            ("@Test func a", "@Test(.disabled(\"slow\")) func a"),
+        ),
+        (
+            "src/integration/AIT.java",
+            "class AIT {\n  @ParameterizedTest\n  void a() {\n    b(1);\n    c(2);\n  }\n",
+            "  @org.junit.Test\n  void d() {\n    e();\n    f(3);\n  }\n}\n",
+            ("@ParameterizedTest", "@ParameterizedTest @Disabled"),
+        ),
+        (
+            "lib/checks.py",
+            "import pytest\n\n\ndef test_a():\n    b(1)\n    c(2)\n\n\n",
+            "def test_d():\n    e()\n    f(3)\n",
+            ("def test_a", "@pytest.mark.skip\ndef test_a"),
+        ),
+        (
+            "src/sum.check.ts",
+            "import { it } from 'vitest';\n\nit('a', () => {\n  b(1);\n  c(2);\n});\n",
+            "it('d', () => {\n  e();\n  f(3);\n});\n",
+            ("it('a'", "it.skip('a'"),
+        ),
+        (
+            "src/integration/A.kt",
+            "class A {\n  @Test\n  fun a() {\n    b(1)\n    c(2)\n  }\n",
+            "  @Test\n  fun d() {\n    e()\n    f(3)\n  }\n}\n",
+            ("@Test\n  fun a", "@Test(enabled = false)\n  fun a"),
+        ),
+        (
             "a.zig",
             "test \"a\" {\n    b(1);\n    c(2);\n}\n",
             "test \"d\" {\n    e();\n    f(3);\n}\n",
@@ -994,6 +1090,39 @@ fn every_language_has_tests_of_its_own() {
             found.len() == 1 && found[0].starts_with(kind),
             "{opens} {found:?}"
         );
+    }
+}
+
+/// A method is a test by its framework's mark, or by `XCTest`'s name in a
+/// class that inherits `XCTestCase`, or in a file of tests by its path: not
+/// by a mark of another name, one in a comment, or a word in the file.
+#[test]
+fn a_test_is_what_its_framework_runs() {
+    for (path, kept, gone) in [
+        (
+            "tests/ATests.cs",
+            "public class ATests {\n  [Fact]\n  public void A() {\n    B(1);\n  }\n",
+            "  // [Fact]\n  [TestInitialize]\n  public void D() {\n    E();\n    F(3);\n  }\n}\n",
+        ),
+        (
+            "AppTests/ATests.swift",
+            "final class ATests: XCTestCase {\n  func testA() {\n    b(1)\n  }\n}\n",
+            "final class Helper: Base {\n  func testD() {\n    e()\n    f(3)\n  }\n}\n",
+        ),
+        (
+            "AppTests/BTests.swift",
+            "final class BTests: XCTestCase {\n  func testA() {\n    b(1)\n  }\n",
+            "  func testD(_ x: Int) {\n    e()\n    f(3)\n  }\n}\n",
+        ),
+        (
+            "app/Checks.php",
+            "<?php\n// Not a TestCase.\nclass Checks {\n  public function testA() {\n    b(1);\n  }\n",
+            "  public function testD() {\n    e();\n    f(3);\n  }\n}\n",
+        ),
+    ] {
+        let both = kept.to_owned() + gone;
+        let one = kept.to_owned() + if kept.ends_with("}\n}\n") { "" } else { "}\n" };
+        assert_eq!(seen(&[(path, &both, &one)]), [""; 0], "{path}");
     }
 }
 
@@ -1790,4 +1919,58 @@ fn what_no_test_names_comes_most_used_first() {
             "Untested src/b.rs pub fn caller() { caller",
         ]
     );
+}
+
+/// What's plain of the change of the file at `path` from `old` to `new`:
+/// the facts, then what's worth a look, each place as `kind text`.
+fn said(path: &str, old: &str, new: &str) -> [Vec<String>; 2] {
+    let sure = sure(&[(path, old, new)]);
+    [sure.facts, sure.look].map(|facts| {
+        let places = facts.iter().flat_map(|fact| {
+            (fact.places.iter()).map(|seen| format!("{:?} {}", fact.kind, seen.text))
+        });
+        places.collect()
+    })
+}
+
+/// TSX is TypeScript with JSX, read by the rules TypeScript is: a `.tsx`
+/// file's change says what the same change of a `.ts` file does, each place
+/// as sure or as worth a look alike.
+#[test]
+fn a_tsx_file_is_read_as_typescript_is() {
+    let powers = "import { spawn, execFile } from 'child_process';\nimport fs from 'fs';\nconst { A_B } = process.env;\nawait fetch(`https://api.acme.io/${A_B}`);\nspawn('git', ['status']);\nexecFile(n, o);\nspawn('ls', { shell: true });\nfs.writeFileSync(p, q);\nfs.rmSync(r);\nfs.chmodSync(s, 0o777);\neval(t);\nconst u = new Agent({ rejectUnauthorized: false });\nquery(`SELECT * FROM ${e} WHERE f = ` + g);\napp.get('/h', i);\napp.listen(3000);\nj.innerHTML = k;\nsetInterval(l, 1000);\nnew Worker(new URL('./v.ts', import.meta.url));\ndocument.cookie = m;\n";
+    let code = "try {\n  a();\n} catch (e) {}\n// TODO: b\n// @ts-ignore\nconst c = d as any;\n";
+    let tests = "it('a', () => {\n  expect(b(1)).toBe(2);\n});\nit('c', () => {\n  expect(d()).toBe(3);\n});\nit('g', () => {\n  expect(h()).toBe(6);\n});\n";
+    let changed = "it('a', () => {\n  expect(b(1)).toBe(4);\n});\nit('e', () => {\n  // @ts-ignore\n  expect(f()).toBe(5);\n});\n";
+    let fewer = "it('a', () => {\n  expect(b(1)).toBe(2);\n});\n";
+    for (path, old, new) in [
+        ("src/a.ts", "", powers),
+        ("src/b.ts", "", code),
+        ("src/a.test.ts", tests, changed),
+        ("src/b.test.ts", tests, fewer),
+    ] {
+        let ts = said(path, old, new);
+        assert!(!ts[0].is_empty(), "{path}: nothing sure");
+        let tsx = path.replace(".ts", ".tsx");
+        assert_eq!(said(&tsx, old, new), ts, "{tsx}");
+    }
+}
+
+/// What code in JSX does is read as the code around it is, in TSX and in
+/// JavaScript's JSX.
+#[test]
+fn code_in_jsx_is_read() {
+    let jsx = "export function A() {\n  return (\n    <div>\n      {/* eslint-disable-next-line no-console */}\n      <a href={process.env.NEXT_PUBLIC_B_C} onClick={() => fetch('https://api.acme.io/d')} />\n    </div>\n  );\n}\n";
+    let want = [
+        "Setting <a href={process.env.NEXT_PUBLIC_B_C} onClick={() => fetch('https://api.acme.io/d')} />",
+        "Host <a href={process.env.NEXT_PUBLIC_B_C} onClick={() => fetch('https://api.acme.io/d')} />",
+        "Silenced {/* eslint-disable-next-line no-console */}",
+    ];
+    for path in ["src/a.tsx", "src/a.jsx"] {
+        let [mut facts, look] = said(path, "", jsx);
+        facts.sort();
+        let mut want = want.map(String::from).to_vec();
+        want.sort();
+        assert_eq!((facts, look), (want, Vec::new()), "{path}");
+    }
 }

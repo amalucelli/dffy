@@ -6,7 +6,6 @@
 
 mod changes;
 mod checkpoint;
-mod config;
 mod conflict;
 mod paths;
 mod rename;
@@ -28,7 +27,6 @@ use gix::bstr::{BStr, BString, ByteSlice};
 
 pub use changes::{ChangeSet, Update};
 pub use checkpoint::{Checkpoint, KEPT_CHECKPOINTS, WhichCheckpoint};
-pub use config::TrustedConfig;
 pub use gix::ObjectId;
 pub use paths::{Compare, Endpoint};
 pub use spec::{DiffSpec, Ends, Revisions};

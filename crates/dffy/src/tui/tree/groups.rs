@@ -951,6 +951,7 @@ impl Tree {
             name_role,
             container: None,
             uses: None,
+            gone: None,
         };
         let file = placed.file(change)?;
         match placed.change(change).what {

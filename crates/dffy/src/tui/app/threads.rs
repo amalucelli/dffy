@@ -1369,7 +1369,7 @@ impl App {
         (root, at): (&str, Option<model::At>),
         (agent, mention): (Option<String>, Option<String>),
     ) {
-        let made = match self.root_prompt(root, at) {
+        let made = match self.root_prompt(root, at, false) {
             Some(Ok(made)) => made,
             Some(Err(why)) => {
                 self.message(why);
@@ -1403,11 +1403,13 @@ impl App {
 
     /// The thread with first comment `root`, shown `at`, as a prompt; without
     /// `at`, where the diff shows it, or for one just written and not placed
-    /// yet, on its own lines.
-    fn root_prompt(
+    /// yet, on its own lines. With `copied`, for an agent that reads a copy
+    /// of the change rather than the working tree.
+    pub(super) fn root_prompt(
         &self,
         root: &str,
         at: Option<model::At>,
+        copied: bool,
     ) -> Option<Result<prompt::Prompt, &'static str>> {
         let placed = (self.doc.threads().iter()).find(|t| t.root == root);
         let at = if let Some(at) = at.or_else(|| placed.map(|t| t.at.clone())) {
@@ -1426,7 +1428,7 @@ impl App {
                 None => model::At::File,
             }
         };
-        Some(self.thread_prompt(root, &at)?.map(|(made, _)| made))
+        Some(self.thread_prompt(root, &at, copied)?.map(|(made, _)| made))
     }
 
     /// `clear_resolved`: asks before deleting the resolved threads shown,

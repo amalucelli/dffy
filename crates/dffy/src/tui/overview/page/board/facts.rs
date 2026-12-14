@@ -20,15 +20,13 @@ use crate::tui::tree::{fit_left, fit_right};
 /// What isn't known of a change that no agent read.
 const UNKNOWN: &str = "whether it works, or is what you asked for";
 
-/// What some checks say, escaped.
+/// What the review's CI says, escaped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tui) struct Ran {
     /// `CI`.
     pub what: &'static str,
     pub says: String,
     pub role: Role,
-    /// The command whose output says more.
-    pub command: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -85,7 +83,6 @@ impl Page {
         facts.extend(self.board.said.checks.iter().map(|ran| Fact {
             what: ran.what.to_owned(),
             says: vec![piece(&*ran.says, ran.role)],
-            goes: ran.command.clone().map(Goes::Output),
             ..Fact::default()
         }));
         let contracts = sure.map(|sure| {

@@ -2,8 +2,6 @@
 source: crates/dffy/src/tui/overview/page/tests.rs
 expression: "rows.join(\"\\n\")"
 ---
-CHECKS        ✓ lint passed   ✗ test failed: 3 tests failed   r runs them
-
 LOOK AT  8 of 8 left                                  v marks one as looked at
 ❯ ○ App::input            a click that opens something now also selects it
     same signature, used by 21 functions · no test reaches it · tui/app.rs
@@ -24,3 +22,5 @@ LOOK AT  8 of 8 left                                  v marks one as looked at
 
 COULD BREAK                   5 of 99 changed declarations used in other files
   Tree::follow     - (&mut self, file: usize)
+  used in 3 files  + (&mut self, file: usize, keys: bool)
+  write            - …ed, detail: Detail, ctx: &Ctx, out: &mut…

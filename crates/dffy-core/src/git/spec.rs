@@ -394,6 +394,24 @@ impl Repo {
         Ok(self.git()?.head_id()?.detach())
     }
 
+    /// Whether commit `ancestor` is commit `of` or one of its ancestors.
+    /// `false` for a commit that isn't in the repository.
+    ///
+    /// # Errors
+    ///
+    /// History that can't be read.
+    pub fn is_ancestor(&self, ancestor: ObjectId, of: ObjectId) -> Result<bool> {
+        let git = self.git()?;
+        if !git.has_object(ancestor) || !git.has_object(of) {
+            return Ok(false);
+        }
+        match self.merge_base(ancestor, of) {
+            Ok(base) => Ok(base == ancestor),
+            Err(Error::NoMergeBase(..)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     fn merge_base(&self, a: ObjectId, b: ObjectId) -> Result<ObjectId> {
         let a = self.git()?.find_object(a)?.peel_to_commit()?.id;
         let b = self.git()?.find_object(b)?.peel_to_commit()?.id;

@@ -8,7 +8,7 @@
 
 use gix::bstr::{BStr, BString, ByteSlice};
 
-use crate::highlight::{DefinitionKind, Language, MAX_TAGS_BYTES};
+use crate::highlight::{DefinitionKind, MAX_TAGS_BYTES};
 
 use super::{MAX_INCLUDED, Navigator, Related, folder, joined};
 use crate::git::Repo;
@@ -79,7 +79,6 @@ impl Navigator {
         if text.len() > MAX_TAGS_BYTES {
             return Vec::new();
         }
-        let text = self.importing(from, text);
         let path = self.listed[from as usize].path.clone();
         let path = path.as_ref();
         let mut out = Vec::new();
@@ -440,35 +439,20 @@ impl Navigator {
         let Some(text) = self.text(repo, l) else {
             return Vec::new();
         };
-        let text = self.importing(l, &text);
         let mut out = Found::default();
         match language {
             "javascript" | "typescript" | "tsx" => {
-                for spec in reexported_from(text) {
+                for spec in reexported_from(&text) {
                     self.script(path, spec, &mut out);
                 }
             }
             "python" if &path[folder(path).len()..] == b"__init__.py" => {
-                self.python(path, text, &mut out);
+                self.python(path, &text, &mut out);
             }
-            "rust" => out.files = self.used(path, &public_uses(text)),
+            "rust" => out.files = self.used(path, &public_uses(&text)),
             _ => {}
         }
         out.files
-    }
-
-    /// What of `text`, the file `l`'s, its imports are read in: all of it,
-    /// or of a language that embeds its code in other text, what comes up
-    /// to that code's end, whose lines are the file's.
-    fn importing<'t>(&self, l: u32, text: &'t [u8]) -> &'t [u8] {
-        (self.language_of(l)).map_or(text, |language| &text[..language.code(text).end])
-    }
-
-    /// The language of file `l`, where its definitions are read.
-    pub(super) fn language_of(&self, l: u32) -> Option<&Language> {
-        let indexed = self.listed[l as usize].indexed;
-        let indexed = indexed.map(|f| &self.indexed[f as usize]);
-        indexed.map(|of| &self.languages[usize::from(of.language)])
     }
 }
 
@@ -591,7 +575,7 @@ pub(super) fn default_export(text: &[u8]) -> Option<(usize, Result<String, Defin
 /// relative or absolute path, nor one of the aliases a bundler or a
 /// `tsconfig.json` maps into the repository (`@/`, `~/`, `#`); an alias
 /// of another form is taken for a package.
-fn is_package(spec: &[u8]) -> bool {
+pub(crate) fn is_package(spec: &[u8]) -> bool {
     !(spec.starts_with(b".")
         || spec.starts_with(b"/")
         || spec.starts_with(b"@/")
@@ -619,7 +603,7 @@ fn package_name(text: &[u8]) -> Option<BString> {
 
 /// The paths of the `use` declarations of Rust source `text`, each with
 /// the name an `as` gives it.
-fn aliased_uses(text: &[u8]) -> Vec<(Vec<BString>, Option<BString>)> {
+pub(crate) fn aliased_uses(text: &[u8]) -> Vec<(Vec<BString>, Option<BString>)> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(at) = memchr::memmem::find(rest, b"use ") {
@@ -647,7 +631,7 @@ fn aliased_uses(text: &[u8]) -> Vec<(Vec<BString>, Option<BString>)> {
 
 /// Go's imports, each with its alias: `import u "p"`, the lines of an
 /// `import ( … )` block; all before the file's first declaration.
-fn go_aliased_imports(text: &[u8]) -> Vec<(Option<Vec<u8>>, &[u8])> {
+pub(crate) fn go_aliased_imports(text: &[u8]) -> Vec<(Option<Vec<u8>>, &[u8])> {
     const DECLARATIONS: &[&[u8]] = &[b"func ", b"type ", b"var ", b"const "];
     let mut out = Vec::new();
     let mut block = false;
@@ -744,18 +728,17 @@ impl Navigator {
             let Some(text) = self.text(repo, l) else {
                 continue;
             };
-            let text = self.importing(l, &text);
             let mut out = Found::default();
             match language {
                 "javascript" | "typescript" | "tsx" => {
-                    for spec in reexported_from(text) {
+                    for spec in reexported_from(&text) {
                         self.script(path, spec, &mut out);
                     }
                 }
                 "python" if &path[folder(path).len()..] == b"__init__.py" => {
-                    self.python(path, text, &mut out);
+                    self.python(path, &text, &mut out);
                 }
-                "rust" => out.files = self.used(path, &public_uses(text)),
+                "rust" => out.files = self.used(path, &public_uses(&text)),
                 _ => {}
             }
             for f in out.files {
@@ -789,7 +772,6 @@ impl Navigator {
     ///   the root.
     pub(super) fn imported(&self, repo: &Repo, from: u32, language: &str, text: &[u8]) -> Vec<u32> {
         let path = self.listed[from as usize].path.as_ref();
-        let text = self.importing(from, text);
         let mut out = Found::default();
         match language {
             "javascript" | "typescript" | "tsx" => {
@@ -1238,7 +1220,7 @@ fn ancestors(path: &BStr) -> impl Iterator<Item = &[u8]> {
 /// The string literal right after each of `words` in `text`, past spaces
 /// and an opening parenthesis: `from "./x"`, `require('x')`,
 /// `@import("x.zig")`. A word counts only where it isn't part of another.
-fn quoted_after<'t>(text: &'t [u8], words: &[&[u8]]) -> Vec<&'t [u8]> {
+pub(crate) fn quoted_after<'t>(text: &'t [u8], words: &[&[u8]]) -> Vec<&'t [u8]> {
     let mut out = Vec::new();
     for word in words {
         for at in memchr::memmem::find_iter(text, word) {
@@ -1285,7 +1267,7 @@ fn reexported_from(text: &[u8]) -> Vec<&[u8]> {
 /// The script statement at the start of `rest`: to its `;`, or to the next
 /// line starting an `import` or an `export` when it has none, or
 /// [`STATEMENT_BYTES`].
-fn statement(rest: &[u8]) -> &[u8] {
+pub(crate) fn statement(rest: &[u8]) -> &[u8] {
     let mut rest = &rest[..rest.len().min(STATEMENT_BYTES)];
     for stop in [&b";"[..], b"\nimport", b"\nexport"] {
         if let Some(end) = memchr::memmem::find(rest, stop) {

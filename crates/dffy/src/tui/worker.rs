@@ -1829,7 +1829,13 @@ fn peek_code(job: &PeekCodeJob, repo: Option<&Repo>) -> Result<Code, String> {
     }
     let text = Text::new(bytes);
     let spans = (job.language.as_ref())
-        .and_then(|lang| highlight::parse(lang.of_text(&job.path, text.bytes()), text.bytes()))
+        .and_then(|lang| {
+            highlight::parse(
+                lang.of_text(&job.path, text.bytes()),
+                text.bytes(),
+                highlight::PARSE_BUDGET,
+            )
+        })
         .map(|parsed| parsed.spans(&text, 0..text.len()));
     let lines = (0..text.len())
         .map(|i| {
@@ -1983,7 +1989,7 @@ mod tests {
         let text = Text::new(source.to_vec());
         let spans = |name| {
             let lang = crate::grammars().named(name).expect("bundled");
-            let parsed = highlight::parse(lang, text.bytes()).expect("parses");
+            let parsed = highlight::parse(lang, text.bytes(), Duration::MAX).expect("parses");
             format!("{:?}", parsed.spans(&text, 0..text.len()))
         };
         assert_ne!(spans("c"), spans("cpp"));

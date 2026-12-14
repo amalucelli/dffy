@@ -190,7 +190,7 @@ fn said(decisions: Vec<Decision>) -> Said {
             word: "HOLD".to_owned(),
             loud: Some(Role::Warn),
             key: None,
-            says: format!("{left} decisions before this can go in"),
+            says: format!("{} before this can go in", plural(left, "decision")),
             notes: vec![
                 note("CI ✓ passed", Role::Ok),
                 note("claude read all of it", Role::Dim),
@@ -201,9 +201,13 @@ fn said(decisions: Vec<Decision>) -> Said {
         decisions,
         next: vec![Step {
             key: "j".to_owned(),
-            says: format!("the {left} things to decide, one key on each"),
+            says: match left {
+                1 => "the one thing to decide".to_owned(),
+                left => format!("the {left} things to decide, one key on each"),
+            },
         }],
         deeper: Some("l".to_owned()),
+        whole: Some("m".to_owned()),
         ..Said::default()
     }
 }
@@ -237,7 +241,6 @@ fn not_read() -> Said {
         what,
         says: says.to_owned(),
         role,
-        command: None,
     };
     Said {
         headline: Headline {
@@ -248,11 +251,9 @@ fn not_read() -> Said {
             notes: Vec::new(),
         },
         name: "Uncommitted changes".to_owned(),
-        checks: vec![
-            ran("CI", "✓ passed", Role::Ok),
-            ran("Checks", "not run · r runs them", Role::Plain),
-        ],
+        checks: vec![ran("CI", "✓ passed", Role::Ok)],
         deeper: Some("l".to_owned()),
+        whole: Some("m".to_owned()),
         ..Said::default()
     }
 }
@@ -346,6 +347,190 @@ fn the_page_at_its_sizes() {
     }
 }
 
+/// A decision's pane opens with all it says, whatever the page's height,
+/// its keys after that, and its code in the rest: the first place open and
+/// the others a line each, which `n` opens one after the other.
+#[test]
+fn a_decision_says_all_of_itself_before_its_code() {
+    let mut many = decision(
+        "Security",
+        "A file with a password written in its code is left out of the message, then the agent is told to open it",
+        "the key goes to the model provider.",
+        ("checkout/address.ts", 20..22),
+    );
+    many.places.extend([60..62, 100..102].map(|lines| Place {
+        lines: Some(lines),
+        ..many.places[0].clone()
+    }));
+    many.note = Some("Key file listed to open; only the prompt is checked".to_owned());
+    many.reads = vec![note("raised by one read · can't be undone", Role::Warn)];
+    many.asks = Some("c asks: Is the key file meant to be opened?".to_owned());
+    for size in [NARROW, WIDE] {
+        let mut page = page(said(vec![many.clone()]));
+        page.step(1);
+        if size == NARROW {
+            assert!(page.deeper(), "the pane over the list");
+        }
+        let rows = shown(&mut page, size);
+        let at = |text: &str| rows.iter().position(|row| row.contains(text));
+        let keys = at(" a  accept").unwrap_or_else(|| panic!("the keys: {rows:#?}"));
+        for (text, after) in [
+            ("Security: A file with a password", None),
+            ("raised by one read · can't be undone", Some("Security")),
+            ("Key file listed to open", Some("raised by one read")),
+            ("If it goes in as is: the key goes", Some("Key file listed")),
+            ("c asks: Is the key file", Some("If it goes in as is")),
+            ("▾ checkout/address.ts:21", Some(" a  accept")),
+            ("▸ checkout/address.ts:61", Some("▾ checkout")),
+            (
+                "▸ checkout/address.ts:101",
+                Some("▸ checkout/address.ts:61"),
+            ),
+        ] {
+            let here = at(text).unwrap_or_else(|| panic!("{text}: {rows:#?}"));
+            if let Some(after) = after {
+                assert!(at(after) < Some(here), "{text} after {after}: {rows:#?}");
+            }
+        }
+        // Whole, however long.
+        assert!(
+            at("then the agent is told to open it").is_some(),
+            "{rows:#?}"
+        );
+        assert!(keys < at("▾ checkout").unwrap_or(0));
+        insta::assert_snapshot!(format!("places_{}x{}", size.0, size.1), rows.join("\n"));
+        assert!(page.next_proof());
+        let rows = shown(&mut page, size);
+        let at = |text: &str| rows.iter().position(|row| row.contains(text));
+        for text in [
+            "▸ checkout/address.ts:21",
+            "▾ checkout/address.ts:61",
+            "line 61",
+        ] {
+            assert!(at(text).is_some(), "{text}: {rows:#?}");
+        }
+        assert!(at("line 21").is_none(), "{rows:#?}");
+    }
+    let mut one = page(said(decisions()));
+    one.step(1);
+    assert!(!one.next_proof(), "one place");
+
+    // What it means and what's asked, long, give way to the keys, and to
+    // the box under them.
+    let mut long = many;
+    long.note = Some("It opens what it was told to leave out. ".repeat(12));
+    long.asks = Some(format!(
+        "c asks: {}",
+        "Is that meant to be opened? ".repeat(20)
+    ));
+    let mut page = page(said(vec![long]));
+    page.step(1);
+    page.deeper();
+    let rows = shown(&mut page, NARROW);
+    let at = |rows: &[String], text: &str| rows.iter().position(|row| row.contains(text));
+    for text in [" a  accept", "If it goes in as is", "c asks:"] {
+        assert!(at(&rows, text).is_some(), "{text}: {rows:#?}");
+    }
+    insta::assert_snapshot!("long_78x22", rows.join("\n"));
+    page.write(Made::Fix, "");
+    let rows = shown(&mut page, NARROW);
+    for text in [
+        " a  accept",
+        "what should change?",
+        "enter makes the thread",
+    ] {
+        assert!(at(&rows, text).is_some(), "{text}: {rows:#?}");
+    }
+    assert!(at(&rows, " a  accept") < at(&rows, "what should change?"));
+    insta::assert_snapshot!("long_writing_78x22", rows.join("\n"));
+}
+
+/// What a decision says has a blank row between each two of its parts,
+/// which go before any words do where there's no room: the one before the
+/// question first, then the one before what goes wrong, the one under what
+/// it says, and the one before the keys last.
+#[test]
+fn blank_rows_go_before_words() {
+    let mut of = decision(
+        "Security",
+        "A file with a password written in its code is left out",
+        "the key goes to the model provider.",
+        ("checkout/address.ts", 20..22),
+    );
+    of.note = Some("Key file listed to open; only the prompt is checked".to_owned());
+    of.reads = vec![note("raised by one read", Role::Warn)];
+    of.asks = Some("c asks: Is the key file meant to be opened?".to_owned());
+    let text = |fits| -> Vec<String> {
+        let rows = words(&of, (60, fits)).into_iter();
+        rows.map(|row| row.iter().map(|(_, piece)| piece.text.as_str()).collect())
+            .collect()
+    };
+    let parts = ["raised by", "If it goes in", "c asks", " a  accept"];
+    let blank_before = |rows: &[String]| {
+        parts.map(|part| {
+            let at = rows.iter().position(|row| row.starts_with(part));
+            let at = at.unwrap_or_else(|| panic!("{part}: {rows:#?}"));
+            rows[at - 1].is_empty()
+        })
+    };
+    let all = text(100);
+    let said = all.iter().filter(|row| !row.is_empty()).count();
+    assert_eq!(blank_before(&all), [true; 4], "{all:#?}");
+    for (fits, kept) in [
+        (said + 3, [true, true, false, true]),
+        (said + 2, [true, false, false, true]),
+        (said + 1, [false, false, false, true]),
+        (said, [false; 4]),
+    ] {
+        let rows = text(fits);
+        assert_eq!(rows.len(), fits, "{rows:#?}");
+        assert_eq!(blank_before(&rows), kept, "{rows:#?}");
+    }
+    let rows = text(said - 2);
+    assert!(rows.iter().all(|row| !row.is_empty()), "{rows:#?}");
+    assert!(rows[rows.len() - 1].starts_with(" a  accept"), "{rows:#?}");
+}
+
+/// What no longer applies is at the foot of the list, under what says so;
+/// selected, it shows what it said and where its code was, with no keys and
+/// no code, and `enter` opens nothing.
+#[test]
+fn what_no_longer_applies_is_at_the_foot() {
+    let mut all = decisions();
+    let gone = all.pop().expect("four");
+    let said = Said {
+        gone: vec![Decision {
+            keys: Vec::new(),
+            ..gone
+        }],
+        ..said(all)
+    };
+    for size in [NARROW, WIDE] {
+        let mut page = page(said.clone());
+        let rows = shown(&mut page, size);
+        let at = |text: &str| rows.iter().position(|row| row.contains(text));
+        let heading = at("No longer apply: their code changed");
+        assert!(
+            at("Database") < heading && heading < at("Cost"),
+            "{rows:#?}"
+        );
+        page.step(4);
+        assert!(page.decision().is_none());
+        assert!(page.goes().is_none());
+        if size == NARROW {
+            assert!(page.deeper(), "over the list");
+        }
+        let rows = shown(&mut page, size);
+        let at = |text: &str| rows.iter().position(|row| row.contains(text));
+        for text in ["Cost: Every look at the basket", "checkout/price.ts:9"] {
+            assert!(at(text).is_some(), "{text}: {rows:#?}");
+        }
+        for text in [" a  accept", "reading its code", "▾ checkout"] {
+            assert!(at(text).is_none(), "{text}: {rows:#?}");
+        }
+    }
+}
+
 /// The first columns of the rows the selection marks.
 fn marked(page: &mut Page, size: (usize, usize)) -> Vec<String> {
     let rows = shown(page, size).into_iter();
@@ -432,8 +617,10 @@ fn a_click_selects() {
             let (x, y) = find(page, size, text);
             page.click(x, y)
         };
-        assert!(!click(&mut page, "Nobody can order"));
-        assert!(click(&mut page, "Nobody can order"));
+        // Again where it was, as the pane now says it too.
+        let (x, y) = find(&mut page, size, "Nobody can order");
+        assert!(!page.click(x, y));
+        assert!(page.click(x, y), "{size:?}");
         assert!(!click(&mut page, "Sends the shop's"));
         assert!(click(&mut page, "Sends the shop's"));
         assert!(!click(&mut page, "core/outline"), "{size:?}");
@@ -667,39 +854,179 @@ fn a_file_that_isnt_read_isnt_known() {
     }
 }
 
-/// The map says how far the agents that read the change are with each part,
-/// and at the end which parts they didn't read all of.
+/// Under the map, for the part selected, is how far the agents that read
+/// the change are with it, and at the end whether they didn't read all of
+/// it.
 #[test]
 fn the_map_says_what_was_read() {
     let unread = Arc::new(["tui/tree/a.rs", "gone.rs"].map(str::to_owned).to_vec());
-    let under = |page: &mut Page, text: &str| {
-        let (_, y) = find(page, LARGE, text);
-        let (_, part) = find(page, LARGE, "~ tui/tree");
-        assert_eq!(y, part + 2, "{text}");
-    };
     let mut page = page(Said {
         reading: true,
         ..reading()
     });
-    under(&mut page, "1 file left");
+    assert!(
+        !has(&mut page, LARGE, "1 file left"),
+        "only of a part selected"
+    );
+    assert!(page.deeper(), "into the map");
+    let tree = "27 edits · 1 file left";
+    assert!(has(&mut page, LARGE, tree));
     page.say(Said {
         reading: true,
         unread: Some(Arc::clone(&unread)),
         ..reading()
     });
-    under(&mut page, "1 file left");
-    assert!(has(&mut page, LARGE, "  done  "));
+    assert!(has(&mut page, LARGE, tree));
+    page.go(Way::Right);
+    assert!(has(&mut page, LARGE, "117 edits · done"));
+    page.go(Way::Left);
     page.say(Said {
         unread: Some(unread),
         ..said(decisions())
     });
-    under(&mut page, "1 file not read");
-    assert!(!has(&mut page, LARGE, "  done  "));
+    assert!(has(&mut page, LARGE, "27 edits · 1 file not read"));
+    page.go(Way::Right);
+    assert!(!has(&mut page, LARGE, "done"));
+    page.go(Way::Left);
     page.say(Said {
         unread: Some(Arc::default()),
         ..said(decisions())
     });
     assert!(!has(&mut page, LARGE, "not read"));
+}
+
+/// A change in `n` parts that an agent named, each importing the next two,
+/// and whose first `n` imports `n - 1` imports more: parts of a change an
+/// agent read.
+fn named_parts(n: usize, more: usize) -> crate::tui::overview::Model {
+    use crate::review::groups::summary::Words;
+    use crate::tui::overview::Part;
+    use dffy_core::overview::{Arrow, Link, State};
+    const NAMES: [(&str, &str); 8] = [
+        ("Secrets and frontends", "crates/dffy/src/secrets"),
+        ("Agent plugin", "plugins/agent"),
+        ("Review layer", "crates/dffy/src/review"),
+        ("Overview page", "crates/dffy/src/tui/overview"),
+        ("Change copy", "crates/dffy/src/copy"),
+        ("Core model", "crates/dffy-core"),
+        ("Graph drawing", "crates/dffy-graph"),
+        ("Viewer keys", "crates/dffy/src/keys"),
+    ];
+    let mut model = model();
+    model.parts = (0..n)
+        .map(|i| {
+            let (name, folder) = NAMES[i % NAMES.len()];
+            let (name, folder) = match i / NAMES.len() {
+                0 => (name.to_owned(), folder.to_owned()),
+                round => (format!("{name} {round}"), format!("{folder}{round}")),
+            };
+            Part {
+                path: folder.clone().into(),
+                name: folder.clone(),
+                words: Some(Words {
+                    name,
+                    does: format!("Does what its folder, {folder}, is for."),
+                }),
+                state: if i == 4 { State::New } else { State::Changed },
+                added: 630 - 37 * (i % NAMES.len()),
+                removed: if i == 4 {
+                    0
+                } else {
+                    398 - 41 * (i % NAMES.len())
+                },
+                paths: Arc::new([format!("{folder}/a.rs").into()].into()),
+                elsewhere: false,
+            }
+        })
+        .collect();
+    let arrow = |from, to, link| Arrow {
+        from,
+        to,
+        link,
+        files: 1,
+    };
+    let told = model.told.as_mut().expect("told");
+    told.edits = (0..n).map(|i| i % 5 + 1).collect();
+    told.arrows = (0..n.saturating_sub(1))
+        .flat_map(|i| [(i, i + 1), (i, i + 2)])
+        .filter(|&(_, to)| to < n)
+        .take(n.saturating_sub(1) + more)
+        .map(|(from, to)| {
+            let link = if to == 4 { Link::New } else { Link::Kept };
+            arrow(from, to, link)
+        })
+        .collect();
+    model
+}
+
+/// The map of eight parts an agent named, with nine arrows, is drawn beside
+/// the list: each box is a line, its part's name and lines, and what else
+/// there is of the part is under the map once it's selected.
+#[test]
+fn a_map_of_named_parts_is_drawn_beside_the_list() {
+    let model = named_parts(8, 2);
+    let paths = model.parts.iter().map(|part| format!("{}/a.rs", part.name));
+    let said = Said {
+        unread: Some(Arc::new(paths.collect())),
+        ..said(decisions())
+    };
+    let mut page = page(said.clone());
+    page.set_model(model, true);
+    page.say(said);
+    let arrows = page.model.told.as_ref().map_or(0, |told| told.arrows.len());
+    assert_eq!((page.model.parts.len(), arrows), (8, 9));
+    let rows = shown(&mut page, LARGE);
+    let text = rows.join("\n");
+    assert!(text.contains("~ Secrets and frontends +630 -398"), "{text}");
+    assert!(!text.contains("crates/dffy/src/secrets"), "{text}");
+    assert!(!text.contains("not read"), "{text}");
+    insta::assert_snapshot!("named_map_196x58", text);
+    assert!(has(&mut page, WIDE, "~ Secrets and frontends +630 -398"));
+    assert!(page.deeper(), "into the map");
+    let rows = shown(&mut page, LARGE).join("\n");
+    for under in [
+        "crates/dffy/src/secrets · 1 edit · 1 file not read",
+        "Does what its folder",
+    ] {
+        assert!(rows.contains(under), "{under}: {rows}");
+    }
+}
+
+/// A map with no room to be drawn beside the list lists its parts there and
+/// says so, with the key that draws it across the page: there its boxes are
+/// selected as in the pane, until `esc`. Where even that has no room, it
+/// lists them, and says that too.
+#[test]
+fn a_crowded_map_is_drawn_across_the_page() {
+    let mut page = page(said(decisions()));
+    page.set_model(named_parts(11, 4), true);
+    page.say(said(decisions()));
+    let text = shown(&mut page, LARGE).join("\n");
+    let hint = "too many parts to draw here · m opens the map";
+    assert!(text.contains(hint), "{text}");
+    insta::assert_snapshot!("crowded_map_196x58", text);
+    assert!(page.show_map());
+    let text = shown(&mut page, LARGE).join("\n");
+    assert!(!text.contains("HOLD"), "over the page: {text}");
+    assert!(text.contains('┏'), "a box is selected: {text}");
+    insta::assert_snapshot!("whole_map_196x58", text);
+    let first = page.goes();
+    page.go(Way::Down);
+    let next = page.goes();
+    assert!(matches!(&next, Some(Goes::Part { .. })), "{next:?}");
+    assert_ne!(format!("{first:?}"), format!("{next:?}"));
+    // A click selects a box, as in the pane.
+    let (x, y) = find(&mut page, LARGE, "~ Agent plugin +");
+    page.click(x, y);
+    assert!(matches!(page.goes(), Some(Goes::Part { name, .. }) if name == "plugins/agent"));
+    assert!(page.shallower());
+    assert!(!page.shows_map());
+    assert!(has(&mut page, LARGE, "HOLD"));
+    assert!(page.show_map());
+    let text = shown(&mut page, NARROW).join("\n");
+    let crowded = "too many parts to draw, even across the page";
+    assert!(text.contains(crowded), "{text}");
+    assert!(!text.contains(hint), "{text}");
 }
 
 /// What pins a contract is a row of its own, under what's proven or what's

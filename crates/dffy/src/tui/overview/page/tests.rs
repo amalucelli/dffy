@@ -1,7 +1,7 @@
 use super::*;
 use crate::review::groups::decisions::Facts;
 use crate::review::groups::summary::Words;
-use crate::tui::overview::{Broken, Check, Marked, Part, Place as Look, Text, Told, compared};
+use crate::tui::overview::{Broken, Marked, Part, Place as Look, Text, Told, compared};
 use dffy_core::document::Side;
 use dffy_core::highlight::DefinitionKind;
 use dffy_core::overview::{Arrow, At, Because, Lines, Link, Size, State};
@@ -241,28 +241,6 @@ fn page(model: Model) -> Page {
     page
 }
 
-fn check(name: &str, (sign, role): (&'static str, Role), says: &str) -> Check {
-    Check {
-        name: name.to_owned(),
-        command: format!("task {name}"),
-        sign,
-        role,
-        says: says.to_owned(),
-    }
-}
-
-/// What checks say, one of which failed.
-fn checks() -> Checks {
-    Checks {
-        listed: vec![
-            check("lint", ("✓", Role::Ok), "passed"),
-            check("test", ("✗", Role::Error), "failed: 3 tests failed"),
-        ],
-        note: "r runs them".to_owned(),
-        asking: None,
-    }
-}
-
 const SUMMARY: &str = "dffy can now show a whole change on one page before you read any of its code: how large it is, what could break, and a map of the parts it touches. The page opens over the diff, and each thing on it leads into an outline of the change by function and type. Both are read from the files in the background, so a large change opens as fast as a small one.";
 
 /// [`model`] with an agent's words for the parts.
@@ -307,7 +285,6 @@ fn full() -> Page {
         more: 4,
         first: false,
     }));
-    page.set_checks(Some(checks()));
     page
 }
 
@@ -338,7 +315,8 @@ fn shown(page: &mut Page, (width, height): (usize, usize)) -> Vec<String> {
         .collect()
 }
 
-/// The first columns of the row the selected entry starts on.
+/// The first columns of the row the selected entry starts on; of a box, its
+/// first row but for the lines it counts.
 fn selected(page: &mut Page, size: (usize, usize)) -> String {
     let rows = shown(page, size);
     if let Some(row) = rows.iter().find(|row| row.contains('❯')) {
@@ -353,7 +331,13 @@ fn selected(page: &mut Page, size: (usize, usize)) -> String {
     let at = rows[edge].chars().position(|c| c == '┏').expect("there");
     let inside = rows[edge + 1].chars().skip(at + 1);
     let name: String = inside.take_while(|c| *c != '┃').collect();
-    name.trim().to_owned()
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let counts = |word: &&&str| {
+        let mut chars = word.chars();
+        matches!(chars.next(), Some('+' | '-')) && chars.next().is_some_and(|c| c.is_ascii_digit())
+    };
+    let counted = words.iter().rev().take_while(counts).count();
+    words[..words.len() - counted].join(" ")
 }
 
 /// What the page has of terminals of 120x50, 80x24 and 215x95.
@@ -363,7 +347,6 @@ const SIZES: [(usize, usize); 3] = [(116, 48), (78, 22), (211, 93)];
 fn the_page_at_three_sizes() {
     for (width, height) in SIZES {
         let mut page = page(crowded(model()));
-        page.set_checks(Some(checks()));
         let rows = shown(&mut page, (width, height));
         insta::assert_snapshot!(format!("page_{width}x{height}"), rows.join("\n"));
     }
@@ -377,7 +360,6 @@ fn what_one_decides_by_is_on_the_first_screen() {
     for text in [
         "dffy can now show",
         "YOU ASKED",
-        "3 tests failed",
         "LOOK AT  8 of 8 left",
         "App::input",
         "plugin::stop_all",
@@ -524,122 +506,10 @@ fn a_place_looked_at_sinks() {
     );
 }
 
-/// The checks are on one row where they fit, else on one each; either way
-/// each is an entry that opens what it printed.
-#[test]
-fn the_checks_are_on_a_row_where_they_fit() {
-    for (size, rows) in [((116, 48), 1), ((50, 48), 2)] {
-        let mut page = page(Model::default());
-        page.set_checks(Some(checks()));
-        let screen = shown(&mut page, size);
-        let said: Vec<&String> = (screen.iter())
-            .filter(|row| row.contains("lint") || row.contains("test"))
-            .collect();
-        assert_eq!(said.len(), rows, "{said:?}");
-        for _ in 0..2 {
-            let goes = page.goes();
-            page.step(1);
-            assert!(matches!(goes, Some(Goes::Output(_))), "{goes:?}");
-        }
-        let Some(Goes::Output(command)) = page.goes() else {
-            panic!("the last one")
-        };
-        assert_eq!(command, "task test");
-        let at = |page: &mut Page, x, y| {
-            page.click(x, y);
-            matches!(page.goes(), Some(Goes::Output(of)) if of == "task lint")
-        };
-        let y = screen.iter().position(|row| row.contains("lint"));
-        assert!(at(&mut page, 20, y.expect("there")), "{said:?}");
-    }
-    let shown = shown(&mut full(), (116, 48)).join("\n");
-    let row = "CHECKS        ✓ lint passed   ✗ test failed: 3 tests failed   r runs them";
-    assert!(shown.contains(row), "{shown}");
-}
-
-/// The question whether to run the checks has every command whole, and is
-/// scrolled to.
-#[test]
-fn the_checks_to_run_are_listed_whole() {
-    let mut page = full();
-    let size = (60, 10);
-    shown(&mut page, size);
-    page.step(isize::MAX);
-    shown(&mut page, size);
-    let mut asks = checks();
-    asks.asking = Some("/home/ada/src/widgets".to_owned());
-    asks.listed[1].command = "cargo nextest run --workspace --all-features ".repeat(3);
-    page.set_checks(Some(asks));
-    let rows = shown(&mut page, size);
-    let from = rows.iter().position(|row| row.starts_with("CHECKS"));
-    let rows = &rows[from.unwrap_or_else(|| panic!("{rows:#?}"))..];
-    assert!(
-        rows[0].contains("enter runs these in /home/ada"),
-        "{rows:#?}"
-    );
-    let commands: Vec<&str> = rows[1..].iter().map(|row| row.trim()).collect();
-    let commands = commands.join(" ");
-    assert!(
-        commands.starts_with("task lint cargo nextest run"),
-        "{commands}"
-    );
-    assert_eq!(commands.matches("--all-features").count(), 3, "{commands}");
-}
-
-/// The question is seen once the last command was on screen, however it's
-/// scrolled to, and each question anew.
-#[test]
-fn the_question_is_seen_with_its_last_command() {
-    let asks = |n: usize| {
-        let mut asks = checks();
-        asks.asking = Some("/home/ada/src/widgets".to_owned());
-        asks.listed = (0..n)
-            .map(|i| check(&format!("c{i}"), ("·", Role::Dim), "not run"))
-            .collect();
-        Some(asks)
-    };
-    let size = (60, 10);
-    let mut page = full();
-    shown(&mut page, size);
-    page.set_checks(asks(30));
-    assert!(!page.question_seen(), "before it's drawn");
-    let rows = shown(&mut page, size);
-    assert!(rows[0].starts_with("CHECKS"), "{rows:#?}");
-    assert!(!page.question_seen());
-    for _ in 0..20 {
-        page.scroll_by(1);
-        shown(&mut page, size);
-    }
-    assert!(!page.question_seen());
-    page.scroll_by(1);
-    let rows = shown(&mut page, size);
-    assert!(rows[9].trim() == "task c29", "{rows:#?}");
-    assert!(page.question_seen());
-    page.scroll_by(isize::MIN);
-    shown(&mut page, size);
-    assert!(page.question_seen(), "once is enough");
-    page.set_checks(Some(checks()));
-    page.set_checks(asks(31));
-    shown(&mut page, size);
-    assert!(!page.question_seen(), "another question");
-    // Where there's no room beside what it's of, it's under that.
-    for width in 5..30 {
-        let mut page = full();
-        page.set_checks(asks(1));
-        let rows = shown(&mut page, (width, 40)).concat();
-        let rows: String = rows.split_whitespace().collect();
-        assert!(rows.contains("taskc0"), "{width}: {rows}");
-    }
-}
-
 /// However little room there is, the page is drawn with any of its entries
 /// selected, and none of what it has is out of it.
 #[test]
 fn no_screen_is_too_small() {
-    let mut asking = full();
-    let mut asks = checks();
-    asks.asking = Some("/home/ada/src/widgets".to_owned());
-    asking.set_checks(Some(asks));
     let mut first = summed();
     first.set_asked(Some(Asked::For {
         lines: vec!["Add a --quiet flag.".to_owned()],
@@ -653,10 +523,9 @@ fn no_screen_is_too_small() {
     });
     let mut commits = page(model());
     commits.set_purpose(Purpose::Commits(vec!["feat: a commit".to_owned(); 19]));
-    commits.set_checks(Some(checks()));
     let mut unread = Page::default();
     unread.set_reading(Some("reading 24 of 117 files".to_owned()));
-    for (i, mut page) in [full(), asking, first, said, commits, unread]
+    for (i, mut page) in [full(), first, said, commits, unread]
         .into_iter()
         .enumerate()
     {
@@ -700,23 +569,6 @@ fn what_the_authors_say_is_said_to_be_theirs() {
     assert_eq!(rows[0], "THE AUTHORS SAY");
     let (title, _) = page.words();
     assert_eq!(title, "What its authors say");
-}
-
-/// With none set up there's a line on how to, and before they're read their
-/// place.
-#[test]
-fn without_checks_it_says_how_to_have_some() {
-    let mut page = page(model());
-    let rows = shown(&mut page, SIZES[0]);
-    let at = |rows: &[String]| rows.iter().position(|row| row.starts_with("CHECKS"));
-    let before = at(&rows).expect("its place");
-    page.set_checks(Some(Checks {
-        note: "none set up: git config --add dffy.check 'test: …' adds one".to_owned(),
-        ..Checks::default()
-    }));
-    let rows = shown(&mut page, SIZES[0]);
-    assert_eq!(at(&rows), Some(before));
-    assert!(rows[before].ends_with("none set up: git config --add dffy.check 'test: …' adds one"));
 }
 
 /// The first time prompts show, how they're kept is under them, whole.
@@ -772,7 +624,7 @@ fn how_prompts_are_kept_is_seen_on_screen() {
     assert!(!page.notice_seen());
     let rows = shown(&mut page, (78, 5)).join("\n");
     assert!(!rows.contains("Kept only"), "{rows}");
-    assert!(!page.notice_seen());
+    assert!(!page.notice_seen(), "{rows}");
     let mut page = asked();
     let rows = shown(&mut page, (78, 48)).join("\n");
     assert!(rows.contains("Kept only"), "{rows}");
@@ -892,7 +744,7 @@ fn what_no_other_file_uses_waits_for_room() {
     (told.used, told.breakable, told.declarations) = (0, 93, [99, 0]);
     let mut page = summed();
     page.set_model(none, true);
-    let rows = shown(&mut page, (78, 24)).join("\n");
+    let rows = shown(&mut page, (78, 22)).join("\n");
     assert!(
         rows.contains("99 changed declarations, unused in other files"),
         "{rows}"
@@ -975,10 +827,10 @@ fn nothing_jumps_as_parts_arrive() {
         rows.iter().position(|row| row.contains('❯'))
     };
     let before = at(&mut page);
-    page.set_checks(Some(Checks {
-        listed: vec![check("a", ("·", Role::Dim), "not run"); 4],
-        note: "r runs them all, and it's a long note that makes them four rows".to_owned(),
-        asking: None,
+    page.set_asked(Some(Asked::For {
+        lines: vec!["Add a --quiet flag.".to_owned(); 3],
+        more: 0,
+        first: false,
     }));
     assert_eq!(at(&mut page), before);
     page.set_summed(full().summed);
@@ -1085,7 +937,6 @@ fn without_counts_there_is_no_map() {
 fn stepping_goes_through_the_entries() {
     let size = (116, 60);
     let mut page = page(with_places(3));
-    page.set_checks(Some(checks()));
     assert_eq!(selected(&mut page, size), "○ App::input    ", "at first");
     page.step(isize::MIN);
     let mut seen = vec![selected(&mut page, size)];
@@ -1100,8 +951,6 @@ fn stepping_goes_through_the_entries() {
     assert_eq!(
         seen,
         [
-            "✓ lint passed   ",
-            "✗ test failed: 3",
             "○ App::input    ",
             "○ Tree::follow  ",
             "○ core/outline  ",
@@ -1366,10 +1215,6 @@ fn it_reads_without_color() {
         "+ (&mut self",
         "+ core/outline",
     ] {
-        assert!(rows.contains(mark), "{mark}: {rows}");
-    }
-    let rows = shown(&mut full(), (116, 48)).join("\n");
-    for mark in ["✓ lint passed", "✗ test failed"] {
         assert!(rows.contains(mark), "{mark}: {rows}");
     }
 }

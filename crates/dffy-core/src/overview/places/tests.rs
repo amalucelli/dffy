@@ -178,7 +178,11 @@ fn what_no_build_finds_comes_first() {
             ("base/a.rs", [OLD, NEW], [&[], &[]]),
             ("base/b.rs", [&one, &two], [&[], &[]]),
             ("py/a.py", [&python[0], &python[1]], [&[], &[]]),
-            ("py/b.py", ["\n", "scripted_one(1)\n"], [&[], &[]]),
+            (
+                "py/b.py",
+                ["\n", "from .a import scripted_one\nscripted_one(1)\n"],
+                [&[], &[]],
+            ),
             ("use/one.rs", ["\n", &user("shared_one")], [&[], &[]]),
             ("edited/a.rs", ["\n", &long], [&[], &[]]),
             ("edited/b.rs", ["\n", &long], [&[], &[]]),

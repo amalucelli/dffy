@@ -64,61 +64,12 @@ fn files_in_no_known_language_go_by_their_extensions() {
     files[9].generated = true;
     files[10].added = 0;
     let overview = Overview::new(files);
-    assert_eq!(overview.unknown(&Registry::builtin()), [".vue", ".svelte"]);
+    assert_eq!(
+        overview.unknown(&Registry::builtin()),
+        [".vue", ".astro", ".svelte"]
+    );
     let known = Overview::new(vec![file("README.md", 1), file("a.json", 1)]);
     assert_eq!(known.unknown(&Registry::builtin()), [""; 0]);
-}
-
-/// An Astro site's change: each component's script is TypeScript, so the
-/// components are code, in parts, with an arrow where one imports another.
-/// What a script can do is worth a look, as it isn't proven for Astro.
-#[test]
-fn an_astro_change_is_read_by_its_scripts() {
-    let card = "---\ninterface Props {\n  title: string;\n}\nconst { title } = Astro.props;\n---\n<h2>{title}</h2>\n";
-    let layout =
-        "---\nconst { title } = Astro.props;\n---\n<html><title>{title}</title><slot /></html>\n";
-    let page = "---\nimport Layout from \"../layouts/Base.astro\";\nimport Card from \"../components/Card.astro\";\nconst posts = await fetch(\"https://api.acme.io/posts\");\n---\n<Layout title=\"Home\"><Card title=\"a\" /></Layout>\n<p>fetch(\"https://other.acme.io\")</p>\n";
-    let post = "---\ntitle: Hello\n---\nimport Card from \"../../components/Card.astro\";\n\n# Hello\n\n<Card title=\"b\" />\n";
-    let change = Change::of(
-        &[],
-        &[
-            ("src/components/Card.astro", card),
-            ("src/layouts/Base.astro", layout),
-            ("src/pages/index.astro", page),
-            ("src/content/blog/hello.mdx", post),
-        ],
-    );
-    assert_eq!(
-        shown(&change.overview),
-        [
-            "components/Card: src/components/Card.astro",
-            "pages: src/pages/index.astro",
-            "layouts/Base: src/layouts/Base.astro",
-        ]
-    );
-    assert_eq!(
-        change.arrows(),
-        ["pages -> components/Card new", "pages -> layouts/Base new"]
-    );
-    let sure = change.overview.sure(&change.uses, change.codebase.as_ref());
-    let hosts = |facts: &[Fact]| -> Vec<String> {
-        let hosts = facts
-            .iter()
-            .filter(|fact| matches!(fact.kind, Kind::Host | Kind::HostFirst));
-        let places = hosts.flat_map(|fact| &fact.places);
-        places
-            .map(|seen| {
-                format!(
-                    "{}:{} {}",
-                    seen.path,
-                    seen.lines.start + 1,
-                    seen.about.as_deref().unwrap_or_default()
-                )
-            })
-            .collect()
-    };
-    assert_eq!(hosts(&sure.facts), [""; 0]);
-    assert_eq!(hosts(&sure.look), ["src/pages/index.astro:4 api.acme.io"]);
 }
 
 #[test]
@@ -841,7 +792,7 @@ fn what_could_break_comes_in_order() {
         ),
         (
             "b.py",
-            "def user():\n    gone_for_good()\n    shared_one(1)\n",
+            "from a import gone_for_good, shared_one\n\n\ndef user():\n    gone_for_good()\n    shared_one(1)\n",
         ),
     ];
     let change = Change::of(&old, &new);
@@ -972,7 +923,7 @@ fn a_format_that_changes_comes_first() {
             if tag.is_empty() { "a int" } else { "a string" }
         )
     };
-    let user = "package b\n\nfunc user() {\n\ta.SharedOne(1)\n}\n";
+    let user = "package b\n\nimport \"m/a\"\n\nfunc user() {\n\ta.SharedOne(1)\n}\n";
     let change = Change::of(
         &[("a/a.go", &fields("")), ("b/b.go", "package b\n")],
         &[("a/a.go", &fields("`yaml:\"n\"`")), ("b/b.go", user)],
@@ -1262,7 +1213,7 @@ fn what_a_build_finds_breaks_less() {
         ("b.rs", user),
         ("c.rs", user),
         ("a.py", &script("a, b")),
-        ("b.py", "scripted_one(1)\n"),
+        ("b.py", "from a import scripted_one\nscripted_one(1)\n"),
     ];
     let change = Change::of(&old, &new);
     assert_eq!(

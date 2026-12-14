@@ -28,7 +28,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use super::{LITTLE, Overview, places};
 use crate::diff::LineKind;
 use crate::git::{FileDiff, Status};
-use crate::highlight::{self, MAX_TAGS_BYTES, Registry, TAGS_PARSE_BUDGET};
+use crate::highlight::{self, MAX_TAGS_BYTES, Registry, TAGS_PARSE_BUDGET, tested};
 use crate::navigate::{Manifest, Needed, is_major, kept_out, says_generated};
 use crate::outline::{Codebase, Group, Place, Reach, Uses};
 use crate::view::Side;
@@ -398,22 +398,26 @@ impl Evidence {
         let groups = paths.map(|path| Group::of(path, registry));
         let languages = [(paths[0], &diff.old), (paths[1], &diff.new)]
             .map(|(path, text)| registry.detect(path, text.bytes()));
-        let names = languages.map(|of| of.map_or("", highlight::Language::reads_as));
+        let names = languages.map(|of| of.map_or("", highlight::Language::name));
         let mut readers =
             [(Side::Old, &diff.old, 0), (Side::New, &diff.new, 1)].map(|(side, text, i)| {
                 let of = (paths[i], names[i]);
                 Reader::new(side, of, text, changed(diff, side))
             });
-        // What's proven of a language isn't of another that embeds it.
-        let own = languages[usize::from(!diff.new.is_empty())];
         let mut out = Self {
-            language: own.map_or("", highlight::Language::name).into(),
+            language: (if diff.new.is_empty() {
+                names[0]
+            } else {
+                names[1]
+            })
+            .into(),
             ..Self::default()
         };
-        let tested = (0..2).any(|side| {
-            let text = readers[side].text.bytes();
-            cases::may_have(paths[side], text, names[side], groups[side])
-        });
+        let sides = [diff.old.bytes(), diff.new.bytes()];
+        let marks = (0..2).any(|side| cases::may_mark(sides[side], names[side]));
+        let (groups, mut trees) = marked(groups, marks, sides, languages);
+        let tested =
+            (0..2).any(|side| cases::may_have(paths[side], sides[side], names[side], groups[side]));
         let mut found = [Vec::new(), Vec::new()];
         // The new side has code that its grammar can't read.
         let mut errors = false;
@@ -441,9 +445,8 @@ impl Evidence {
                 continue;
             }
             let text = reader.text.bytes();
-            let tree = (text.len() <= MAX_TAGS_BYTES)
-                .then(|| highlight::parse_tree(language, text, TAGS_PARSE_BUDGET, None));
-            let Some(tree) = tree.flatten() else {
+            let tree = trees[side].take().unwrap_or_else(|| parse(language, text));
+            let Some(tree) = tree else {
                 // One side alone would have all it has be new.
                 out.unread = true;
                 return out;
@@ -578,6 +581,47 @@ fn is_aside(path: &BStr) -> bool {
     let mut parts = path.rsplit(|&b| b == b'/');
     let name = parts.next().unwrap_or_default();
     name.ends_with(b".rs") && (name == b"build.rs" || parts.any(|of| of == b"examples"))
+}
+
+/// The syntax tree of `text`, in `language`, when it's read in time.
+fn parse(language: &highlight::Language, text: &[u8]) -> Option<tree_sitter::Tree> {
+    (text.len() <= MAX_TAGS_BYTES)
+        .then(|| highlight::parse_tree(language, text, TAGS_PARSE_BUDGET, None))
+        .flatten()
+}
+
+/// The trees of a file's sides, the old and the new.
+type Trees = [Option<Option<tree_sitter::Tree>>; 2];
+
+/// The sides' `groups`, by their paths, with code that a test framework
+/// marks tests on either side ([`tested`]) as tests, as its outline says.
+/// The sides, `texts` in `languages`, are read for it when either has the
+/// marks' words, by `marks`, and those trees come with it, so that each side
+/// is parsed once.
+fn marked(
+    groups: [Group; 2],
+    marks: bool,
+    texts: [&[u8]; 2],
+    languages: [Option<&highlight::Language>; 2],
+) -> ([Group; 2], Trees) {
+    let (mut marked, mut trees): (bool, Trees) = (false, [None, None]);
+    for side in (0..2).filter(|_| marks && groups.contains(&Group::Code)) {
+        let text = texts[side];
+        let language = languages[side]
+            .filter(|of| of.has_tags() && !text.is_empty() && tested::marks_tests(of.name()));
+        let Some(language) = language else {
+            continue;
+        };
+        let tree = parse(language, text);
+        marked |=
+            (tree.as_ref()).is_some_and(|tree| tested::has_tests(tree, text, language.name()));
+        trees[side] = Some(tree);
+    }
+    let groups = groups.map(|group| match group {
+        Group::Code if marked => Group::Tests,
+        group => group,
+    });
+    (groups, trees)
 }
 
 /// Whether the file at `path`, `text`, is a program people run in a

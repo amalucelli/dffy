@@ -714,6 +714,27 @@ fn outline_pages_through_a_file_with_many_items() {
     assert!(stale.text().contains("start over"), "{}", stale.text());
 }
 
+/// `groups` takes each file's group as its outline has it: code whose test
+/// framework marks tests in it is tests, whatever its name.
+#[test]
+fn outline_groups_files_by_what_their_code_says() {
+    let repo = repo();
+    let d = repo.path();
+    let tests = "public class FooTests {\n    [Fact]\n    public void A() {}\n}\n";
+    write(d, "App.Tests/FooTests.cs", tests);
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let call = server.call("outline", r#"{"groups":["tests"]}"#);
+    assert!(call.text().contains("(tests) changed"), "{}", call.text());
+    assert!(
+        call.text().contains("App.Tests/FooTests.cs"),
+        "{}",
+        call.text()
+    );
+    let code = server.call("outline", r#"{"groups":["code"]}"#);
+    assert!(!code.text().contains("FooTests"), "{}", code.text());
+}
+
 /// `outline` takes a checkpoint in place of a range, and says why a file
 /// has no items.
 #[test]
@@ -1859,7 +1880,9 @@ fn uses_repo() -> tempfile::TempDir {
     write(
         d,
         "src/a.rs",
-        &format!("fn read_all() {{\n    one();\n}}\n\nfn gone_now() {{\n    two();\n}}\n\n{moved}"),
+        &format!(
+            "fn read_all() {{\n    one();\n}}\n\npub fn gone_now() {{\n    two();\n}}\n\n{moved}"
+        ),
     );
     write(d, "src/b.rs", "fn run() {\n    one();\n}\n");
     git(d, &["add", "-A"]);
@@ -1867,18 +1890,18 @@ fn uses_repo() -> tempfile::TempDir {
     write(
         d,
         "src/a.rs",
-        "fn read_all() {\n    three();\n}\n\nfn pick_one() {\n    one();\n}\n",
+        "fn read_all() {\n    three();\n}\n\npub fn pick_one() {\n    one();\n}\n",
     );
     write(
         d,
         "src/b.rs",
-        "use crate::a::pick_one;\n\nfn run() {\n    pick_one();\n    gone_now();\n}\n",
+        "use crate::a::{gone_now, pick_one};\n\nfn run() {\n    pick_one();\n    gone_now();\n}\n",
     );
     write(d, "src/c.rs", moved);
     write(
         d,
         "tests/t.rs",
-        "#[test]\nfn it_picks() {\n    pick_one();\n}\n",
+        "use app::*;\n\n#[test]\nfn it_picks() {\n    pick_one();\n}\n",
     );
     git(d, &["add", "-A"]);
     git(d, &["commit", "-q", "-m", "change"]);
@@ -1901,8 +1924,8 @@ fn outline_says_who_uses_what_it_lists() {
     3 files (code) changed in main~1 main; in other groups: tests 1
     M src/a.rs +4 -9
       body_only function:read_all 1-3
-      new function:pick_one 5-7; used by name in src/b.rs function:run, src/b.rs, tests/t.rs function:it_picks
-      removed function:gone_now old 5-7; still used by name in src/b.rs function:run
+      new function:pick_one 5-7; used in src/b.rs function:run, src/b.rs; by name in tests/t.rs function:it_picks
+      removed function:gone_now old 5-7; still used in src/b.rs function:run, src/b.rs
       removed function:trim_end old 9-12; moved to src/c.rs 1-4
     M src/b.rs +4 -1
       body_only function:run 3-6
@@ -1911,8 +1934,8 @@ fn outline_says_who_uses_what_it_lists() {
       new function:trim_end 1-4; moved from src/a.rs old 9-12
     ");
     for says in [
-        r#""id":"function:pick_one","mark":"new","kind":"function","name":"pick_one","container":null,"side":"new","start":5,"end":7,"parent":null,"test":false,"uses":{"by_name":["src/b.rs function:run","src/b.rs","tests/t.rs function:it_picks"],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":null}}"#,
-        r#""uses":{"by_name":[],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":{"path":"src/c.rs","id":"function:trim_end","side":"new","start":1,"end":4}}"#,
+        r#""id":"function:pick_one","mark":"new","kind":"function","name":"pick_one","container":null,"side":"new","start":5,"end":7,"parent":null,"test":false,"uses":{"by_name":["src/b.rs function:run","src/b.rs","tests/t.rs function:it_picks"],"exact":[true,true,false],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":null}}"#,
+        r#""uses":{"by_name":[],"exact":[],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":{"path":"src/c.rs","id":"function:trim_end","side":"new","start":1,"end":4}}"#,
     ] {
         assert!(
             call.raw_structured().contains(says),
@@ -1936,11 +1959,19 @@ fn outline_says_who_uses_what_it_lists() {
         let call = server.call("outline", r#"{"uses":true,"paths":"src/c.rs"}"#);
         call.text().contains("src/new.rs")
     };
-    write(d, "src/c.rs", "fn trim_start() {}\n");
+    write(d, "src/c.rs", "pub fn trim_start() {}\n");
     assert!(!used(&mut server));
-    write(d, "src/new.rs", "fn f() {\n    trim_start();\n}\n");
+    write(
+        d,
+        "src/new.rs",
+        "fn f() {\n    crate::c::trim_start();\n}\n",
+    );
     assert!(used(&mut server));
-    write(d, "src/new.rs", "fn f() {\n    trim_other();\n}\n");
+    write(
+        d,
+        "src/new.rs",
+        "fn f() {\n    crate::c::trim_other();\n}\n",
+    );
     assert!(!used(&mut server));
 }
 
@@ -1952,17 +1983,18 @@ fn outline_says_what_a_removed_method_breaks() {
     let d = dir.path();
     let with_methods = |name| {
         format!(
-            "struct {name}(String);
+            "pub struct {name}(String);
 
 impl {name} {{
-    fn is_empty(&self) -> bool {{
+    pub fn is_empty(&self) -> bool {{
         self.0.is_empty()
     }}
 }}
 "
         )
     };
-    let user = "fn run(text: &Text) {\n    one();\n    text.is_empty();\n}\n";
+    let user =
+        "use crate::text::Text;\n\nfn run(text: &Text) {\n    one();\n    text.is_empty();\n}\n";
     git(d, &["init", "-q", "-b", "main"]);
     write(d, "src/text.rs", &with_methods("Text"));
     write(d, "src/user.rs", user);
@@ -1978,16 +2010,17 @@ impl {name} {{
     3 files (code) changed in the uncommitted changes
     M src/text.rs +0 -6
       removed struct:Text old 1
-        removed method:Text:is_empty old 4-6; still used by name in src/user.rs function:run (or another of its name is: the name is shared with 1 other in this change)
+        removed method:Text:is_empty old 4-6; still used by name in src/user.rs function:run
       outside, old lines: 3, 7
     M src/user.rs +1 -1
-      body_only function:run 1-4
+      body_only function:run 3-6
     ? src/zed.rs +7 -0
       new struct:Zed 1
         new method:Zed:is_empty 4-6
       outside, new lines: 3, 7
     ");
-    let says = r#""uses":{"by_name":["src/user.rs function:run"],"more":false,"ambiguous":true,"shared":1,"still_used":true,"moved":null}}"#;
+    // The call the change keeps can't be to the new one.
+    let says = r#""uses":{"by_name":["src/user.rs function:run"],"exact":[false],"more":false,"ambiguous":false,"shared":0,"still_used":true,"moved":null}}"#;
     assert!(
         call.raw_structured().contains(says),
         "{}",
@@ -2013,7 +2046,7 @@ fn outline_says_when_a_name_is_too_common_to_read_its_uses() {
     let call = server.call("outline", r#"{"uses":true,"paths":"src/types.rs"}"#);
     let line = "new method:T0:new 3; its name is too common to say who uses it\n";
     assert!(call.text().contains(line), "{}", call.text());
-    let says = r#""uses":{"by_name":[],"more":true,"ambiguous":true,"#;
+    let says = r#""uses":{"by_name":[],"exact":[],"more":true,"ambiguous":true,"#;
     assert!(
         call.raw_structured().contains(says),
         "{}",

@@ -10,7 +10,7 @@ use super::{File, Side, sources};
 use crate::cache::Cache;
 use crate::diff::{Emphasis, Hunk, Text, Whitespace, emphasize};
 use crate::git::FileDiff;
-use crate::highlight::{FileSyntax, Highlighter, HunkSyntax, Registry, Source};
+use crate::highlight::{FileSyntax, Highlighter, HunkSyntax, PARSE_BUDGET, Registry, Source};
 use crate::structural::{self, Structural, Unavailable};
 use crate::view::Spans;
 
@@ -68,7 +68,14 @@ impl Prepare<'_> {
     /// spans go to the cache.
     #[must_use]
     pub fn syntax(&self, diff: &FileDiff, store: bool) -> FileSyntax {
-        FileSyntax::new(self.grammars, sources(diff), &diff.hunks, self.cache, store)
+        FileSyntax::new(
+            self.grammars,
+            sources(diff),
+            &diff.hunks,
+            self.cache,
+            store,
+            PARSE_BUDGET,
+        )
     }
 
     /// One side prepared for highlighting, without storing its spans in the
@@ -76,7 +83,7 @@ impl Prepare<'_> {
     /// [`Highlighter::for_side`]).
     #[must_use]
     pub fn highlighter(&self, side: Source) -> Option<Highlighter> {
-        Highlighter::for_side(self.grammars, side, self.cache, false)
+        Highlighter::for_side(self.grammars, side, self.cache, false, PARSE_BUDGET)
     }
 
     /// The new side `side` prepared for highlighting from the old side's
@@ -88,7 +95,7 @@ impl Prepare<'_> {
         side: Source,
         old: Option<(&Highlighter, &Text, &[Hunk])>,
     ) -> Option<Highlighter> {
-        Highlighter::after(self.grammars, side, old, self.cache, false)
+        Highlighter::after(self.grammars, side, old, self.cache, false, PARSE_BUDGET)
     }
 
     /// The emphasis of hunk `hunk` of `diff`, and its syntax spans when

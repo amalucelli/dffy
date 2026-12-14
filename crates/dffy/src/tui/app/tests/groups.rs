@@ -18,12 +18,12 @@ const FILES: [(&str, &str, &str); 4] = [
     (
         "src/flags.rs",
         "fn flags() {}\nfn gone() {}\n",
-        "fn flags(x: u8) {}\nfn early_flags() {}\n",
+        "fn flags(x: u8) {}\npub fn early_flags() {}\n",
     ),
     (
         "src/main.rs",
         "fn main() {}\n",
-        "use flags;\n\nfn main() {\n    early_flags();\n}\n",
+        "use flags;\n\nfn main() {\n    flags::early_flags();\n}\n",
     ),
     ("tests/api.rs", "fn api() {}\n", "fn api() { 1; }\n"),
 ];
@@ -443,7 +443,7 @@ fn every_change_is_in_a_group_or_not_sorted() {
             "claude · just now",
             "▼ high Read flags early (3)",
             "M flags flags.rs",
-            "A early_flags ← main",
+            "A early_flags ← 1 use: main",
             "b main main.rs",
             "▼ low Words (1)",
             "M README.md",
@@ -701,7 +701,7 @@ fn the_key_that_stops_a_run_is_said_beside_the_rest() {
     f.app.message = None;
     let shown = f.status();
     assert!(
-        shown.contains("sorting · esc stops it · by name: used by main"),
+        shown.contains("sorting · esc stops it · used by main"),
         "{shown}"
     );
     f.key(':');
@@ -1135,7 +1135,7 @@ fn the_filter_keeps_the_groups_changes_by_file() {
         f.rows()[2..],
         [
             "M flags flags.rs",
-            "A early_flags ← main",
+            "A early_flags ← 1 use: main",
             "b main main.rs",
             "▶ low Words (1)",
             "▶ Not sorted (3)",

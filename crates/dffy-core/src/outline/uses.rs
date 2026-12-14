@@ -6,28 +6,34 @@
 //! come in any order, one read again takes the place of what it was, and a
 //! name that some file defines later is found in those read before.
 //!
-//! Names are matched, not resolved, as go to definition's are. What tells
-//! one name's uses from another's is how the code writes them and what else
-//! it names, so a use that says too little isn't counted ([`Uses::is_use`]).
+//! A use is told first by its language's rules: code that can't name an
+//! item doesn't use it ([`Seen`]), and one its file's imports, paths or
+//! scope pin to an item is that one's ([`Scope`]). What these leave open is
+//! matched by name, as go to definition's names are: how the code writes a
+//! use and what else it names tell one name's uses from another's, so one
+//! that says too little isn't counted ([`Uses::takes`]).
 
 use std::collections::BTreeSet;
 use std::hash::{Hash as _, Hasher as _};
 use std::ops::RangeInclusive;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gix::bstr::{BStr, BString};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use super::digest::{changed_lines, digest, item_digests};
-use super::{Facts, Group, Id, Item, Mark, Outline, Place, Unlisted, is_header};
+use super::{Facts, Group, Id, Item, Mark, Outline, Place, Seen, Unlisted, is_header};
 use crate::diff::LineKind;
-use crate::git::FileDiff;
+use crate::git::{FileDiff, Status};
 use crate::highlight::{DefinitionKind, Language, Registry, Twin, is_function, is_type};
 use crate::navigate::{Comments, calls, each_name, shares_definitions};
 use crate::view::Side;
+use scope::{Otherwise, Path, Pin, Scope, key};
 
 mod codebase;
 mod copied;
 mod reach;
+mod scope;
 mod silent;
 
 pub use codebase::Codebase;
@@ -37,31 +43,38 @@ pub use reach::{Reach, Reached};
 pub(crate) use silent::is_unchecked;
 pub use silent::{Risk, Silent, Silently};
 
-/// How code uses a name where it's written, and which item's code that is.
+/// How code uses a name where it's written, what its file's [`Scope`] pins
+/// it to, and which item's code that is: its bits saying how, the number of
+/// its pin past those, and its item past that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct Mention(u32);
+struct Mention(u64);
 
 impl Mention {
     /// It's a call on a line that isn't added: the change keeps it.
-    const KEPT: u32 = 1;
+    const KEPT: u64 = 1;
     /// It's called, or named by a path, as a function is.
-    const CALLED: u32 = 1 << 1;
+    const CALLED: u64 = 1 << 1;
     /// After a path's `::`.
-    const PATH: u32 = 1 << 2;
+    const PATH: u64 = 1 << 2;
     /// Through a value or a type: after `.`, `->` or a type's `::`.
-    const REACHED: u32 = 1 << 3;
+    const REACHED: u64 = 1 << 3;
     /// After a type's `::`.
-    const OF_TYPE: u32 = 1 << 4;
+    const OF_TYPE: u64 = 1 << 4;
     /// Through the value or the type that the code it's in is of.
-    const OWN: u32 = 1 << 5;
+    const OWN: u64 = 1 << 5;
     /// It's the name of the item it's in.
-    const SAME: u32 = 1 << 6;
+    const SAME: u64 = 1 << 6;
     /// The item it's in declares a local called so.
-    const LOCAL: u32 = 1 << 7;
-    /// The bits saying how.
-    const HOW: u32 = 8;
+    const LOCAL: u64 = 1 << 7;
+    /// It calls a Rust macro, `name!`, which is no function.
+    const MACRO: u64 = 1 << 8;
+    /// A path goes on past it: `name::`.
+    const SCOPES: u64 = 1 << 9;
+    /// Where its pin's number starts, from 1, and its item's.
+    const PIN: u32 = 16;
+    const ITEM: u32 = 32;
     /// The item standing for the lines outside every item.
-    const OUTSIDE: u32 = u32::MAX >> Self::HOW;
+    const OUTSIDE: u32 = u32::MAX;
 
     /// The use of a name by `item` on a line `kept` or added, with `before`
     /// it and `after` it there, in `language`.
@@ -91,17 +104,25 @@ impl Mention {
         if applied || needs_no_call(language) || calls(before, after) {
             how |= Self::CALLED;
         }
-        Self(item.map_or(Self::OUTSIDE, to_u32) << Self::HOW | how)
+        Self(u64::from(item.map_or(Self::OUTSIDE, to_u32)) << Self::ITEM | how)
     }
 
     /// The first and the last that order can have.
-    const ENDS: [Self; 2] = [Self(0), Self(u32::MAX)];
+    const ENDS: [Self; 2] = [Self(0), Self(u64::MAX)];
 
     fn item(self) -> Option<u32> {
-        Some(self.0 >> Self::HOW).filter(|&item| item != Self::OUTSIDE)
+        u32::try_from(self.0 >> Self::ITEM)
+            .ok()
+            .filter(|&item| item != Self::OUTSIDE)
     }
 
-    fn is(self, how: u32) -> bool {
+    /// The number of its pin among its file's, from 1.
+    fn pin(self) -> Option<usize> {
+        let n = (self.0 >> Self::PIN) & u64::from(u16::MAX);
+        usize::try_from(n).ok().filter(|&n| n > 0)
+    }
+
+    fn is(self, how: u64) -> bool {
         self.0 & how != 0
     }
 }
@@ -135,6 +156,10 @@ pub struct Mentions {
     digest: Option<u64>,
     /// [`item_digests`] of the outline's.
     digests: Box<[u64]>,
+    /// What its code names things by.
+    scope: Scope,
+    /// The diff adds it.
+    added: bool,
 }
 
 impl Mentions {
@@ -150,21 +175,31 @@ impl Mentions {
         };
         let language = (registry.detect(path, text.bytes()))
             .filter(|lang| lang.has_tags() && outline.unlisted != Some(Unlisted::Conflicted));
+        let mut scope = language.map(|lang| scope::Reading::of(path, text.bytes(), lang.name()));
         Self {
-            names: language.map_or_else(Box::default, |lang| names(diff, outline, lang)),
+            names: (language.zip(scope.as_mut())).map_or_else(Box::default, |(lang, scope)| {
+                names(diff, outline, lang.name(), scope)
+            }),
             runs: outline.group == Group::Tests && reach::runs_program(diff.new.bytes()),
             digest: Some(digest(diff, changed_lines(diff))),
             digests: item_digests(diff, &outline.items).into(),
             language: language.cloned(),
+            scope: scope.map(scope::Reading::finish).unwrap_or_default(),
+            added: diff.change.status == Status::Added
+                || (diff.old.is_empty() && !diff.new.is_empty()),
         }
     }
 }
 
-/// [`Mentions::names`] of `diff`'s file, in `lang`: of its code alone, where
-/// it embeds that in other text.
-fn names(diff: &FileDiff, outline: &Outline, lang: &Language) -> Box<[(u32, Mention)]> {
-    let (text, language) = (&diff.new, lang.reads_as());
-    let code = lang.code(text.bytes());
+/// [`Mentions::names`] of `diff`'s file, in `language`, each with its pin in
+/// `scope`.
+fn names(
+    diff: &FileDiff,
+    outline: &Outline,
+    language: &str,
+    scope: &mut scope::Reading,
+) -> Box<[(u32, Mention)]> {
+    let text = &diff.new;
     let mut owners = Owners::new(outline);
     // The line's owner may be another of the items it declares.
     let mut declared: FxHashSet<(usize, &[u8])> = (outline.items.iter())
@@ -176,9 +211,6 @@ fn names(diff: &FileDiff, outline: &Outline, lang: &Language) -> Box<[(u32, Ment
     let mut locals: FxHashSet<(Option<usize>, u32)> = FxHashSet::default();
     let mut read = 0;
     for (line, kept) in lines(diff, outline) {
-        if !code.contains(&text.offset(line)) {
-            continue;
-        }
         comments.skip(&text.bytes()[text.offset(read)..text.offset(line)]);
         read = line + 1;
         let bytes = text.line(line);
@@ -187,6 +219,8 @@ fn names(diff: &FileDiff, outline: &Outline, lang: &Language) -> Box<[(u32, Ment
         };
         let item = owners.of(line);
         let own = item.map(|i| named(&outline.items[i]).as_bytes());
+        let owner = item.map(|i| &outline.items[i]);
+        let in_module = owner.filter(|of| of.id.kind == DefinitionKind::Module);
         each_name(code, language, |word, at| {
             let word = &code[at..at + word.len() + mark_after(code, at + word.len(), language)];
             if declared.remove(&(line, word)) {
@@ -207,6 +241,23 @@ fn names(diff: &FileDiff, outline: &Outline, lang: &Language) -> Box<[(u32, Ment
                 let bare = !by.is(Mention::REACHED | Mention::PATH);
                 if bare && !locals.is_empty() && locals.contains(&(item, hash(word))) {
                     by.0 |= Mention::LOCAL;
+                }
+                let bang = after.strip_prefix(b"!");
+                if language == "rust" && bang.is_some_and(|rest| !rest.starts_with(b"=")) {
+                    by.0 |= Mention::MACRO;
+                }
+                if after.starts_with(b"::") && !after.starts_with(b"::<") {
+                    by.0 |= Mention::SCOPES;
+                }
+                let site = scope::Site {
+                    word,
+                    before,
+                    container: owner.and_then(|of| of.id.container.as_deref()),
+                    within: owner.map_or(&[][..], |of| &*of.within),
+                    module: in_module.map(|of| &*of.id.name),
+                };
+                if let Some(pin) = scope.pin(&site) {
+                    by.0 |= u64::from(pin) << Mention::PIN;
                 }
                 out.push((hash(word), by));
                 let its = item.and_then(|i| outline.items[i].id.container.as_deref());
@@ -363,6 +414,9 @@ pub struct User<'a> {
     /// The item it is, by its index in [`Outline::items`]; `None` for the
     /// file's lines outside every item.
     pub item: Option<usize>,
+    /// Its language's rules say what it uses is the item, by an import, a
+    /// path or what's in its scope: it isn't matched by name.
+    pub exact: bool,
 }
 
 /// The other end of a move.
@@ -390,8 +444,29 @@ pub struct Uses {
     mentions: BTreeSet<(u32, u32, Mention)>,
     /// The items, by the [`hash`] of their names.
     names: BTreeSet<(u32, u32, u32)>,
+    /// By the [`hash`] of a name, how many of [`Uses::names`] and of
+    /// [`Uses::mentions`] have it: what [`Uses::common`] asks of every item.
+    counts: FxHashMap<u32, [u32; 2]>,
     /// Those that may have moved, by [`Def::moves`].
     texts: BTreeSet<(u64, u32, u32)>,
+    /// The files, by the [`key`] of each of [`Scope::homes`].
+    homes: BTreeSet<(u64, u32)>,
+    /// What files give on under another name, by the [`key`] of that name,
+    /// with the file and the index of the alias in its [`Scope::aliases`].
+    aliases: BTreeSet<(u64, u32, u32)>,
+    /// By a file and the number of one of its pins, what [`Uses::through_aliases`]
+    /// says of the pin's paths, once asked. Which these are hangs on every
+    /// file's aliases and homes, so a file put in or taken out empties it.
+    followed: Mutex<FxHashMap<(u32, usize), Arc<Followed>>>,
+}
+
+/// The whole names a pin's paths come to through the files' re-exports, and
+/// whether a name none of them is is known not to be what it's of.
+#[derive(Debug)]
+struct Followed {
+    /// The [`key`]s of the names, in the order they're followed.
+    keys: Box<[u64]>,
+    known: bool,
 }
 
 /// An item: its file's id, and its index there.
@@ -416,6 +491,10 @@ struct File {
 
 /// What's kept of an item.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is so or not on its own"
+)]
 struct Def {
     /// [`hash`]es.
     name: u32,
@@ -440,12 +519,35 @@ struct Def {
     twin: Option<Twin>,
     /// Its one of [`Mentions::digests`].
     digest: u64,
+    /// The [`key`]s of its whole names, as its file's homes have it.
+    keys: Box<[u64]>,
+    seen: Seen,
+    exported: bool,
+    /// The [`key`] of its inline modules' names, in Rust.
+    module: u64,
+    rust: bool,
 }
 
 impl Def {
     /// What's kept of `item`, which has `digest`, of a file called, and in a
-    /// folder called, `within`.
-    fn new(item: &Item, digest: u64, within: [&[u8]; 2]) -> Self {
+    /// folder called, `within`, whose naming is `scope`.
+    fn new(item: &Item, digest: u64, within: [&[u8]; 2], scope: &Scope) -> Self {
+        let mut tail: Vec<u32> = (item.within.iter()).map(|n| hash(n.as_bytes())).collect();
+        let module = key(&tail);
+        let container = item.id.container.as_deref();
+        if let Some(of) = container.filter(|of| item.within.last().map(|n| &**n) != Some(*of)) {
+            tail.push(hash(of.as_bytes()));
+        }
+        tail.push(hash(named(item).as_bytes()));
+        let default = (container.is_none() && scope.default == Some(hash(named(item).as_bytes())))
+            .then(|| hash(b"default"));
+        let mut keys = Vec::new();
+        for home in &scope.homes {
+            keys.push(key(&[&home[..], &tail].concat()));
+            if let Some(default) = default {
+                keys.push(key(&[&home[..], &[default]].concat()));
+            }
+        }
         let one_side = matches!(item.mark, Some(Mark::New | Mark::Removed));
         let what = || {
             let mut hasher = FxHasher::default();
@@ -473,11 +575,37 @@ impl Def {
                 .then(|| Box::new(item.id.clone())),
             twin: item.twin,
             digest,
+            keys: keys.into(),
+            seen: item.seen,
+            exported: item.exported,
+            module,
+            rust: scope.rust,
         }
     }
 
     fn removed(&self) -> bool {
         self.mark == Some(Mark::Removed)
+    }
+
+    /// Whether it may be what `by` names, as Rust says: a macro's call
+    /// (`name!`) calls only a macro, a module is named only in a path, a
+    /// path goes on past no value, and a closure the code declares is what
+    /// it calls by the closure's name.
+    fn is_named_so(&self, by: Mention) -> bool {
+        let module = self.kind == DefinitionKind::Module && self.rust;
+        let value = is_function(self.kind)
+            || matches!(
+                self.kind,
+                DefinitionKind::Constant
+                    | DefinitionKind::Static
+                    | DefinitionKind::Variable
+                    | DefinitionKind::Field
+            );
+        let shadowed = by.is(Mention::LOCAL) && is_function(self.kind) && self.container.is_none();
+        (!by.is(Mention::MACRO) || self.kind == DefinitionKind::Macro)
+            && (!module || by.is(Mention::SCOPES | Mention::PATH))
+            && !(self.rust && value && by.is(Mention::SCOPES))
+            && !shadowed
     }
 }
 
@@ -496,7 +624,7 @@ impl File {
         Self {
             header: is_header(path.as_ref()),
             items: items
-                .map(|(item, digest)| Def::new(item, digest, within))
+                .map(|(item, digest)| Def::new(item, digest, within, &mentions.scope))
                 .collect(),
             mentions,
             within: within.map(hash),
@@ -507,10 +635,7 @@ impl File {
     }
 
     fn language(&self) -> &str {
-        self.mentions
-            .language
-            .as_ref()
-            .map_or("", Language::reads_as)
+        self.mentions.language.as_ref().map_or("", Language::name)
     }
 }
 
@@ -526,6 +651,26 @@ fn all<K: Copy, T>(key: K, [first, last]: [T; 2]) -> RangeInclusive<(K, u32, T)>
 
 const ITEMS: [u32; 2] = [0, u32::MAX];
 
+/// Which of a name's [`Uses::counts`].
+const NAMES: usize = 0;
+const USES: usize = 1;
+
+/// How many re-exports a whole name is followed through, one after another
+/// and in all.
+const HOPS: usize = 4;
+const MOST_FOLLOWED: usize = 64;
+
+/// What a use's pin says of a definition with its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// It's the definition.
+    Yes,
+    /// It isn't.
+    No,
+    /// It may be: matched by name.
+    Maybe,
+}
+
 /// Past this many items with one text, none says where it moved, and past
 /// this many others with one name, it's ambiguous and not still used: each
 /// would be told from all the others anew.
@@ -539,16 +684,29 @@ impl Uses {
     /// Takes in the file at `path`, in place of what it was before.
     pub fn put(&mut self, path: BString, outline: &Outline, mentions: Mentions) {
         self.remove(path.as_ref());
+        self.forget_followed();
         let next = to_u32(self.files.len());
         let id = *self.ids.entry(path.clone()).or_insert(next);
         if id == next {
             self.files.push(None);
         }
         let file = File::new(path, outline, mentions);
-        (self.mentions).extend(file.mentions.names.iter().map(|&(name, by)| (name, id, by)));
+        for &(name, by) in &file.mentions.names {
+            if self.mentions.insert((name, id, by)) {
+                self.count(name, USES, true);
+            }
+        }
         for (i, def) in (0..).zip(&file.items) {
-            self.names.insert((def.name, id, i));
+            if self.names.insert((def.name, id, i)) {
+                self.count(def.name, NAMES, true);
+            }
             self.texts.extend(def.moves.map(|text| (text, id, i)));
+        }
+        let scope = &file.mentions.scope;
+        self.homes
+            .extend(scope.homes.iter().map(|home| (key(home), id)));
+        for (i, (from, _)) in (0..).zip(&scope.aliases) {
+            self.aliases.insert((key(from), id, i));
         }
         self.files[id as usize] = Some(file);
     }
@@ -561,14 +719,26 @@ impl Uses {
         let Some(file) = self.files[id as usize].take() else {
             return;
         };
+        self.forget_followed();
         for &(name, by) in &file.mentions.names {
-            self.mentions.remove(&(name, id, by));
+            if self.mentions.remove(&(name, id, by)) {
+                self.count(name, USES, false);
+            }
         }
         for (i, def) in (0..).zip(&file.items) {
-            self.names.remove(&(def.name, id, i));
+            if self.names.remove(&(def.name, id, i)) {
+                self.count(def.name, NAMES, false);
+            }
             if let Some(text) = def.moves {
                 self.texts.remove(&(text, id, i));
             }
+        }
+        let scope = &file.mentions.scope;
+        for home in &scope.homes {
+            self.homes.remove(&(key(home), id));
+        }
+        for (i, (from, _)) in (0..).zip(&scope.aliases) {
+            self.aliases.remove(&(key(from), id, i));
         }
     }
 
@@ -581,21 +751,44 @@ impl Uses {
         let Some((at, def)) = self.def(path, item) else {
             return Vec::new();
         };
-        let mut users: Vec<_> = (self.users(at, def))
-            .filter_map(|(file, by)| {
+        let mut users: Vec<_> = (self.taken(at, def))
+            .filter_map(|(file, by, exact)| {
                 let path: &BStr = self.file(file)?.path.as_ref();
                 // Those outside every item last.
-                Some((file == at.0, path, by.item().is_none(), by.item()))
+                Some((file == at.0, path, by.item().is_none(), by.item(), !exact))
             })
             .collect();
+        // Of one that uses it several ways, the exact one stays.
         users.sort_unstable();
-        users.dedup();
+        users.dedup_by_key(|&mut (own, path, outside, item, _)| (own, path, outside, item));
         (users.into_iter())
-            .map(|(_, path, _, item)| User {
+            .map(|(_, path, _, item, unsure)| User {
                 path,
                 item: item.map(|i| i as usize),
+                exact: !unsure,
             })
             .collect()
+    }
+
+    /// Whether item `item` of `path`, in a file of code, is there for its
+    /// tests: a test, or what only tests use, as [`Uses::used_by`] tells.
+    #[must_use]
+    pub fn is_for_tests(&self, path: &BStr, item: usize) -> bool {
+        let Some((at, def)) = self.def(path, item) else {
+            return false;
+        };
+        if self.file(at.0).is_none_or(|file| file.tests) {
+            return false;
+        }
+        let mut users = self.users(at, def).peekable();
+        def.test || (users.peek().is_some() && users.all(|(file, by)| self.is_tests(file, by)))
+    }
+
+    /// Whether the diff adds the file at `path`, whose [`Uses::shown_first`]
+    /// is then what it gives other files.
+    #[must_use]
+    pub fn is_added(&self, path: &BStr) -> bool {
+        (self.ids.get(path).and_then(|&id| self.file(id))).is_some_and(|file| file.mentions.added)
     }
 
     /// A hash of the changes of the file at `path`, for telling later
@@ -691,22 +884,41 @@ impl Uses {
     /// its uses: a new item that another file uses shows too, unless the
     /// name is ambiguous or only tests of other code use it, and one that
     /// moved doesn't, unless it's removed and still used.
+    ///
+    /// Of a file the diff adds, what it gives other files shows: what they
+    /// use, and what its language exports ([`Uses::exports`]). The rest is
+    /// what only it uses.
     #[must_use]
     pub fn shown_first(&self, path: &BStr, outline: &Outline) -> Vec<bool> {
+        let added = self.is_added(path);
         outline.first(|i, item| match (item.mark, self.def(path, i)) {
             (Some(Mark::New), Some((at, def))) => {
                 let tests = self.file(at.0).is_some_and(|file| file.tests);
-                !self.ambiguous(at, def)
-                    && self.other_end(at, def).is_none()
-                    && self
-                        .users(at, def)
-                        .any(|(file, by)| file != at.0 && (tests || !self.is_tests(file, by)))
+                let moved = self.other_end(at, def).is_some();
+                let used = || {
+                    !self.ambiguous(at, def)
+                        && self
+                            .users(at, def)
+                            .any(|(file, by)| file != at.0 && (tests || !self.is_tests(file, by)))
+                };
+                !moved && ((added && self.exports(at, def)) || used())
             }
             (Some(Mark::Removed), Some((at, def))) => {
                 self.other_end(at, def).is_none() || self.outlived(at, def)
             }
             (mark, _) => matches!(mark, Some(Mark::DeclarationChanged | Mark::Removed)),
         })
+    }
+
+    /// Whether item `at`, `def`, is one its language gives other files, and
+    /// so is each type or module it's in: what runs unnamed, as a trait's
+    /// method in an `impl`, isn't given for itself.
+    fn exports(&self, at: At, def: &Def) -> bool {
+        let up = |item: &u32| self.def_at((at.0, *item))?.parent;
+        def.exported
+            && !def.facts.is(Facts::UNNAMED)
+            && std::iter::successors(def.parent, up)
+                .all(|item| self.def_at((at.0, item)).is_some_and(|of| of.exported))
     }
 
     /// Whether `by`, in file `file`, is in a test.
@@ -731,32 +943,278 @@ impl Uses {
     /// Whether more of the changed code has `name` than is read for each of
     /// the items that do.
     fn common(&self, name: u32) -> bool {
+        let [items, uses] = self.counts.get(&name).copied().unwrap_or_default();
         // Past this many, each is asked of a handful of uses.
-        let items = self.names.range(all(name, ITEMS)).take(1 << 10).count();
-        let mut uses = self.mentions.range(all(name, Mention::ENDS));
-        uses.nth(MOST_READ / items.max(1)).is_some()
+        let items = (items as usize).min(1 << 10);
+        uses as usize > MOST_READ / items.max(1)
+    }
+
+    fn forget_followed(&mut self) {
+        (self.followed.get_mut())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Counts one more, or one fewer when not `up`, of [`Uses::counts`]'
+    /// `which` for `name`.
+    fn count(&mut self, name: u32, which: usize, up: bool) {
+        let counts = self.counts.entry(name).or_default();
+        if up {
+            counts[which] += 1;
+        } else {
+            counts[which] -= 1;
+            if *counts == [0, 0] {
+                self.counts.remove(&name);
+            }
+        }
     }
 
     /// The uses of item `at`, `def`, each with its file; none of a common
     /// name's.
     fn users(&self, at: At, def: &Def) -> impl Iterator<Item = (u32, Mention)> {
+        self.taken(at, def).map(|(file, by, _)| (file, by))
+    }
+
+    /// [`Uses::users`], each with whether its language's rules say it's of
+    /// the item, which isn't then matched by name.
+    fn taken(&self, at: At, def: &Def) -> impl Iterator<Item = (u32, Mention, bool)> {
         let read = if self.common(def.name) { 0 } else { usize::MAX };
         (self.mentions.range(all(def.name, Mention::ENDS)))
             .take(read)
-            .map(|&(_, file, by)| (file, by))
-            .filter(move |&by| self.is_use(at, def, by))
+            .filter_map(move |&(_, file, by)| Some((file, by, self.takes(at, def, (file, by))?)))
     }
 
     /// Whether `by`, in file `from`, which has the name of item `at`,
-    /// `def`, uses it. A call on a line the change keeps does only if the
-    /// change is to the item's declaration, which the call has to agree
-    /// with, or removes the item.
-    fn is_use(&self, at: At, def: &Def, (from, by): (u32, Mention)) -> bool {
+    /// `def`, uses it, and if so whether its language's rules say it does:
+    /// `None` when it doesn't. A call on a line the change keeps does only
+    /// if the change is to the item's declaration, which the call has to
+    /// agree with, or removes the item.
+    ///
+    /// Code that can't name the item doesn't use it, nor does a use its
+    /// file's imports, paths or scope pin to another. One they pin to
+    /// nothing in particular is matched by name ([`Uses::may_mean`]).
+    fn takes(&self, at: At, def: &Def, (from, by): (u32, Mention)) -> Option<bool> {
         let breaks = matches!(def.mark, Some(Mark::DeclarationChanged | Mark::Removed));
-        (breaks || !by.is(Mention::KEPT))
+        let plain = (breaks || !by.is(Mention::KEPT))
             && !by.is(Mention::SAME)
             && !self.is_its_own(at, def, (from, by))
-            && self.may_mean(at, def, (from, by))
+            && self.can_name(from, at, def)
+            && def.is_named_so(by);
+        if !plain {
+            return None;
+        }
+        match self.verdict(at, def, (from, by)) {
+            Verdict::No => None,
+            Verdict::Yes => Some(!self.pinned_elsewhere(at, def, (from, by))),
+            Verdict::Maybe => (!self.pinned_elsewhere(at, def, (from, by))
+                && self.may_mean(at, def, (from, by)))
+            .then_some(false),
+        }
+    }
+
+    /// Whether code of file `from` may name item `at`, `def`, as its
+    /// language says who sees it.
+    fn can_name(&self, from: u32, at: At, def: &Def) -> bool {
+        if from == at.0 || def.seen == Seen::Anywhere {
+            return true;
+        }
+        let (Some(here), Some(there)) = (self.file(from), self.file(at.0)) else {
+            return false;
+        };
+        let (mine, its) = (&here.mentions.scope, &there.mentions.scope);
+        match def.seen {
+            Seen::Anywhere => true,
+            Seen::File => false,
+            Seen::Package => mine.package.is_none() || mine.package == its.package,
+            Seen::Crate => {
+                mine.package.is_none() || its.package.is_none() || mine.package == its.package
+            }
+            // Outside Cargo's layout, what module a file is isn't known.
+            Seen::Module | Seen::Parent => match (&mine.module, &its.module) {
+                (Some(user), Some(own)) => {
+                    let up = usize::from(def.seen == Seen::Parent);
+                    user.starts_with(&own[..own.len().saturating_sub(up).max(1)])
+                }
+                _ => true,
+            },
+        }
+    }
+
+    /// What the pin of `by`, in file `from`, says of item `at`, `def`.
+    fn verdict(&self, at: At, def: &Def, (from, by): (u32, Mention)) -> Verdict {
+        let (Some(here), Some(there)) = (self.file(from), self.file(at.0)) else {
+            return Verdict::No;
+        };
+        let pins = &here.mentions.scope.pins;
+        let Some((n, pin)) = by.pin().and_then(|n| Some((n, pins.get(n - 1)?))) else {
+            return Verdict::Maybe;
+        };
+        let (mine, its) = (&here.mentions.scope.package, &there.mentions.scope.package);
+        let same_package = mine.is_some() && mine == its;
+        // A local may have a value's name, and a closure a function's, but
+        // nothing a type's.
+        let called = by.is(Mention::CALLED) && !by.is(Mention::LOCAL);
+        match pin {
+            Pin::Outside => Verdict::No,
+            Pin::Member if def.container.is_none() => Verdict::No,
+            Pin::Member => Verdict::Maybe,
+            Pin::Here { module } => {
+                let home = if here.language() == "go" {
+                    same_package
+                } else {
+                    from == at.0
+                };
+                let rust = here.language() == "rust";
+                if !home || (rust && (def.container.is_some() || def.module != *module)) {
+                    return Verdict::No;
+                }
+                if def.container.is_none()
+                    && (is_type(def.kind) || (is_function(def.kind) && called))
+                {
+                    Verdict::Yes
+                } else {
+                    Verdict::Maybe
+                }
+            }
+            Pin::Named {
+                paths,
+                otherwise,
+                foreign,
+                in_module,
+            } => {
+                if (*foreign && same_package) || (*in_module && def.container.is_some()) {
+                    return Verdict::No;
+                }
+                // A local may have an imported function's name, in code
+                // that isn't the import's, and a field a method's.
+                let alone = !by.is(Mention::PATH) && by.item().is_some();
+                let shadowed = alone && is_function(def.kind) && !called;
+                let followed = self.followed((from, n), paths);
+                if followed.keys.iter().any(|key| def.keys.contains(key)) {
+                    return if shadowed {
+                        Verdict::Maybe
+                    } else {
+                        Verdict::Yes
+                    };
+                }
+                let known = followed.known;
+                let crate_of = there.mentions.scope.module.as_ref().map(|module| module[0]);
+                let elsewhere = || {
+                    let its = |path: &Path| crate_of.is_some_and(|of| path.first() != Some(&of));
+                    paths.iter().all(|path| its(path) && !self.is_aliased(path))
+                };
+                match otherwise {
+                    Otherwise::ByName => Verdict::Maybe,
+                    Otherwise::NotIfKnown if !known => Verdict::Maybe,
+                    Otherwise::NotInOtherCrate if !elsewhere() => Verdict::Maybe,
+                    Otherwise::NotIfKnown | Otherwise::Not | Otherwise::NotInOtherCrate => {
+                        Verdict::No
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`Followed`] of the pin `paths`, file `pin.0`'s number `pin.1`: the
+    /// paths in turn, sharing [`MOST_FOLLOWED`].
+    fn followed(&self, pin: (u32, usize), paths: &[Path]) -> Arc<Followed> {
+        let all = || self.followed.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(followed) = all().get(&pin) {
+            return Arc::clone(followed);
+        }
+        let (mut keys, mut known, mut budget) = (Vec::new(), true, MOST_FOLLOWED);
+        for path in paths {
+            known &= self.through_aliases(path, HOPS, &mut budget, &mut keys);
+        }
+        let out = Arc::new(Followed {
+            keys: keys.into(),
+            known,
+        });
+        all().insert(pin, Arc::clone(&out));
+        out
+    }
+
+    /// Adds the [`key`]s of whole name `path` and of those the files'
+    /// re-exports make of it, `hops` deep, to `keys`; and says whether each
+    /// way ends at a file of the diff, which says its own names. `budget` is
+    /// how many re-exports are followed at most.
+    fn through_aliases(
+        &self,
+        path: &[u32],
+        hops: usize,
+        budget: &mut usize,
+        keys: &mut Vec<u64>,
+    ) -> bool {
+        keys.push(key(path));
+        let (mut went, mut known) = (false, true);
+        for at in (1..=path.len()).rev().filter(|_| hops > 0) {
+            for from in [
+                key(&path[..at]),
+                key(&[&path[..at], &[scope::star()]].concat()),
+            ] {
+                for &(_, file, i) in self
+                    .aliases
+                    .range((from, 0, 0)..=(from, u32::MAX, u32::MAX))
+                {
+                    if *budget == 0 {
+                        return false;
+                    }
+                    *budget -= 1;
+                    let aliases = self.file(file).map(|f| &f.mentions.scope.aliases);
+                    let Some((_, to)) = aliases.and_then(|all| all.get(i as usize)) else {
+                        continue;
+                    };
+                    went = true;
+                    let next = [&to[..], &path[at..]].concat();
+                    known &= self.through_aliases(&next, hops - 1, budget, keys);
+                }
+            }
+        }
+        if !went {
+            let home = key(&path[..1.min(path.len())]);
+            known = self
+                .homes
+                .range((home, 0)..=(home, u32::MAX))
+                .next()
+                .is_some();
+        }
+        known
+    }
+
+    /// Whether a file of the diff gives on what whole name `path` or one it
+    /// starts with is, under that name.
+    fn is_aliased(&self, path: &[u32]) -> bool {
+        (1..=path.len()).any(|at| {
+            [
+                key(&path[..at]),
+                key(&[&path[..at], &[scope::star()]].concat()),
+            ]
+            .into_iter()
+            .any(|from| {
+                (self
+                    .aliases
+                    .range((from, 0, 0)..=(from, u32::MAX, u32::MAX)))
+                .next()
+                .is_some()
+            })
+        })
+    }
+
+    /// Whether the pin of `by`, in file `from`, which has the name of item
+    /// `at`, `def`, says it's another item of the name.
+    fn pinned_elsewhere(&self, at: At, def: &Def, (from, by): (u32, Mention)) -> bool {
+        if by.pin().is_none() {
+            return false;
+        }
+        // A re-export is its definition's other name.
+        let reexport = |of: &Def| of.kind == DefinitionKind::Reexport;
+        (self.others(at, def).take(MOST_ALIKE + 1)).any(|(other, of)| {
+            !self.is_same((at, def), (other, of))
+                && (!reexport(of) || reexport(def))
+                && self.can_name(from, other, of)
+                && of.is_named_so(by)
+                && self.verdict(other, of, (from, by)) == Verdict::Yes
+        })
     }
 
     /// Whether `by` is in item `at`, `def`, or around it, or is the type's
@@ -878,10 +1336,20 @@ impl Uses {
     }
 
     /// How many of the others that make item `at`, `def`, ambiguous there
-    /// are, counted up to `most`. A name more than [`MOST_ALIKE`] others
-    /// have counts as many more than that.
+    /// are, counted up to `most`: those that a use of it its language's
+    /// rules don't tell may mean instead. A name more than [`MOST_ALIKE`]
+    /// others have counts as many more than that.
     fn shared(&self, at: At, def: &Def, most: usize) -> usize {
         let end = self.other_end(at, def);
+        // A common name's uses aren't read: any of the others may be meant.
+        let common = self.common(def.name);
+        let unsure: Vec<(u32, Mention)> = (self.taken(at, def))
+            .filter(|&(.., exact)| !exact)
+            .map(|(file, by, _)| (file, by))
+            .collect();
+        if unsure.is_empty() && !common {
+            return 0;
+        }
         let others = (self.others(at, def))
             .filter(|(_, of)| !of.reexports || def.kind == DefinitionKind::Reexport);
         let mut out = 0;
@@ -892,7 +1360,8 @@ impl Uses {
             }
             let another = !self.is_same((at, def), (other, of))
                 && Some(other) != end
-                && (def.removed() || !of.removed());
+                && (def.removed() || !of.removed())
+                && (common || unsure.iter().any(|&by| self.takes(other, of, by).is_some()));
             out += usize::from(another);
             if out == most {
                 break;

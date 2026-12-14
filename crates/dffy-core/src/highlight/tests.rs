@@ -11,6 +11,12 @@ fn lang(name: &str) -> &'static Language {
     GRAMMARS.named(name).expect("a bundled language")
 }
 
+/// [`super::parse`] with no deadline, so no result depends on how busy the
+/// machine is.
+fn parse(lang: &Language, source: &[u8]) -> Option<Parsed> {
+    super::parse(lang, source, Duration::MAX)
+}
+
 /// The text with each run wrapped as `<role>text</>`, line by line.
 fn markup(text: &Text, spans: &Spans) -> String {
     let mut out = String::new();
@@ -47,22 +53,10 @@ fn detect(path: &str, content: &str) -> Option<&'static str> {
         .map(Language::name)
 }
 
-/// An Astro component's script is TypeScript's colors, and its template
-/// stays plain, with its tokens split as text's are.
-#[test]
-fn astro_highlights_its_script_alone() {
-    let source = "---\nconst a = \"b\";\n---\n<p>const c = \"d\";</p>\n";
-    assert_eq!(
-        highlight("astro", source),
-        "---\n<keyword>const</> a <operator>=</> <string>\"b\"</><punctuation>;</>\n---\n<p>const c = \"d\";</p>\n"
-    );
-    assert_eq!(detect("src/pages/index.astro", ""), Some("astro"));
-}
-
 #[test]
 fn every_bundled_query_compiles() {
     let grammars = Registry::builtin();
-    assert_eq!(grammars.languages().len(), 31);
+    assert_eq!(grammars.languages().len(), 30);
     for lang in grammars.languages() {
         assert!(lang.compiled().is_some(), "{}", lang.name());
     }
@@ -571,11 +565,7 @@ fn oversized_sides_are_not_parsed() {
 /// A small file in each bundled language, without parse errors, using the
 /// constructs its grammar's external scanner handles (heredocs, raw and
 /// template strings, indentation, comments that nest).
-const SOURCES: [(&str, &str); 31] = [
-    (
-        "astro",
-        "---\nimport Card from \"./Card.astro\";\nconst { title } = Astro.props;\nconst names = [`a ${title}`, \"b\"];\n---\n<main>\n  {names.map((name) => <Card title={name} />)}\n</main>\n",
-    ),
+const SOURCES: [(&str, &str); 30] = [
     (
         "bash",
         "#!/bin/sh\n# build it\nset -eu\nname=\"${1:-dffy}\"\nfor f in *.rs; do\n\techo \"$f: $(wc -l < \"$f\")\"\ndone\ncat <<EOF\nhello $name\nEOF\nif [ -n \"$name\" ]; then\n  exit 0\nfi\n",
@@ -749,7 +739,7 @@ fn check_reparse(name: &str, old: &str, new: &str, options: &Options) -> Result<
     let hunks = crate::diff::hunks(&old, &new, options);
     let parsed = parse(lang(name), old.bytes()).ok_or("old side doesn't parse")?;
     let fresh = parse(lang(name), new.bytes()).ok_or("new side doesn't parse")?;
-    let reparsed = parsed.reparse(&old, &new, &hunks).ok_or("reparse failed")?;
+    let reparsed = (parsed.reparse(&old, &new, &hunks, Duration::MAX)).ok_or("reparse failed")?;
     if reparsed.spans(&new, 0..new.len()) != fresh.spans(&new, 0..new.len()) {
         return Err("spans differ".to_owned());
     }
@@ -827,7 +817,8 @@ fn a_side_prepared_after_the_old_one_matches_it_prepared_alone() {
         text,
         id: None,
     };
-    let old_h = Highlighter::for_side(&GRAMMARS, side("a.c", &old), None, false).expect("c");
+    let alone = |side| Highlighter::for_side(&GRAMMARS, side, None, false, Duration::MAX);
+    let old_h = alone(side("a.c", &old)).expect("c");
     assert!(old_h.can_seed());
     for path in ["a.c", "a.rs"] {
         let new_side = side(path, &new);
@@ -837,8 +828,9 @@ fn a_side_prepared_after_the_old_one_matches_it_prepared_alone() {
             Some((&old_h, &old, &hunks)),
             None,
             false,
+            Duration::MAX,
         );
-        let alone = Highlighter::for_side(&GRAMMARS, new_side, None, false);
+        let alone = alone(new_side);
         let all = 0..new.len();
         assert_eq!(
             after.map(|h| h.spans(&new, all.clone())),

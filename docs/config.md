@@ -120,8 +120,6 @@ The sources are `default`, `config`, `last used` and `flag`. They're comments, s
 | `$XDG_CONFIG_HOME/dffy/config` | Your settings. dffy only reads it. |
 | `$XDG_CONFIG_HOME/dffy/themes/` | Your themes. |
 | `$XDG_STATE_HOME/dffy/state` | Remembered viewer settings, and whether the first-run tip was shown. |
-| `$XDG_STATE_HOME/dffy/checks.json` | The [checks](checks.md) you agreed to run, by repository. Delete it to be asked again. |
 | `dffy/asked.json` in the git directory | [What you asked your coding agent for](asked.md), in each working tree. `dffy asked rm --all` deletes it. |
-| git's config, `dffy.check` | The [checks](checks.md) of a repository. They aren't in dffy's config file, as each repository has its own. |
 | `$XDG_CACHE_HOME/dffy/` | Results that are slow to compute: rename passes, and highlighting and syntax diffs of large files. Shared by every dffy process, trimmed to `cache-size`. Safe to delete. |
 | `$XDG_RUNTIME_DIR/dffy/` | dffyd's sockets: the [watch broker's](watch.md#dffyd) and the [control API's](control.md). |

@@ -565,7 +565,7 @@ fn highlight_timings() {
     let screen = first..(first + 60).min(text.len());
     // Before any other parse, so the allocator has no freed pages to reuse.
     let before = rss();
-    let Some(parsed) = highlight::parse(c, text.bytes()) else {
+    let Some(parsed) = highlight::parse(c, text.bytes(), highlight::PARSE_BUDGET) else {
         eprintln!("fair.c: the parse ran past its budget; run `task test:kernel`");
         return;
     };
@@ -573,7 +573,7 @@ fn highlight_timings() {
         "fair.c tree: about {} bytes of memory per byte of source",
         rss().saturating_sub(before) / text.bytes().len()
     );
-    let parse = best(&mut || highlight::parse(c, text.bytes()).is_some());
+    let parse = best(&mut || highlight::parse(c, text.bytes(), highlight::PARSE_BUDGET).is_some());
     let screens: Vec<usize> = fair.hunks.iter().step_by(7).map(|h| h.new_start).collect();
     let full = parsed.spans(text, 0..text.len());
     for &start in &screens {
@@ -593,19 +593,24 @@ fn highlight_timings() {
     let id = fair.change.new.and_then(|s| s.id());
     let miss = best(&mut || {
         std::fs::remove_dir_all(cache_dir.path()).ok();
-        Highlighter::prepare(c, text, id, Some(&cache), true).is_some()
+        Highlighter::prepare(c, text, id, Some(&cache), true, highlight::PARSE_BUDGET).is_some()
     });
     // Without storing, so a missing entry (the last miss ran past the
     // budget) parses and doesn't count as a hit.
-    let hit = best(
-        &mut || match Highlighter::prepare(c, text, id, Some(&cache), false) {
-            Some(h @ Highlighter::Cached(..)) => {
-                drop(h.spans(text, screen.clone()));
-                true
-            }
-            _ => false,
-        },
-    );
+    let hit = best(&mut || match Highlighter::prepare(
+        c,
+        text,
+        id,
+        Some(&cache),
+        false,
+        highlight::PARSE_BUDGET,
+    ) {
+        Some(h @ Highlighter::Cached(..)) => {
+            drop(h.spans(text, screen.clone()));
+            true
+        }
+        _ => false,
+    });
     let (bytes, _) = cache.usage().expect("usage");
     eprintln!(
         "fair.c ({} KB, {} lines): parse {}, first screen {}, whole file {}; \

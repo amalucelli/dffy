@@ -17,7 +17,6 @@ pub(super) mod split;
 mod telling;
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -33,12 +32,12 @@ use self::place::Place;
 pub(super) use self::telling::Telling;
 use super::decisions::raised::{self, Carried, Pinned, Raised, Within};
 use super::decisions::settle::{self, Code};
-use super::decisions::{self, Decision, Read};
+use super::decisions::{Decision, Read};
 use super::kept::{self, Kept};
 use super::readers::Reader;
 use super::request::Reading;
 use super::took::Took;
-use super::{Entry, Grouping, Job, State, Subject, What, answer, hash, having};
+use super::{Entry, Grouping, Job, State, Subject, What, answer, having};
 use crate::plugin::json::Value;
 use crate::review;
 use crate::review::model::Comments;
@@ -85,6 +84,9 @@ pub(crate) struct Summary {
     /// What an earlier run raised, and this one didn't though it read the
     /// same files: still to be decided.
     unsaid: Vec<Raised>,
+    /// What an earlier run raised whose code was gone as this one read the
+    /// change: no longer to be decided.
+    gone: Vec<Raised>,
     /// How many more it raised, which can't be shown.
     lost: usize,
     /// The files that it was to read, by path, and those of them that it
@@ -510,16 +512,16 @@ impl Summary {
     /// Adds what's to decide by `earlier`, a run before, unless this one
     /// says it too, as it follows that ([`Summary::follow`]): of files that
     /// nobody read all of now it's as it was, of the others it's left
-    /// unsaid, and what's gone from `code` is said to be.
+    /// unsaid, and what's gone from `code` is no longer to decide.
     pub(super) fn keep_of(&mut self, earlier: &Self, code: &mut Code) {
         let covered: HashSet<&str> = self.covered.iter().map(String::as_str).collect();
         let said: HashSet<&str> = (self.raised().unwrap_or_default().iter())
             .map(|of| of.id.as_str())
             .collect();
-        let (mut left, mut unsaid, mut gone) = (Vec::new(), Vec::new(), 0);
+        let (mut left, mut unsaid, mut gone) = (Vec::new(), Vec::new(), Vec::new());
         for (was, unsaid_before) in earlier.all().filter(|(of, _)| !said.contains(&*of.id)) {
             if code.settle(was).is_none() {
-                gone += 1;
+                gone.push(was.clone());
             } else if unsaid_before || covered.contains(was.file()) {
                 unsaid.push(was.clone());
             } else {
@@ -529,8 +531,12 @@ impl Summary {
         if !left.is_empty() {
             self.decisions.get_or_insert_default().extend(left);
         }
-        self.unsaid = unsaid;
-        self.dropped.extend(decisions::gone_words(gone));
+        (self.unsaid, self.gone) = (unsaid, gone);
+    }
+
+    /// What an earlier run raised whose code was gone as this one read.
+    pub(super) fn gone(&self) -> &[Raised] {
+        &self.gone
     }
 
     /// Forgets what's left unsaid that `is` so, of its code as it's in
@@ -571,13 +577,8 @@ fn unread(to_read: &[String], opened: Option<&[String]>) -> Option<Arc<Vec<Strin
 
 /// By path, a hash of the changes of each file that `entries` are of.
 fn hashes<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> HashMap<String, u64> {
-    let mut texts: HashMap<String, String> = HashMap::new();
-    for entry in entries {
-        let text = (texts.entry(entry.path.to_str_lossy().into_owned())).or_default();
-        let _ = writeln!(text, "{} {:x}", entry.id, entry.hash);
-    }
-    (texts.into_iter())
-        .map(|(path, text)| (path, hash(text.as_bytes())))
+    (entries.into_iter())
+        .map(|entry| (entry.path.to_str_lossy().into_owned(), entry.file))
         .collect()
 }
 
@@ -619,6 +620,7 @@ impl Kept for Summary {
             fields.push(("decisions", raised(decisions)));
         }
         fields.push(("unsaid", raised(&self.unsaid)));
+        fields.push(("gone", raised(&self.gone)));
         fields.push(("gaps", list(&self.gaps)));
         fields.push(("covered", list(&self.covered)));
         fields.push(("partial", Value::Bool(self.partial)));
@@ -667,6 +669,7 @@ impl Kept for Summary {
             // One that wasn't asked for decisions has none of these.
             decisions: kept::list(value, "decisions", Raised::decode),
             unsaid: kept::list(value, "unsaid", Raised::decode).unwrap_or_default(),
+            gone: kept::list(value, "gone", Raised::decode).unwrap_or_default(),
             lost: value.get("lost").and_then(Value::as_usize).unwrap_or(0),
             gaps: paths("gaps").unwrap_or_default(),
             covered: whole(paths("covered")).unwrap_or_default(),

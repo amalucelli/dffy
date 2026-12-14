@@ -23,10 +23,13 @@
 //!    run's steps ([`super`]), with [`super::Grouping::take_asks`] after
 //!    each, as several may read it.
 //! 5. On a decision's key: [`super::Grouping::accept`],
-//!    [`super::Grouping::fix`] or [`super::Grouping::ask_author`]. Each gives
-//!    a [`Deciding`] to do on another thread ([`Deciding::keep`]), unless one
-//!    is being done. What came of it goes to [`super::Grouping::decided`],
-//!    which gives the next one, and the thread to hand to an agent for a fix.
+//!    [`super::Grouping::fix`], [`super::Grouping::ask_author`],
+//!    [`super::Grouping::suggest_fix`], or, which decide nothing,
+//!    [`super::Grouping::note`] and [`super::Grouping::ask_agent`]. Each
+//!    gives a [`Deciding`] to do on another thread ([`Deciding::keep`]),
+//!    unless one is being done. What came of it goes to
+//!    [`super::Grouping::decided`], which gives the next one, and the thread
+//!    for an agent to write a change in or answer a question in.
 //!    Once that thread reached a session or an agent,
 //!    [`super::Grouping::sent`], which is kept the same way.
 //!    For a decision that's [`State::Fixing`] or [`State::Asked`] already,
@@ -288,6 +291,10 @@ pub(crate) struct Sheet {
     /// Those left first, then the others; the ones with most at stake first
     /// of each.
     pub decisions: Vec<Decision>,
+    /// Those that no longer apply, as their code is gone from the change,
+    /// as they were raised. Nothing is decided of them, and they hold
+    /// nothing back.
+    pub gone: Vec<Decision>,
     /// How many are left.
     pub left: usize,
     /// The agent said only some of it: it reads still, or it ended early.
@@ -303,8 +310,7 @@ pub(crate) struct Sheet {
     /// How many files changed since the agent answered; `None` until that's
     /// known.
     pub since: Option<usize>,
-    /// A few words each: what of the answer isn't used, and how many
-    /// decisions went with their code.
+    /// A few words each: what of the answer isn't used.
     pub notes: Vec<String>,
     pub next: Next,
     /// The threads of the fixes not handed over yet, by their first
@@ -318,7 +324,7 @@ pub(crate) struct Around<'a> {
     /// What [`Settled::read`] said last, `None` until it did. One of another
     /// answer counts for nothing.
     pub settled: Option<&'a Settled>,
-    /// What every check says, the user's and a code host's.
+    /// What every check of the review's CI says.
     pub checks: &'a [Check],
     /// What else keeps it from being ready, a few words each: what its host
     /// says of it.
@@ -490,7 +496,10 @@ pub(super) fn sheet(
         count(&|state| matches!(state, State::Asked(root) if !is_answered(root, around.comments)));
     let to_send = unsent(&decisions, around.comments);
     let since = raised.and(settled).map(|settled| settled.files);
-    let gone = settled.map_or(0, |settled| settled.gone);
+    let earlier = summary.map_or(&[][..], Summary::gone).iter();
+    let earlier = earlier.map(|raised| settle::as_raised((raised, false)));
+    let gone = settled.map_or(&[][..], |settled| &settled.gone).iter();
+    let gone: Vec<Decision> = gone.cloned().chain(earlier).collect();
     let read = summary.and_then(Summary::read_files);
 
     let mut why = doubts(around.checks);
@@ -509,10 +518,9 @@ pub(super) fn sheet(
         let s = if asked == 1 { " isn't" } else { "s aren't" };
         why.push(format!("{asked} question{s} answered yet"));
     }
-    let mut notes: Vec<String> = (summary.iter())
+    let notes: Vec<String> = (summary.iter())
         .flat_map(|summary| summary.gaps().iter().chain(&summary.dropped).cloned())
         .collect();
-    notes.extend(gone_words(gone));
     let (sentence, more) = match summary.filter(|summary| !summary.text.is_empty()) {
         Some(summary) => {
             let (first, rest) = first_sentence(&summary.text);
@@ -550,15 +558,9 @@ pub(super) fn sheet(
             Next::Nothing
         },
         decisions,
+        gone,
         to_send,
     }
-}
-
-/// What's said of decisions whose code isn't in the change any more.
-pub(super) fn gone_words(gone: usize) -> Option<String> {
-    let its = if gone == 1 { "its" } else { "their" };
-    let words = format!("{} gone with {its} code", plural(gone, "decision"));
-    (gone > 0).then_some(words)
 }
 
 /// Whether somebody answered the question that `root` is on the review's

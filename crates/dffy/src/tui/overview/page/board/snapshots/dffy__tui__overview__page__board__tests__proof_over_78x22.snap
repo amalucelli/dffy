@@ -9,14 +9,6 @@ expression: "shown(page, size).join(\"\\n\")"
 
   Customer data: Cancelling one order deletes all of that customer's parcels
 
-  orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, id string)…
-  13 13  │     }
-▌    14 +│     if err := s.parcels.DeleteAll(ctx, order.Customer); err != nil
-▌        │ {
-▌    15 +│         return err
-▌    16 +│     }
-  ↓ 2 more rows · J and K scroll
-
   It deletes by customer, and only the order that's cancelled should lose its
   parcel.
 
@@ -24,3 +16,11 @@ expression: "shown(page, size).join(\"\\n\")"
   cancel.
 
    a  accept     f  fix it     c  ask the author
+
+  orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, id string)…
+  13 13  │     }
+▌    14 +│     if err := s.parcels.DeleteAll(ctx, order.Customer); err != nil
+▌        │ {
+▌    15 +│         return err
+▌    16 +│     }
+  ↓ 2 more rows · J and K scroll

@@ -211,16 +211,12 @@ impl Frame {
         frame.read_pass(repo);
         for errand in frame.app.take_errands() {
             let event = match errand {
-                Errand::Read => frame.app.checks_reading(repo).map(|reading| {
-                    let look = reading.read();
-                    Event::ChecksRead(Box::new(look))
-                }),
                 Errand::Asked { diff, .. } => Some(Event::Asked {
                     diff: diff.diff,
                     found: diff.read(repo, None, true),
                     wrote: false,
                 }),
-                Errand::Run(_)
+                Errand::Relate(_)
                 | Errand::Mark(_)
                 | Errand::Decide(..)
                 | Errand::Told

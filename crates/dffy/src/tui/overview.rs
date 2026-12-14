@@ -40,7 +40,6 @@ use crate::review::groups::pieces;
 use crate::review::groups::summary::{Now, Summary, Words};
 use crate::review::groups::took::Pace;
 use crate::review::session::plural;
-use crate::theme::Role;
 
 /// The most of what could break that's listed: the places to look at have
 /// the worst of it.
@@ -393,26 +392,6 @@ pub(crate) enum Asked {
     },
     /// Why there are none.
     Nothing(String),
-}
-
-/// What the user's checks say, escaped.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct Checks {
-    pub listed: Vec<Check>,
-    /// What's said beside them: the key that runs them, or why that can't.
-    pub note: String,
-    /// The user is asked whether to run them, in this directory.
-    pub asking: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Check {
-    pub name: String,
-    pub command: String,
-    pub sign: &'static str,
-    pub role: Role,
-    /// `passed`.
-    pub says: String,
 }
 
 /// What the page shows of a change.

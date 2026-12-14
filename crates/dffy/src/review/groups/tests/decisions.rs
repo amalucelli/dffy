@@ -25,10 +25,7 @@ pub(super) fn passed(name: &str) -> Check {
 }
 
 fn failed() -> Came {
-    Came::Failed {
-        how: "failed with status 1".to_owned(),
-        end: String::new(),
-    }
+    Came::Failed("failed: lint".to_owned())
 }
 
 pub(super) const SAYS: &str =
@@ -605,7 +602,7 @@ fn your_call_says_why() {
     f.reads(&mut grouping, 1, &[SAYS, DONE]);
     let call = |why: &str| Headline::YourCall(why.to_owned());
     for (checks, why) in [
-        (vec![], "nothing was checked"),
+        (vec![], "no CI ran on this"),
         (
             vec![passed("a"), check("b", Came::NotRun, false)],
             "b didn't run",
@@ -678,9 +675,10 @@ fn nothing_is_known_unread() {
     assert_eq!(sheet.notes, ["no word on what to decide"]);
 }
 
-/// The checks on a review's host count as the user's own do. One that has
-/// nothing to say isn't one, those of another commit are of other code, and
-/// those that can't be read keep a change from being ready.
+/// The checks on a review's host are what makes a change ready. One that
+/// has nothing to say isn't one, those of another commit are of other code,
+/// those that can't be read keep a change from being ready, and with none
+/// it's the user's call.
 #[test]
 fn a_hosts_checks_count() {
     let all: Vec<HostCheck> = [
@@ -707,10 +705,7 @@ fn a_hosts_checks_count() {
             merge: None,
         })
     };
-    let why = Came::Failed {
-        how: "failed: 2 tests".to_owned(),
-        end: String::new(),
-    };
+    let why = Came::Failed("failed: 2 tests".to_owned());
     assert_eq!(
         says(Standing::Failed, &all),
         [
@@ -740,7 +735,7 @@ fn a_hosts_checks_count() {
     let unread = call("some of the review's checks can't be read");
     assert_eq!(headline(Standing::Unread, &all[..1]), unread);
     assert_eq!(headline(Standing::Asking, &[]), unread);
-    assert_eq!(headline(Standing::None, &[]), call("nothing was checked"));
+    assert_eq!(headline(Standing::None, &[]), call("no CI ran on this"));
 }
 
 /// What's kept comes back, and counts only as this user's dffy's own: what
@@ -849,18 +844,43 @@ fn a_decision_comes_back_with_its_code() {
     assert_eq!(f.only(&grouping).state, State::Open);
 }
 
-/// One whose code is gone from the change goes, and that's said.
+/// One whose code is gone from the change is no longer to decide, and
+/// holds nothing back: it's listed apart, with what it said and where its
+/// code was. So is one of an earlier read that a read after drops as its
+/// code is gone, in the next viewer too.
 #[test]
 fn a_decision_goes_with_its_code() {
     let f = Fixture::new();
     let mut grouping = Grouping::default();
     f.reads(&mut grouping, 1, &[SAYS, &raises("API", "5"), DONE]);
     f.write("pub fn twice(x: u32) -> u32 {\n    x * 2\n}\n");
+    let gone = |sheet: &Sheet| -> Vec<(String, String)> {
+        let gone = sheet.gone.iter().map(|of| {
+            let proof = &of.proof[0];
+            let at = format!("{}:{}", proof.path, proof.lines.start + 1);
+            (of.stake.clone(), at)
+        });
+        gone.collect()
+    };
     let sheet = f.sheet(&grouping);
     assert_eq!(stakes(&sheet), [""; 0]);
-    assert_eq!(sheet.notes, ["1 decision gone with its code"]);
+    assert_eq!(
+        gone(&sheet),
+        [("API".to_owned(), "src/sum.rs:5".to_owned())]
+    );
+    assert!(sheet.notes.is_empty(), "{:?}", sheet.notes);
     let why = "1 file changed since";
     assert_eq!(sheet.headline, Headline::YourCall(why.to_owned()));
+    f.reads(&mut grouping, 2, &[SAYS, DONE]);
+    for grouping in [&grouping, &f.opens()] {
+        let sheet = f.sheet(grouping);
+        assert_eq!((stakes(&sheet), sheet.left), (vec![], 0));
+        assert_eq!(
+            gone(&sheet),
+            [("API".to_owned(), "src/sum.rs:5".to_owned())]
+        );
+        assert!(sheet.notes.is_empty(), "{:?}", sheet.notes);
+    }
     f.write(SUM[0]);
     assert_eq!(stakes(&f.sheet(&grouping)), [""; 0], "no change at all");
 }
@@ -955,22 +975,15 @@ fn a_decision_to_fix_becomes_a_thread() {
     assert_eq!(sheet(&grouping, &comments).headline, Headline::Hold(1));
 }
 
-/// What the user says to do goes first in the thread to fix, before all the
-/// agent said, under the user's name: the prompt an agent fixes it by has
-/// it as `you:`, what it takes for the user's words. Nothing but spaces is
-/// nothing said, and the thread is the agent's that raised it.
+/// The thread to fix starts with what the agent said, under its name, and
+/// what the user says to do is their reply in it: the prompt an agent fixes
+/// it by has only that as `you:`, what it takes for the user's words, as
+/// the agent's may be a stranger's. Nothing but spaces is nothing said.
 #[test]
-fn what_the_user_says_to_fix_comes_first() {
+fn what_the_user_says_to_fix_is_theirs_alone() {
     use crate::review::model::At;
     use crate::review::prompt::{self, Definitions};
-    for (words, first, by) in [
-        (
-            "  Keep it.\n",
-            "Keep it.\n\n",
-            "you:\n  Keep it.\n\n  Of API.",
-        ),
-        (" \n", "", "claude:\n  Of API."),
-    ] {
+    for (words, yours) in [("  Keep it.\n", Some("Keep it.")), (" \n", None)] {
         let f = Fixture::new();
         let mut comments = f.comments();
         let mut grouping = Grouping::default();
@@ -983,23 +996,28 @@ fn what_the_user_says_to_fix_comes_first() {
             Some(&mut comments),
         );
         let file = super::super::super::read(comments.file()).expect("reads");
-        let texts: Vec<&str> = file.comments.iter().map(|c| c.text.as_str()).collect();
-        let text = format!("{first}Of API.\n\nIf it goes in as is: It wraps.");
-        assert_eq!(texts, [text.as_str()]);
-        let made = prompt::thread(
-            &[&file.comments[0]],
-            &At::Lost,
-            None,
-            Definitions::Parse,
-            false,
-        );
-        assert!(made.text.contains(&format!("\n{by}")), "{}", made.text);
+        let said: Vec<(&str, &str)> = (file.comments.iter())
+            .map(|c| (c.author.as_str(), c.text.as_str()))
+            .collect();
+        let agents = ("claude", "Of API.\n\nIf it goes in as is: It wraps.");
+        let all: Vec<(&str, &str)> = std::iter::once(agents)
+            .chain(yours.map(|words| ("", words)))
+            .collect();
+        assert_eq!(said, all);
+        assert!(file.comments.iter().all(|c| c.local_only), "never posted");
+        let thread: Vec<&Comment> = file.comments.iter().collect();
+        let made = prompt::thread(&thread, &At::Lost, None, Definitions::Parse, false);
+        assert!(made.text.contains("\nclaude:\n  Of API."), "{}", made.text);
+        let you = yours.map(|words| format!("\nyou:\n  {words}\n\n"));
         assert_eq!(
-            made.text.contains("\nyou:"),
-            !first.is_empty(),
+            made.text.matches("\nyou:").count(),
+            usize::from(yours.is_some()),
             "{}",
             made.text
         );
+        if let Some(you) = you {
+            assert!(made.text.contains(&you), "{}", made.text);
+        }
     }
 }
 

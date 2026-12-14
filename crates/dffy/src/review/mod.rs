@@ -160,9 +160,33 @@ pub(crate) struct Comment {
     /// Beside `problem`: the thread is for a decision on the diff that the
     /// user has fixed ([`groups::decisions`]).
     pub verdict: bool,
+    /// On the first comment of a thread the user started on a decision
+    /// ([`groups::decisions`]): what they started it for.
+    pub purpose: Option<Purpose>,
     /// Fields dffy doesn't know, in file order, written back as read: on a
     /// comment from a host, the integration's own.
     pub extra: Fields,
+}
+
+/// What the user started a thread on a decision for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// A note of theirs, which asks for no change.
+    Note,
+    /// A question to their agent, which answers in it and changes nothing.
+    Question,
+    /// The decision fixed: what's said in it is to change.
+    Fix,
+}
+
+impl Purpose {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Question => "question",
+            Self::Fix => "fix",
+        }
+    }
 }
 
 /// The whole comments file.
@@ -1222,7 +1246,8 @@ impl Review {
 
     /// The open threads of `branches` that are yours, in [`threads`] order,
     /// each its first comment then its replies: those you started, or
-    /// replied in.
+    /// replied in, but your notes and questions on a decision, which ask
+    /// for no change.
     pub(crate) fn open_threads_of_yours(&self, branches: Branches) -> Vec<Vec<&Comment>> {
         let select = Select {
             resolved: Some(false),
@@ -1236,7 +1261,10 @@ impl Review {
                 _ => out.push(vec![c]),
             }
         }
-        out.retain(|thread| thread.iter().any(|c| c.author.is_empty()));
+        out.retain(|thread| {
+            let aside = matches!(thread[0].purpose, Some(Purpose::Note | Purpose::Question));
+            !aside && thread.iter().any(|c| c.author.is_empty())
+        });
         out
     }
 
@@ -1377,6 +1405,15 @@ impl Comment {
                 "applied" => c.applied = string(&key, value)?,
                 "replaced" => c.replaced = string(&key, value)?,
                 "problem" => c.problem = string(&key, value)?,
+                "purpose" => {
+                    c.purpose = match string(&key, value)?.as_deref() {
+                        None => None,
+                        Some("note") => Some(Purpose::Note),
+                        Some("question") => Some(Purpose::Question),
+                        Some("fix") => Some(Purpose::Fix),
+                        Some(_) => return Err("`purpose` must be note, question or fix".to_owned()),
+                    };
+                }
                 "host_resolved" => {
                     c.host_resolved = match value {
                         Value::Null => None,
@@ -1480,6 +1517,7 @@ impl Comment {
         put(&mut f, "replaced", self.replaced.as_deref().map(text));
         put(&mut f, "problem", self.problem.as_deref().map(text));
         put(&mut f, "verdict", self.verdict.then_some(Value::Bool(true)));
+        put(&mut f, "purpose", self.purpose.map(|p| text(p.name())));
         f.extend(self.extra.iter().cloned());
         f
     }

@@ -1019,7 +1019,7 @@ fn overview_hints(app: &App, narrow: bool) -> [Option<String>; 3] {
         format!("{k} {other}")
     });
     let on = (app.key_for(true, Act::CycleOverview)).map(|k| format!("{k} outline"));
-    let back = Some(if (app.summing_up() || app.checking()) && decisions {
+    let back = Some(if app.summing_up() && decisions {
         STOPS.to_owned()
     } else {
         "esc back".to_owned()

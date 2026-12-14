@@ -2,8 +2,6 @@
 source: crates/dffy/src/tui/overview/page/tests.rs
 expression: "rows.join(\"\\n\")"
 ---
-CHECKS        ✓ lint passed   ✗ test failed: 3 tests failed   r runs them
-
 LOOK AT  8 of 8 left                                                                        v marks one as looked at
 ❯ ○ App::input            a click that opens something now also selects it
     same signature, used by 21 functions · no test reaches it · tui/app.rs
@@ -23,30 +21,31 @@ LOOK AT  8 of 8 left                                                            
     used by 3 functions · plugin/mod.rs
 
 COULD BREAK                                                         5 of 99 changed declarations used in other files
-  Tree::follow     - (&mut self, file: usize)
-  used in 3 files  + (&mut self, file: usize, keys: bool)
-  95 more
+  Tree::follow          - (&mut self, file: usize)
+  used in 3 files       + (&mut self, file: usize, keys: bool)
+  write                 - (plan: &Plan, compared: &Compared, detail: Detail, ctx: &Ctx, out: &mut Output) -> io::Re…
+  used in 2 files       + (plan: &Plan, compared: &Compared, detail: Detail, outline: bool, ctx: &Ctx, out: &mut Ou…
+  Layout                  3 fields changed: tree, width, height
+  used in another file
+  93 more, less likely
 
 Code +16,545 -2,277 in 73 files, 74% of it new · Tests +8,844 -19 · Docs and other +828 -43
 
 MAP                                                              A ──▶ B: A imports B    + new  ~ changed  - removed
-  ┌───────────────────────┐  ┌────────────────────────┐
-  │      ~ tui/tree       │  │       ~ plugins        │
-  │ +3,154 -68 · 27 edits │  │ +59 -1,869 · 117 edits │
-  └─────┬───────────┬─────┘  └────────────┬───────────┘
-        │           │                     │
-        └───────┐   └─────┐           ┌───┘
-                │         │          new
-                │         ▼           ▼
-                │  ┌────────────────────────┐
-                │  │      ~ dffy-core       │
-                │  │ +2,760 -114 · 35 edits │
-                │  └────────────┬───────────┘
-                │               │
-                └───┐       ┌───┘
-                    ▼       ▼
-               ┌────────────────┐
-               │ + core/outline │
-               │  +2,378 · new  │
-               └────────────────┘
+  ┌───────────────────────┐  ┌──────────────────────┐
+  │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
+  └─────┬───────────┬─────┘  └───────────┬──────────┘
+        │           │                    │
+        └──────┐    └────┐           ┌───┘
+               │         │          new
+               │         ▼           ▼
+               │  ┌─────────────────────────┐
+               │  │ ~ dffy-core +2,760 -114 │
+               │  └────────────┬────────────┘
+               │               │
+               └─┐           ┌─┘
+                 ▼           ▼
+           ┌───────────────────────┐
+           │ + core/outline +2,378 │
+           └───────────────────────┘
   Select a part to see what it imports and what imports it.

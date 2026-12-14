@@ -95,7 +95,7 @@ The location, language and definitions, the first comment, the last two comments
 
 An `id` no comment has exits with status 128.
 
-`dffy comments prompt --open` prints every open thread of yours on the current branch in one prompt: threads you started and threads you replied in. Each comes under its first comment's id (`## Thread 9f3c2a71b04e5d18`), as `dffy comments prompt <id>` gives it without its own ask. One ask for all follows: change only what each thread's last comment asks, and reply in each with what you changed. A line counts your open threads on other branches, which are left out. The viewer's `h` points an agent at this prompt ([viewer.md](viewer.md#fixing-with-an-agent)).
+`dffy comments prompt --open` prints every open thread of yours on the current branch in one prompt: threads you started and threads you replied in. A note or a question of yours on a decision ([viewer.md](viewer.md#decisions-by-an-agent)) isn't among them, as it asks for no change: a thread whose first comment has the `purpose` `note` or `question`. Each comes under its first comment's id (`## Thread 9f3c2a71b04e5d18`), as `dffy comments prompt <id>` gives it without its own ask. One ask for all follows: change only what each thread's last comment asks, and reply in each with what you changed. A line counts your open threads on other branches, which are left out. The viewer's `h` points an agent at this prompt ([viewer.md](viewer.md#fixing-with-an-agent)).
 
 - The budget is 32 KiB for each of the first four threads, shared evenly. Up to four threads get 32 KiB each, eight get 16 KiB each. Each thread is cut alone, as above.
 - `--json` prints one object: `{"threads":["9f3c2a71b04e5d18",…],"elsewhere":1,"prompt":"…","trimmed":false}`. `threads` is the ids in prompt order, `elsewhere` the count left out on other branches, and `trimmed` whether anything was cut.
@@ -343,7 +343,7 @@ When the host deletes a thread of yours that holds a draft reply, the thread sta
 
 ### Problems an agent found
 
-An agent asked to group a diff's changes ([plugins.md](plugins.md#grouping-changes)) also says what problems it found, and each becomes a private thread. So does a decision you have fixed, once you say so ([plugins.md](plugins.md#summing-up-a-change)): it has `verdict` too. Such a thread is on its line, by the agent, with the agent's mark as `label` and a `problem` that names the diff. It goes in the review's comments file when a review is open, else in the local one, on the current branch.
+An agent asked to group a diff's changes ([plugins.md](plugins.md#grouping-changes)) also says what problems it found, and each becomes a private thread. So does a decision you have fixed, once you say so ([plugins.md](plugins.md#summing-up-a-change)), and one you note or ask your agent about ([viewer.md](viewer.md#decisions-by-an-agent)): it has a `purpose` too, and a fix has `verdict`. Such a thread is on its line, by the agent, with the agent's mark as `label` and a `problem` that names the diff. It goes in the review's comments file when a review is open, else in the local one, on the current branch.
 
 When the same diff is grouped again, dffy deletes none of these threads:
 
@@ -403,6 +403,7 @@ A comment:
 | `replaced` | Optional, with `applied`: the lines applying the `suggestion` replaced, each without its line ending, joined by `\n`. Taking the suggestion back restores them. Cleared with `applied`, and kept in this file like `applied`. |
 | `problem` | Optional, on the first comment of a thread for [a problem an agent found](#problems-an-agent-found): the diff it was found in, such as `branch main`, `review github 7` or `range <tree>..<tree>` ([what tells diffs apart](plugins.md#grouping-changes)). dffy sets it, finds its own threads by it, and keeps it in this file. It stays when the thread becomes yours. |
 | `verdict` | `true`, with `problem`, when the thread is for a decision on the diff that you have fixed. Left out when false. |
+| `purpose` | Optional, with `problem`, on the first comment of a thread for a decision on the diff that you started: `fix` for one you have fixed, which has `verdict` too, `note` for a note of yours, `question` for a question to your agent. A note and a question ask for no change, so `dffy comments prompt --open` leaves them out. Left out for any other thread. |
 
 - `id`, `text`, `author`, `created` and `resolved` are always present, and so is `path` on every comment except a general one. dffy leaves other fields out when they don't apply. A reader treats a `null` field as left out.
 - A line comment has `start`, `end`, `side` and `anchor`. A file comment has none of them. A general comment has no `path` either. A reply has `in_reply_to` and its thread's `path` and `old_path`. Its place is its thread's, with no lines or anchor of its own.

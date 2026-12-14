@@ -104,7 +104,7 @@ These inputs work the same across the diff tools:
 | `range` | uncommitted changes | What to compare. |
 | `since_checkpoint` | | As for `changed_files`. |
 | `paths` | all | Only files under these paths. |
-| `groups` | all | Which files: any of `code`, `tests`, `docs` and `other` ([json.md](json.md#outlines)). One string split at spaces, or an array. A script that only its `#!` line says is code is in `other`. |
+| `groups` | all | Which files, by their outline's `group`: any of `code`, `tests`, `docs` and `other` ([json.md](json.md#outlines)). Code whose content may show it's tests is read for it. One string split at spaces, or an array. A script that only its `#!` line says is code is in `other`. |
 | `uses` | `false` | Add to each item who uses it by name in the changed code, and where it moved ([below](#uses)). |
 | `limit` | 50 | Files per page, 1 to 200. |
 | `cursor` | | The previous page's `next_cursor`. |
@@ -125,20 +125,21 @@ These inputs work the same across the diff tools:
 With `uses: true`, each item has `uses`, which `--json` never writes:
 
 ```json
-{"id":"function:pick_one","mark":"new",…,"uses":{"by_name":["src/b.rs function:run","src/b.rs"],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":null}}
+{"id":"function:pick_one","mark":"new",…,"uses":{"by_name":["src/b.rs function:run","src/b.rs"],"exact":[true,false],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":null}}
 ```
 
 | Field | Meaning |
 |---|---|
 | `by_name` | The changed code that uses the item: the path of its file, then a space and the `id` of the item it's in, or the path alone for lines in no item. Other files come first. At most 20. |
+| `exact` | For each of `by_name`, in its order: `true` where the language's rules say it uses the item, `false` where it's matched by name and may use another. |
 | `more` | More use it than those listed. With an empty `by_name`, the changed code has the name too often to say who uses it, and `still_used` is `false`. |
-| `ambiguous` | Another item in the diff has its name, so some of these may use that one. |
+| `ambiguous` | Another item in the diff has its name, and some of these may use that one. |
 | `shared` | How many other items in the diff have its name and make it `ambiguous`: 0 when it isn't. Past 64 others with the name it's 65, for more than 64. |
 | `still_used` | The item is removed, and changed code still uses it. A use that seems to mean another item in the diff with the same name, one that isn't removed, doesn't count. |
 | `moved` | For a `new` or a `removed` item, the `removed` or the `new` one with the same text, `kind` and `container`, its other half: `path`, `id`, `side`, `start` and `end`. `null` without one. A removed item may have moved and be `still_used`. |
 
 - The changed code is the lines the diff adds. For an item that's removed, or whose declaration changed, it's also the calls on the lines the diff keeps of the functions it changes.
-- Names are matched, not resolved, as `definitions` matches them. A use that says too little isn't listed, and neither is one in code the diff leaves alone, so an empty `by_name` doesn't mean that nothing uses the item. `definitions` with `references: true` finds its uses in the whole repository.
+- A use is told by its language's rules where they say which item it is: code that can't name the item, by the language's visibility, doesn't use it, and an import, a path or `self.` names the item it leads to. Otherwise names are matched, as `definitions` matches them, and `ambiguous` says when another item may be meant. A use that says too little isn't listed, and neither is one in code the diff leaves alone, so an empty `by_name` doesn't mean that nothing uses the item. `definitions` with `references: true` finds its uses in the whole repository.
 - Every code file of the diff is read, tests included, whatever `paths` and `groups` say. The result is kept for the next calls on the same diff, and let go after 10 minutes without one.
 - A diff that changes over 3000 code files is a tool error.
 
@@ -377,7 +378,7 @@ M long.txt +12 -12
 [truncated: 30 more lines; next_cursor: … (pass it as cursor, with the same arguments)]
 ```
 
-For `outline`, the text is each file's status line, then a line per item: its mark, its id and its lines, `old` before a removed item's. Members are indented under their type. With `uses`, what uses an item and where it moved come after its lines. The changed lines in no item come last, the old side's and then the new one's:
+For `outline`, the text is each file's status line, then a line per item: its mark, its id and its lines, `old` before a removed item's. Members are indented under their type. With `uses`, what uses an item and where it moved come after its lines: `used in` names the users that its language's rules tell, and `by name in` those matched by name. The changed lines in no item come last, the old side's and then the new one's:
 
 ```
 11 files (code) changed in HEAD^!; in other groups: tests 8, docs 8, other 1

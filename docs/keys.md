@@ -77,14 +77,17 @@ keybind = leader:z=toggle_wrap
 |---|---|---|---|
 | `read_change` | `R` on the overview |  | On the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. esc stops it (experimental, see agent) |
 | `accept_decision` | `a` on the overview |  | On the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back |
-| `ask_author` | `c` on the overview |  | On the overview of a review: ask its author about the decision selected, in a draft on its code that posts with your review. A box opens with the question first, for you to change: enter drafts it, esc doesn't. Again deletes the draft |
+| `comment_decision` | `c` on the overview |  | On the overview: comment on the decision selected, in a box: enter makes it, esc doesn't. On a review it asks the author, in a draft on its code that posts with your review, the box holding the question for you to change; again deletes the draft. On your own work it's a note of yours on its code, kept local, under what the agent said, and the decision stays open |
+| `ask_about_decision` | `A` on the overview |  | On the overview: ask your coding agent, through the agent plugin dffy-agent, about the decision selected: write the question in a box, and enter asks it in a thread on its code, under what the agent that read the change said. It answers there, read-only: why it's a risk, what it would do, a simpler way. Nothing is edited, and the decision stays open (experimental, see agent) |
+| `suggest_fix` | `F` on the overview |  | On the overview of a review that isn't checked out: say what should change of the decision selected, in a box, and your agent writes the change: a draft of yours on its code, your words then the suggested lines, that posts with your review |
 | `undo_decision` | `u` on the overview |  | On the overview: take back what you did about the decision selected |
 | `send_fixes` | `S` on the overview |  | On the overview: hand over every fix you made that isn't yet, as enter does once nothing is left to decide: to the coding agent's session listening in this working tree, else your coding agent. Each decision then says to whom and when |
 | `show_details` | `tab` on the overview |  | On the overview: its details, such as the places to look at, what could break and what its authors say, or what's to decide again |
 | `scroll_proof_down` | `J` on the overview |  | On the overview: scroll the code of the decision selected down |
 | `scroll_proof_up` | `K` on the overview |  | On the overview: scroll the code of the decision selected up |
-| `run_checks` | `r` on the overview |  | On the overview: run your checks, the commands that git's config names as dffy.check, on the code the diff shows. It lists them and asks first when one is new to you: enter runs them. esc stops them |
+| `next_proof` | `n` on the overview |  | On the overview: open the next place of the code of the decision selected, the others a line each, after the last the first again |
 | `copy_map` | `y` on the overview |  | On the overview: copy the map, the change's parts and which import which, as Markdown with a Mermaid flowchart that code hosts such as GitHub draw, for a pull request's description |
+| `show_map` | `m` on the overview |  | On the overview: draw the map across the whole page, over the rest, its boxes selected as in its pane; esc goes back. Where even that has no room for it, it lists the parts and says so |
 
 ### Files/tree
 
@@ -305,14 +308,17 @@ On the [overview](viewer.md#overview)'s page these keys come first. `f` on anyth
 | `f` | `fix_with_agent` | On a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it. On the overview, a box opens for what to change of the decision selected: enter makes it a thread with what the agent said, to hand over once nothing is left to decide or with send_fixes before, and esc doesn't |
 | `R` | `read_change` | On the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. esc stops it (experimental, see agent) |
 | `a` | `accept_decision` | On the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back |
-| `c` | `ask_author` | On the overview of a review: ask its author about the decision selected, in a draft on its code that posts with your review. A box opens with the question first, for you to change: enter drafts it, esc doesn't. Again deletes the draft |
+| `c` | `comment_decision` | On the overview: comment on the decision selected, in a box: enter makes it, esc doesn't. On a review it asks the author, in a draft on its code that posts with your review, the box holding the question for you to change; again deletes the draft. On your own work it's a note of yours on its code, kept local, under what the agent said, and the decision stays open |
+| `A` | `ask_about_decision` | On the overview: ask your coding agent, through the agent plugin dffy-agent, about the decision selected: write the question in a box, and enter asks it in a thread on its code, under what the agent that read the change said. It answers there, read-only: why it's a risk, what it would do, a simpler way. Nothing is edited, and the decision stays open (experimental, see agent) |
+| `F` | `suggest_fix` | On the overview of a review that isn't checked out: say what should change of the decision selected, in a box, and your agent writes the change: a draft of yours on its code, your words then the suggested lines, that posts with your review |
 | `u` | `undo_decision` | On the overview: take back what you did about the decision selected |
 | `S` | `send_fixes` | On the overview: hand over every fix you made that isn't yet, as enter does once nothing is left to decide: to the coding agent's session listening in this working tree, else your coding agent. Each decision then says to whom and when |
 | `tab` | `show_details` | On the overview: its details, such as the places to look at, what could break and what its authors say, or what's to decide again |
 | `J` | `scroll_proof_down` | On the overview: scroll the code of the decision selected down |
 | `K` | `scroll_proof_up` | On the overview: scroll the code of the decision selected up |
-| `r` | `run_checks` | On the overview: run your checks, the commands that git's config names as dffy.check, on the code the diff shows. It lists them and asks first when one is new to you: enter runs them. esc stops them |
+| `n` | `next_proof` | On the overview: open the next place of the code of the decision selected, the others a line each, after the last the first again |
 | `y` | `copy_map` | On the overview: copy the map, the change's parts and which import which, as Markdown with a Mermaid flowchart that code hosts such as GitHub draw, for a pull request's description |
+| `m` | `show_map` | On the overview: draw the map across the whole page, over the rest, its boxes selected as in its pane; esc goes back. Where even that has no room for it, it lists the parts and says so |
 
 ## Command panel
 

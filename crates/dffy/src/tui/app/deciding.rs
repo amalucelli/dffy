@@ -1,11 +1,7 @@
 //! What the overview's page has one decide, what it has one decide that by,
-//! and the keys for it: the decisions, the user's checks, what they asked
-//! for and the places they looked at. What takes a file or a process is the
-//! loop's to do ([`Errand`]).
-//!
-//! Nothing but the key that runs the checks runs one, and the first time
-//! only with `enter` to the question that lists them: they run the change's
-//! own code.
+//! and the keys for it: the decisions, what the review's CI says, what the
+//! user asked for and the places they looked at. What takes a file or a
+//! process is the loop's to do ([`Errand`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,16 +10,16 @@ use std::time::{Duration, Instant};
 use dffy_core::git::{Repo, Revisions, Snapshot};
 
 use super::overview::FirstAsked;
-use super::{Action, App, Confirmed, Handed, Reached};
+use super::{Action, App, Handed, Reached};
 use crate::asked::Asked;
-use crate::checks::{self, Ask, Checks, Go, Look, Outcome, Reading, Ready, Setup};
+use crate::copy::ChangeCopy;
 use crate::keys::{Action as Act, Chord};
 use crate::plugin::agent;
 use crate::render::{escape, thousands};
 use crate::review::groups::State;
 use crate::review::groups::decisions::{
-    self, Agreement, Around, By, Came, Check, Deciding, Decision, Headline, Needs, Next, Sent,
-    Sheet, State as Decided,
+    self, Agreement, Around, By, Check, Deciding, Decision, Headline, Needs, Next, Sent, Sheet,
+    State as Decided,
 };
 use crate::review::groups::looked::{Looked, Marking};
 use crate::review::groups::pieces::{self, Strong};
@@ -31,18 +27,14 @@ use crate::review::groups::request::Diff;
 use crate::review::groups::summary::MAX_ASKED;
 use crate::review::groups::took::{Cost, Takes, Took};
 use crate::review::model::{Comments, text};
-use crate::review::session::{Standing, plural};
-use crate::review::{Op, Target};
+use crate::review::session::{Effect, Standing, plural};
+use crate::review::{Op, Purpose, Target};
 use crate::state;
 use crate::term::{Input, Key, Mods};
 use crate::theme::Role;
-use crate::tui::overview::output::{self, Output};
 use crate::tui::overview::page::board::{self as said, Listed, Made, Ran, Said, Step, Writing};
 use crate::tui::overview::proof::Place;
 use crate::tui::overview::{self, Summed};
-
-/// Said when a question whether to run the checks gets another answer.
-const NOTHING_RUN: &str = "nothing run";
 
 /// What the list of a change's pieces is made of: it's made again only once
 /// that's other.
@@ -90,11 +82,9 @@ const PROMPTS: usize = 3;
 
 /// What the loop does for the page once a frame is out.
 pub(crate) enum Errand {
-    /// Read the checks and what they came to, on another thread, for
-    /// [`App::checks_read`].
-    Read,
-    /// Run these, what happens going to [`App::checks_said`].
-    Run(Go),
+    /// Work out where HEAD's commit is from the review's head, these two,
+    /// on another thread, for [`App::related`]: [`relation`].
+    Relate([String; 2]),
     /// Read what `diff` was asked for, on another thread, for
     /// [`App::asked_read`], once what the user `wrote` of it is kept.
     Asked { diff: Asking, wrote: Option<Wrote> },
@@ -111,6 +101,33 @@ pub(crate) enum Errand {
     /// Start the agent plugin, which lists the agents there are and runs
     /// none: the page names the one that would read the change.
     ListAgents,
+}
+
+/// Where HEAD's commit is from the head of the review shown, when it isn't
+/// that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Relation {
+    /// The review's head has HEAD's commit before it.
+    Behind,
+    /// HEAD's commit has the review's head before it.
+    Ahead,
+    /// Neither has the other.
+    Elsewhere,
+}
+
+/// Where commit `head` of `repo` is from commit `review`, both full ids;
+/// `None` when that can't be told. It reads history, so it's work for
+/// another thread than one that draws.
+pub(crate) fn relation(repo: &Repo, [head, review]: &[String; 2]) -> Option<Relation> {
+    let id = |hex: &String| dffy_core::git::ObjectId::from_hex(hex.as_bytes()).ok();
+    let (head, review) = (id(head)?, id(review)?);
+    if repo.is_ancestor(head, review).ok()? {
+        Some(Relation::Behind)
+    } else if repo.is_ancestor(review, head).ok()? {
+        Some(Relation::Ahead)
+    } else {
+        Some(Relation::Elsewhere)
+    }
 }
 
 /// What the user wrote in the editor that they asked for.
@@ -179,28 +196,10 @@ impl App {
         if !overview.shown {
             overview.decide_later = true;
         }
-        let state = self.state.as_deref();
-        (self.checks).get_or_insert_with(|| Checks::new(Setup::new(state)));
-        self.check_again();
         if self.overview_shown()
             && let Some(diff) = self.asking_of()
         {
             self.errands.push(Errand::Asked { diff, wrote: None });
-        }
-    }
-
-    /// The code the diff shows may be other code now.
-    pub(super) fn check_again(&mut self) {
-        let Some(overview) = &mut self.overview else {
-            return;
-        };
-        if let Some(checks) = &mut self.checks {
-            checks.unsettle();
-        }
-        if overview.shown {
-            self.errands.push(Errand::Read);
-        } else {
-            overview.decide_later = true;
         }
     }
 
@@ -219,58 +218,6 @@ impl App {
         std::mem::take(&mut self.errands)
     }
 
-    /// What to read of the checks in `repo`, for [`Errand::Read`].
-    pub(crate) fn checks_reading(&mut self, repo: &Repo) -> Option<Reading> {
-        let sides = self.snapshots;
-        self.checks.as_mut()?.reading(repo, sides)
-    }
-
-    /// Runs the checks of `go` in `repo`, for [`Errand::Run`].
-    pub(crate) fn start_checks(
-        &mut self,
-        go: Go,
-        repo: &Repo,
-        tell: impl Fn(checks::Said) + Send + Sync + 'static,
-    ) {
-        let Some(checks) = &mut self.checks else {
-            return;
-        };
-        if let Err(why) = checks.start(go, repo, tell) {
-            self.message(why);
-        }
-        self.dirty |= self.overview_shown();
-    }
-
-    /// Takes what was read of the checks.
-    pub(super) fn checks_read(&mut self, look: Look) {
-        let Some(checks) = &mut self.checks else {
-            return;
-        };
-        let (failures, again) = checks.show(look);
-        if let Some(why) = failures.into_iter().next() {
-            self.message(why);
-        }
-        if again {
-            self.check_again();
-        }
-        self.dirty |= self.overview_shown();
-    }
-
-    /// Takes what happened as the checks ran.
-    pub(super) fn checks_said(&mut self, said: checks::Said) {
-        let Some(checks) = &mut self.checks else {
-            return;
-        };
-        let over = matches!(said, checks::Said::Over(_));
-        if let Some(words) = checks.said(said) {
-            self.message(words);
-        }
-        if over {
-            self.check_again();
-        }
-        self.dirty |= self.overview_shown();
-    }
-
     /// When the page says again how long what runs has been running.
     pub(super) fn ticking_deadline(&self) -> Option<Instant> {
         let overview = self.overview.as_ref().filter(|_| self.ticking())?;
@@ -279,116 +226,7 @@ impl App {
 
     /// Whether the page says how long something has been running.
     pub(super) fn ticking(&self) -> bool {
-        self.checking() || (self.overview_shown() && self.summing_up())
-    }
-
-    /// Whether the checks run, with the page shown to say so.
-    pub(super) fn checking(&self) -> bool {
-        self.overview_shown() && self.checks.as_ref().is_some_and(Checks::busy)
-    }
-
-    /// `r` on the page: runs the checks, once the user agreed to these.
-    pub(super) fn run_checks(&mut self) {
-        let ready = match &self.checks {
-            Some(checks) if self.overview_shown() => checks.ready(),
-            _ => Err("the checks are on the overview".to_owned()),
-        };
-        match ready {
-            Err(why) => self.message(why),
-            Ok(Ready::Go(go)) => self.errands.push(Errand::Run(go)),
-            Ok(Ready::Ask(ask)) => {
-                let checks = match ask.checks().len() {
-                    1 => "this check".to_owned(),
-                    n => format!("these {n} checks"),
-                };
-                let prompt = format!("run {checks}? enter runs · esc doesn't");
-                self.message = None;
-                // The details list them.
-                if let Some(overview) = &mut self.overview {
-                    overview.page().turn(false);
-                }
-                let asked = Confirmed::Checks {
-                    ask,
-                    frame: self.frame,
-                };
-                self.confirm = Some((prompt, asked, NOTHING_RUN));
-            }
-        }
-        self.dirty = true;
-    }
-
-    /// Input while it's asked whether to run the checks, which the page may
-    /// have more of than fit: what scrolls it leaves the question open, and
-    /// `enter` is its answer only once the last of them was on screen.
-    /// False for what answers.
-    pub(super) fn question_input(&mut self, input: &Input) -> bool {
-        let asking = matches!(self.confirm, Some((_, Confirmed::Checks { .. }, _)));
-        if !asking || !self.overview_shown() {
-            return false;
-        }
-        let seen = self.checks_seen();
-        let Some(overview) = &mut self.overview else {
-            return false;
-        };
-        let page = overview.page();
-        let rows = match *input {
-            Input::Scroll { delta, .. } => isize::from(delta) * super::WHEEL_ROWS,
-            Input::Key(Key::Enter, Mods::NONE) if !seen => {
-                if let Some((prompt, ..)) = &mut self.confirm {
-                    "scroll to the last of them, then enter runs them · esc doesn't"
-                        .clone_into(prompt);
-                }
-                return true;
-            }
-            Input::Key(key, mods) => {
-                let screen = page.height().cast_signed();
-                let act = match key {
-                    Key::Esc | Key::Enter => return false,
-                    Key::Down => Some(Act::ScrollDown),
-                    Key::Up => Some(Act::ScrollUp),
-                    _ => (self.keys.overview_action(key, mods))
-                        .or_else(|| self.keys.action(false, key, mods)),
-                };
-                match act {
-                    Some(Act::ScrollDown) => 1,
-                    Some(Act::ScrollUp) => -1,
-                    Some(Act::PageDown) => screen,
-                    Some(Act::PageUp) => -screen,
-                    Some(Act::HalfPageDown) => screen / 2,
-                    Some(Act::HalfPageUp) => -screen / 2,
-                    Some(Act::Bottom) => isize::MAX,
-                    Some(Act::Top) => isize::MIN,
-                    _ => return false,
-                }
-            }
-            _ => return false,
-        };
-        page.scroll_by(rows);
-        true
-    }
-
-    /// Whether every check that's asked about was on screen.
-    pub(super) fn checks_seen(&self) -> bool {
-        let overview = self.overview.as_ref().filter(|o| o.shown);
-        overview.is_some_and(|overview| overview.question_seen())
-    }
-
-    /// `enter` to the question whether to run the checks.
-    pub(super) fn checks_agreed(&mut self, ask: Ask) {
-        self.errands.push(Errand::Run(ask.yes()));
-        self.dirty = true;
-    }
-
-    /// `esc` on the page while the checks run: stops them. False when none
-    /// do.
-    pub(super) fn stop_checks(&mut self) -> bool {
-        let checks = self.checks.as_mut().filter(|checks| checks.busy());
-        let Some(checks) = checks else {
-            return false;
-        };
-        checks.stop();
-        self.message("stopping the checks…");
-        true
+        self.overview_shown() && self.summing_up()
     }
 
     /// `v` on the page: the place selected is looked at, or not any more.
@@ -529,104 +367,6 @@ impl App {
         )))
     }
 
-    /// What the page says of the checks, `None` until they're read.
-    pub(super) fn page_checks(&self) -> Option<overview::Checks> {
-        let checks = self.checks.as_ref().filter(|checks| checks.read())?;
-        let line = |text: &str| output::clean(text.split('\n').next().unwrap_or_default());
-        // The question is of the ones there were as it was asked.
-        let asking = match &self.confirm {
-            Some((_, Confirmed::Checks { ask, .. }, _)) => Some(ask),
-            _ => None,
-        };
-        let listed = asking.map_or_else(|| checks.listed(), Ask::checks);
-        let listed = listed.iter().map(|check| {
-            let (sign, role, says) = match checks.state(check) {
-                checks::State::NotRun => ("·", Role::Dim, "not run".to_owned()),
-                checks::State::Waiting => ("·", Role::Dim, "waiting".to_owned()),
-                checks::State::Old(_) => {
-                    let says = "not run since the code changed";
-                    ("·", Role::Warn, says.to_owned())
-                }
-                checks::State::Unsure(_) => {
-                    ("·", Role::Dim, "checking that it still holds".to_owned())
-                }
-                checks::State::Running(since, last) => {
-                    let mut says = format!("running {}", text_of(since.elapsed()));
-                    if !last.is_empty() {
-                        says = format!("{says}: {}", line(&last));
-                    }
-                    ("…", Role::Hint, says)
-                }
-                checks::State::Ran(ran) => match &ran.outcome {
-                    Outcome::Passed => ("✓", Role::Ok, "passed".to_owned()),
-                    Outcome::Stopped => ("·", Role::Dim, "stopped".to_owned()),
-                    outcome => {
-                        let mut lines = ran.output.text.lines().rev().map(line);
-                        let last = lines.find(|line| !line.trim().is_empty());
-                        let says = match (outcome, last) {
-                            (Outcome::Failed(_), Some(last)) => format!("failed: {}", last.trim()),
-                            (outcome, _) => line(&outcome.words()),
-                        };
-                        ("✗", Role::Error, says)
-                    }
-                },
-            };
-            overview::Check {
-                name: escape(check.name.as_bytes()),
-                command: escape(check.command.as_bytes()),
-                sign,
-                role,
-                says,
-            }
-        });
-        let asking = asking.map(|ask| escape(ask.root().as_os_str().as_encoded_bytes()));
-        let key = (self.keys.overview_chords(Act::RunChecks).next()).map(Chord::name);
-        let note = match (checks.ready(), key) {
-            _ if checks.busy() => "esc stops them".to_owned(),
-            (Ok(_), Some(key)) => {
-                let them = if checks.listed().len() == 1 {
-                    "it"
-                } else {
-                    "them"
-                };
-                format!("{key} runs {them}")
-            }
-            (Ok(_), None) => String::new(),
-            (Err(why), _) => escape(why.as_bytes()),
-        };
-        Some(overview::Checks {
-            listed: listed.collect(),
-            note,
-            asking,
-        })
-    }
-
-    /// What the check `command` printed, to show whole; why not, if it
-    /// hasn't.
-    pub(super) fn check_output(&self, command: &str) -> Result<Output, String> {
-        let checks = self.checks.as_ref().ok_or("the checks aren't read yet")?;
-        let mut listed = checks.listed().iter();
-        let check = listed
-            .find(|check| escape(check.command.as_bytes()) == command)
-            .ok_or("that check isn't there any more")?;
-        let (ran, old) = match checks.state(check) {
-            checks::State::Ran(ran) => (ran, ""),
-            checks::State::Old(ran) => (ran, ", before the code changed"),
-            checks::State::Unsure(ran) => (ran, ", maybe before the code changed"),
-            checks::State::Running(..) => {
-                return Err("what it prints shows once it's done".to_owned());
-            }
-            checks::State::NotRun | checks::State::Waiting => {
-                return Err("it hasn't run, so it printed nothing".to_owned());
-            }
-        };
-        let name = escape(check.name.as_bytes());
-        let how = escape(ran.outcome.words().as_bytes());
-        let took = text_of(ran.took);
-        let title = format!("{name} {how} after {took}{old}");
-        Ok(Output::new(title, &ran.output.text, ran.output.cut))
-    }
-
     /// What the page says of an agent: what it says the change is for, and
     /// whose words that is.
     pub(super) fn page_summed(&self, sheet: &Sheet) -> Summed {
@@ -672,13 +412,16 @@ impl App {
         // What's being kept is decided already.
         let deciding = overview.map_or_else(Vec::new, |overview| overview.deciding.clone());
         for (id, made) in &deciding {
+            let state = match made {
+                Made::Fix => Decided::Fixing(String::new(), None),
+                Made::Ask | Made::Suggest => Decided::Asked(String::new()),
+                // Neither decides it.
+                Made::Note | Made::Question => continue,
+            };
             let mut open = sheet.decisions.iter_mut();
             let is = |of: &&mut Decision| of.id == *id && of.state == Decided::Open;
             if let Some(decision) = open.find(is) {
-                decision.state = match made {
-                    Made::Fix => Decided::Fixing(String::new(), None),
-                    Made::Ask => Decided::Asked(String::new()),
-                };
+                decision.state = state;
                 sheet.left -= 1;
             }
         }
@@ -694,7 +437,7 @@ impl App {
         self.in_order(&mut sheet);
         let nothing_left = sheet.left == 0 && deciding.is_empty();
         let done = nothing_left && is_read(&sheet) && !self.summing_up();
-        let headline = self.headline(&sheet, &checks);
+        let headline = self.headline(&sheet);
         // `enter` on the change itself does that.
         let next = done || headline.key.is_some();
         let said = Said {
@@ -713,9 +456,17 @@ impl App {
                 .read
                 .filter(|_| !self.summing_up() || self.several_read() && sheet.partial)
                 .map(|_| Arc::clone(&sheet.unread)),
-            checks: self.checks_ran(&checks),
+            checks: self.checks_ran(),
             works: self.how_to_know_it_works(),
             decisions: sheet.decisions.iter().map(|of| self.decision(of)).collect(),
+            // Nothing is to be done of these.
+            gone: (sheet.gone.iter())
+                .map(|of| said::Decision {
+                    keys: Vec::new(),
+                    asks: None,
+                    ..self.decision(of)
+                })
+                .collect(),
             why: match &sheet.headline {
                 Headline::YourCall(why) if done => {
                     let why = escape(why.as_bytes());
@@ -724,18 +475,18 @@ impl App {
                 _ => None,
             },
             next: if done || sheet.left > 0 {
-                let unrun = self.run_key().filter(|_| done);
-                let unrun = unrun.map(|key| Step {
-                    key,
-                    says: "run your checks".to_owned(),
-                });
-                self.next_says(&sheet).into_iter().chain(unrun).collect()
+                self.next_says(&sheet).into_iter().collect()
             } else {
                 Vec::new()
             },
             done,
             deeper: (self.keys.overview_chords(Act::Open))
                 .min_by_key(|chord| (chord.key == Key::Enter) == next)
+                .map(Chord::name),
+            whole: self
+                .keys
+                .overview_chords(Act::ShowMap)
+                .next()
                 .map(Chord::name),
         };
         (sheet, said)
@@ -836,7 +587,7 @@ impl App {
         let all = lines(&size.code) + lines(&size.tests) + lines(&size.docs) + lines(&size.other);
         let n = pieces.len();
         let all_ready = ready.iter().all(|&ready| ready);
-        let headline = self.pieces_headline(&sum, all_ready, (n, all), &of.checks);
+        let headline = self.pieces_headline(&sum, all_ready, (n, all));
         let rest: Vec<String> = [
             ("tests", &size.tests),
             ("docs", &size.docs),
@@ -880,13 +631,12 @@ impl App {
         sum: &Sum,
         all_ready: bool,
         (n, lines): (usize, usize),
-        checks: &[Check],
     ) -> said::Headline {
         let headline = |word: &str, role: Role, says: String| said::Headline {
             word: word.to_owned(),
             loud: Some(role),
             says,
-            notes: self.checks_note(checks).into_iter().collect(),
+            notes: self.checks_note().into_iter().collect(),
             key: None,
         };
         if sum.failing > 0 {
@@ -934,13 +684,13 @@ impl App {
         out
     }
 
-    fn headline(&self, sheet: &Sheet, checks: &[Check]) -> said::Headline {
+    fn headline(&self, sheet: &Sheet) -> said::Headline {
         let none_left = || {
             let next = self.next_says(sheet).into_iter().next();
             let next = next.map_or(String::new(), |step| format!(": {}", step.says));
             format!("Nothing left to decide{next}")
         };
-        let (mut key, mut notes) = (None, self.headline_notes(sheet, checks));
+        let (mut key, mut notes) = (None, self.headline_notes(sheet));
         let (word, loud, says) = match &sheet.headline {
             _ if self.summing_up() => ("READING", Some(Role::Hint), self.reading_says(sheet)),
             _ if !is_read(sheet) => {
@@ -1052,9 +802,9 @@ impl App {
         self.asking.default_agent().unwrap_or("an agent")
     }
 
-    /// What's said beside the headline: whose words it all is, what the
-    /// checks say, and how much was read.
-    fn headline_notes(&self, sheet: &Sheet, checks: &[Check]) -> Vec<(String, Role)> {
+    /// What's said beside the headline: whose words it all is, what the CI
+    /// says, and how much was read.
+    fn headline_notes(&self, sheet: &Sheet) -> Vec<(String, Role)> {
         let mut out = Vec::new();
         let overview = self.overview.as_ref();
         if let State::Asking(words) = self.grouping.summary_state() {
@@ -1075,9 +825,7 @@ impl App {
         } else {
             ""
         };
-        out.extend(
-            (self.checks_note(checks)).map(|(words, role)| (format!("{words}{whole}"), role)),
-        );
+        out.extend((self.checks_note()).map(|(words, role)| (format!("{words}{whole}"), role)));
         if overview.is_some_and(|overview| !overview.is_settled()) {
             out.push(("checking what changed…".to_owned(), Role::Dim));
         } else if let Some(files) = sheet.since.filter(|&files| files > 0) {
@@ -1101,109 +849,39 @@ impl App {
         out
     }
 
-    /// What the checks say, the code host's first.
-    fn checks_note(&self, checks: &[Check]) -> Option<(String, Role)> {
-        let host = (self.reviewing.host_says()).filter(|host| host.standing != Standing::None);
-        if let Some(host) = host {
-            let words = escape(host.words.as_bytes());
-            let (sign, role) = match host.standing {
-                Standing::Passed => ("✓ ", Role::Ok),
-                Standing::Failed => ("✗ ", Role::Error),
-                Standing::Running | Standing::Asking => ("", Role::Dim),
-                _ => ("", Role::Warn),
-            };
-            return Some((format!("CI {sign}{words}"), role));
-        }
-        let failed = checks.iter().filter(|check| check.failing()).count();
-        match checks.len() {
-            0 => None,
-            all if failed > 0 => {
-                let words = format!("checks ✗ {failed} of {all} failed");
-                Some((words, Role::Error))
-            }
-            _ if checks.iter().all(Check::passes) => Some(("checks ✓ passed".to_owned(), Role::Ok)),
-            _ if checks.iter().any(Check::runs) => Some(("checks running…".to_owned(), Role::Hint)),
-            _ => Some(("checks not run".to_owned(), Role::Dim)),
-        }
-    }
-
-    /// What the checks say, a fact each: the code host's, and the user's.
-    /// On a piece's page they say that they're of the whole change.
-    fn checks_ran(&self, checks: &[Check]) -> Vec<Ran> {
-        let mut out = self.all_ran(checks);
-        if self.shows_piece() {
-            for ran in &mut out {
-                ran.says.push_str(" · of the whole change");
-            }
-        }
-        out
-    }
-
-    fn all_ran(&self, checks: &[Check]) -> Vec<Ran> {
-        let mut out = Vec::new();
-        let host = (self.reviewing.host_says()).filter(|host| host.standing != Standing::None);
-        if host.is_some()
-            && let Some((says, role)) = self.checks_note(checks)
-        {
-            out.push(Ran {
-                what: "CI",
-                says: says.trim_start_matches("CI ").to_owned(),
-                role,
-                command: None,
-            });
-        }
-        let Some(of) = self.checks.as_ref().filter(|of| of.read()) else {
-            return out;
+    /// What the review's CI says, when its host says anything.
+    fn checks_note(&self) -> Option<(String, Role)> {
+        let host = (self.reviewing.host_says()).filter(|host| host.standing != Standing::None)?;
+        let words = escape(host.words.as_bytes());
+        let (sign, role) = match host.standing {
+            Standing::Passed => ("✓ ", Role::Ok),
+            Standing::Failed => ("✗ ", Role::Error),
+            Standing::Running | Standing::Asking => ("", Role::Dim),
+            _ => ("", Role::Warn),
         };
-        let own = Check::all(of);
-        let mut all = own.iter().zip(of.listed());
-        let failing = all.find(|(check, _)| check.failing());
-        let (says, role) = match failing {
-            Some((check, _)) => {
-                let name = escape(check.name.as_bytes());
-                (format!("✗ {name} failed"), Role::Error)
-            }
-            None if own.is_empty() => ("none set up".to_owned(), Role::Dim),
-            None if own.iter().any(Check::runs) => ("running…".to_owned(), Role::Hint),
-            None if own.iter().all(Check::passes) => ("✓ passed".to_owned(), Role::Ok),
-            None => {
-                let key = self.keys.overview_chords(Act::RunChecks).next();
-                let runs = key.map_or(String::new(), |key| format!(" · {} runs them", key.name()));
-                (format!("not run{runs}"), Role::Plain)
-            }
-        };
-        if out.is_empty() || !own.is_empty() {
-            out.push(Ran {
-                what: "Checks",
-                says,
-                role,
-                command: failing.map(|(_, check)| escape(check.command.as_bytes())),
-            });
-        }
-        out
+        Some((format!("CI {sign}{words}"), role))
     }
 
-    /// What would tell whether the change works, while nothing does: with
-    /// no check set up and no CI on a host, where to read how to set one
-    /// up, and with checks that haven't run, the key that runs them.
+    /// What the review's CI says, as a fact. On a piece's page it says that
+    /// it's of the whole change.
+    fn checks_ran(&self) -> Vec<Ran> {
+        let whole = if self.shows_piece() {
+            " · of the whole change"
+        } else {
+            ""
+        };
+        let ran = self.checks_note().map(|(says, role)| Ran {
+            what: "CI",
+            says: format!("{}{whole}", says.trim_start_matches("CI ")),
+            role,
+        });
+        ran.into_iter().collect()
+    }
+
+    /// That nothing tells whether the change works, with no CI on a host.
     fn how_to_know_it_works(&self) -> Option<String> {
-        let checks = self.checks.as_ref().filter(|checks| checks.read())?;
         let host = (self.reviewing.host_says()).filter(|host| host.standing != Standing::None);
-        if Check::all(checks).is_empty() {
-            return host
-                .is_none()
-                .then(|| "no checks set up · see docs/checks.md".to_owned());
-        }
-        self.run_key().map(|key| format!("{key} runs your checks"))
-    }
-
-    /// The key that runs the user's checks, when one of them hasn't.
-    fn run_key(&self) -> Option<String> {
-        let checks = self.checks.as_ref().filter(|checks| checks.read())?;
-        let unrun = |check: &Check| check.came == Came::NotRun || check.other_code;
-        Check::all(checks).iter().any(unrun).then_some(())?;
-        let key = self.keys.overview_chords(Act::RunChecks).next();
-        key.map(Chord::name)
+        host.is_none().then(|| "no CI ran on this".to_owned())
     }
 
     fn read_key(&self) -> Option<String> {
@@ -1271,30 +949,30 @@ impl App {
         ];
         let doubts: Vec<String> = doubts.into_iter().flatten().collect();
         let asks = self.ask_key().filter(|_| decision.state == Decided::Open);
+        let mut reads = match &decision.reads {
+            Agreement::Unknown => Vec::new(),
+            Agreement::Both => vec![("raised by both reads".to_owned(), Role::Dim)],
+            Agreement::One => vec![("raised by one read".to_owned(), Role::Warn)],
+            Agreement::Disagree(other) => vec![
+                ("the reads disagree".to_owned(), Role::Warn),
+                (format!("one says: {}", text(&decision.says)), Role::Plain),
+                (format!("the other: {}", text(other)), Role::Plain),
+            ],
+        };
+        if decision.undo == Some(false) {
+            match reads.first_mut() {
+                Some((first, _)) => first.push_str(" · can't be undone"),
+                None => reads.push(("can't be undone".to_owned(), Role::Warn)),
+            }
+        }
         said::Decision {
             id: decision.id.clone(),
             stake,
             says: text(&decision.says),
             note: note.map(text),
-            wrong: match (decision.wrong.as_deref().map(text), decision.undo) {
-                (Some(wrong), Some(false)) => {
-                    let wrong = wrong.trim_end_matches('.');
-                    Some(format!("{wrong}. It can't be undone."))
-                }
-                (None, Some(false)) => Some("it can't be undone.".to_owned()),
-                (wrong, _) => wrong,
-            },
+            wrong: decision.wrong.as_deref().map(text),
             doubt: (!doubts.is_empty()).then(|| doubts.join(" ")),
-            reads: match &decision.reads {
-                Agreement::Unknown => Vec::new(),
-                Agreement::Both => vec![("raised by both reads".to_owned(), Role::Dim)],
-                Agreement::One => vec![("raised by one read".to_owned(), Role::Warn)],
-                Agreement::Disagree(other) => vec![
-                    ("the reads disagree".to_owned(), Role::Warn),
-                    (format!("one says: {}", text(&decision.says)), Role::Plain),
-                    (format!("the other: {}", text(other)), Role::Plain),
-                ],
-            },
+            reads,
             asks: asks.map(|key| format!("{key} asks: {}", text(&decision.asks()))),
             keys: self.decision_keys(decision),
             made,
@@ -1324,19 +1002,49 @@ impl App {
         }
         let fix = |does| key(Act::FixWithAgent, does).filter(|_| self.cant_fix().is_none());
         let accept = key(Act::AcceptDecision, "accept");
-        let ask = (self.ask_key()).map(|key| (key, "ask the author".to_owned()));
-        let keys = match decision.needs {
-            Needs::Fix => [fix("fix it"), accept, ask],
-            Needs::You => [accept, fix("say what to change"), ask],
+        let comment = match self.ask_key() {
+            Some(key) => Some((key, "ask the author".to_owned())),
+            None => key(Act::CommentDecision, "comment").filter(|_| self.cant_note().is_none()),
         };
-        keys.into_iter().flatten().collect()
+        let keys = match decision.needs {
+            Needs::Fix => [fix("fix it"), accept, comment],
+            Needs::You => [accept, fix("say what to change"), comment],
+        };
+        let question =
+            key(Act::AskAboutDecision, "ask your agent").filter(|_| self.cant_question().is_none());
+        let suggest =
+            key(Act::SuggestFix, "suggest a fix").filter(|_| self.cant_suggest().is_none());
+        let next = key(Act::NextProof, "next place").filter(|_| decision.proof.len() > 1);
+        keys.into_iter()
+            .flatten()
+            .chain(question)
+            .chain(suggest)
+            .chain(next)
+            .collect()
     }
 
     /// The key that asks the author, if they can be.
     fn ask_key(&self) -> Option<String> {
         self.cant_ask().is_none().then_some(())?;
-        let key = self.keys.overview_chords(Act::AskAuthor).next();
+        let key = self.keys.overview_chords(Act::CommentDecision).next();
         key.map(Chord::name)
+    }
+
+    /// Why no note can be left on a decision's code, if it can't.
+    fn cant_note(&self) -> Option<String> {
+        let none = self.comments.is_none();
+        none.then(|| "there's no comments file to note it in".to_owned())
+    }
+
+    /// Why the user's agent can't be asked about a decision, if it can't.
+    fn cant_question(&self) -> Option<String> {
+        if self.comments.is_none() {
+            return Some("there's no comments file to ask in".to_owned());
+        }
+        (!self.agent_found).then(|| {
+            let program = agent::PROGRAM;
+            format!("{program} isn't on PATH, so no agent can answer (see docs/plugins.md)")
+        })
     }
 
     /// Why nothing can be handed to an agent to fix, if it can't.
@@ -1354,14 +1062,55 @@ impl App {
             let words = "this isn't checked out, so an agent can't fix it: check it out first";
             return (!self.is_checked_out()).then(|| words.to_owned());
         };
-        (self.head.as_ref() != Some(&checkout.head)).then(|| {
-            let how = (checkout.command.as_ref()).map(|command| format!(": {command}"));
-            let how = how.unwrap_or_default();
-            format!(
-                "an agent fixes what's checked out: check out {} first{how}",
-                checkout.label
-            )
+        if self.head.as_ref() == Some(&checkout.head) {
+            return None;
+        }
+        let label = &checkout.label;
+        let of = self.head.clone().map(|head| [head, checkout.head.clone()]);
+        let relation = (self.relation.as_ref())
+            .and_then(|(was, relation)| relation.filter(|_| Some(was) == of.as_ref()));
+        Some(match relation {
+            Some(Relation::Behind) => format!("the checkout is behind {label}: pull first"),
+            Some(Relation::Ahead) => {
+                let update = self.key_for(false, Act::ReviewPull);
+                let update = update.map_or_else(
+                    || "update the review".to_owned(),
+                    |key| format!("{key} updates the review"),
+                );
+                format!("the checkout is ahead of {label}: push, or {update}")
+            }
+            Some(Relation::Elsewhere) | None => {
+                let how = (checkout.command.as_ref()).map(|command| format!(": {command}"));
+                let how = how.unwrap_or_default();
+                format!("an agent fixes what's checked out: check out {label} first{how}")
+            }
         })
+    }
+
+    /// Has where HEAD is from the review's head worked out, once for each
+    /// two commits, when they aren't the same.
+    pub(super) fn relate_checkout(&mut self) {
+        let Some(checkout) = self.checkout() else {
+            return;
+        };
+        let Some(head) = self.head.clone().filter(|head| *head != checkout.head) else {
+            return;
+        };
+        let of = [head, checkout.head];
+        if self.relation.as_ref().is_none_or(|(was, _)| *was != of) {
+            self.relation = Some((of.clone(), None));
+            self.errands.push(Errand::Relate(of));
+        }
+    }
+
+    /// Where HEAD's commit is from the review's head, of the two in `of`.
+    pub(super) fn related(&mut self, of: &[String; 2], relation: Option<Relation>) {
+        if let Some((was, now)) = &mut self.relation
+            && was == of
+        {
+            *now = relation;
+            self.dirty |= self.overview_shown();
+        }
     }
 
     /// Whether the working tree was made of the code after the change shown.
@@ -1373,6 +1122,28 @@ impl App {
             Some(Snapshot::Tree(tree)) => self.head_tree == Some(tree),
             Some(Snapshot::Index | Snapshot::Worktree) | None => true,
         }
+    }
+
+    /// Why no fix can be suggested on the review, if it can't: one an agent
+    /// can fix in the working tree is fixed there, and one that's no review
+    /// has nobody to suggest it to.
+    fn cant_suggest(&self) -> Option<String> {
+        if let Some(why) = self.cant_ask() {
+            return Some(why);
+        }
+        if !self.agent_found {
+            let why = "isn't on PATH, so no agent can write the change (see docs/plugins.md)";
+            return Some(format!("{} {why}", agent::PROGRAM));
+        }
+        if self.cant_fix().is_none() {
+            let key = self.keys.overview_chords(Act::FixWithAgent).next();
+            let fix = key.map_or_else(
+                || "fix it".to_owned(),
+                |key| format!("{} fixes it", key.name()),
+            );
+            return Some(format!("this is checked out: {fix} in your working tree"));
+        }
+        None
     }
 
     /// Why the author can't be asked, if they can't.
@@ -1548,10 +1319,20 @@ impl App {
             Act::ShowDetails => return page.turn(!page.decides()),
             Act::ScrollProofDown => return page.scroll_proof(SCROLL),
             Act::ScrollProofUp => return page.scroll_proof(-SCROLL),
+            Act::NextProof => {
+                if !(page.decides() && page.next_proof()) {
+                    self.message("its code is in one place");
+                }
+                return;
+            }
             _ => {}
         }
         if listing && page.decides() {
             self.message("that's on a piece's page: enter opens the one selected");
+            return;
+        }
+        if page.decides() && page.on_gone() {
+            self.message("it no longer applies: its code changed");
             return;
         }
         if page.decides() && page.decision().is_some() && !page.is_as_drawn() {
@@ -1596,7 +1377,7 @@ impl App {
                 self.message(format!("it was sent to {to} already"));
             }
             (Act::FixWithAgent | Act::UndoDecision, Decided::Fixing(root, None))
-            | (Act::AskAuthor | Act::UndoDecision, Decided::Asked(root)) => {
+            | (Act::CommentDecision | Act::SuggestFix | Act::UndoDecision, Decided::Asked(root)) => {
                 let root = root.clone();
                 self.take_back(&root);
             }
@@ -1609,9 +1390,20 @@ impl App {
                 // The agent says no more of what to do than the decision does.
                 None => self.write_decision(Made::Fix, ""),
             },
-            (Act::AskAuthor, _) => match self.cant_ask() {
+            (Act::CommentDecision, _) if self.cant_ask().is_none() => {
+                self.write_decision(Made::Ask, &decision.asks());
+            }
+            (Act::CommentDecision, _) => match self.cant_note() {
                 Some(why) => self.message(why),
-                None => self.write_decision(Made::Ask, &decision.asks()),
+                None => self.write_decision(Made::Note, ""),
+            },
+            (Act::AskAboutDecision, _) => match self.cant_question() {
+                Some(why) => self.message(why),
+                None => self.write_decision(Made::Question, ""),
+            },
+            (Act::SuggestFix, _) => match self.cant_suggest() {
+                Some(why) => self.message(why),
+                None => self.write_decision(Made::Suggest, ""),
             },
             _ => {}
         }
@@ -1660,9 +1452,9 @@ impl App {
         None
     }
 
-    /// `enter` in the box: the decision becomes a thread, the user's words
-    /// first. Empty, one that only the user can say what to do of stays
-    /// open, and so does a question.
+    /// `enter` in the box: the user's words become a thread on the
+    /// decision's code. Empty, the box stays open but for a fix of one the
+    /// agent says what to do of.
     fn decision_written(&mut self) {
         let made = self
             .overview
@@ -1672,6 +1464,9 @@ impl App {
         let cant = match made {
             Some(Made::Fix) => self.cant_fix(),
             Some(Made::Ask) => self.cant_ask(),
+            Some(Made::Suggest) => self.cant_suggest(),
+            Some(Made::Note) => self.cant_note(),
+            Some(Made::Question) => self.cant_question(),
             None => return,
         };
         if let Some(why) = cant {
@@ -1700,7 +1495,11 @@ impl App {
                 Some("only you can say what to do of this one: write it, or esc to leave it")
             }
             Made::Fix => None,
-            Made::Ask => Some("nothing to ask: write the question, or esc to leave it"),
+            Made::Ask | Made::Question => {
+                Some("nothing to ask: write the question, or esc to leave it")
+            }
+            Made::Suggest => Some("say what should change, or esc to leave it"),
+            Made::Note => Some("nothing to note: write it, or esc to leave it"),
         };
         if let Some(why) = empty {
             overview.page().write(made, text.text());
@@ -1725,23 +1524,40 @@ impl App {
     }
 
     /// Has a thread started for `decision`, to fix it or to ask about it,
-    /// with what the user wrote.
+    /// with what the user wrote. A note or a question to the user's agent
+    /// leaves it as it was.
     fn raise(&mut self, decision: &Decision, made: Made, wrote: &str) {
         let comments = self.comments.as_ref();
         let keep = match made {
             Made::Fix => self.grouping.fix(decision, wrote, comments),
             Made::Ask => self.grouping.ask_author(decision, wrote, comments),
+            Made::Suggest => self.grouping.suggest_fix(decision, wrote, comments),
+            Made::Note => self.grouping.note(decision, wrote, comments),
+            Made::Question => {
+                // As for the readers: only what git stores is copied.
+                let worktree = self
+                    .snapshots
+                    .is_some_and(|s| s.contains(&Snapshot::Worktree));
+                let in_worktree = worktree || self.is_checked_out();
+                self.grouping
+                    .ask_agent(decision, wrote, comments, in_worktree)
+            }
         };
-        match keep {
-            Ok(keep) => {
+        let keep = match keep {
+            Ok(keep) => keep,
+            Err(why) => return self.message(why),
+        };
+        match made {
+            Made::Note => self.message("noted on its code, kept local: it's still to decide"),
+            Made::Question => {}
+            Made::Fix | Made::Ask | Made::Suggest => {
                 if let Some(overview) = &mut self.overview {
                     overview.deciding.push((decision.id.clone(), made));
                 }
                 self.next_open();
-                self.keep_decision(keep);
             }
-            Err(why) => self.message(why),
         }
+        self.keep_decision(keep);
     }
 
     /// Takes back the thread that a decision became, unless it's posted or
@@ -1751,14 +1567,23 @@ impl App {
             return;
         };
         let thread = comments.thread(root);
-        match thread.len() {
-            0 => self.message("it's being started"),
-            1 if thread[0].reference.is_none() => {
-                let op = Op::Rm(Target::Id(root.to_owned()));
-                self.write_comments(vec![op], "taken back").ok();
-            }
-            1 => self.message("it's posted already: answer it in its thread"),
-            _ => self.message("it was answered: resolve it in its thread"),
+        let Some(first) = thread.first() else {
+            return self.message("it's being started");
+        };
+        // A fix may start with the user's words as its one reply.
+        let started = match &thread[1..] {
+            [] => true,
+            [reply] => first.purpose == Some(Purpose::Fix) && reply.author.is_empty(),
+            _ => false,
+        };
+        let unposted = thread.iter().all(|of| of.reference.is_none());
+        if started && unposted {
+            let op = Op::Rm(Target::Id(root.to_owned()));
+            self.write_comments(vec![op], "taken back").ok();
+        } else if thread.len() == 1 {
+            self.message("it's posted already: answer it in its thread");
+        } else {
+            self.message("it was answered: resolve it in its thread");
         }
     }
 
@@ -1780,7 +1605,47 @@ impl App {
             overview.deciding.clear();
         }
         self.review_effects(then.effects);
+        if let Some((root, replaces)) = then.suggest {
+            self.write_suggestion(&root, replaces);
+        }
+        if let Some((root, copy)) = then.ask {
+            self.ask_about_decision(&root, copy);
+        }
         self.keep_decision(then.next);
+    }
+
+    /// Has the default agent answer the user's question in the thread with
+    /// first comment `root`, on a decision: in `copy`, a copy of the change
+    /// when the working tree isn't of its code.
+    fn ask_about_decision(&mut self, root: &str, copy: Option<ChangeCopy>) {
+        let made = match self.root_prompt(root, None, copy.is_some()) {
+            Some(Ok(made)) => made,
+            Some(Err(why)) => return self.message(why),
+            None => return self.message("the question isn't there to ask"),
+        };
+        let contents = copy.as_ref().map(ChangeCopy::contents);
+        let asking = &mut self.asking;
+        let effects = asking.ask_about_decision(root.to_owned(), &made.text, contents.as_deref());
+        let asked = effects.iter().find_map(|effect| match effect {
+            Effect::Agent { id, .. } => Some(*id),
+            _ => None,
+        });
+        if let Some((id, copy)) = asked.zip(copy) {
+            self.agent_places.push((id, agent::Place::Copy(copy)));
+        }
+        self.review_effects(effects);
+    }
+
+    /// Has the default agent write the change that the draft with first
+    /// comment `root` asks for, in place of the lines it's on, `replaces`.
+    fn write_suggestion(&mut self, root: &str, replaces: Vec<String>) {
+        let made = match self.root_prompt(root, None, false) {
+            Some(Ok(made)) => made,
+            Some(Err(why)) => return self.message(why),
+            None => return self.message("the draft isn't there to write a change for"),
+        };
+        let effects = (self.asking).ask_to_suggest(root.to_owned(), &made.text, replaces);
+        self.review_effects(effects);
     }
 
     /// What the user decided that may not be kept yet, for a viewer that
@@ -1796,13 +1661,9 @@ impl App {
         self.reviewing.checks_watched()
     }
 
-    /// What every check says: the user's own, and a code host's.
+    /// What every check on the review's host says.
     fn all_checks(&self) -> Vec<Check> {
-        let mut out = (self.checks.as_ref()).map_or_else(Vec::new, Check::all);
-        if let Some(host) = self.reviewing.host_says() {
-            out.extend(Check::of_host(&host));
-        }
-        out
+        (self.reviewing.host_says()).map_or_else(Vec::new, |host| Check::of_host(&host))
     }
 }
 
@@ -1831,7 +1692,7 @@ fn summed_by(by: &By, hidden: &[String]) -> Vec<(String, Role)> {
 }
 
 /// What's said under a piece in the list: `2 new powers · 41 untested ·
-/// a read: about 1m · $2`.
+/// a read: about 1m`.
 fn piece_under(made: &pieces::Made) -> String {
     let some = |n: usize, one: &str, many: &str| {
         let what = if n == 1 { one } else { many };
@@ -1854,47 +1715,50 @@ fn piece_under(made: &pieces::Made) -> String {
     out.join(" · ")
 }
 
-/// `about 1m · $2`.
+/// `about 7m`, or `under 1m`.
 pub(super) fn about(takes: &Takes) -> String {
-    let minutes = (takes.time.as_secs() + 30) / 60;
-    let time = match minutes {
+    match (takes.time.as_secs() + 30) / 60 {
         0 => "under 1m".to_owned(),
-        m if m < 60 => format!("{m}m"),
-        m => format!("{}h {}m", m / 60, m % 60),
-    };
-    let cost = takes.cost.as_ref().map(|cost| match cost.millionths {
-        m if m >= 1_000_000 => {
-            let least = if cost.whole { "" } else { "at least " };
-            format!("{least}${}", (m + 500_000) / 1_000_000)
-        }
-        _ => dollars(cost),
-    });
-    match cost {
-        Some(cost) => format!("about {time} · {cost}"),
-        None => format!("about {time}"),
+        m if m < 60 => format!("about {m}m"),
+        m => format!("about {}h {}m", m / 60, m % 60),
     }
 }
 
-/// `took 2m 10s · 3 agents · 61 turns · $0.84 · first decision after 38s`,
-/// with the tokens where the cost isn't known.
+/// `took 2m 10s · 3 agents · 61 turns · 2.1M tokens · first decision after
+/// 38s`, and what it cost where that's what an API key was charged: `$0.84
+/// at API prices`.
 fn took_words(took: &Took) -> String {
     let mut out = vec![
         format!("took {}", text_of(took.time)),
         plural(took.agents, "agent"),
     ];
     out.extend(took.turns.map(|turns| plural(turns, "turn")));
-    let tokens = (took.tokens).map(|tokens| format!("{} tokens", thousands(tokens)));
-    out.extend(took.cost.as_ref().map(dollars).or(tokens));
+    out.extend(
+        took.tokens
+            .map(|tokens| format!("{} tokens", short(tokens))),
+    );
+    let paid = took.cost.as_ref().filter(|cost| cost.api_key);
+    out.extend(paid.map(|cost| format!("{} at API prices", dollars(cost))));
     let first = took.first.map(text_of);
     out.extend(first.map(|first| format!("first decision after {first}")));
     out.join(" · ")
 }
 
-/// `last time: 2m 10s, $0.84`.
+/// `980`, `412k`, `2.1M`.
+fn short(n: usize) -> String {
+    match n {
+        n if n < 1_000 => n.to_string(),
+        n if n < 1_000_000 => format!("{}k", (n + 500) / 1_000),
+        n => {
+            let tenths = (n + 50_000) / 100_000;
+            format!("{}.{}M", tenths / 10, tenths % 10)
+        }
+    }
+}
+
+/// `last time: 2m 10s`.
 pub(super) fn last_time(took: &Took) -> String {
-    let cost = took.cost.as_ref().map(dollars);
-    let cost = cost.map_or(String::new(), |cost| format!(", {cost}"));
-    format!("last time: {}{cost}", text_of(took.time))
+    format!("last time: {}", text_of(took.time))
 }
 
 /// `$0.84`, or `at least $0.84`.

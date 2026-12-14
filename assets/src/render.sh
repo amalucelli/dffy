@@ -18,13 +18,33 @@ trap 'rm -rf "$work"' EXIT
 commit=5484586
 file=crates/dffy-core/src/git/tree.rs
 
+mkdir -p "$work/config/dffy"
+cat >"$work/config/dffy/config" <<'EOF'
+context = 3
+wrap = true
+ignore-all-space = true
+syntax-diff = false
+indicators = background
+modified-lines = added-removed
+EOF
+
 # capture NAME LAYOUT COLUMNS ROWS LINE draws the viewer on $file at LINE, with
 # the file tree open and the threads of $work/NAME.json, into $work/NAME.svg.
 capture() {
-	block=$(rex run --focus=false -- dffy -C "$repo" --comments "$work/$1.json" show "--$2" "$commit")
+	# A config and state of its own, so neither your settings nor the viewer's
+	# remembered ones change the picture.
+	block=$(rex run --focus=false -- env XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" \
+		dffy -C "$repo" --comments "$work/$1.json" show "--$2" "$commit")
 	rex block call -b "$block" resize "{\"columns\":$3,\"rows\":$4}" >/dev/null
 	rex block call -b "$block" set_theme '{"background":"#171717","foreground":"#d4d4d4"}' >/dev/null
 	sleep 2
+	# Rex holds a resize back while a client shows the window.
+	size=$(rex block call -b "$block" size | jq -r '"\(.columns)x\(.rows)"')
+	if [ "$size" != "$3x$4" ]; then
+		rex send -b "$block" q
+		echo "render.sh: the $1 viewer is $size, not $3x$4; keep its Rex window out of view" >&2
+		exit 1
+	fi
 	# Other viewers may run in the working tree, so find this one by its process.
 	pid=$(rex block call -b "$block" process | jq '.child.pid')
 	view=$(dffy -C "$repo" ctl --json views | jq --argjson pid "$pid" '.views[] | select(.pid == $pid) | .view')
@@ -75,9 +95,8 @@ capture ai split 236 56 241
 window ai
 
 capture social unified 176 61 241
-cp "$repo/assets/logo.svg" "$src/badge.svg" "$work/"
 rsvg-convert -z 3 "$work/social.svg" -o "$work/social.png"
-rsvg-convert -z 3 "$work/badge.svg" -o "$work/badge.png"
+rsvg-convert -z 3 "$src/badge.svg" -o "$work/badge.png"
 # Tilts the screen 8 degrees around the tree's edge, at 0.8 of its size, into a
 # 3840x1920 frame, then scales it to 2048x1024: GitHub refuses a social preview
 # over 1 MB, which this PNG nears, and shows it at 1280x640.

@@ -7258,3 +7258,48 @@ fn k_looks_up_the_use_picked_of_two_on_a_line() {
     term.send("q");
     assert!(term.wait_exit().success());
 }
+
+/// In the outline a tap on an open file's row closes it as one on a
+/// folder's does, and on a closed one opens it, the keys staying in the
+/// tree and the diff on that file. A tap on an open fold closes it.
+#[test]
+fn a_tap_on_an_open_files_row_in_the_outline_closes_it() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let d = repo.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(d.join("src")).expect("mkdir");
+    let write = |path: &str, text: &str| std::fs::write(d.join(path), text).expect("write");
+    write("src/b.rs", "fn b() {}\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "init"]);
+    write(
+        "src/a.rs",
+        "pub fn shown() {}\n\nfn helper() {}\n\nfn other() {\n    helper();\n}\n",
+    );
+    write("src/b.rs", "fn b(x: u8) {}\n");
+    git(d, &["add", "-N", "src/a.rs"]);
+
+    let mut term = Term::spawn(d, 120, 20, &[]);
+    term.wait_for("the diff", |t| t.contains("pub fn shown() {}"));
+    term.send("1");
+    term.wait_for("the outline", |t| {
+        tree_rows(t, 33).iter().any(|r| r.contains("A3"))
+    });
+    let in_tree = |t: &Term| t.status().contains("/ filter");
+    let on_a = |t: &Term| t.row(0).contains("src/a.rs");
+    term.click("a.rs");
+    term.wait_for("a.rs open", |t| t.contains("▶ 2 used only here"));
+    assert!(in_tree(&term) && on_a(&term), "{}", term.status());
+    term.click("a.rs");
+    term.wait_for("a.rs closed", |t| !t.contains("used only here"));
+    assert!(in_tree(&term) && on_a(&term), "{}", term.status());
+    term.click("a.rs");
+    term.wait_for("a.rs open again", |t| t.contains("▶ 2 used only here"));
+    term.click("used only here");
+    term.wait_for("the fold open", |t| t.contains("▼ 2 used only here"));
+    term.click("used only here");
+    term.wait_for("the fold closed", |t| t.contains("▶ 2 used only here"));
+    assert!(tree_row(&term, "A other").is_none());
+    term.send("q");
+    assert!(term.wait_exit().success());
+}

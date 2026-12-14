@@ -212,10 +212,11 @@ impl App {
         }
     }
 
-    /// `enter` or a tap on `file`'s row: in the outline, opens it to its
-    /// changes when it has some and isn't open, else goes to it.
+    /// `enter` or a tap on `file`'s row, the one selected: in the outline,
+    /// opens it to its changes or closes it again, as a folder, else goes
+    /// to it.
     pub(super) fn open_file_row(&mut self, file: usize) {
-        if (self.tree).open_file(file, &self.doc.document.files()[file]) {
+        if (self.tree).open_file(file, &self.doc.document.files()[file]) || self.tree.close_file() {
             self.show_row(Item::File(file));
         } else {
             self.open(file);

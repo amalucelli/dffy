@@ -496,7 +496,7 @@ fn backspace_goes_over_the_jumps_and_to_the_overview() {
     f.select("flags");
     f.press(Key::Enter);
     assert_eq!(f.app.pane, Pane::Tree);
-    f.press(Key::Enter);
+    f.press(Key::Tab);
     assert_eq!(f.app.pane, Pane::Diff);
     // To another file, as a jump.
     let main = f.app.listed_entry("src/main.rs".into()).expect("listed");
@@ -586,7 +586,7 @@ fn the_way_back_to_the_overview_is_always_said() {
     f.select("+ fresh");
     f.press(Key::Enter);
     says(&mut f, "backspace overview", Pane::Tree);
-    f.press(Key::Enter);
+    f.press(Key::Tab);
     says(&mut f, "backspace overview", Pane::Diff);
     f.app.status_bar = StatusBar::Top;
     f.app.dirty = true;

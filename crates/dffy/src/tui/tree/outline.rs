@@ -785,6 +785,24 @@ impl Outlines {
         }
     }
 
+    /// Closes what's under row `line` of `file`, if it's an open "more" or
+    /// tests' row. False on any other row.
+    pub(super) fn close_fold(&mut self, file: usize, line: usize) -> bool {
+        let Some(listed) = self.files.get_mut(&file) else {
+            return false;
+        };
+        let open = match listed.lines.get(line) {
+            Some(Line::More(_)) => &mut listed.rest,
+            Some(Line::Tests { .. }) => &mut listed.tests,
+            _ => return false,
+        };
+        if !std::mem::take(open) {
+            return false;
+        }
+        listed.list();
+        true
+    }
+
     /// Opens or closes what's under the tests' row of `file`.
     pub(super) fn toggle_tests(&mut self, file: usize) {
         if let Some(listed) = self.files.get_mut(&file) {

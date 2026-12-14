@@ -297,7 +297,8 @@ fn k_looks_up_the_name_code_writes() {
 }
 
 /// `enter` on a change goes to it in the diff, and back returns to where
-/// the tree was entered; on an open file it goes to the diff.
+/// the tree was entered; on a file with no definitions to open it goes to
+/// the diff.
 #[test]
 fn enter_on_a_change_goes_to_it() {
     // Short, so the change isn't on the first screen.
@@ -315,9 +316,12 @@ fn enter_on_a_change_goes_to_it() {
     let said = status(&mut app);
     assert!(said.contains("back to src/lib.rs:1 "), "{said}");
     press(&mut app, Key::Tab);
-    key(&mut app, 'g');
-    key(&mut app, 'j');
-    assert_eq!(app.tree.item(), Some(Item::File(0)));
+    for _ in 0..6 {
+        if app.tree.item() != Some(Item::File(1)) {
+            key(&mut app, 'j');
+        }
+    }
+    assert_eq!(app.tree.item(), Some(Item::File(1)));
     press(&mut app, Key::Enter);
     assert_eq!(app.pane, Pane::Diff);
 }
@@ -512,6 +516,103 @@ fn a_row_says_who_uses_it() {
     key(&mut app, 'j');
     let said = status(&mut app);
     assert!(said.contains("moved to src/main.rs:7"), "{said}");
+}
+
+/// A tap at the start of the tree's row that shows `text`.
+fn tap_row(app: &mut App, text: &str) {
+    let shown = screen(app);
+    let y = (shown.lines())
+        .position(|l| l.chars().take(32).collect::<String>().contains(text))
+        .unwrap_or_else(|| panic!("{text}: {shown}"));
+    let y = u16::try_from(y).expect("on screen");
+    app.event(Event::Input(Input::Click { x: 5, y }));
+}
+
+/// An open file's row closes as an open folder's does: `enter`, `l` or a
+/// tap there, the keys staying in the tree on the file the diff shows. `h`
+/// on an open fold closes only that, and from any other row under the file
+/// closes the file and goes to it.
+#[test]
+fn a_files_rows_close_as_a_folders_do() {
+    let files = using();
+    let mut app = app_of_files(&files, (120, 20));
+    app.outline_at_once();
+    read_files(&mut app, &files);
+    typed(&mut app, "gj");
+    let open = |app: &mut App| panel(app).iter().any(|row| row == "M flags");
+    for close in [Key::Enter, Key::Char('l')] {
+        key(&mut app, 'l');
+        assert!(open(&mut app), "{}", screen(&mut app));
+        press(&mut app, close);
+        assert!(!open(&mut app), "{close:?}: {}", screen(&mut app));
+        assert_eq!(app.tree.item(), Some(Item::File(0)));
+        assert_eq!(app.pane, Pane::Tree);
+    }
+    tap_row(&mut app, "flags.rs");
+    assert!(open(&mut app), "a tap opens it");
+    tap_row(&mut app, "flags.rs");
+    assert!(!open(&mut app), "and closes it");
+    assert_eq!(app.tree.item(), Some(Item::File(0)));
+    assert_eq!(app.pane, Pane::Tree);
+    assert_eq!(app.doc.document.pos.file, 0);
+    typed(&mut app, "ljjjjl");
+    assert_eq!(
+        panel(&mut app)[6..8],
+        ["▼ 2 more", "» carried to main.rs:7"]
+    );
+    key(&mut app, 'h');
+    let rows = panel(&mut app);
+    assert_eq!(
+        rows[4..7],
+        ["M flags", "A early_flags ← 3 uses: …", "▶ 2 more"],
+        "{rows:?}"
+    );
+    let more = Some(Item::Under {
+        file: 0,
+        at: Under::More,
+    });
+    assert_eq!(app.tree.item(), more);
+    typed(&mut app, "lj");
+    key(&mut app, 'h');
+    assert!(!open(&mut app));
+    assert_eq!(app.tree.item(), Some(Item::File(0)));
+}
+
+/// What was closed under an open file, and a file closed, stay so as rows
+/// are read again, what they say of uses comes and the tree is rebuilt.
+#[test]
+fn what_was_closed_stays_closed_as_the_outline_is_read_again() {
+    let files = using();
+    let mut app = app_of_files(&files, (120, 20));
+    app.outline_at_once();
+    read_files(&mut app, &files);
+    // The fold under the first file closed, the second file opened and
+    // closed, and a definition of the first selected.
+    typed(&mut app, "gjljjjjlhjl");
+    press(&mut app, Key::Enter);
+    typed(&mut app, "kk");
+    let before = panel(&mut app);
+    assert_eq!(
+        before[5..8],
+        [
+            "A early_flags ← 3 uses: …",
+            "▶ 2 more",
+            "M main.rs            M2"
+        ],
+        "{before:?}"
+    );
+    assert_eq!(before[8], "", "{before:?}");
+    for (file, fd) in files.iter().enumerate() {
+        let version = app.doc.document.files()[file].version();
+        app.event(Event::Diffed(Done::Outline {
+            file,
+            version,
+            result: read(fd),
+        }));
+    }
+    read_files(&mut app, &files);
+    app.resort_tree();
+    assert_eq!(panel(&mut app), before);
 }
 
 /// A new file lists first what other files use and what it exports, and

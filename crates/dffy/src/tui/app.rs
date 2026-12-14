@@ -3744,7 +3744,7 @@ impl App {
                         | Item::Commit { open: true, .. }
                         | Item::Group { open: true, .. },
                     ) => self.tree.set_open(false),
-                    _ if self.tree.close_file() => {}
+                    _ if self.tree.close_fold() || self.tree.close_file() => {}
                     _ => self.tree.select_parent(),
                 }
                 None

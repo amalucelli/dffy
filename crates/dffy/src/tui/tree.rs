@@ -356,7 +356,7 @@ fn place_counts(
     .into_iter()
     .filter(|&(_, n, ..)| n > 0)
     .map(|(sign, n, digits, role, at)| {
-        let text = format!("{sign}{}", short(n, digits));
+        let text = short(sign, n, digits);
         let pad = (digits + 1).saturating_sub(text.chars().count());
         (text, role, at + pad)
     })
@@ -390,7 +390,7 @@ fn place_marks(
         .enumerate()
         .filter(|(_, (_, n))| *n > 0)
         .map(|(i, ((letter, role), n))| {
-            let text = format!("{letter}{}", short(n, MARK_COLUMNS - 1));
+            let text = short(letter, n, MARK_COLUMNS - 1);
             let pad = MARK_COLUMNS.saturating_sub(text.chars().count());
             (text, role, stats_x + i * MARK_COLUMNS + pad)
         })
@@ -496,13 +496,25 @@ fn draw_legend(grid: &mut Grid, (x, line, end): (usize, usize, usize), theme: &T
     }
 }
 
-/// `n` within `digits` columns: in thousands or millions when it's longer.
-fn short(n: usize, digits: usize) -> String {
-    [(1, ""), (1000, "k"), (1_000_000, "M")]
-        .iter()
-        .map(|&(unit, suffix)| format!("{}{suffix}", n / unit))
-        .find(|text| text.len() <= digits)
-        .unwrap_or_else(|| "∞".to_owned())
+/// `prefix`, then `n` within `digits` columns: in thousands or millions when
+/// it's longer.
+fn short(prefix: char, n: usize, digits: usize) -> String {
+    use std::fmt::Write as _;
+    // Measured until one fits, then written once: every file row draws one
+    // or two of these each frame.
+    let width = |n: usize| n.checked_ilog10().map_or(1, |l| l as usize + 1);
+    let mut text = String::with_capacity(8);
+    text.push(prefix);
+    match [(1, ""), (1000, "k"), (1_000_000, "M")]
+        .into_iter()
+        .find(|&(unit, suffix)| width(n / unit) + suffix.len() <= digits)
+    {
+        Some((unit, suffix)) => {
+            let _ = write!(text, "{}{suffix}", n / unit);
+        }
+        None => text.push('∞'),
+    }
+    text
 }
 
 #[expect(
@@ -2481,10 +2493,7 @@ impl Tree {
         } else if outline.unknown(*file) {
             last(NO_OUTLINE.to_owned(), Role::Dim)
         } else if outline.moved(*file) > 0 {
-            last(
-                format!("»{}", short(outline.moved(*file), MAX_DIGITS)),
-                Role::Moved,
-            )
+            last(short('»', outline.moved(*file), MAX_DIGITS), Role::Moved)
         } else {
             lines
         };

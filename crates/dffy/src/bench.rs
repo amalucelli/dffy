@@ -217,6 +217,7 @@ impl Frame {
                     wrote: false,
                 }),
                 Errand::Relate(_)
+                | Errand::Count(_)
                 | Errand::Mark(_)
                 | Errand::Decide(..)
                 | Errand::Told

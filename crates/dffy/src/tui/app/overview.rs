@@ -788,6 +788,7 @@ impl App {
     /// Gives the page what one decides by.
     pub(super) fn sync_deciding(&mut self) {
         self.relate_checkout();
+        self.count_newer();
         let asked = self.page_asked();
         let (sheet, said) = self.page_says();
         let summed = self.page_summed(&sheet);

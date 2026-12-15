@@ -92,6 +92,14 @@ impl Summary {
             took: None,
             ours: true,
             partial: !readers.iter().all(Reader::is_whole),
+            reads: Some(
+                (0..reads)
+                    .filter(|&read| {
+                        let mut of = readers.iter().filter(|reader| reader.read == read);
+                        of.all(Reader::is_whole)
+                    })
+                    .count(),
+            ),
             gaps: gaps(readers, described.left),
             text: tellings()
                 .find_map(|telling| telling.summary.clone())

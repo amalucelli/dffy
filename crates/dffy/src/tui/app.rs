@@ -53,7 +53,7 @@ use dffy_core::git::{
 use dffy_core::highlight::Language;
 use dffy_core::watch::Notice;
 
-pub(crate) use deciding::{Errand, Found as FoundAsked, Relation, Wrote, relation};
+pub(crate) use deciding::{Errand, Found as FoundAsked, Relation, Wrote, new_commits, relation};
 pub(crate) use groups::{Kept, Sorting, Then};
 pub(crate) use listeners::{HandTo, Listening};
 pub(crate) use opening::Found;
@@ -741,6 +741,10 @@ pub(crate) struct App {
     /// Where HEAD is from the head of the review shown, as last worked out,
     /// of those two commits; `None` while that's under way.
     relation: Option<([String; 2], Option<Relation>)>,
+    /// How many commits the review's newer head on its host has after the
+    /// head shown, of those two; `None` while that's counted, or when git
+    /// can't tell.
+    newer: Option<([String; 2], Option<usize>)>,
     /// The text box opened again after its save failed: `esc` now
     /// discards it.
     save_failed: bool,
@@ -1008,6 +1012,7 @@ impl App {
             head: None,
             head_tree: None,
             relation: None,
+            newer: None,
             save_failed: false,
             switcher: None,
             tree_button: None,
@@ -1707,6 +1712,7 @@ impl App {
             }
             Event::Head { commit, tree } => (self.head, self.head_tree) = (commit, tree),
             Event::Related { of, relation } => self.related(&of, relation),
+            Event::NewerCounted { of, count } => self.newer_counted(&of, count),
             Event::Checkpoint(latest) => self.checkpoint_read(latest),
             Event::Checkpointed { taken, handoff } => return self.checkpointed(taken, handoff),
             Event::Tick => return self.tick(),

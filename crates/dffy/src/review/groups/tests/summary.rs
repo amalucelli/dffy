@@ -823,6 +823,35 @@ fn a_summary_kept_with_a_verdict_reads() {
     assert_eq!(kept.raised(), Some(&[][..]));
 }
 
+/// How many reads said all they would is kept with what they said, and a
+/// summary kept before that was counted says nothing of it.
+#[test]
+fn how_many_reads_there_were_is_kept() {
+    use crate::review::groups::decisions::Around;
+    let f = Fixture::new();
+    let mut grouping = Grouping::default();
+    f.summarize(&mut grouping, 1);
+    taken(&mut grouping, 1, SUMMARY, None);
+    let reads = |grouping: &Grouping| {
+        grouping
+            .sheet(&Around::default())
+            .by
+            .and_then(|by| by.reads)
+    };
+    assert_eq!(reads(&grouping), Some(2));
+    let mut again = Grouping::default();
+    f.show_summary(&mut again);
+    assert_eq!(reads(&again), Some(2));
+    let file = f.0.path().join(".git/dffy/summaries.json");
+    let kept = fs::read_to_string(&file).expect("kept");
+    assert!(kept.contains("\"reads\":2,"), "{kept}");
+    fs::write(&file, kept.replace("\"reads\":2,", "")).expect("write");
+    let mut before = Grouping::default();
+    f.show_summary(&mut before);
+    assert!(before.summary().is_some());
+    assert_eq!(reads(&before), None);
+}
+
 /// A summary that can't be kept is shown all the same, and says so.
 #[test]
 fn a_summary_that_isnt_kept_says_so() {

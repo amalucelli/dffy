@@ -162,6 +162,76 @@ fn the_places_come_in_order() {
     );
 }
 
+/// The places a person looks at are files and parts: a definition is its
+/// file, with its reasons. A file that changes most has the stronger
+/// reasons there are of it first, and one that has none goes last.
+#[test]
+fn the_files_to_look_at_have_their_definitions_reasons() {
+    let [one, two] = [user("shared_one"), user("shared_one")];
+    let long = lines(400);
+    let runs =
+        format!("{long}fn run() {{\n    std::process::Command::new(\"ssh\").status();\n}}\n");
+    let unreached = format!("{long}{}", untested("unreached"));
+    let change = Change::new(&[
+        ("base/a.rs", [OLD, NEW], [&[], &[]]),
+        ("use/one.rs", ["\n", &one], [&[], &[]]),
+        ("use/two.rs", ["\n", &two], [&[], &[]]),
+        ("edited/a.rs", ["\n", &long], [&[], &[]]),
+        ("edited/b.rs", ["\n", &runs], [&[], &[]]),
+        ("edited/c.rs", ["\n", &unreached], [&[], &[]]),
+    ]);
+    let mut overview = change.overview;
+    let evidence = super::super::Evidence::of(&diff("edited/b.rs", "\n", &runs), &GRAMMARS);
+    overview.witness("edited/b.rs".into(), evidence);
+    let sure = overview.sure(&change.uses, None);
+    let spots = overview.files_to_look_at(&change.uses, None, &sure);
+    let shown: Vec<String> = (spots.iter())
+        .map(|of| {
+            let at = match &of.at {
+                At::Definition { path, id, .. } => format!("{path} {}", id.name),
+                At::File(path) => path.to_string(),
+                At::Part(path) => format!("part {path}"),
+            };
+            format!("{at}: {:?}", of.reasons)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "edited/b.rs: [Powers(1), Edited]",
+            "edited/c.rs: [Unreached(1), Edited]",
+            "base/a.rs: [BuiltWith(2), Exposed]",
+            "edited/a.rs: [Edited]",
+        ]
+    );
+}
+
+/// What `sure` says no test calls directly in a file that changes most is
+/// a reason of the file's, as tests may reach it through other code.
+#[test]
+fn a_file_that_changes_most_has_its_untested_functions() {
+    use super::super::{Fact, Kind, Seen};
+    let long = lines(400);
+    let change = Change::new(&[("edited/a.rs", ["\n", &long], [&[], &[]])]);
+    let seen = |line: usize| Seen {
+        path: "edited/a.rs".into(),
+        side: crate::view::Side::New,
+        lines: line..line + 1,
+        text: "".into(),
+        about: Some("count_newer".into()),
+    };
+    let sure = Sure {
+        look: vec![Fact {
+            kind: Kind::Untested,
+            places: vec![seen(10), seen(20)],
+        }],
+        ..Sure::default()
+    };
+    let spots = (change.overview).files_to_look_at(&change.uses, None, &sure);
+    let reasons: Vec<&[Because]> = spots.iter().map(|of| &*of.reasons).collect();
+    assert_eq!(reasons, [&[Because::Untested(2), Because::Edited][..]]);
+}
+
 /// A declaration that nothing checks the uses of comes first, then what
 /// changed silently, and last what a build finds.
 #[test]
@@ -207,6 +277,35 @@ fn what_no_build_finds_comes_first() {
         ]
     );
     assert!(shown[1].contains("Silent(Risk { what: Body"), "{shown:?}");
+}
+
+/// What changed silently and others rely on is code whose declaration
+/// didn't change, which a list of what could break says by that, and it
+/// says whether only a function's body did.
+#[test]
+fn what_others_rely_on_kept_its_declaration() {
+    let body = |x: &str, name: &str| format!("pub fn {name}() {{\n    {x};\n    2;\n}}\n");
+    let [one, two] = ["1", "2"].map(|x| body(x, "silent_one"));
+    let both = [
+        body("1", "both_one"),
+        body("1", "both_one").replace("()", "(a: u8)"),
+    ];
+    let both = [both[0].as_str(), &both[1].replace("1;", "a;")];
+    let callers = ["a", "b", "c"].map(|name| body("silent_one(); both_one(1)", name));
+    let [a, b, c] = &callers;
+    let rest = [("rest/a.rs", &**a), ("rest/b.rs", b), ("rest/c.rs", c)];
+    let change = Change::with_the_rest(
+        &[
+            ("base/b.rs", [&one, &two], [&[], &[]]),
+            ("base/c.rs", both, [&[], &[]]),
+        ],
+        &rest,
+    );
+    let relied = (change.overview).relied_on(&change.uses, change.codebase.as_ref());
+    let said: Vec<(&str, bool)> = (relied.iter())
+        .map(|of| (&*of.id.name, of.body_only))
+        .collect();
+    assert_eq!(said, [("silent_one", true)], "{relied:?}");
 }
 
 /// An import that a part starts to make, at the file that makes it.

@@ -1,7 +1,8 @@
 //! What the page opens on: what there's to decide before the change can go
 //! in, as a list, and beside it the proof of the one selected, its code and
-//! what goes wrong if it's wrong. Before an agent read the change the list
-//! has what dffy is sure of instead ([`facts`]). With no decision selected
+//! what goes wrong if it's wrong. Before an agent read the change, and once
+//! one read it and raised nothing, the list has what dffy is sure of instead
+//! ([`facts`]). With no decision selected
 //! the map is where the proof would be. The page's other sections are the
 //! details, which this turns to and back.
 
@@ -84,6 +85,9 @@ pub(in crate::tui) struct Said {
     pub reading: bool,
     /// The files that none read, as far as that's known.
     pub unread: Option<Arc<Vec<String>>>,
+    /// Of a read that raised nothing, a row each, escaped, over the facts:
+    /// that it was read and how often, and what was given and opened.
+    pub raised_none: Vec<(String, Role)>,
     /// What the review's CI says.
     pub checks: Vec<Ran>,
     /// Why nothing says whether it works: that no CI ran on it.
@@ -1033,7 +1037,10 @@ impl Page {
         let board = &self.board;
         let mut notes = board.said.failed.clone();
         // It's in the list as long as that has the facts.
-        let bad = board.facts.iter().filter(|_| board.said.read);
+        let bad = board
+            .facts
+            .iter()
+            .filter(|_| board.said.read && !board.sure);
         notes.extend(bad.filter_map(|fact| {
             let lead = match fact.under {
                 facts::Under::Look => "worth a look: ",
@@ -1459,10 +1466,11 @@ impl Board {
         (covers, enters)
     }
 
-    /// What's plain from the change's lines, of what's listed `under` that.
+    /// What's plain from the change's lines, of what's listed `under` that,
+    /// for the details: but what could break, which they list apart.
     pub(super) fn plain(&self, under: facts::Under) -> impl Iterator<Item = &Fact> + Clone {
         let facts = self.facts.iter();
-        facts.filter(move |fact| fact.plain && fact.under == under)
+        facts.filter(move |fact| fact.plain && fact.under == under && !fact.breaks)
     }
 
     /// What's said of how much of `part` agents read.
@@ -1635,8 +1643,7 @@ impl Board {
     /// decisions, but not while one of them is selected.
     fn keep(&mut self) {
         let on_fact = matches!(self.item(), Some(Item::Fact(_)));
-        let none = self.said.decisions.is_empty() && !self.said.read;
-        self.sure = none || self.sure && on_fact;
+        self.sure = self.said.decisions.is_empty() || self.sure && on_fact;
         let places = self.places().map_or(0, <[Place]>::len);
         self.place = self.place.min(places.saturating_sub(1));
         let Some((_, at)) = self.selected else { return };

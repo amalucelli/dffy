@@ -1418,6 +1418,66 @@ fn a_review_at_the_checkout_is_fixed_there() {
     }
 }
 
+/// Once the review has commits newer than those shown, the headline says
+/// that in place of the verdict, with how many where git knows, and `p`,
+/// which stays the user's to press, brings the verdict back. A push of the
+/// head shown changes nothing.
+#[test]
+fn a_review_with_newer_commits_is_out_of_date() {
+    let dir = Fixture::of(&["HEAD~5..HEAD"], (120, 40)).dir;
+    let commit = |rev: &str| {
+        let repo = Repo::discover(dir.path()).expect("repo");
+        let (id, _) = repo.resolve_show(rev).expect("a commit");
+        id.to_string()
+    };
+    let (head, before) = (commit("HEAD"), commit("HEAD~1"));
+    let mut f = Fixture::open(std::rc::Rc::clone(&dir), &["HEAD~5..HEAD"], (120, 40));
+    described(&mut f.app, DESCRIBED);
+    let prepare = (f.app).start_review("test".to_owned(), session(&dir, &before, None));
+    said(&mut f.app, prepare, Said::Done(Ok(())));
+    f.app.set_comments(dir.path().join("comments.json"));
+    f.settle();
+    f.keys(":");
+    let id = f.ask();
+    f.answered(id, READY);
+    f.has("the agent read it twice · nothing raised");
+    f.has(" YOUR CALL ");
+    let push = |f: &mut Fixture, head: &str| {
+        let moved = Push::HeadMoved {
+            id: "7".to_owned(),
+            head: head.to_owned(),
+        };
+        f.app.event(Event::ReviewPush(moved));
+        f.settle();
+    };
+    push(&mut f, &before);
+    f.has(" YOUR CALL ");
+    f.lacks("OUT OF DATE");
+    push(&mut f, "cccc333000000000000000000000000000000000");
+    f.has(" OUT OF DATE ");
+    f.has("PR #7 has new commits · p updates");
+    f.lacks(" YOUR CALL ");
+    push(&mut f, &head);
+    f.has(" OUT OF DATE ");
+    f.has("PR #7 has 1 new commit · p updates");
+    f.lacks("Nothing left to decide");
+    // A key that the page takes for something else isn't the one named.
+    f.app.keys.bind("p=unbind").expect("valid");
+    f.app.keys.bind("u=review_pull").expect("valid");
+    f.app.dirty = true;
+    f.has("PR #7 has 1 new commit ");
+    f.lacks("updates");
+    f.app.keys.bind("Z=review_pull").expect("valid");
+    f.app.dirty = true;
+    f.has("PR #7 has 1 new commit · Z updates");
+    let (pull, request) = plugin_run(press(&mut f.app, Key::Char('Z')));
+    assert_eq!(request, Request::Pull { id: "7".to_owned() });
+    said(&mut f.app, pull, Said::Session(session(&dir, &head, None)));
+    f.settle();
+    f.lacks("OUT OF DATE");
+    f.has(" YOUR CALL ");
+}
+
 impl Fixture {
     /// What the box for the decision selected holds, while it's open.
     fn writing(&mut self) -> Option<String> {

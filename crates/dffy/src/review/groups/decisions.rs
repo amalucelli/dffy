@@ -205,6 +205,9 @@ pub(crate) struct By {
     pub at: String,
     /// What that took.
     pub took: Option<Took>,
+    /// How many of its reads said all they would; `None` when that wasn't
+    /// counted.
+    pub reads: Option<usize>,
 }
 
 /// How many of the files it was to read an agent was sent whole, or dffy saw
@@ -297,6 +300,8 @@ pub(crate) struct Sheet {
     pub gone: Vec<Decision>,
     /// How many are left.
     pub left: usize,
+    /// An agent said what there is to decide, which may be nothing.
+    pub said: bool,
     /// The agent said only some of it: it reads still, or it ended early.
     pub partial: bool,
     /// Who said all this; `None` before an agent did.
@@ -534,12 +539,14 @@ pub(super) fn sheet(
         sentence,
         more,
         left,
+        said: raised.is_some(),
         partial: summary.is_some_and(Summary::is_partial),
         by: summary.map(|summary| By {
             agent: summary.agent.clone(),
             mark: summary.mark.clone(),
             at: summary.at.clone(),
             took: summary.took,
+            reads: summary.reads(),
         }),
         read,
         unread: summary.and_then(Summary::unread).unwrap_or_default(),

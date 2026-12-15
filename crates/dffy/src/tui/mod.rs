@@ -196,6 +196,12 @@ pub(crate) enum Event {
         of: [String; 2],
         relation: Option<Relation>,
     },
+    /// How many commits the second of `of` has after the first; `None`
+    /// when git can't tell.
+    NewerCounted {
+        of: [String; 2],
+        count: Option<usize>,
+    },
     /// What the diff shown as [`App::diffs`] was `diff` was asked for, or
     /// why that can't be read.
     Asked {
@@ -2315,6 +2321,13 @@ impl Session<'_> {
                     Some(Event::Related { of, relation })
                 }))
             }
+            Errand::Count(of) => {
+                let root = repo.workdir().map(Path::to_owned);
+                spawn(Box::new(move || {
+                    let count = root.and_then(|root| app::new_commits(&root, &of));
+                    Some(Event::NewerCounted { of, count })
+                }))
+            }
             Errand::Asked { diff, wrote } => {
                 let (repo, prompts) = (repo.without_object_cache(), self.keep_prompts);
                 spawn(Box::new(move || {
@@ -2496,15 +2509,7 @@ impl Session<'_> {
             std::thread::Builder::new()
                 .name("dffy-review-count".into())
                 .spawn(move || {
-                    let count = Command::new("git")
-                        .args(["rev-list", "--count", &format!("{old}..{new}")])
-                        .current_dir(root)
-                        .stdin(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .output()
-                        .ok()
-                        .filter(|out| out.status.success())
-                        .and_then(|out| String::from_utf8(out.stdout).ok()?.trim().parse().ok());
+                    let count = app::new_commits(&root, &[old, new]);
                     events.send(Event::ReviewMoved(count)).ok();
                 })
                 .ok();

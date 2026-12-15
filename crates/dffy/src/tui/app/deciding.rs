@@ -3,7 +3,7 @@
 //! user asked for and the places they looked at. What takes a file or a
 //! process is the loop's to do ([`Errand`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,8 @@ pub(super) struct PiecesOf {
     held: Vec<String>,
     comments: Option<u64>,
     uncommitted: bool,
+    /// What the headline says of code the review has newer commits than.
+    out_of_date: Option<String>,
 }
 
 /// The list of a change's pieces, and of each whether it's ready and
@@ -85,6 +87,10 @@ pub(crate) enum Errand {
     /// Work out where HEAD's commit is from the review's head, these two,
     /// on another thread, for [`App::related`]: [`relation`].
     Relate([String; 2]),
+    /// Count the commits after the review's head shown to its newer head on
+    /// its host, these two, on another thread, for [`App::newer_counted`]:
+    /// [`new_commits`].
+    Count([String; 2]),
     /// Read what `diff` was asked for, on another thread, for
     /// [`App::asked_read`], once what the user `wrote` of it is kept.
     Asked { diff: Asking, wrote: Option<Wrote> },
@@ -128,6 +134,21 @@ pub(crate) fn relation(repo: &Repo, [head, review]: &[String; 2]) -> Option<Rela
     } else {
         Some(Relation::Elsewhere)
     }
+}
+
+/// How many commits `new` has after `old`, in the repository at `root`;
+/// `None` when git can't tell, as of a commit not fetched yet. It runs git,
+/// so it's work for another thread than one that draws.
+pub(crate) fn new_commits(root: &Path, [old, new]: &[String; 2]) -> Option<usize> {
+    let out = std::process::Command::new("git")
+        .args(["rev-list", "--count", &format!("{old}..{new}")])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    String::from_utf8(out.stdout).ok()?.trim().parse().ok()
 }
 
 /// What the user wrote in the editor that they asked for.
@@ -456,6 +477,15 @@ impl App {
                 .read
                 .filter(|_| !self.summing_up() || self.several_read() && sheet.partial)
                 .map(|_| Arc::clone(&sheet.unread)),
+            raised_none: if sheet.said
+                && !self.summing_up()
+                && sheet.decisions.is_empty()
+                && sheet.gone.is_empty()
+            {
+                raised_none(&sheet)
+            } else {
+                Vec::new()
+            },
             checks: self.checks_ran(),
             works: self.how_to_know_it_works(),
             decisions: sheet.decisions.iter().map(|of| self.decision(of)).collect(),
@@ -515,6 +545,7 @@ impl App {
             held: self.reviewing.held_back(),
             comments: self.comments.as_ref().map(Comments::generation),
             uncommitted: self.uncommitted_shown().is_some(),
+            out_of_date: self.out_of_date(),
         };
         if overview
             .pieces_said
@@ -639,7 +670,9 @@ impl App {
             notes: self.checks_note().into_iter().collect(),
             key: None,
         };
-        if sum.failing > 0 {
+        if let Some(says) = self.out_of_date() {
+            headline("OUT OF DATE", Role::Warn, says)
+        } else if sum.failing > 0 {
             let says = format!("{} of {n} pieces fail", sum.failing);
             headline("FAILING", Role::Error, says)
         } else if sum.held > 0 {
@@ -693,6 +726,7 @@ impl App {
         let (mut key, mut notes) = (None, self.headline_notes(sheet));
         let (word, loud, says) = match &sheet.headline {
             _ if self.summing_up() => ("READING", Some(Role::Hint), self.reading_says(sheet)),
+            _ if let Some(says) = self.out_of_date() => ("OUT OF DATE", Some(Role::Warn), says),
             _ if !is_read(sheet) => {
                 notes.clear();
                 // It's known only once what's kept was read.
@@ -1111,6 +1145,62 @@ impl App {
             *now = relation;
             self.dirty |= self.overview_shown();
         }
+    }
+
+    /// Has how many commits the review's newer head has after the one shown
+    /// counted, once for each two heads.
+    pub(super) fn count_newer(&mut self) {
+        let Some(of) = self.newer_heads() else {
+            return;
+        };
+        if self.newer.as_ref().is_none_or(|(was, _)| *was != of) {
+            self.newer = Some((of.clone(), None));
+            self.errands.push(Errand::Count(of));
+        }
+    }
+
+    /// How many commits the second of `of` has after the first.
+    pub(super) fn newer_counted(&mut self, of: &[String; 2], count: Option<usize>) {
+        if let Some((was, now)) = &mut self.newer
+            && was == of
+        {
+            *now = count;
+            self.dirty |= self.overview_shown();
+        }
+    }
+
+    /// The review's head shown and its newer head on its host, while the
+    /// diff shown is the review's.
+    fn newer_heads(&self) -> Option<[String; 2]> {
+        let newer = self
+            .reviewing
+            .newer()
+            .filter(|_| !self.reviewing.shows_plain())?;
+        Some([newer.shown.to_owned(), newer.head.to_owned()])
+    }
+
+    /// That the code shown is behind the review's head on its host, with how
+    /// many commits where git can tell, and the key that updates it: `PR #7
+    /// has 3 new commits · p updates`. `None` while it isn't, and of a diff
+    /// that isn't the review's.
+    fn out_of_date(&self) -> Option<String> {
+        let of = self.newer_heads()?;
+        let label = self.reviewing.newer()?.label;
+        // None of a head that went back, or elsewhere.
+        let count = (self.newer.as_ref()).and_then(|(was, count)| count.filter(|_| *was == of));
+        let count = count.filter(|&n| n > 0);
+        let commits = count.map_or_else(|| "new commits".to_owned(), |n| plural(n, "new commit"));
+        // Of the diff's keys for it, one the page has for nothing else.
+        let key = (self.keys.chords(false, Act::ReviewPull)).find(|chord| {
+            let (key, mods) = (chord.key, chord.mods);
+            let own = self.keys.overview_action(key, mods);
+            own.is_none() && self.keys.action(false, key, mods) == Some(Act::ReviewPull)
+        });
+        let updates = key.map_or_else(String::new, |key| format!(" · {} updates", key.name()));
+        Some(format!(
+            "{} has {commits}{updates}",
+            escape(label.as_bytes())
+        ))
     }
 
     /// Whether the working tree was made of the code after the change shown.
@@ -1674,6 +1764,36 @@ const SCROLL: isize = 3;
 fn is_read(sheet: &Sheet) -> bool {
     // Checks that fail are the headline either way.
     sheet.headline != Headline::NotRead && sheet.by.is_some()
+}
+
+/// That the agent of `sheet`, which raised nothing, read the change, how
+/// many times, and what it was given and opened: `claude read it twice ·
+/// nothing raised`, then `146 files given · 31 opened`.
+fn raised_none(sheet: &Sheet) -> Vec<(String, Role)> {
+    let Some(by) = &sheet.by else {
+        return Vec::new();
+    };
+    let times = match by.reads {
+        // Of a read that didn't finish, the headline says so.
+        None | Some(0) => String::new(),
+        Some(1) => " once".to_owned(),
+        Some(2) => " twice".to_owned(),
+        Some(n) => format!(" {n} times"),
+    };
+    let agent = escape(by.agent.as_bytes());
+    let mut out = vec![(
+        format!("{agent} read it{times} · nothing raised"),
+        Role::Plain,
+    )];
+    out.extend(sheet.read.map(|read| {
+        let role = if read.opened < read.of {
+            Role::Warn
+        } else {
+            Role::Dim
+        };
+        (read.words(), role)
+    }));
+    out
 }
 
 /// Whose words they are, how old, and what of them doesn't show.

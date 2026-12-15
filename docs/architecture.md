@@ -236,6 +236,8 @@ What the code that uses it needs no change for isn't listed: docs, an optional p
 
 Only Cargo and npm packages are known to be published, unless they say they aren't. Of a Cargo one that's the modules its library says are public.
 
+`Overview::places` is what an agent that reads the change is given. The viewer's are `Overview::files_to_look_at`, as it lists the definitions apart, under what could break: the same, each definition its file with its reasons, so they're files and parts. A file whose code changes most and that has no other reason takes those it has, that other files use what changed in it, its new powers and the functions in it that no test reaches, or else those no test names (`Kind::Untested`), and goes last when it has none. The viewer's list of what could break is `Overview::breaks` with `Overview::relied_on`, the code that changed silently, each definition once.
+
 A place inside another isn't listed. Its reasons are the other's.
 
 **What's sure.** `Overview::sure` gives facts, each a kind with every place it was seen at: its file, side, lines and text. It's told from the syntax trees, so in a comment only what opens it counts, and in a string only a host, SQL and a secret. A kind is a fact only in the languages it's proven in: right in at least 49 of 50 places it was checked at in real changes, or in all of them where there were fewer. `overview::sure::proof` holds the table of those languages. Elsewhere it's in `Sure::look`, what's worth a look and may be nothing.

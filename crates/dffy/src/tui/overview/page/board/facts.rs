@@ -1,5 +1,6 @@
-//! What there is to say of a change that no agent read: what dffy is sure
-//! of, a line each with the places it counts, and what isn't known. To add
+//! What there is to say of a change that no agent read, or whose read raised
+//! nothing: what dffy is sure of, a line each with the places it counts, and
+//! what isn't known. To add
 //! one, add a [`Fact`] to [`Page::find_facts`].
 
 use std::sync::Arc;
@@ -48,6 +49,8 @@ pub(in crate::tui::overview::page) struct Fact {
     /// Its places are named by [`Fact::about`], the first of them to look
     /// at first, and the details list the first few.
     pub named: bool,
+    /// It's what could break, which the details list apart.
+    pub breaks: bool,
 }
 
 /// What a fact is listed under.
@@ -429,6 +432,7 @@ fn plain(sure: &[overview::Fact], under: Under, out: &mut Vec<Fact>) {
         }
         let Some(to) = out.last_mut() else { continue };
         to.named |= kind == Kind::Untested;
+        to.breaks |= matches!(kind, Kind::ChangedSilently | Kind::DeclarationChanged);
         if !to.says.is_empty() {
             to.says.push(piece(", ", Role::Plain));
         }
@@ -588,7 +592,8 @@ pub(in crate::tui::overview::page) fn lines<'a>(
 }
 
 /// [`lines`] under what they are, each with which fact it is, and then what
-/// isn't known, what's in the files that are `unread` too.
+/// isn't known, what's in the files that are `unread` too. Over them is
+/// what's said of a read that raised nothing.
 pub(super) fn rows(
     (facts, unread): (&[Fact], usize),
     said: &Said,
@@ -596,6 +601,11 @@ pub(super) fn rows(
 ) -> Vec<(Option<usize>, Vec<Row>)> {
     let one = |pieces: Vec<Piece>| (None, vec![row(MARKED, pieces)]);
     let mut out = Vec::new();
+    for (text, role) in &said.raised_none {
+        let lines = cut(text, width.saturating_sub(MARKED), 2).into_iter();
+        out.extend(lines.map(|line| one(vec![piece(line, *role)])));
+    }
+    out.extend((!said.raised_none.is_empty()).then(|| one(Vec::new())));
     let lines = lines(facts.iter(), width).enumerate();
     let mut last = None;
     for ((i, lines), fact) in lines.zip(facts) {

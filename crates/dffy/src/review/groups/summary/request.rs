@@ -1555,6 +1555,8 @@ fn because(why: Because) -> String {
         Because::Edited => "it's among the files whose existing code changes most".to_owned(),
         Because::BuiltWith(n) => used(n),
         Because::Exposed => "what it declares changed, and code elsewhere may use it".to_owned(),
+        Because::Powers(n) => format!("it can do {} it couldn't", plural(n, "kind of thing")),
+        Because::Untested(n) => format!("no test calls {n} of its functions directly"),
     }
 }
 

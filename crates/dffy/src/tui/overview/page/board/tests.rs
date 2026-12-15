@@ -235,6 +235,48 @@ fn none_left() -> Said {
     }
 }
 
+/// Read, and nothing raised.
+fn nothing_raised() -> Said {
+    Said {
+        headline: Headline {
+            word: "YOUR CALL".to_owned(),
+            loud: Some(Role::Hint),
+            says: "Nothing left to decide: approve the review".to_owned(),
+            ..Headline::default()
+        },
+        raised_none: vec![
+            (
+                "claude read it twice · nothing raised".to_owned(),
+                Role::Plain,
+            ),
+            ("146 files given · 31 opened".to_owned(), Role::Dim),
+        ],
+        checks: not_read().checks,
+        works: None,
+        why: Some("dffy can't say that it's ready: nothing was checked.".to_owned()),
+        next: vec![Step {
+            key: "enter".to_owned(),
+            says: "approve the review".to_owned(),
+        }],
+        done: true,
+        ..said(Vec::new())
+    }
+}
+
+/// Of code the review has newer commits than.
+fn out_of_date() -> Said {
+    Said {
+        headline: Headline {
+            word: "OUT OF DATE".to_owned(),
+            loud: Some(Role::Warn),
+            says: "PR #7 has 3 new commits · p updates".to_owned(),
+            notes: vec![note("CI ✓ passed", Role::Ok)],
+            key: None,
+        },
+        ..none_left()
+    }
+}
+
 /// Before an agent read it.
 fn not_read() -> Said {
     let ran = |what, says: &str, role| Ran {
@@ -344,6 +386,33 @@ fn the_page_at_its_sizes() {
             snap("proof_over", &mut hold);
         }
         snap("none_left", &mut page(none_left()));
+        snap("nothing_raised", &mut page(nothing_raised()));
+        snap("out_of_date", &mut page(out_of_date()));
+    }
+}
+
+/// A read that raised nothing says so where the decisions would be, with
+/// what dffy is sure of under it, as before any agent read the change.
+#[test]
+fn a_read_that_raised_nothing_says_so() {
+    for size in [NARROW, WIDE] {
+        let mut page = page(nothing_raised());
+        let rows = shown(&mut page, size);
+        let at = |text: &str| rows.iter().position(|row| row.contains(text));
+        let read = at("claude read it twice · nothing raised");
+        assert!(read.is_some(), "{rows:#?}");
+        for text in [
+            "146 files given · 31 opened",
+            "SURE",
+            "1 table changed",
+            "NOT KNOWN",
+        ] {
+            assert!(read < at(text), "{text} after the read: {rows:#?}");
+        }
+        page.step(1);
+        assert!(
+            matches!(page.goes(), Some(Goes::Line { path, .. }) if path == "migrations/0042_parcels.sql")
+        );
     }
 }
 
@@ -784,6 +853,65 @@ fn new_powers_have_a_list_of_their_own() {
     page.turn(false);
     assert!(has(&mut page, LARGE, "NEW POWERS"));
     assert!(has(&mut page, LARGE, "talks to api.example.com, a first"));
+}
+
+/// Beside the list, where the legend has no room for all of it, what an
+/// arrow is goes first, and what a dotted one is stays.
+#[test]
+fn a_narrow_legend_keeps_what_a_dotted_arrow_is() {
+    let mut removed = model();
+    let told = removed.told.as_mut().expect("told");
+    told.arrows.push(dffy_core::overview::Arrow {
+        from: 3,
+        to: 0,
+        link: dffy_core::overview::Link::Removed,
+        files: 1,
+    });
+    let mut page = page(said(decisions()));
+    page.set_model(removed, true);
+    page.say(said(decisions()));
+    let rows = shown(&mut page, WIDE).join("\n");
+    assert!(rows.contains("┄ import removed    + new"), "{rows}");
+    assert!(!rows.contains("A imports B"), "{rows}");
+}
+
+/// What could break is listed once in the details, apart from what's worth
+/// a look, which keeps the rest. The list of the decisions has it all.
+#[test]
+fn what_could_break_is_not_worth_a_look_twice() {
+    let at = |kind| Plain {
+        kind,
+        places: vec![Seen {
+            path: "src/a.rs".into(),
+            side: Side::New,
+            lines: 2..3,
+            text: "".into(),
+            about: None,
+        }],
+    };
+    let mut model = model();
+    let sure = &mut model.told.as_mut().expect("told").sure;
+    sure.look = vec![
+        at(Kind::ErrorDropped),
+        at(Kind::ChangedSilently),
+        at(Kind::DeclarationChanged),
+    ];
+    let mut page = page(not_read());
+    page.set_model(model, true);
+    page.say(not_read());
+    let rows = [
+        "1 error thrown away",
+        "1 function others use now differs",
+        "1 declaration changed",
+    ];
+    for text in rows {
+        assert!(has(&mut page, LARGE, text), "{text}");
+    }
+    page.turn(false);
+    assert!(has(&mut page, LARGE, rows[0]));
+    for text in &rows[1..] {
+        assert!(!has(&mut page, LARGE, text), "{text}");
+    }
 }
 
 /// What's known of the change before the code it leaves alone is read.

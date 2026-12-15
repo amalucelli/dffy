@@ -9,7 +9,9 @@ use std::cmp::Reverse;
 use gix::bstr::{BStr, BString, ByteSlice};
 use rustc_hash::FxHashMap;
 
-use super::{Caught, File, First, Link, Overview, Reading, Reason, State, Where, Why};
+use super::{
+    Break, Caught, File, First, Kind, Link, Overview, Reading, Reason, State, Sure, Where, Why,
+};
 use crate::outline::{Codebase, Group, Id, Reach, Reached, Risk, Silent, Silently, Uses, digest};
 
 /// How many there are at most.
@@ -121,6 +123,14 @@ pub enum Because {
     BuiltWith(usize),
     /// What it declares changed or went, and code elsewhere may use it.
     Exposed,
+    /// It does this many kinds of things it couldn't, as
+    /// [`super::Kind::is_power`] has them. Only of a file that changes most.
+    Powers(usize),
+    /// This many of its new or changed functions no test names, as
+    /// [`super::Kind::Untested`] has them, though a test may reach them
+    /// through other code. Only of a file that changes most, and none no
+    /// test reaches.
+    Untested(usize),
 }
 
 impl Because {
@@ -135,7 +145,8 @@ impl Because {
             Self::Imports(_) => (5, Reverse(0)),
             Self::ImportedBy(parts) => (6, Reverse(parts)),
             Self::New | Self::Marked => (7, Reverse(0)),
-            Self::Unreached(functions) => (8, Reverse(functions)),
+            Self::Powers(kinds) => (7, Reverse(kinds)),
+            Self::Unreached(functions) | Self::Untested(functions) => (8, Reverse(functions)),
             Self::Edited => (9, Reverse(0)),
             Self::BuiltWith(files) => (10, Reverse(files)),
             Self::Exposed => (11, Reverse(0)),
@@ -180,7 +191,7 @@ impl Overview {
     pub fn places(&self, uses: &Uses, codebase: Option<&Codebase>) -> Vec<Spot> {
         let mut found = Found::default();
         self.broken(uses, codebase, &mut found);
-        self.silent(&uses.silent(codebase), &mut found);
+        Self::silent(&self.relied_on(uses, codebase), &mut found);
         self.imports(&mut found);
         self.unreached(&uses.reached(codebase), &mut found);
         self.new_code(&mut found);
@@ -190,6 +201,60 @@ impl Overview {
             let rank = of.reasons[0].rank();
             (rank, Reverse(of.reasons.len()), key(&of.at))
         });
+        self.spots(places, uses)
+    }
+
+    /// The places for a person to look at, beside a list of what could break
+    /// that has the definitions: [`Overview::places`], each definition its
+    /// file, so they're parts and files alone. A file that's one only as it
+    /// changes most gives the stronger reasons that `sure` and the code tell
+    /// of it, those that other files use what changed in it, its new powers
+    /// and what no test reaches in it, or else calls directly, and goes last
+    /// when it has none.
+    #[must_use]
+    pub fn files_to_look_at(
+        &self,
+        uses: &Uses,
+        codebase: Option<&Codebase>,
+        sure: &Sure,
+    ) -> Vec<Spot> {
+        let mut found = Found::default();
+        self.broken(uses, codebase, &mut found);
+        Self::silent(&self.relied_on(uses, codebase), &mut found);
+        self.imports(&mut found);
+        let reached = uses.reached(codebase);
+        self.unreached(&reached, &mut found);
+        self.new_code(&mut found);
+        for of in &mut found.0 {
+            if let At::Definition { path, .. } = &of.at {
+                of.at = At::File(path.clone());
+            }
+        }
+        let mut files = Found::default();
+        for of in found.0 {
+            for why in of.reasons {
+                files.add(of.at.clone(), why, of.items.iter().copied());
+            }
+        }
+        self.edited_files(uses, codebase, (&reached, sure), &mut files);
+        let mut places = self.merged(files);
+        for of in &mut places {
+            of.reasons.sort_by_key(|why| *why == Because::Edited);
+        }
+        places.sort_by_cached_key(|of| {
+            let alone = of.reasons == [Because::Edited];
+            (
+                alone,
+                of.reasons[0].rank(),
+                Reverse(of.reasons.len()),
+                key(&of.at),
+            )
+        });
+        self.spots(places, uses)
+    }
+
+    /// The first [`MOST`] of `places`, as spots.
+    fn spots(&self, mut places: Vec<Place>, uses: &Uses) -> Vec<Spot> {
         places.truncate(MOST);
         (places.into_iter())
             .map(|of| Spot {
@@ -200,22 +265,87 @@ impl Overview {
             .collect()
     }
 
+    /// The code that changed silently and enough relies on to be worth a
+    /// look, as [`Uses::silent`] has it in order.
+    #[must_use]
+    pub fn relied_on<'a>(&self, uses: &'a Uses, codebase: Option<&Codebase>) -> Vec<Silent<'a>> {
+        let mut all = uses.silent(codebase);
+        all.retain(|of| is_relied_on(of) && self.is_code(of.path));
+        all
+    }
+
+    /// Adds the files whose existing code changes most, as
+    /// [`Overview::edited`] does but for every one of them, each with the
+    /// stronger reasons there are of it when it isn't a place already:
+    /// that other files use what changed in it, by `uses` and `codebase`,
+    /// its new powers in `sure`, and its functions that no test reaches,
+    /// of those `reached`.
+    fn edited_files(
+        &self,
+        uses: &Uses,
+        codebase: Option<&Codebase>,
+        (reached, sure): (&[Reached], &Sure),
+        found: &mut Found,
+    ) {
+        let files = self.read_first().into_iter().filter_map(|of| match of {
+            First {
+                place: Where::File(file),
+                reason: Reason::Edited,
+            } => Some(&self.files()[file].path),
+            _ => None,
+        });
+        let files: Vec<&BString> = files.take(MOST_EDITED).collect();
+        let breaks = self.breaks(uses);
+        let relied = self.relied_on(uses, codebase);
+        for path in files {
+            let at = At::File(path.clone());
+            if found.0.iter().any(|of| of.at == at) {
+                found.add(at, Because::Edited, None);
+                continue;
+            }
+            let mut reasons = vec![Because::Edited];
+            let elsewhere = (breaks.list.iter())
+                .filter(|of| of.path == path.as_bstr())
+                .filter_map(|of| match of.why {
+                    Why::UsedIn(files) => Some(used_in(of, files.0, codebase)),
+                    _ => None,
+                })
+                .min_by_key(|why| why.rank());
+            reasons.extend(elsewhere);
+            let silent = relied.iter().filter(|of| of.path == path.as_bstr());
+            let silent = silent.max_by_key(|of| of.risk.weight());
+            reasons.extend(silent.map(|of| Because::Silent(of.risk)));
+            let powers = (sure.facts.iter().chain(&sure.look))
+                .filter(|fact| fact.kind.is_power())
+                .filter(|fact| fact.places.iter().any(|seen| seen.path == *path))
+                .count();
+            reasons.extend((powers > 0).then_some(Because::Powers(powers)));
+            let unreached = (reached.iter())
+                .filter(|of| of.reach == Reach::No && of.path == path.as_bstr())
+                .count();
+            reasons.extend((unreached > 0).then_some(Because::Unreached(unreached)));
+            let untested = (sure.facts.iter().chain(&sure.look))
+                .filter(|fact| fact.kind == Kind::Untested)
+                .flat_map(|fact| &fact.places)
+                .filter(|seen| seen.path == *path)
+                .count();
+            reasons.extend((unreached == 0 && untested > 0).then_some(Because::Untested(untested)));
+            for why in reasons {
+                found.add(at.clone(), why, None);
+            }
+        }
+    }
+
     /// Adds the declarations that changed and others use.
     fn broken(&self, uses: &Uses, codebase: Option<&Codebase>, found: &mut Found) {
         let breaks = self.breaks(uses);
         let (mut most, mut slight) = (MOST_BREAKS, MOST_SLIGHT);
         for of in &breaks.list {
-            let checked = match of.caught {
-                Caught::Never => false,
-                Caught::Inside => !codebase.is_some_and(|all| all.is_published(of.path)),
-                Caught::Always => true,
-            };
             let why = match of.why {
                 Why::StillUsed => Because::StillUsed,
                 Why::Format => Because::Format,
                 Why::Looser => Because::Looser,
-                Why::UsedIn(files) if checked => Because::BuiltWith(files.0),
-                Why::UsedIn(files) => Because::UsedIn(files.0),
+                Why::UsedIn(files) => used_in(of, files.0, codebase),
                 Why::Exposed => Because::Exposed,
                 Why::Unseen | Why::Slight => break,
             };
@@ -378,11 +508,8 @@ impl Overview {
     }
 
     /// Adds the first of the code that changed silently, `list`.
-    fn silent(&self, list: &[Silent], found: &mut Found) {
-        let list = list
-            .iter()
-            .filter(|of| is_relied_on(of) && self.is_code(of.path));
-        for of in list.take(MOST_SILENT) {
+    fn silent(list: &[Silent], found: &mut Found) {
+        for of in list.iter().take(MOST_SILENT) {
             let at = At::Definition {
                 path: of.path.to_owned(),
                 id: of.id.clone(),
@@ -419,9 +546,25 @@ impl Overview {
     }
 }
 
+/// Why the declaration `of` is a place, as `files` other files use it: as
+/// no build checks them, or one does. One of a published package may be
+/// used where no build of this repository looks.
+fn used_in(of: &Break, files: usize, codebase: Option<&Codebase>) -> Because {
+    let checked = match of.caught {
+        Caught::Never => false,
+        Caught::Inside => !codebase.is_some_and(|all| all.is_published(of.path)),
+        Caught::Always => true,
+    };
+    if checked {
+        Because::BuiltWith(files)
+    } else {
+        Because::UsedIn(files)
+    }
+}
+
 /// Whether enough relies on what changed silently for it to be worth a
 /// look.
-pub(super) fn is_relied_on(of: &Silent) -> bool {
+fn is_relied_on(of: &Silent) -> bool {
     let relied = of.risk.users >= LEAST_USERS || of.risk.what == Silently::Gone;
     relied && of.risk.weight() >= LEAST_WEIGHT
 }

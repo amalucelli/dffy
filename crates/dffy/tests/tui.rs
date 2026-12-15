@@ -965,6 +965,33 @@ fn a_warm_pr_is_one_process_and_its_pushes_show() {
     assert_eq!(pull.read("started").lines().count(), 1, "one process");
 }
 
+/// A head the plugin pushes as moved has the overview say that what it
+/// shows is out of date, in place of its verdict, until `p`.
+#[test]
+fn a_pushed_head_puts_the_overview_out_of_date() {
+    let pull = Pull::new();
+    pull.verb(
+        "prepare",
+        &[&session_note(&pull.session(7, &pull.head)), DONE],
+    );
+    pull.verb(
+        "watch",
+        &[r#"{"jsonrpc":"2.0","method":"head/moved","params":{"id":"7","head":"cccc333000000000000000000000000000000000"}}"#],
+    );
+    let mut term = pull.spawn(&["pr", "7"]);
+    term.wait_for("the push", |t| {
+        t.status()
+            .contains("PR #7 updated · new commits · p to update")
+    });
+    term.send(":");
+    term.wait_for("the headline", |t| {
+        t.contains("OUT OF DATE") && t.contains("PR #7 has new commits · p updates")
+    });
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
 /// A PR's general comments, such as its description, show as a
 /// Conversation first in the tree, while the diff opens on the first file
 /// as before; the previous file from there is the Conversation, which

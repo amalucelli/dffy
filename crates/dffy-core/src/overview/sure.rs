@@ -25,7 +25,7 @@ use std::ops::Range;
 use gix::bstr::{BStr, BString, ByteSlice};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
-use super::{LITTLE, Overview, places};
+use super::{LITTLE, Overview};
 use crate::diff::LineKind;
 use crate::git::{FileDiff, Status};
 use crate::highlight::{self, MAX_TAGS_BYTES, Registry, TAGS_PARSE_BUDGET, tested};
@@ -725,19 +725,17 @@ impl Overview {
     /// silently and the declarations that changed. And what only moved.
     fn worth_a_look(&self, uses: &Uses, codebase: Option<&Codebase>) -> Vec<(Kind, Seen)> {
         let mut out: Vec<(Kind, Seen)> = Vec::new();
-        for of in uses.silent(codebase) {
-            if places::is_relied_on(&of) && self.is_code(of.path) {
-                out.push((
-                    Kind::ChangedSilently,
-                    Seen {
-                        path: of.path.to_owned(),
-                        side: of.place.side,
-                        lines: of.place.lines,
-                        text: of.id.name.clone(),
-                        about: None,
-                    },
-                ));
-            }
+        for of in self.relied_on(uses, codebase) {
+            out.push((
+                Kind::ChangedSilently,
+                Seen {
+                    path: of.path.to_owned(),
+                    side: of.place.side,
+                    lines: of.place.lines,
+                    text: of.id.name.clone(),
+                    about: None,
+                },
+            ));
         }
         for of in uses.came().into_iter().filter(|of| self.is_code(of.path)) {
             let from = of.from.to_string().into();

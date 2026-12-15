@@ -230,27 +230,20 @@ impl Page {
         if let Some(pace) = &self.model.pace {
             let each = pace.per_thousand();
             let secs = each.time.as_secs();
-            let time = if secs < 60 {
-                format!("{secs}s")
-            } else {
-                format!("{}m {}s", secs / 60, secs % 60)
+            let time = match (secs + 30) / 60 {
+                _ if secs < 60 => format!("{secs}s"),
+                minutes => format!("{minutes} min"),
             };
             // Only runs on an API key say what a run is charged.
             let cost = each.cost.map_or(String::new(), |cost| {
                 let least = if cost.whole { "" } else { "at least " };
                 let cents = (cost.millionths + 5_000) / 10_000;
-                format!(
-                    ", and a run costs {least}${}.{:02} at API prices for each 1,000, read twice",
-                    cents / 100,
-                    cents % 100
-                )
+                format!(", {least}${}.{:02} at API prices", cents / 100, cents % 100)
             });
-            let runs = plural(pace.runs, "earlier run");
-            let words = format!(
-                "What a read of a piece takes is from {runs} here: a reader takes {time} for each 1,000 changed lines it has{cost}. Readers read side by side, so the time goes by the lines each has."
-            );
-            let lines = dffy_graph::wrap(&words, width.min(PROSE));
-            out.extend(lines.into_iter().map(|line| row(0, vec![dim(line)])));
+            let runs = plural(pace.runs, "run");
+            let words = format!("a read takes about {time} per 1,000 lines{cost} ({runs} here)");
+            let words = fit_right(&words, width);
+            out.push(row(0, vec![dim(words)]));
         }
         let unread = self.model.told.as_ref().map_or(0, |told| told.unread);
         if unread > 0 {
@@ -424,11 +417,8 @@ impl Page {
         });
         let arrows = self.model.told.iter().flat_map(|told| &told.arrows);
         let edges = arrows.map(|arrow| {
-            let said = match arrow.link {
-                Link::New => Some("new"),
-                Link::Removed => Some("gone"),
-                Link::Kept => None,
-            };
+            // A removed one is dotted, which the legend says.
+            let said = (arrow.link == Link::New).then_some("new");
             // A box that's new or gone says so of its arrows.
             let both = [arrow.from, arrow.to].map(|part| parts[part].state) == [State::Changed; 2];
             let is_lit = lit.is_some_and(|lit| [arrow.from, arrow.to].contains(&lit));
@@ -483,19 +473,37 @@ impl Page {
 
     /// The map as it's drawn.
     fn drawn(&self, drawing: &Drawing, width: usize) -> Block {
-        let note = match &self.model.told {
-            Some(told) if !told.linked => {
-                "which import which isn't known    + new  ~ changed  - removed"
-            }
-            _ => "A ──▶ B: A imports B    + new  ~ changed  - removed",
+        let told = self.model.told.as_ref();
+        let imports = match told {
+            Some(told) if !told.linked => "which import which isn't known",
+            _ => "A ──▶ B: A imports B",
         };
-        let note = if self.pieced() {
-            format!("{note}  dim: other pieces")
+        let removed = told.is_some_and(|told| told.arrows.iter().any(|a| a.link == Link::Removed));
+        let pieces = if self.pieced() {
+            "  dim: other pieces"
         } else {
-            note.to_owned()
+            ""
         };
+        let legend = |imports: &str, removed: bool| {
+            let removed = if removed { "┄ import removed" } else { "" };
+            let arrows: Vec<&str> = [imports, removed]
+                .into_iter()
+                .filter(|of| !of.is_empty())
+                .collect();
+            let arrows = arrows.join("  ");
+            format!("{arrows}    + new  ~ changed  - removed{pieces}")
+        };
+        // Where there's no room for all of it, what an arrow is goes first,
+        // and what a dotted one is last, as nothing else on the map says.
+        let fits = |note: &String| "MAP".width() + 2 + note.width() <= width;
+        let notes = [
+            legend(imports, removed),
+            legend("", removed),
+            legend(imports, false),
+        ];
+        let note = notes.iter().find(|note| fits(note)).unwrap_or(&notes[2]);
         let mut out = Block::default();
-        out.rows.push(heading("MAP", &note, width));
+        out.rows.push(heading("MAP", note, width));
         out.rows.extend(self.lines(drawing));
         let hint = "Select a part to see what it imports and what imports it.";
         let hint = fit_right(hint, width.saturating_sub(INDENT));
@@ -837,7 +845,7 @@ pub(super) fn flow(groups: impl Iterator<Item = Vec<Piece>>, width: usize) -> Ve
 fn breaks(told: &Told, some: usize, width: usize) -> Block {
     let [all, used] = told.declarations;
     let s = if all == 1 { "" } else { "s" };
-    let all = format!("{} changed declaration{s}", thousands(all));
+    let all = format!("{} changed definition{s}", thousands(all));
     let note = match used {
         0 => format!("{all}, unused in other files"),
         used => format!("{} of {all} used in other files", thousands(used)),
@@ -906,7 +914,7 @@ fn broken_rows(broken: &Broken, left: usize, width: usize) -> Vec<Row> {
             first.extend(signed("- ", right, gone, Role::Removed));
             second.push((right + 2, piece("removed", Role::Dim)));
         }
-        Text::Several(says) => {
+        Text::Words(says) => {
             first.push((right + 2, piece(fit_right(says, room), Role::Plain)));
         }
     }

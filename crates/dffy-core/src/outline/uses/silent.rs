@@ -36,6 +36,9 @@ pub struct Silent<'a> {
     pub place: Place,
     /// What makes it worth a look.
     pub risk: Risk,
+    /// Its body changed and nothing else, as [`Mark::BodyOnly`] says; else
+    /// no more than that it changed is known.
+    pub body_only: bool,
 }
 
 /// What makes a silent change worth a look.
@@ -122,6 +125,7 @@ impl Uses {
                 lines: def.lines.0 as usize..def.lines.1 as usize,
             },
             risk,
+            body_only: def.mark == Some(Mark::BodyOnly),
         };
         if def.removed() {
             if !is_unchecked(file.language()) || !def.several_words {

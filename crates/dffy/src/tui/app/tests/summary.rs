@@ -585,7 +585,12 @@ fn the_pieces_list_says_what_each_has_and_would_take() {
         assert!(!screen.contains('$'), "{screen}");
         f.press(Key::Tab);
         let screen = f.screen();
-        assert!(screen.contains("from 1 earlier run here"), "{screen}");
+        // A minute a reader for 2,500 lines.
+        assert!(
+            screen.contains("a read takes about 24s per 1,000 lines"),
+            "{screen}"
+        );
+        assert!(screen.contains("(1 run here)"), "{screen}");
         // $0.20 for each 1,000 lines.
         let cost = screen.contains("$0.20") && screen.contains("API prices");
         assert_eq!((cost, screen.contains('$')), (api_key, api_key), "{screen}");

@@ -62,14 +62,7 @@ fn look(name: &str, means: &str, why: &str) -> Look {
     let at = if name == "core/outline" {
         At::Part(name.into())
     } else {
-        At::Definition {
-            path: "src/a.rs".into(),
-            id: definition(name),
-            place: Place {
-                side: Side::New,
-                lines: 0..1,
-            },
-        }
+        At::File(name.into())
     };
     Look {
         spot: overview::Spot {
@@ -92,7 +85,51 @@ fn lines(files: usize, added: usize, removed: usize) -> Lines {
 }
 
 /// How much of what could break other files use, in [`model`].
-const USED: usize = 3;
+const USED: usize = 4;
+
+/// The places to look at in [`model`]: each one's name, lines and why.
+const PLACES: [(&str, &str, &str); 8] = [
+    (
+        "tui/app.rs",
+        "+412 -38 lines",
+        "what changed in it is used by 21 functions · no test reaches that",
+    ),
+    (
+        "tui/tree.rs",
+        "+3,020 -60 lines",
+        "3 other files use what changed in it",
+    ),
+    (
+        "core/outline",
+        "new, +2,378 lines",
+        "new, and 2 other parts use it",
+    ),
+    (
+        "src/config.rs",
+        "+40 -2 lines",
+        "what changed in it is used by 4 functions · no test reaches that",
+    ),
+    (
+        "groups/request.rs",
+        "+210 -30 lines",
+        "what changed in it is used by 5 functions",
+    ),
+    (
+        "src/mcp.rs",
+        "+300 -120 lines",
+        "1 new power in it · among the files changed most",
+    ),
+    (
+        "tui/mod.rs",
+        "+180 -40 lines",
+        "no test reaches 2 functions in it · among the files changed most",
+    ),
+    (
+        "src/state.rs",
+        "+160 -20 lines",
+        "among the files changed most",
+    ),
+];
 
 /// A change with something in every section.
 pub(super) fn model() -> Model {
@@ -110,53 +147,18 @@ pub(super) fn model() -> Model {
             "(plan: &Plan, compared: &Compared, detail: Detail, outline: bool, ctx: &Ctx, out: &mut Output) -> io::Result<()>",
         ),
         Broken {
-            text: Text::Several("3 fields changed: tree, width, height".to_owned()),
+            text: Text::Words("same signature, new body".to_owned()),
+            ..broken("App::input", "used in 2 files", "", "")
+        },
+        Broken {
+            text: Text::Words("3 fields changed: tree, width, height".to_owned()),
             ..broken("Layout", "used in another file", "", "")
         },
         broken("Handoff::session", "tui/app.rs", "pub session: bool", ""),
     ];
-    let places = vec![
-        look(
-            "App::input",
-            "a click that opens something now also selects it",
-            "same signature, used by 21 functions · no test reaches it · tui/app.rs",
-        ),
-        look(
-            "Tree::follow",
-            "callers must now say whether the tree has the keys",
-            "3 other files use it · tui/tree.rs",
-        ),
-        look(
-            "core/outline",
-            "new, +2,378 lines",
-            "new, and 2 other parts use it",
-        ),
-        look(
-            "Config::keep_prompts",
-            "what's asked of an agent is kept unless it's turned off",
-            "used by 4 functions · no test reaches it · src/config.rs",
-        ),
-        look(
-            "MAX_BYTES",
-            "is 256 << 10 now, not 128 << 10",
-            "used by 5 functions · groups/request.rs",
-        ),
-        look(
-            "Session::run",
-            "checks and prompts are read as the page opens",
-            "same signature, used by 2 functions · no test reaches it · tui/mod.rs",
-        ),
-        look(
-            "state::write",
-            "it keeps another key",
-            "same signature, used by 6 functions · src/state.rs",
-        ),
-        look(
-            "plugin::stop_all",
-            "it waits for what it stops",
-            "used by 3 functions · plugin/mod.rs",
-        ),
-    ];
+    let places = PLACES
+        .map(|(name, means, why)| look(name, means, why))
+        .to_vec();
     Model {
         reads: None,
         settled: None,
@@ -361,9 +363,9 @@ fn what_one_decides_by_is_on_the_first_screen() {
         "dffy can now show",
         "YOU ASKED",
         "LOOK AT  8 of 8 left",
-        "App::input",
-        "plugin::stop_all",
-        "used by 3 functions · plugin/mod.rs",
+        "tui/app.rs",
+        "src/state.rs",
+        "among the files changed most",
     ] {
         assert!(rows.contains(text), "{text}:\n{rows}");
     }
@@ -371,8 +373,8 @@ fn what_one_decides_by_is_on_the_first_screen() {
     for text in [
         "dffy can now show",
         "LOOK AT  8 of 8 left",
-        "App::input",
-        "Tree::follow",
+        "tui/app.rs",
+        "tui/tree.rs",
     ] {
         assert!(rows.contains(text), "{text}:\n{rows}");
     }
@@ -475,7 +477,7 @@ fn a_place_looked_at_sinks() {
     };
     assert_eq!(
         names(&mut page),
-        ["○ App::input", "○ Tree::follow", "○ core/outline"]
+        ["○ tui/app.rs", "○ tui/tree.rs", "○ core/outline"]
     );
     assert!(heading(&mut page)[0].starts_with("LOOK AT  3 of 3 left  "));
     assert!(heading(&mut page)[0].ends_with("  v marks one as looked at"));
@@ -487,21 +489,21 @@ fn a_place_looked_at_sinks() {
     mark(&mut page);
     assert_eq!(
         names(&mut page),
-        ["○ App::input", "○ core/outline", "✓ Tree::follow"]
+        ["○ tui/app.rs", "○ core/outline", "✓ tui/tree.rs"]
     );
     assert!(heading(&mut page)[0].starts_with("LOOK AT  2 of 3 left  "));
     assert_eq!(selected(&mut page, size), "○ core/outline  ", "the next");
     mark(&mut page);
     assert_eq!(
         selected(&mut page, size),
-        "○ App::input    ",
+        "○ tui/app.rs    ",
         "the last left"
     );
     mark(&mut page);
     assert_eq!(heading(&mut page)[0], "LOOK AT  all 3 looked at");
     assert_eq!(
         selected(&mut page, size),
-        "✓ App::input    ",
+        "✓ tui/app.rs    ",
         "where it was"
     );
 }
@@ -645,7 +647,7 @@ fn the_arrow_keys_go_between_the_columns() {
         selected(&mut page, size)
     };
     for (way, at) in [
-        (Way::Left, "○ App::input    "),
+        (Way::Left, "○ tui/app.rs    "),
         (Way::Right, "~ tui/tree"),
         (Way::Up, "~ tui/tree"),
         (Way::Down, "~ dffy-core"),
@@ -746,7 +748,7 @@ fn what_no_other_file_uses_waits_for_room() {
     page.set_model(none, true);
     let rows = shown(&mut page, (78, 22)).join("\n");
     assert!(
-        rows.contains("99 changed declarations, unused in other files"),
+        rows.contains("99 changed definitions, unused in other files"),
         "{rows}"
     );
     assert!(rows.contains("93 less likely to"), "{rows}");
@@ -768,7 +770,7 @@ fn what_only_its_own_file_uses_is_counted() {
     };
     assert!(has(
         &mut page,
-        "92 more, less likely · 85 only their own file uses"
+        "91 more, less likely · 85 only their own file uses"
     ));
     let mut all = self::model();
     let told = all.told.as_mut().expect("told");
@@ -937,7 +939,7 @@ fn without_counts_there_is_no_map() {
 fn stepping_goes_through_the_entries() {
     let size = (116, 60);
     let mut page = page(with_places(3));
-    assert_eq!(selected(&mut page, size), "○ App::input    ", "at first");
+    assert_eq!(selected(&mut page, size), "○ tui/app.rs    ", "at first");
     page.step(isize::MIN);
     let mut seen = vec![selected(&mut page, size)];
     for _ in 0..20 {
@@ -951,14 +953,15 @@ fn stepping_goes_through_the_entries() {
     assert_eq!(
         seen,
         [
-            "○ App::input    ",
-            "○ Tree::follow  ",
+            "○ tui/app.rs    ",
+            "○ tui/tree.rs   ",
             "○ core/outline  ",
             "Tree::follow    ",
             "write           ",
+            "App::input      ",
             "Layout          ",
             "Handoff::session",
-            "92 more, less li",
+            "91 more, less li",
             "~ tui/tree",
             "~ plugins",
             "~ dffy-core",
@@ -978,12 +981,12 @@ fn the_arrow_keys_go_between_boxes() {
         page.go(way);
         selected(&mut page, size)
     };
-    for _ in 0..5 {
+    for _ in 0..6 {
         gone(Way::Down);
     }
     assert_eq!(
         gone(Way::Right),
-        "92 more, less li",
+        "91 more, less li",
         "there's none beside it"
     );
     for (way, at) in [
@@ -994,7 +997,7 @@ fn the_arrow_keys_go_between_boxes() {
         (Way::Down, "+ core/outline"),
         (Way::Up, "~ dffy-core"),
         (Way::Up, "~ plugins"),
-        (Way::Up, "92 more, less li"),
+        (Way::Up, "91 more, less li"),
     ] {
         assert_eq!(gone(way), at, "{way:?}");
     }
@@ -1018,7 +1021,7 @@ fn the_selection_stays_on_its_entry() {
     assert_eq!(selected(&mut page, (78, 22)), "○ core/outline  ");
     // Gone, the first one is.
     page.set_model(with_places(2), true);
-    assert_eq!(selected(&mut page, size), "○ App::input    ");
+    assert_eq!(selected(&mut page, size), "○ tui/app.rs   +");
 }
 
 #[test]
@@ -1204,13 +1207,29 @@ fn a_pieces_map_dims_the_other_pieces_parts() {
     );
 }
 
+/// An import removed is a dotted arrow with no word on it, which the legend
+/// says where there's room for all of it, and else leaves out first.
+#[test]
+fn an_import_removed_is_in_the_legend() {
+    let mut removed = model();
+    let told = removed.told.as_mut().expect("told");
+    told.arrows.push(arrow(3, 0, Link::Removed));
+    let mut dotted = page(removed);
+    let rows = shown(&mut dotted, (211, 93)).join("\n");
+    assert!(rows.contains("A imports B  ┄ import removed"), "{rows}");
+    assert!(rows.contains('┄') || rows.contains('┆'), "{rows}");
+    assert!(!rows.contains("gone"), "{rows}");
+    let rows = shown(&mut page(model()), (211, 93)).join("\n");
+    assert!(!rows.contains("import removed"), "{rows}");
+}
+
 /// Without color the selection shows, as its arrow or the box's outline,
 /// and so do the signs of what's new, changed and gone.
 #[test]
 fn it_reads_without_color() {
     let rows = shown(&mut page(with_places(2)), (116, 60)).join("\n");
     for mark in [
-        "❯ ○ App::input",
+        "❯ ○ tui/app.rs",
         "- (&mut self",
         "+ (&mut self",
         "+ core/outline",

@@ -215,6 +215,10 @@ impl Fixture {
                 relation: relation(&self.repo, &of),
                 of,
             }),
+            Errand::Count(of) => Some(Event::NewerCounted {
+                count: new_commits(self.dir.path(), &of),
+                of,
+            }),
             Errand::Asked { diff, wrote } => Some(Event::Asked {
                 diff: diff.diff,
                 wrote: wrote.is_some(),
@@ -368,7 +372,7 @@ fn colon_goes_to_the_overview_the_outline_and_the_files() {
         "used in another file",
         "+ (x: u8)",
         "+ fresh",
-        "1 of 1 changed declaration used in other files",
+        "1 of 1 changed definition used in other files",
         "LOOK AT  3 of 3 left",
         "○ fresh         new, 6 lines",
     ] {

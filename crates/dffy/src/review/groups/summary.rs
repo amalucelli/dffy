@@ -69,6 +69,9 @@ pub(crate) struct Summary {
     ours: bool,
     /// Its agent reads still, or ended before it said all there is.
     partial: bool,
+    /// How many of its reads said all they would; `None` of one kept before
+    /// they were counted.
+    reads: Option<usize>,
     /// What of the change nobody read, and why, a few words each.
     gaps: Vec<String>,
     /// What the change is: a sentence or a few on one line. Empty for one
@@ -509,6 +512,11 @@ impl Summary {
         self.partial
     }
 
+    /// How many of its reads said all they would, when that was counted.
+    pub(super) fn reads(&self) -> Option<usize> {
+        self.reads
+    }
+
     /// Adds what's to decide by `earlier`, a run before, unless this one
     /// says it too, as it follows that ([`Summary::follow`]): of files that
     /// nobody read all of now it's as it was, of the others it's left
@@ -624,6 +632,7 @@ impl Kept for Summary {
         fields.push(("gaps", list(&self.gaps)));
         fields.push(("covered", list(&self.covered)));
         fields.push(("partial", Value::Bool(self.partial)));
+        fields.extend(self.reads.map(|reads| ("reads", review::number(reads))));
         fields.push(("lost", review::number(self.lost)));
         fields.push(("code", list(&self.to_read)));
         fields.push(("left_out", list(&self.left_out)));
@@ -663,6 +672,7 @@ impl Kept for Summary {
             took: value.get("took").and_then(Took::decode),
             ours: false,
             partial: value.get("partial") == Some(&Value::Bool(true)),
+            reads: value.get("reads").and_then(Value::as_usize),
             text: kept::text(value, "summary")?,
             parts: parts.into_iter().collect(),
             files: files.into_iter().collect(),

@@ -94,12 +94,12 @@ fn a_small_diffs_prompt() {
         diff(
             "src/total.rs",
             "",
-            "fn total(x: u32) -> u32 {\n    twice(x).or(checked_sum(x, 1)).unwrap_or(0)\n}\n",
+            "fn total(x: u32) -> u32 {\n    crate::sum::twice(x).or(crate::sum::checked_sum(x, 1)).unwrap_or(0)\n}\n",
         ),
         diff(
             "tests/sum.rs",
-            "#[test]\nfn sums() {\n    assert_eq!(sum(1, 2), 3);\n}\n",
-            "#[test]\nfn sums() {\n    assert_eq!(checked_sum(1, 2), Some(3));\n}\n",
+            "use sums::sum::*;\n\n#[test]\nfn sums() {\n    assert_eq!(sum(1, 2), 3);\n}\n",
+            "use sums::sum::*;\n\n#[test]\nfn sums() {\n    assert_eq!(checked_sum(1, 2), Some(3));\n}\n",
         ),
         diff("README.md", "Sums wrap.\n", "Sums don't wrap.\n"),
         binary,
@@ -120,6 +120,21 @@ fn a_small_diffs_prompt() {
     assert!(away.contains("You run in an empty directory"), "{away}");
     assert!(!away.contains("You run in the working tree"), "{away}");
     assert!(!away.contains("description:"), "{away}");
+}
+
+/// A file whose code marks tests is sent as tests, whatever its name.
+#[test]
+fn a_file_of_marked_tests_is_sent_as_tests() {
+    let mut uses = Uses::default();
+    let tests = "public class FooTests {\n    [Fact]\n    public void A() {}\n}\n";
+    let files = [
+        diff("App.Tests/FooTests.cs", "", tests),
+        diff("App/Foo.cs", "", "public class Foo {\n}\n"),
+    ]
+    .map(|diff| file(diff, &mut uses));
+    let (text, _) = prompt(&files, &uses, Cwd::Worktree, &Claims::default());
+    assert!(text.contains("App.Tests/FooTests.cs (tests)\n"), "{text}");
+    assert!(text.contains("App/Foo.cs (code)\n"), "{text}");
 }
 
 /// A key of GitHub's, written out: split here, so that this file isn't one
@@ -631,6 +646,7 @@ fn entry(path: &str, id: &str, hash: u64) -> Entry {
         what: What::File,
         id: id.to_owned(),
         hash,
+        file: hash,
     }
 }
 
@@ -639,6 +655,7 @@ fn put(path: &str, id: &str, hash: u64, to: To) -> Put {
         path: path.to_owned(),
         id: id.to_owned(),
         hash,
+        file: Some(hash),
         to,
     }
 }
@@ -1016,11 +1033,18 @@ impl Fixture {
 
     /// What the working tree's diff changes, as a viewer has it.
     fn entries(&self) -> Vec<Entry> {
+        self.entries_within(Duration::MAX)
+    }
+
+    /// [`Fixture::entries`], each file's definitions read with `budget`
+    /// for each side and for comparing them.
+    fn entries_within(&self, budget: Duration) -> Vec<Entry> {
         let diff = self.diff();
         (diff.changes.into_iter())
             .flat_map(|change| {
                 let read = self.repo().file_diff(change, &diff.options).expect("reads");
-                let outline = Outline::of(&read, crate::grammars()).expect("outlines");
+                let outline =
+                    Outline::within(&read, crate::grammars(), budget, budget).expect("outlines");
                 entries(&read, &outline)
             })
             .collect()
@@ -1324,6 +1348,36 @@ fn a_change_not_sent_is_not_sorted() {
     );
     let dropped = grouping.groups().map(|groups| groups.dropped.clone());
     assert_eq!(dropped, Some(vec!["1 number of no change".to_owned()]));
+}
+
+/// Code is listed before tests by what reading the files says, whatever
+/// their names.
+#[test]
+fn code_is_sent_before_what_reads_as_tests() {
+    let f = Fixture::new();
+    let tests = "public class FooTests {\n    [Fact]\n    public void A() {}\n}\n";
+    for (path, text) in [
+        ("App.Tests/FooTests.cs", tests),
+        ("App/Foo.cs", "public class Foo {\n}\n"),
+    ] {
+        let at = f.0.path().join(path);
+        fs::create_dir_all(at.parent().expect("a folder")).expect("mkdir");
+        fs::write(at, text).expect("write");
+        git(f.0.path(), &["add", "-N", path]);
+    }
+    let reading =
+        (Grouping::default().start(1, f.subject(), None)).unwrap_or_else(|e| panic!("{e:?}"));
+    let prepared = reading
+        .prepare(&f.repo(), f.diff())
+        .map(|p| p.prompts.concat());
+    let text = prepared.expect("prepared");
+    let (Some(code), Some(tests)) = (
+        text.find("App/Foo.cs (code"),
+        text.find("App.Tests/FooTests.cs (tests"),
+    ) else {
+        panic!("{text}");
+    };
+    assert!(code < tests, "{text}");
 }
 
 /// Files are read side by side, and asked about in their order; a run that
@@ -1652,27 +1706,29 @@ fn a_rerun_leaves_what_it_doesnt_know_of() {
 }
 
 /// The threads of one diff's runs aren't another's to resolve, nor is
-/// another branch's.
+/// another branch's, nor the thread of a decision the user has fixed.
 #[test]
 fn a_run_leaves_other_diffs_threads_alone() {
     let f = Fixture::new();
     let mut comments = f.comments();
-    let theirs = |key: &str, branch: &str| Op::Add {
+    let theirs = |key: &str, branch: &str, purpose| Op::Add {
         comment: Box::new(Comment {
             path: "src/sum.rs".to_owned(),
             text: "A problem.".to_owned(),
             author: "claude".to_owned(),
             branch: Some(branch.to_owned()),
             problem: Some(key.to_owned()),
+            purpose,
             ..Comment::default()
         }),
         reply_to: None,
     };
     comments
         .apply(vec![
-            theirs("range a..b", "main"),
-            theirs("branch main", "other"),
-            theirs("branch main", "main"),
+            theirs("range a..b", "main", None),
+            theirs("branch main", "other", None),
+            theirs("branch main", "main", Some(super::super::Purpose::Fix)),
+            theirs("branch main", "main", None),
         ])
         .expect("applies");
     let mut grouping = Grouping::default();
@@ -1680,7 +1736,7 @@ fn a_run_leaves_other_diffs_threads_alone() {
     let text = answer(&[group("All", "low", "[1]")], "");
     taken(&mut grouping, 1, &text, Some(&mut comments));
     let resolved: Vec<bool> = threads(&comments).into_iter().map(|(.., r)| r).collect();
-    assert_eq!(resolved, [false, false, true]);
+    assert_eq!(resolved, [false, false, false, true]);
 }
 
 /// On a review, a problem's thread goes in the review's file, on no
@@ -1931,6 +1987,58 @@ fn a_files_changes_are_its_entries() {
     };
     assert_eq!(hash("b\n"), hash("b\n"));
     assert_ne!(hash("b\n"), hash("c\n"));
+}
+
+/// A file whose definitions took too long to read is the same change as
+/// when they were read, and the other way around: its changes stay where
+/// the agent put them, in the riskiest of their groups. Another change to
+/// the file is a change.
+#[test]
+fn a_read_that_ran_out_of_time_is_no_change() {
+    use std::time::Duration;
+    let old = "fn a() {\n    1;\n}\n\nfn b() {\n    1;\n}\n";
+    let read = |new: &str, within: Duration| {
+        let diff = diff("a.rs", old, new);
+        let outline = Outline::within(&diff, crate::grammars(), within, within).expect("outlines");
+        entries(&diff, &outline)
+    };
+    let new = "fn a() {\n    2;\n}\n\nfn b() {\n    2;\n}\n";
+    let (whole, cut) = (read(new, Duration::MAX), read(new, Duration::ZERO));
+    let ids = |entries: &[Entry]| entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&whole), ["function:a", "function:b"]);
+    assert_eq!(ids(&cut), ["file"]);
+    let answered = |entries: &[Entry], to: &[To]| {
+        let put = (entries.iter().zip(to)).map(|(entry, &to)| Put {
+            path: entry.path.to_string(),
+            id: entry.id.clone(),
+            hash: entry.hash,
+            file: Some(entry.file),
+            to,
+        });
+        groups(2, put.collect())
+    };
+    let shape = |sorted: &Sorted| {
+        let groups = (sorted.groups().iter())
+            .map(|(group, entries)| (group.title.clone(), entries.clone()))
+            .collect::<Vec<_>>();
+        (groups, sorted.rest().to_vec())
+    };
+    let sorted = Sorted::new(&answered(&whole, &[To::Group(1), To::Group(0)]), &cut);
+    assert_eq!(
+        shape(&sorted),
+        (vec![("Group 0".to_owned(), vec![0])], vec![])
+    );
+    let sorted = Sorted::new(&answered(&cut, &[To::Group(1)]), &whole);
+    assert_eq!(
+        shape(&sorted),
+        (vec![("Group 1".to_owned(), vec![0, 1])], vec![])
+    );
+    let edited = read(
+        "fn a() {\n    3;\n}\n\nfn b() {\n    2;\n}\n",
+        Duration::ZERO,
+    );
+    let sorted = Sorted::new(&answered(&whole, &[To::Group(1), To::Group(0)]), &edited);
+    assert_eq!(shape(&sorted), (vec![], vec![(0, Why::Changed)]));
 }
 
 /// Whitespace is part of a change: in Python it's what the code does.

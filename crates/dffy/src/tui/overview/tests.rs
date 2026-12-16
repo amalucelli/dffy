@@ -109,9 +109,127 @@ fn the_list_tells_the_size_and_the_parts() {
         said.collect::<Vec<_>>(),
         [
             "new/b: new, 1 line: much of what's new",
-            "src/a.rs: +1 line: among the files changed most · 1 other file uses what changed in it",
+            "src/a.rs: +1 line: used in another file · among the files changed most",
         ]
     );
+}
+
+/// A place whose code changed silently, and whose declarations other files
+/// use, says both measures in one reason, each as what could break says it.
+#[test]
+fn a_place_used_two_ways_says_both_at_once() {
+    use dffy_core::outline::{Reach, Risk, Silently};
+    use dffy_core::overview::{At, Because, Spot};
+    let risk = |users| Risk {
+        what: Silently::Body,
+        slight: false,
+        files: 3,
+        users,
+        reach: Reach::Directly,
+    };
+    let spot = |reasons| Spot {
+        at: At::File("src/a.rs".into()),
+        reasons,
+        digest: None,
+    };
+    let spots = [
+        spot(vec![Because::Silent(risk(23)), Because::BuiltWith(3)]),
+        spot(vec![Because::Silent(risk(1)), Because::Edited]),
+        spot(vec![Because::Edited, Because::BuiltWith(1)]),
+    ];
+    let said: Vec<String> = places::places(&spots, &Overview::default(), None)
+        .into_iter()
+        .map(|place| place.why)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "used by 23 functions and in 3 files",
+            "used by 1 function · among the files changed most",
+            "among the files changed most · used in another file",
+        ]
+    );
+}
+
+/// What could break is one list of what other files use: the declarations
+/// that changed, and the code that changed silently, each once, the most
+/// used first and what only its own file uses last.
+#[test]
+fn what_could_break_is_one_list() {
+    let files = [
+        edit("src/a.rs", "fn a() {}\n", "fn a(x: u8) {}\n"),
+        edit("new/b.rs", "", "fn b() { a(1); }\n"),
+    ];
+    let (gather, links) = (Gather::default(), Links::default());
+    let registry = crate::grammars();
+    gather.list(
+        (files.iter())
+            .map(|diff| (diff.change.clone(), Counts::default()))
+            .collect(),
+    );
+    for diff in &files {
+        let (outline, reading) = Reading::of(diff, registry).expect("compiles");
+        let mentions = Mentions::of(diff, &outline, registry);
+        links.read(diff.change.path.clone(), Arc::new(outline), mentions);
+        let facts = Facts {
+            reading,
+            ..Facts::default()
+        };
+        gather.read(diff.change.path.clone(), facts);
+    }
+    gather.model(&links, None, (None, &[]), None, registry);
+    let relied = |name: &str, files: usize, what| Relied {
+        body_only: name != "known",
+        path: "src/c.rs".into(),
+        id: Id {
+            container: None,
+            kind: DefinitionKind::Function,
+            name: name.into(),
+            nth: 0,
+        },
+        place: dffy_core::outline::Place {
+            side: Side::New,
+            lines: 0..1,
+        },
+        risk: Risk {
+            what,
+            slight: false,
+            files,
+            users: 4,
+            reach: dffy_core::outline::Reach::No,
+        },
+    };
+    let relied = [
+        relied("alone", 0, Silently::Body),
+        relied("most", 3, Silently::Body),
+        relied("valued", 1, Silently::Value),
+        relied("known", 2, Silently::Body),
+    ];
+    let joined = lock(&gather.joined);
+    let told = links.told(|uses| Told::new(&joined.overview, uses, Some(&relied)));
+    let of: Vec<String> = (told.breaks.iter())
+        .map(|b| {
+            let text = match &b.text {
+                Text::Words(says) => says.clone(),
+                Text::Changed(_) => "changed".to_owned(),
+                Text::Removed(_) => "removed".to_owned(),
+            };
+            format!("{} · {} · {text}", b.name, b.at)
+        })
+        .collect();
+    assert_eq!(
+        of,
+        [
+            "most · used in 3 files · same signature, new body",
+            "known · used in 2 files · its code changed",
+            "a · used in another file · changed",
+            "valued · used in another file · same declaration, new value",
+            "alone · used by 4 functions in its file · same signature, new body",
+        ]
+    );
+    // The heading counts what's listed.
+    assert_eq!((told.breakable, told.used), (5, 4));
+    assert_eq!(told.declarations, [5, 4]);
 }
 
 /// The places are of the files as they are: not before the code that the
@@ -311,4 +429,39 @@ fn a_file_is_named_with_its_folder() {
     ] {
         assert_eq!(file_name(path.into()), name);
     }
+}
+
+/// Files that a list names alike are named by more of their folders, as
+/// many as tell them apart, and the others as they are.
+#[test]
+fn files_listed_together_are_named_apart() {
+    let paths_of = [
+        "crates/dffy/src/tui/overview/places.rs",
+        "crates/dffy-core/src/overview/places.rs",
+        "crates/dffy/src/tui/app.rs",
+        "src/places.rs",
+    ];
+    let paths: Vec<&BStr> = (paths_of.iter())
+        .map(|path| path.as_bytes().as_bstr())
+        .collect();
+    assert_eq!(
+        file_names(&paths),
+        [
+            "tui/overview/places.rs",
+            "src/overview/places.rs",
+            "tui/app.rs",
+            "src/places.rs",
+        ]
+    );
+    let same = ["a/b.rs".as_bytes().as_bstr(); 2];
+    assert_eq!(file_names(&same), ["a/b.rs", "a/b.rs"]);
+    let spot = |path: &str| Spot {
+        at: dffy_core::overview::At::File(path.into()),
+        reasons: vec![dffy_core::overview::Because::Edited],
+        digest: None,
+    };
+    let spots = [spot(paths_of[0]), spot(paths_of[1])];
+    let named = places::places(&spots, &Overview::default(), None);
+    let named: Vec<&str> = named.iter().map(|place| place.name.as_str()).collect();
+    assert_eq!(named, ["tui/overview/places.rs", "src/overview/places.rs"]);
 }

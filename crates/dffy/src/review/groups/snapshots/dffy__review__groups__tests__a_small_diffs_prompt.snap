@@ -80,18 +80,19 @@ src/total.rs (code)
 ```
 [5]
 +1 fn total(x: u32) -> u32 {
-+2     twice(x).or(checked_sum(x, 1)).unwrap_or(0)
++2     crate::sum::twice(x).or(crate::sum::checked_sum(x, 1)).unwrap_or(0)
 +3 }
 ```
 
 tests/sum.rs (tests)
 ```
 [6]
- 1 #[test]
- 2 fn sums() {
--3     assert_eq!(sum(1, 2), 3);
-+3     assert_eq!(checked_sum(1, 2), Some(3));
- 4 }
+ 2 
+ 3 #[test]
+ 4 fn sums() {
+-5     assert_eq!(sum(1, 2), 3);
++5     assert_eq!(checked_sum(1, 2), Some(3));
+ 6 }
 ```
 
 README.md (docs)

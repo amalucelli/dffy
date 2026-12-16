@@ -4,7 +4,7 @@
 //! than a frame has. So the viewer only hands over what's read and asks for
 //! the files it shows, and a worker puts it together and answers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -49,6 +49,8 @@ pub(crate) struct Answer {
     pub file: usize,
     pub outline: Arc<Outline>,
     pub items: Vec<Said>,
+    /// The diff adds the file: what isn't first is what only it uses.
+    pub added: bool,
 }
 
 /// What's said of an item.
@@ -56,6 +58,9 @@ pub(crate) struct Answer {
 pub(crate) struct Said {
     /// It's among those shown before the file's "more".
     pub first: bool,
+    /// It's a test in a file of code, or what only tests use there: it
+    /// shows under the file's tests.
+    pub test: bool,
     pub moved: Option<Moved>,
     pub used: Option<Used>,
 }
@@ -80,11 +85,11 @@ pub(crate) fn shared(others: usize) -> String {
     format!("name shared with {others} in this change")
 }
 
-/// The changed code using an item, by name.
+/// The changed code using an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Used {
-    /// By these, as a list of names.
-    By(String),
+    /// By these.
+    By(Names),
     /// Something uses the name, which this many other changes have too, or
     /// more than [`MOST_ALIKE`].
     Shared(usize),
@@ -92,6 +97,21 @@ pub(crate) enum Used {
     Common,
     /// It's removed, and the changed code of these names it.
     Still(String),
+}
+
+/// The changed code using an item, by name, each once: those its language's
+/// rules say use it, and those matched by name, which may not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Names {
+    /// How many there are, and how many of them are matched by name.
+    pub count: usize,
+    pub maybe: usize,
+    /// All of them as a row lists them: the sure ones first, then the
+    /// others, each after a `?`.
+    pub row: String,
+    /// The sure ones, and the others.
+    pub sure: String,
+    pub guessed: String,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -118,6 +138,7 @@ impl Links {
                 file: ask.file,
                 outline: Arc::clone(&ask.outline),
                 items: joined.items(ask.path.as_ref(), &ask.outline),
+                added: joined.uses.is_added(ask.path.as_ref()),
             })
             .collect()
     }
@@ -158,6 +179,7 @@ impl Joined {
             .zip(self.uses.shown_first(path, outline))
             .map(|((i, item), first)| Said {
                 first,
+                test: self.uses.is_for_tests(path, i),
                 moved: self.uses.moved(path, i).map(|to| Moved {
                     path: (to.path != path).then(|| escape(to.path)),
                     line: to.place.lines.start + 1,
@@ -175,7 +197,7 @@ impl Joined {
         }
         if mark == Mark::Removed {
             // Its name may be another's now.
-            return (self.uses.still_used(path, i)).then(|| Used::Still(self.names(&users)));
+            return (self.uses.still_used(path, i)).then(|| Used::Still(self.names(&users).row));
         }
         match self.uses.sharing(path, i) {
             0 => Some(Used::By(self.names(&users))),
@@ -185,24 +207,46 @@ impl Joined {
         }
     }
 
-    /// The names of `users`, each once.
-    fn names(&self, users: &[User]) -> String {
-        let mut out = String::new();
-        let mut seen = HashSet::new();
+    /// The names of `users`, each once, up to [`MAX_NAMES`] of each list:
+    /// one is sure where any of its uses is.
+    fn names(&self, users: &[User]) -> Names {
+        let (mut order, mut sure) = (Vec::new(), HashMap::new());
         for user in users {
             let name = self.name(user);
-            if seen.contains(&name) {
-                continue;
+            if let Some(exact) = sure.get_mut(&name) {
+                *exact |= user.exact;
+            } else {
+                sure.insert(name.clone(), user.exact);
+                order.push(name);
             }
-            if seen.len() == MAX_NAMES {
-                out.push_str(", …");
-                break;
-            }
-            let comma = if seen.is_empty() { "" } else { ", " };
-            let _ = write!(out, "{comma}{name}");
-            seen.insert(name);
         }
-        out
+        let (exact, guessed): (Vec<&String>, Vec<&String>) =
+            order.iter().partition(|name| sure[*name]);
+        let list = |names: &[&String], mark: &str| {
+            let mut out = String::new();
+            for (n, name) in names.iter().enumerate() {
+                let comma = if n == 0 { "" } else { ", " };
+                if n == MAX_NAMES {
+                    out.push_str(", …");
+                    break;
+                }
+                let _ = write!(out, "{comma}{mark}{name}");
+            }
+            out
+        };
+        let (marked, unmarked) = (list(&guessed, "?"), list(&exact, ""));
+        let row = match (unmarked.is_empty(), marked.is_empty()) {
+            (false, false) => format!("{unmarked}, {marked}"),
+            (true, _) => marked,
+            (false, true) => unmarked.clone(),
+        };
+        Names {
+            count: order.len(),
+            maybe: guessed.len(),
+            row,
+            sure: unmarked,
+            guessed: list(&guessed, ""),
+        }
     }
 
     /// `Config::load`, or the file's name for lines outside every item.
@@ -219,7 +263,7 @@ impl Joined {
         match &item.id.container {
             Some(container) => {
                 let language = crate::grammars().detect(user.path, b"");
-                let apart = match language.map(dffy_core::highlight::Language::reads_as) {
+                let apart = match language.map(dffy_core::highlight::Language::name) {
                     Some("rust" | "cpp" | "php") => "::",
                     _ => ".",
                 };

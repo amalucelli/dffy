@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use dffy_core::bstr::{BStr, BString};
 use dffy_core::document::{Side, Source};
 use dffy_core::highlight::Language;
-use dffy_core::outline::{Id, Mark, Outline, Unlisted};
+use dffy_core::outline::{Group, Id, Mark, Outline, Unlisted};
 
 use super::groups::Grouped;
 use super::{Section, Under};
@@ -63,6 +63,10 @@ pub(super) struct Outlines {
 static NEXT_ASK: AtomicU64 = AtomicU64::new(0);
 
 /// A file of the outline that was read, or opened before it was.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is so or not on its own"
+)]
 pub(super) struct Listed {
     path: BString,
     /// The version of the entry `read` is of. Once the entry has another,
@@ -82,6 +86,13 @@ pub(super) struct Listed {
     open: bool,
     /// The changes under its "more" row show.
     rest: bool,
+    /// The diff adds it, so what's under its "more" row is what only it
+    /// uses, as the answer of its uses says.
+    added: bool,
+    /// Its tests show under their row.
+    tests: bool,
+    /// By item, what a test whose name is a sentence shows by.
+    titles: Vec<Option<String>>,
     /// Its rows, while it's open.
     lines: Vec<Line>,
 }
@@ -94,6 +105,9 @@ pub(super) enum Line {
     Outside,
     /// What the rest of the changes, so many, are under.
     More(usize),
+    /// What a file of code's tests and what only they use are under: how
+    /// many are new, changed and removed, and the names of those removed.
+    Tests { counts: [usize; 3], gone: String },
     /// Why there are no changes to list, or may be more.
     Note(String),
 }
@@ -102,7 +116,7 @@ impl Line {
     pub(super) fn depth(&self) -> u32 {
         match self {
             Self::Item { depth, .. } => *depth,
-            Self::Outside | Self::More(_) | Self::Note(_) => 0,
+            Self::Outside | Self::More(_) | Self::Tests { .. } | Self::Note(_) => 0,
         }
     }
 }
@@ -114,6 +128,7 @@ pub(in crate::tui) enum Held {
     Item(Id),
     Outside,
     More,
+    Tests,
     Note,
 }
 
@@ -128,6 +143,41 @@ pub(super) struct Shown<'a> {
     pub container: Option<&'a str>,
     /// What's said after it of its uses.
     pub uses: Option<String>,
+    /// What's gone that's under it, by name.
+    pub gone: Option<String>,
+}
+
+/// A test's name that's a sentence, of three words or more in `snake_case`
+/// or `camelCase`, as words: `a_row_says_who_uses_it` is `a row says who
+/// uses it`. Any other name is as it is.
+pub(super) fn sentence(name: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    for part in name.split('_').filter(|part| !part.is_empty()) {
+        let mut word = String::new();
+        let mut last: Option<char> = None;
+        for c in part.chars() {
+            if c.is_uppercase() && last.is_some_and(char::is_lowercase) {
+                words.push(std::mem::take(&mut word));
+            }
+            word.push(c);
+            last = Some(c);
+        }
+        words.push(word);
+    }
+    if words.len() < 3 {
+        return name.to_owned();
+    }
+    // A capital that only starts a word is the case's, not the word's.
+    let plain = |word: &String| {
+        let mut chars = word.chars();
+        let first = chars.next().is_some_and(char::is_uppercase);
+        if first && chars.all(char::is_lowercase) {
+            word.to_lowercase()
+        } else {
+            word.clone()
+        }
+    };
+    words.iter().map(plain).collect::<Vec<_>>().join(" ")
 }
 
 /// A mark as a row shows it, a letter each, so color alone never tells two
@@ -170,15 +220,14 @@ fn has_uses(entry: &Entry) -> bool {
         && (crate::grammars().detect(&entry.change().path, b"")).is_some_and(Language::has_tags)
 }
 
-/// The rows of the items of `outline` that show first, as `shown` says, or
-/// of the rest: each as far under as it has items it's a member of among
-/// them.
-fn items(outline: &Outline, shown: &[bool], first: bool) -> Vec<Line> {
+/// The rows of the items of `outline` that `take` takes, by index: each as
+/// far under as it has items it's a member of among them.
+fn items(outline: &Outline, take: impl Fn(usize) -> bool) -> Vec<Line> {
     let mut depths = vec![0; outline.items.len()];
     let mut lines = Vec::new();
     for (i, item) in outline.items.iter().enumerate() {
-        if shown[i] == first {
-            let parent = item.parent.filter(|&p| shown[p] == first);
+        if take(i) {
+            let parent = item.parent.filter(|&p| take(p));
             depths[i] = parent.map_or(0, |p| depths[p] + 1);
             lines.push(Line::Item {
                 item: i,
@@ -200,6 +249,7 @@ fn carry(before: &Outline, said: &[Said], outline: &Outline) -> Vec<Said> {
             Some((mark, said)) if *mark == item.mark => (*said).clone(),
             _ => Said {
                 first,
+                test: item.test,
                 ..Said::default()
             },
         })
@@ -228,8 +278,16 @@ impl Listed {
             moved: 0,
             open: false,
             rest: false,
+            added: false,
+            tests: false,
+            titles: Vec::new(),
             lines: Vec::new(),
         }
+    }
+
+    /// What item `item` shows by, if not its name.
+    fn title(&self, item: usize) -> Option<&str> {
+        self.titles.get(item)?.as_deref()
     }
 
     fn outline(&self) -> Option<&Arc<Outline>> {
@@ -242,6 +300,15 @@ impl Listed {
             outline.shown_first()
         } else {
             self.said.iter().map(|said| said.first).collect()
+        }
+    }
+
+    /// Which of its `outline`'s items are its tests', under their row.
+    fn tested(&self, outline: &Outline) -> Vec<bool> {
+        if self.said.is_empty() {
+            outline.items.iter().map(|item| item.test).collect()
+        } else {
+            self.said.iter().map(|said| said.test).collect()
         }
     }
 
@@ -260,9 +327,9 @@ impl Listed {
         if let Some(why) = outline.unlisted {
             return note(unlisted(why));
         }
-        let first = self.first(outline);
-        let mut lines = items(outline, &first, true);
-        let mut rest = items(outline, &first, false);
+        let (first, tested) = (self.first(outline), self.tested(outline));
+        let mut lines = items(outline, |i| first[i] && !tested[i]);
+        let mut rest = items(outline, |i| !first[i] && !tested[i]);
         if !outline.outside.is_empty() {
             rest.push(Line::Outside);
         }
@@ -279,6 +346,30 @@ impl Listed {
                 lines.append(&mut rest);
             }
         }
+        let mut tests = items(outline, |i| tested[i]);
+        if !tests.is_empty() {
+            let (mut counts, mut gone) = ([0; 3], Vec::new());
+            for line in &tests {
+                let Line::Item { item, .. } = line else {
+                    continue;
+                };
+                let item = &outline.items[*item];
+                match item.mark {
+                    Some(Mark::New) => counts[0] += 1,
+                    Some(Mark::Removed) => {
+                        counts[2] += 1;
+                        gone.push(sentence(&item.id.name));
+                    }
+                    Some(_) => counts[1] += 1,
+                    None => {}
+                }
+            }
+            let gone = crate::render::escape(gone.join(", ").as_bytes());
+            lines.push(Line::Tests { counts, gone });
+            if self.tests {
+                lines.append(&mut tests);
+            }
+        }
         if unparsed(outline) {
             lines.push(Line::Note(UNPARSED.to_owned()));
         }
@@ -293,6 +384,7 @@ impl Listed {
             Line::Item { item, .. } => Held::Item(self.outline()?.items[*item].id.clone()),
             Line::Outside => Held::Outside,
             Line::More(_) => Held::More,
+            Line::Tests { .. } => Held::Tests,
             Line::Note(_) => Held::Note,
         })
     }
@@ -307,6 +399,14 @@ impl Listed {
             _ => Vec::new(),
         };
         self.said_of = None;
+        self.titles = (read.as_ref().ok().into_iter())
+            .flat_map(|outline| &outline.items)
+            .map(|item| {
+                let title = sentence(&item.id.name);
+                (item.marked_test && title != *item.id.name)
+                    .then(|| crate::render::escape(title.as_bytes()))
+            })
+            .collect();
         self.read = Some(read);
         self.count();
         self.list();
@@ -329,6 +429,11 @@ impl Listed {
 }
 
 impl Outlines {
+    /// What `file` is for, by its outline once that's read.
+    pub(super) fn group(&self, file: usize) -> Option<Group> {
+        Some(self.files.get(&file)?.outline()?.group)
+    }
+
     /// The rows under `file`, none while it's closed.
     pub(super) fn lines(&self, file: usize) -> &[Line] {
         self.files.get(&file).map_or(&[], |l| &l.lines)
@@ -484,7 +589,12 @@ impl Outlines {
         outline: &'a Arc<Outline>,
         item: usize,
     ) -> Option<Shown<'a>> {
-        shown_item(outline, self.item_said(file, outline, item), item, false)
+        shown_item(
+            outline,
+            (self.item_said(file, outline, item), None),
+            item,
+            false,
+        )
     }
 
     /// What's said of item `item` of `file`, while `outline` is its outline.
@@ -506,17 +616,28 @@ impl Outlines {
         let name = || crate::render::escape(item.id.name.as_bytes());
         let used = said.used.as_ref().map(|used| {
             let words = match used {
-                Used::By(names) => format!("used by {names}"),
-                Used::Shared(others) => crate::tui::uses::shared(*others),
-                Used::Common => format!("{} is in too many places to tell what uses it", name()),
-                Used::Still(names) => format!("still named in changed code, in {names}"),
+                Used::By(names) => match (names.sure.is_empty(), names.guessed.is_empty()) {
+                    (false, true) => format!("used by {}", names.sure),
+                    (true, _) => format!("by name: used by {}", names.guessed),
+                    (false, false) => {
+                        format!("used by {} · by name: {}", names.sure, names.guessed)
+                    }
+                },
+                Used::Shared(others) => {
+                    format!("by name: {}", crate::tui::uses::shared(*others))
+                }
+                Used::Common => format!(
+                    "by name: {} is in too many places to tell what uses it",
+                    name()
+                ),
+                Used::Still(names) => format!("by name: still named in changed code, in {names}"),
             };
             let reading = if self.reading_uses() {
                 " · still reading"
             } else {
                 ""
             };
-            format!("by name: {words}{reading}")
+            format!("{words}{reading}")
         });
         let moved = (said.moved.as_ref()).map(|moved| format!("moved {}", place(moved, item.mark)));
         match (moved, used) {
@@ -589,12 +710,13 @@ impl Outlines {
         for answer in answers {
             // A file edited as it's read may be read twice at one version.
             let of = |l: &Listed| (l.outline()).is_some_and(|o| Arc::ptr_eq(o, &answer.outline));
-            let Some(listed) =
-                (self.files.get_mut(&answer.file)).filter(|l| of(l) && l.said != answer.items)
+            let new = |l: &Listed| l.said != answer.items || l.added != answer.added;
+            let Some(listed) = (self.files.get_mut(&answer.file)).filter(|l| of(l) && new(l))
             else {
                 continue;
             };
             listed.said = answer.items;
+            listed.added = answer.added;
             listed.count();
             listed.list();
             changed.extend(listed.open.then_some(answer.file));
@@ -610,14 +732,18 @@ impl Outlines {
         let Some(listed) = self.files.get_mut(&file).filter(|l| l.open) else {
             return;
         };
-        let under_more = (listed.outline()).is_some_and(|o| {
-            let at = o.items.iter().position(|item| item.id == *id);
-            at.is_some_and(|i| !listed.first(o)[i])
-        });
-        if under_more {
+        let Some(outline) = listed.outline() else {
+            return;
+        };
+        let Some(i) = outline.items.iter().position(|item| item.id == *id) else {
+            return;
+        };
+        if listed.tested(outline)[i] {
+            listed.tests = true;
+        } else if !listed.first(outline)[i] {
             listed.rest = true;
-            listed.list();
         }
+        listed.list();
     }
 
     /// Opens `file`, `entry`. False when it's open, or has nothing to open
@@ -645,7 +771,7 @@ impl Outlines {
         let Some(listed) = self.files.get_mut(&file).filter(|l| l.open) else {
             return false;
         };
-        (listed.open, listed.rest) = (false, false);
+        (listed.open, listed.rest, listed.tests) = (false, false, false);
         listed.list();
         self.open.retain(|f| *f != file);
         true
@@ -655,6 +781,45 @@ impl Outlines {
     pub(super) fn toggle_rest(&mut self, file: usize) {
         if let Some(listed) = self.files.get_mut(&file) {
             listed.rest = !listed.rest;
+            listed.list();
+        }
+    }
+
+    /// Closes what's under row `line` of `file`, if it's an open "more" or
+    /// tests' row. False on any other row.
+    pub(super) fn close_fold(&mut self, file: usize, line: usize) -> bool {
+        let Some(listed) = self.files.get_mut(&file) else {
+            return false;
+        };
+        let open = match listed.lines.get(line) {
+            Some(Line::More(_)) => &mut listed.rest,
+            Some(Line::Tests { .. }) => &mut listed.tests,
+            _ => return false,
+        };
+        if !std::mem::take(open) {
+            return false;
+        }
+        listed.list();
+        true
+    }
+
+    /// The row of the open "more" or tests' row whose fold row `line` under
+    /// `file` is in. `None` for a row in no fold.
+    pub(super) fn fold_of(&self, file: usize, line: usize) -> Option<usize> {
+        let lines = &self.files.get(&file)?.lines;
+        if !matches!(lines.get(line)?, Line::Item { .. } | Line::Outside) {
+            return None;
+        }
+        // The folds are last, the tests' after the rest, each over its own.
+        lines[..line]
+            .iter()
+            .rposition(|l| matches!(l, Line::More(_) | Line::Tests { .. }))
+    }
+
+    /// Opens or closes what's under the tests' row of `file`.
+    pub(super) fn toggle_tests(&mut self, file: usize) {
+        if let Some(listed) = self.files.get_mut(&file) {
+            listed.tests = !listed.tests;
             listed.list();
         }
     }
@@ -696,6 +861,7 @@ impl Outlines {
             Line::Item { item, .. } => &listed.outline()?.items[*item].place,
             Line::Outside => listed.outline()?.outside.first()?,
             Line::More(_) => return Some(Under::More),
+            Line::Tests { .. } => return Some(Under::Tests),
             Line::Note(_) => return Some(Under::Note),
         };
         let lines = (place.lines.start, place.lines.end);
@@ -727,7 +893,7 @@ impl Outlines {
         let place = match held {
             Held::Item(id) => &outline.items.iter().find(|item| item.id == *id)?.place,
             Held::Outside => outline.outside.first()?,
-            Held::More | Held::Note => return None,
+            Held::More | Held::Tests | Held::Note => return None,
         };
         Some((place.side, place.lines.clone()))
     }
@@ -747,6 +913,7 @@ impl Outlines {
             }
             (Line::Outside, Held::Outside)
             | (Line::More(_), Held::More)
+            | (Line::Tests { .. }, Held::Tests)
             | (Line::Note(_), Held::Note) => true,
             _ => false,
         })
@@ -763,14 +930,37 @@ impl Outlines {
             name_role: Role::Dim,
             container: None,
             uses: None,
+            gone: None,
         };
         Some(match at {
             Line::Item { item, depth } => {
-                let said = listed.said.get(*item);
+                let said = (listed.said.get(*item), listed.title(*item));
                 shown_item(listed.outline()?, said, *item, *depth > 0)?
             }
+            Line::Tests { counts, gone } => {
+                let words = (counts.iter().zip(["added", "changed", "removed"]))
+                    .filter(|(n, _)| **n > 0)
+                    .map(|(n, what)| format!("{n} {what}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let colon = if gone.is_empty() { "" } else { ":" };
+                Shown {
+                    gone: (!gone.is_empty()).then(|| gone.clone()),
+                    ..plain(
+                        if listed.tests { "▼" } else { "▶" },
+                        &format!("tests: {words}{colon}"),
+                    )
+                }
+            }
             Line::Outside => plain("·", "other lines"),
-            Line::More(n) => plain(if listed.rest { "▼" } else { "▶" }, &format!("{n} more")),
+            Line::More(n) => {
+                let what = if listed.added {
+                    "used only here"
+                } else {
+                    "more"
+                };
+                plain(if listed.rest { "▼" } else { "▶" }, &format!("{n} {what}"))
+            }
             Line::Note(why) => plain("", &crate::render::escape(why.as_bytes())),
         })
     }
@@ -819,11 +1009,12 @@ impl Outlines {
     }
 }
 
-/// How item `item` of `outline` reads, with what's `said` of it; `nested`
-/// when what it's under is among the rows above.
+/// How item `item` of `outline` reads, with what's `said` of it and the
+/// `title` it shows by, if not its name; `nested` when what it's under is
+/// among the rows above.
 fn shown_item<'a>(
     outline: &'a Outline,
-    said: Option<&Said>,
+    (said, title): (Option<&Said>, Option<&str>),
     item: usize,
     nested: bool,
 ) -> Option<Shown<'a>> {
@@ -832,13 +1023,18 @@ fn shown_item<'a>(
     let moved = said.and_then(|s| s.moved.as_ref());
     let (letter, letter_role) = moved.map_or_else(|| letter(item.mark), |_| MOVED);
     let over = (item.parent.filter(|_| nested)).map(|p| &*items[p].id.name);
+    let name = title.map_or_else(
+        || crate::render::escape(item.id.name.as_bytes()),
+        str::to_owned,
+    );
     Some(Shown {
         letter,
         letter_role,
-        name: crate::render::escape(item.id.name.as_bytes()),
+        name,
         name_role: Role::Plain,
         container: item.id.container.as_deref().filter(|c| over != Some(*c)),
         uses: said.and_then(|said| brief(said, item.mark)),
+        gone: None,
     })
 }
 
@@ -853,7 +1049,15 @@ fn brief(said: &Said, mark: Option<Mark>) -> Option<String> {
         return Some(place(&near, mark));
     }
     Some(match said.used.as_ref()? {
-        Used::By(names) => format!("← {names}"),
+        Used::By(names) => {
+            let count = names.count;
+            let uses = if count == 1 { "use" } else { "uses" };
+            let maybe = match names.maybe {
+                0 => String::new(),
+                n => format!(", {n} maybe"),
+            };
+            format!("← {count} {uses}{maybe}: {}", names.row)
+        }
         Used::Shared(others) => format!("← {}", crate::tui::uses::shared(*others)),
         Used::Common => "← too many places".to_owned(),
         Used::Still(_) => "still named in changed code".to_owned(),

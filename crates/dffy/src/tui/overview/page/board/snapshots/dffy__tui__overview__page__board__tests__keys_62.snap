@@ -1,0 +1,6 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 262
+expression: "short.join(\"\\n\")"
+---
+ a  accept   f  change   c  comment   A  ask

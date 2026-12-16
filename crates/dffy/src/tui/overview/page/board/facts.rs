@@ -1,6 +1,7 @@
-//! What there is to say of a change that no agent read: what dffy is sure
-//! of, a line each with the places it counts, and what isn't known. To add
-//! one, add a [`Fact`] to [`Page::find_facts`].
+//! What there is to say of a change whoever read it, under the decisions an
+//! agent raised or alone: what dffy is sure of, a line each with the places
+//! it counts, and what isn't known. To add one, add a [`Fact`] to
+//! [`Page::find_facts`].
 
 use std::sync::Arc;
 
@@ -20,18 +21,20 @@ use crate::tui::tree::{fit_left, fit_right};
 /// What isn't known of a change that no agent read.
 const UNKNOWN: &str = "whether it works, or is what you asked for";
 
-/// What some checks say, escaped.
+/// What the review's CI says, escaped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tui) struct Ran {
     /// `CI`.
     pub what: &'static str,
     pub says: String,
     pub role: Role,
-    /// The command whose output says more.
-    pub command: Option<String>,
 }
 
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is so or not on its own"
+)]
 pub(in crate::tui::overview::page) struct Fact {
     pub what: String,
     says: Vec<Piece>,
@@ -50,6 +53,10 @@ pub(in crate::tui::overview::page) struct Fact {
     /// Its places are named by [`Fact::about`], the first of them to look
     /// at first, and the details list the first few.
     pub named: bool,
+    /// It's what could break, which the details list apart.
+    pub breaks: bool,
+    /// It's what the review's CI says, which the headline may say instead.
+    pub ran: bool,
 }
 
 /// What a fact is listed under.
@@ -85,7 +92,7 @@ impl Page {
         facts.extend(self.board.said.checks.iter().map(|ran| Fact {
             what: ran.what.to_owned(),
             says: vec![piece(&*ran.says, ran.role)],
-            goes: ran.command.clone().map(Goes::Output),
+            ran: true,
             ..Fact::default()
         }));
         let contracts = sure.map(|sure| {
@@ -121,6 +128,7 @@ impl Page {
             }));
         }
         (self.board.facts, self.board.unread) = (facts, unread);
+        self.board.fact_rows.clear();
     }
 
     fn size_fact(&self) -> Option<Fact> {
@@ -432,6 +440,7 @@ fn plain(sure: &[overview::Fact], under: Under, out: &mut Vec<Fact>) {
         }
         let Some(to) = out.last_mut() else { continue };
         to.named |= kind == Kind::Untested;
+        to.breaks |= matches!(kind, Kind::ChangedSilently | Kind::DeclarationChanged);
         if !to.says.is_empty() {
             to.says.push(piece(", ", Role::Plain));
         }
@@ -591,17 +600,23 @@ pub(in crate::tui::overview::page) fn lines<'a>(
 }
 
 /// [`lines`] under what they are, each with which fact it is, and then what
-/// isn't known, what's in the files that are `unread` too.
-pub(super) fn rows(
-    (facts, unread): (&[Fact], usize),
+/// isn't known, what's in the files that are `unread` too. Over them is
+/// what's said of a read that raised nothing.
+pub(super) fn rows<'a>(
+    (facts, unread): (impl Iterator<Item = (usize, &'a Fact)> + Clone, usize),
     said: &Said,
     width: usize,
 ) -> Vec<(Option<usize>, Vec<Row>)> {
     let one = |pieces: Vec<Piece>| (None, vec![row(MARKED, pieces)]);
     let mut out = Vec::new();
-    let lines = lines(facts.iter(), width).enumerate();
+    for (text, role) in &said.raised_none {
+        let lines = cut(text, width.saturating_sub(MARKED), 2).into_iter();
+        out.extend(lines.map(|line| one(vec![piece(line, *role)])));
+    }
+    out.extend((!said.raised_none.is_empty()).then(|| one(Vec::new())));
+    let lines = lines(facts.clone().map(|(_, fact)| fact), width);
     let mut last = None;
-    for ((i, lines), fact) in lines.zip(facts) {
+    for (lines, (i, fact)) in lines.zip(facts) {
         if last != Some(fact.under) {
             out.extend(last.map(|_| one(Vec::new())));
             out.push(one(vec![strong(fact.under.title(), Role::Dim)]));

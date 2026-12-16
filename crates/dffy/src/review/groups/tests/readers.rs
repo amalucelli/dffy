@@ -443,7 +443,7 @@ fn several_read_a_large_change() {
     asks.extend(firsts(next));
     doing(
         &grouping,
-        "asking claude… 6 readers, 2/16 done · 1 given, 1 opened of 8 · 1 decision so far",
+        "asking claude… 6 readers, 2/16 done · 1 file in the prompt, of 8 · 1 decision so far",
     );
     let api = raises(folder(&asks[0]), "API", 3);
     ends(&mut grouping, &asks[0], &[SAYS, &api, DONE]);
@@ -467,10 +467,7 @@ fn several_read_a_large_change() {
     // Of as much harm, in the order of the files they're of.
     let sheet = f.sheet(&f.opens());
     assert_eq!(stakes(&sheet), ["API", "customer data"]);
-    assert_eq!(
-        sheet.read.expect("known").words(),
-        "8 files given · 8 opened"
-    );
+    assert_eq!(sheet.read.expect("known").words(), "8 files in the prompt");
     assert!(!sheet.partial && sheet.notes.is_empty(), "{sheet:?}");
     assert!(sheet.sentence.is_some());
 }
@@ -479,10 +476,11 @@ fn several_read_a_large_change() {
 /// short, the decisions last.
 #[test]
 fn how_far_the_readers_are_is_said_short() {
-    let one = super::super::readers::progress((1, 17, 18), Some("69 given, 27 opened of 70"), 8);
+    let so_far = "69 files in the prompt, 1 more opened, of 70";
+    let one = super::super::readers::progress((1, 17, 18), Some(so_far), 8);
     assert_eq!(
         one,
-        "1 reader, 17/18 done · 69 given, 27 opened of 70 · 8 decisions so far"
+        "1 reader, 17/18 done · 69 files in the prompt, 1 more opened, of 70 · 8 decisions so far"
     );
     let two = super::super::readers::progress((2, 0, 4), None, 1);
     assert_eq!(two, "2 readers, 0/4 done · 1 decision so far");
@@ -536,21 +534,24 @@ fn a_reader_opens_only_what_no_prompt_holds() {
     grouping.taken(1, taking.expect("all").take(), None);
     let sheet = f.sheet(&grouping);
     assert_eq!(*sheet.unread, ["d/long.rs"], "{sheet:?}");
-    // Each opened its own, but for the one it ran out of turns before.
-    let read = "4 files given · 3 opened · 1 unread";
+    // Each had its own in the prompt, and none opened the one that wasn't.
+    let read = "4 files in the prompt · 1 not read";
     assert_eq!(sheet.read.expect("known").words(), read);
 }
 
 /// What a run took is of all its agents, and kept: a cost that one of them
-/// doesn't say is the least it was, and the rest isn't known then.
+/// doesn't say is the least it was, and the rest isn't known then. It's
+/// what an API key was charged only when every agent ran on one.
 #[test]
 fn a_run_says_what_it_took() {
-    let used = |cost| Used {
+    let keyed = |cost, api_key| Used {
         first_ms: Some(1000),
         turns: Some(20),
         tokens: Some(1500),
         cost,
+        api_key,
     };
+    let used = |cost| keyed(cost, true);
     let took = |spent: [Option<Used>; 2]| {
         let f = Fixture::large(2);
         let mut grouping = Grouping::default();
@@ -575,13 +576,21 @@ fn a_run_says_what_it_took() {
         (4, Some(80), Some(6000))
     );
     let cost = all.cost.expect("known");
-    assert_eq!((cost.millionths, cost.whole), (1_680_000, true));
+    assert_eq!(
+        (cost.millionths, cost.whole, cost.api_key),
+        (1_680_000, true, true)
+    );
     assert!(all.first.is_some_and(|first| first <= all.time), "{all:?}");
+    let plan = took([Some(used(Some(1))), Some(keyed(Some(1), false))]);
+    assert!(!plan.cost.expect("known").api_key);
 
     let some = took([Some(used(Some(500_000))), None]);
     assert_eq!((some.turns, some.tokens), (None, None));
     let cost = some.cost.expect("in part");
-    assert_eq!((cost.millionths, cost.whole), (1_000_000, false));
+    assert_eq!(
+        (cost.millionths, cost.whole, cost.api_key),
+        (1_000_000, false, false)
+    );
     assert_eq!(took([None, None]).cost, None);
     assert_eq!(took([Some(used(None)); 2]).turns, Some(80));
 }
@@ -652,10 +661,7 @@ fn several_read_through_the_plugin() {
     grouping.taken(1, taking.expect("they all ended").take(), None);
     let sheet = f.sheet(&grouping);
     assert_eq!(stakes(&sheet), ["API"], "the same of each");
-    assert_eq!(
-        sheet.read.expect("known").words(),
-        "3 files given · 2 opened"
-    );
+    assert_eq!(sheet.read.expect("known").words(), "3 files in the prompt");
     assert!(!sheet.partial, "{sheet:?}");
 }
 
@@ -810,10 +816,7 @@ fn a_reader_out_of_turns_keeps_what_it_said() {
     assert!(sheet.partial, "{sheet:?}");
     let note = format!("2 of 4 readers ran out of its {TURNS} turns");
     assert_eq!(sheet.notes, std::slice::from_ref(&note));
-    assert_eq!(
-        sheet.read.expect("known").words(),
-        "2 files given · 1 opened"
-    );
+    assert_eq!(sheet.read.expect("known").words(), "2 files in the prompt");
     for decision in &sheet.decisions {
         f.accept(&mut grouping, decision);
     }
@@ -897,10 +900,7 @@ fn a_run_again_reads_what_changed() {
         let unsaid: Vec<&str> = unsaid.map(|of| of.stake.as_str()).collect();
         assert_eq!(unsaid, ["customer data"], "of what it read again");
         assert!(sheet.sentence.is_some() && !sheet.partial);
-        assert_eq!(
-            sheet.read.expect("known").words(),
-            "3 files given · 3 opened"
-        );
+        assert_eq!(sheet.read.expect("known").words(), "3 files in the prompt");
         assert_eq!(sheet.since, Some(0));
     }
 
@@ -958,8 +958,9 @@ fn what_several_raise_is_put_in_order() {
             "thing 14", "thing 01", "thing 04", "thing 13", "thing 12", "thing 11", "thing 10"
         ]
     );
-    let one = "1 decision shown as one with another";
-    assert_eq!(sheet.notes, ["2 decisions left out", one]);
+    assert_eq!(sheet.notes, ["2 decisions left out"]);
+    let one = "1 decision merged into another";
+    assert_eq!(sheet.merged_words().as_deref(), Some(one));
 
     fs::remove_file(f.0.path().join(".git/dffy/summaries.json")).expect("rm");
     let (mut grouping, order) = run(2);
@@ -1007,6 +1008,35 @@ fn what_cant_be_undone_goes_first() {
     }
 }
 
+/// Two decisions with the same at stake in other files don't look alike, so
+/// they take no ask to order them. But they may be one, shown by other
+/// code, as a default and what it turns on: an order that's asked for
+/// anyway can make one of them, which shows what it took in.
+#[test]
+fn what_has_the_same_at_stake_may_be_one() {
+    let f = Fixture::new();
+    f.changes("src/more.rs", b"", b"pub fn more() {\n    one();\n}\n");
+    let mut grouping = Grouping::default();
+    let data = |path: &str, says: &str| {
+        let raised = raises("src", "customer data", 1).replace("mod.rs", path);
+        raised.replace("Of customer data.", says)
+    };
+    let saved = data("sum.rs", "Prompts are saved.");
+    let kept = data("more.rs", "Prompts are kept by default.");
+    f.reads(&mut grouping, 1, &[SAYS, &saved, &kept, DONE]);
+    let summary = grouping.summary().expect("read");
+    let mut put: Vec<Raised> = summary.raised().expect("raised").to_vec();
+    assert_eq!(put.len(), 2);
+    assert!(!order::is_needed(&put, true), "not alike");
+    order::put(&mut put, Order::read(r#"{"order":[[1,2]]}"#, 2).as_ref());
+    let kept = (
+        "customer data".to_owned(),
+        "Prompts are kept by default.".to_owned(),
+    );
+    assert_eq!(put.len(), 1);
+    assert_eq!(put[0].merged, [kept]);
+}
+
 /// An order is only of what was raised: whatever else is in the answer, it
 /// adds nothing, and names nothing twice.
 #[test]
@@ -1034,16 +1064,16 @@ fn an_order_adds_nothing() {
     let text = r#"{"order":[{"says":"Other."},[2,2,7],[1]],"leave":[2]}"#;
     let order = Order::read(text, 2);
     let mut put = raised.clone();
-    assert_eq!(order::put(&mut put, order.as_ref()), (0, 0));
+    assert_eq!(order::put(&mut put, order.as_ref()), 0);
     assert_eq!(put, [raised[1].clone(), raised[0].clone()]);
 
     // Nor does it make one of what isn't alike, whatever it says is.
     let text = r#"{"order":[[2,1]]}"#;
     let mut put = raised.clone();
-    assert_eq!(order::put(&mut put, Order::read(text, 2).as_ref()), (0, 0));
+    assert_eq!(order::put(&mut put, Order::read(text, 2).as_ref()), 0);
     assert_eq!(put.len(), 2);
     let mut alike = vec![raised[0].clone(), raised[0].clone()];
     let order = Order::read(text, 2);
-    assert_eq!(order::put(&mut alike, order.as_ref()), (0, 1));
+    assert_eq!(order::put(&mut alike, order.as_ref()), 0);
     assert_eq!(alike, [raised[0].clone()]);
 }

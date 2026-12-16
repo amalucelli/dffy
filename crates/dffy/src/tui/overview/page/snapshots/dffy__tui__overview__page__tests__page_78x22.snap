@@ -2,25 +2,25 @@
 source: crates/dffy/src/tui/overview/page/tests.rs
 expression: "rows.join(\"\\n\")"
 ---
-CHECKS        ✓ lint passed   ✗ test failed: 3 tests failed   r runs them
-
 LOOK AT  8 of 8 left                                  v marks one as looked at
-❯ ○ App::input            a click that opens something now also selects it
-    same signature, used by 21 functions · no test reaches it · tui/app.rs
-  ○ Tree::follow          callers must now say whether the tree has the keys
-    3 other files use it · tui/tree.rs
-  ○ core/outline          new, +2,378 lines
+❯ ○ tui/app.rs         +412 -38 lines
+    used by 21 functions · no test reaches that
+  ○ tui/tree.rs        +3,020 -60 lines
+    used by 23 functions and in 3 files
+  ○ core/outline       new, +2,378 lines
     new, and 2 other parts use it
-  ○ Config::keep_prompts  what's asked of an agent is kept unless it's turned…
-    used by 4 functions · no test reaches it · src/config.rs
-  ○ MAX_BYTES             is 256 << 10 now, not 128 << 10
-    used by 5 functions · groups/request.rs
-  ○ Session::run          checks and prompts are read as the page opens
-    same signature, used by 2 functions · no test reaches it · tui/mod.rs
-  ○ state::write          it keeps another key
-    same signature, used by 6 functions · src/state.rs
-  ○ plugin::stop_all      it waits for what it stops
-    used by 3 functions · plugin/mod.rs
+  ○ src/config.rs      +40 -2 lines
+    used by 4 functions · no test reaches that
+  ○ groups/request.rs  +210 -30 lines
+    used by 5 functions
+  ○ src/mcp.rs         +300 -120 lines
+    1 new power in it · among the files changed most
+  ○ tui/mod.rs         +180 -40 lines
+    no test reaches 2 functions in it · among the files changed most
+  ○ src/state.rs       +160 -20 lines
+    among the files changed most
 
-COULD BREAK                   5 of 99 changed declarations used in other files
+COULD BREAK                    5 of 99 changed definitions used in other files
   Tree::follow     - (&mut self, file: usize)
+  used in 3 files  + (&mut self, file: usize, keys: bool)
+  write            - …ed, detail: Detail, ctx: &Ctx, out: &mut…

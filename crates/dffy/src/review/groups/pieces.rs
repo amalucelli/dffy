@@ -21,9 +21,10 @@ use super::decisions::marks::Marks;
 use super::decisions::settle::{Basis, Settled};
 use super::decisions::{self, Around, Reads, Sheet, is_read};
 use super::kept;
+use super::looked::Looked;
 use super::summary::split::{self, MOST_LINES};
 use super::summary::{Now, Summary};
-use super::took::{Cost, Pace, Takes, Took};
+use super::took::{Pace, Takes, Took};
 use super::{Subject, hash};
 use crate::plugin::json::Value;
 
@@ -38,6 +39,8 @@ pub(crate) struct Piece {
     pub name: String,
     /// By path, ascending.
     pub files: Vec<BString>,
+    /// Of each of `files`, the lines that change in it that an agent reads.
+    pub lines: Vec<usize>,
     /// The lines of code that change in it, tests and other files aside.
     pub code: usize,
     /// What an agent asked to would read of it.
@@ -47,6 +50,8 @@ pub(crate) struct Piece {
 /// A piece of the change that was read, as what's kept of it says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Earlier {
+    /// What it's kept by.
+    pub key: String,
     pub files: Vec<BString>,
     /// Whether `files` are all of the piece's, and so it can be kept as it
     /// was: what's kept lists the files it read changes of.
@@ -57,11 +62,11 @@ pub(crate) struct Earlier {
 /// the map's `arrows` saying which part imports which and `uses` what code
 /// a test or another file uses. None for a change that one run reads.
 ///
-/// A piece read before, of `earlier`, keeps its files while they're all
-/// still changed and fit, so that what's kept of it is still its: a part
-/// that grows elsewhere moves only the files of its own piece. New files,
-/// and those of pieces that aren't kept, join a piece that has their part
-/// while it fits, and what's left is split as on a first read.
+/// A piece read before, of `earlier`, keeps those of its files that are
+/// still changed while they fit, so that what's kept of it is still its: a
+/// part that grows elsewhere moves only the files of its own piece. New
+/// files, and those of pieces that aren't kept, join a piece that has their
+/// part while it fits, and what's left is split as on a first read.
 pub(crate) fn pieces(
     overview: &Overview,
     arrows: &[Arrow],
@@ -146,6 +151,9 @@ pub(crate) fn pieces(
             let code = listed.iter().filter(|file| file.group == Group::Code);
             Piece {
                 name,
+                lines: (listed.iter())
+                    .map(|file| usize::from(is_read(file)) * split::lines(file))
+                    .collect(),
                 code: code.map(split::lines).sum(),
                 reads: Reads::of(&listed),
                 files: listed.into_iter().map(|file| file.path).collect(),
@@ -155,8 +163,8 @@ pub(crate) fn pieces(
 }
 
 /// The files of each of the pieces read before, `earlier`, that can be kept
-/// as it was: all its files still among `files`, no more than `weight` lets
-/// a piece be, and none in a piece read since.
+/// as it was: those of its files still among `files`, no more than `weight`
+/// lets a piece be, and none in a piece read since.
 fn kept_whole(
     earlier: &[Earlier],
     files: &[overview::File],
@@ -168,11 +176,11 @@ fn kept_whole(
     let mut placed: HashSet<usize> = HashSet::new();
     let mut out = Vec::new();
     for earlier in earlier.iter().rev().filter(|earlier| earlier.whole) {
-        let of: Option<Vec<usize>> = (earlier.files.iter())
-            .map(|path| at.get(path.as_bstr()).copied())
+        let of: Vec<usize> = (earlier.files.iter())
+            .filter_map(|path| at.get(path.as_bstr()).copied())
             .collect();
-        let Some(of) = of else { continue };
-        if of.iter().any(|file| placed.contains(file)) || weight(&of) > MOST_LINES {
+        let taken = of.iter().any(|file| placed.contains(file));
+        if of.is_empty() || taken || weight(&of) > MOST_LINES {
             continue;
         }
         placed.extend(&of);
@@ -313,7 +321,9 @@ impl Subject {
     /// after new commits too, also of a diff between two trees, which is
     /// another diff then. Its hashes of what changes in each file say
     /// whether that's still what was read. It's kept with the change, by
-    /// the change's lineage, and let go with it.
+    /// the change's lineage, and let go with it. A piece whose files are
+    /// mostly another's that was read takes what's kept of that
+    /// ([`kept`]).
     pub(crate) fn piece(&self, files: &[BString]) -> Self {
         let mut sorted: Vec<&BString> = files.iter().collect();
         sorted.sort();
@@ -341,9 +351,37 @@ impl Subject {
             .map(|(key, paths)| {
                 let files: Vec<BString> = paths.into_iter().map(BString::from).collect();
                 let whole = self.piece(&files).key == key;
-                Earlier { files, whole }
+                Earlier { key, files, whole }
             })
             .collect()
+    }
+
+    /// Has what's kept of the piece `from` read before be this piece's,
+    /// which has `files`, so that it's found as this one's from now on:
+    /// the reading, what the user decided of it and what they looked at.
+    /// What was dffy's is still. It waits for the files' locks, so it's
+    /// work for another thread than one that draws.
+    fn take_from(&self, from: &str, files: &[BString]) -> Result<(), String> {
+        let Some(dir) = self.store.as_deref() else {
+            return Ok(());
+        };
+        let ours = self.ours.read();
+        let paths: Vec<String> = files
+            .iter()
+            .map(|path| path.to_str_lossy().into_owned())
+            .collect();
+        let kinds = [
+            (<Summary as kept::Kept>::FILE, Some(paths.as_slice())),
+            (<Marks as kept::Kept>::FILE, None),
+            (<Looked as kept::Kept>::FILE, None),
+        ];
+        for (file, piece) in kinds {
+            let moved = kept::move_to(&dir.join(file), (from, &self.key), piece)?;
+            if let Some([was, now]) = moved.filter(|[was, _]| ours.has(was)) {
+                self.ours.replace(Some(&was), &now)?;
+            }
+        }
+        Ok(())
     }
 
     /// What the runs kept in its repository took for the lines they read,
@@ -364,28 +402,15 @@ impl Subject {
     pub(crate) fn dropping(&self) -> Result<Option<Dropping>, String> {
         let results = self.dropping_of::<Summary>()?;
         let mut changes: Vec<&str> = Vec::new();
-        let (mut millionths, mut known, mut whole) = (0, false, true);
         for result in &results {
             let of = |key| result.get(key).and_then(Value::as_str);
             let change = of("change").or_else(|| of("key")).unwrap_or_default();
             if !changes.contains(&change) {
                 changes.push(change);
             }
-            let cost = result
-                .get("took")
-                .and_then(Took::decode)
-                .and_then(|took| took.cost);
-            match cost {
-                Some(cost) => {
-                    (millionths, known) = (millionths + cost.millionths, true);
-                    whole &= cost.whole;
-                }
-                None => whole = false,
-            }
         }
-        Ok((!changes.is_empty()).then(|| Dropping {
+        Ok((!changes.is_empty()).then_some(Dropping {
             changes: changes.len(),
-            cost: known.then_some(Cost { millionths, whole }),
         }))
     }
 }
@@ -394,8 +419,6 @@ impl Subject {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Dropping {
     pub changes: usize,
-    /// What their runs cost, when that's known of any.
-    pub cost: Option<Cost>,
 }
 
 /// A piece, with what's kept of it.
@@ -510,10 +533,29 @@ impl Made {
     }
 }
 
+/// Whether what was read of a piece of `read` files is still of `piece`:
+/// those of them it still has are at least three quarters of them, and
+/// hold at least three quarters of the lines it has to read. Two pieces
+/// never share a file, so no reading is of two of them.
+pub(super) fn is_still_of(read: &[BString], piece: &Piece) -> bool {
+    let read: HashSet<&BString> = read.iter().collect();
+    let has = |path: &&BString| read.contains(path);
+    let still = piece.files.iter().filter(has).count();
+    let lines = (piece.files.iter().zip(&piece.lines))
+        .filter(|(path, _)| has(path))
+        .map(|(_, &lines)| lines)
+        .sum::<usize>();
+    let all = piece.lines.iter().sum::<usize>();
+    still > 0 && 4 * still >= 3 * read.len() && 4 * lines >= 3 * all
+}
+
 /// `pieces` of the diff `subject`, each with what's kept of it and what's
 /// so of that now, in `repo` between `snapshots` whose changes are `now`,
-/// its pieces read before being `earlier`. It reads files, so it's work for
-/// another thread than one that draws.
+/// its pieces read before being `earlier`, the last read last. A piece with
+/// nothing kept of it takes what's kept of the last of those whose files
+/// are still mostly its ([`is_still_of`]), and is said to have changed
+/// since. It reads files, and may write them, so it's work for another
+/// thread than one that draws.
 pub(crate) fn kept(
     subject: &Subject,
     (pieces, earlier): (Vec<Piece>, &[Earlier]),
@@ -528,7 +570,14 @@ pub(crate) fn kept(
                 .filter(|now| files.contains(&now.entry.path))
                 .copied()
                 .collect();
-            let (summary, failed) = match subject.kept_summary() {
+            let mut kept = subject.kept_summary();
+            let mostly = (earlier.iter().rev()).find(|of| is_still_of(&of.files, &piece));
+            if let (Ok(None), Some(of)) = (&kept, mostly) {
+                kept = (subject.take_from(&of.key, &piece.files))
+                    .map_err(|why| format!("what was read of it isn't kept as its: {why}"))
+                    .and_then(|()| subject.kept_summary());
+            }
+            let (summary, failed) = match kept {
                 Ok(summary) => (summary.map(Arc::new), None),
                 Err(why) => (None, Some(why)),
             };

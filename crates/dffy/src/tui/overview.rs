@@ -11,6 +11,7 @@ mod places;
 pub(super) mod proof;
 mod purpose;
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,14 +23,14 @@ use dffy_core::document::Counts;
 use dffy_core::git::{FileChange, FileDiff, Repo, Snapshot, Stat};
 use dffy_core::highlight::{DefinitionKind, Registry, TagsError};
 use dffy_core::navigate::{self, Navigator, Shared, changes_between};
-use dffy_core::outline::{Codebase, Id, Outline, Unlisted, Uses};
+use dffy_core::outline::{Codebase, Id, Outline, Risk, Silent, Silently, Unlisted, Uses};
 use dffy_core::overview::{
     Arrow, Break, Evidence, File, Imports, Overview, Reading, Size, Spot, State, Sure, Why,
 };
 use dffy_core::view::Side;
 
 pub(crate) use places::Place;
-pub(crate) use purpose::{Purpose, Summed};
+pub(crate) use purpose::{Paragraph, Purpose, Summed};
 
 use super::uses::Links;
 use super::worker::Changed;
@@ -40,10 +41,8 @@ use crate::review::groups::pieces;
 use crate::review::groups::summary::{Now, Summary, Words};
 use crate::review::groups::took::Pace;
 use crate::review::session::plural;
-use crate::theme::Role;
 
-/// The most of what could break that's listed: the places to look at have
-/// the worst of it.
+/// The most of what could break that's listed.
 const MOST_BREAKS: usize = 5;
 
 /// The files on each side of the diff, to find imports among. The first
@@ -161,10 +160,36 @@ struct Joined {
     early: HashMap<BString, Facts>,
     /// The files with [`Facts::unread`].
     unread: HashSet<BString>,
-    /// The places to look at, of the files as they are now, and what's plain
-    /// from the change with the code that it leaves alone read too.
+    /// The places to look at, of the files as they are now, what's plain
+    /// from the change and the code that changed silently, with the code
+    /// that it leaves alone read too.
     places: Option<Vec<Spot>>,
     sure: Option<Sure>,
+    relied: Option<Vec<Relied>>,
+}
+
+/// Code that changed silently and enough relies on to be worth a look, as
+/// [`Overview::relied_on`] has it.
+#[derive(Debug, Clone)]
+struct Relied {
+    path: BString,
+    id: Id,
+    place: dffy_core::outline::Place,
+    risk: Risk,
+    /// [`Silent::body_only`].
+    body_only: bool,
+}
+
+impl From<Silent<'_>> for Relied {
+    fn from(of: Silent) -> Self {
+        Self {
+            path: of.path.to_owned(),
+            id: of.id.clone(),
+            place: of.place,
+            risk: of.risk,
+            body_only: of.body_only,
+        }
+    }
 }
 
 /// How much of the change is read, for what's put together of it.
@@ -221,13 +246,12 @@ impl Gather {
         for change in waiting {
             joined.take(change, registry);
         }
-        let overview = &mut joined.overview;
         let mut linked = false;
         let mut codebase = None;
         if let (Some(whole), Some(repo)) = (whole, repo)
             && let Some([old, _]) = whole.sides.listed(repo, whole.options, registry)
         {
-            overview.settle(repo, old, registry);
+            joined.overview.settle(repo, old, registry);
             linked = true;
             if whole.places {
                 codebase = whole.sides.codebase(repo, whole.options, registry);
@@ -236,13 +260,9 @@ impl Gather {
         // Stopped, they'd be of less than there is.
         let stopped = |whole: &Whole| whole.sides.gone.load(Ordering::Relaxed);
         if whole.is_some_and(|whole| whole.places && !stopped(whole)) {
-            let codebase = codebase.as_ref();
-            let (places, sure) = links.told(|uses| {
-                let places = overview.places(uses, codebase);
-                (places, overview.sure(uses, codebase))
-            });
-            (joined.places, joined.sure) = (Some(places), Some(sure));
+            links.told(|uses| joined.read_rest(uses, codebase.as_ref()));
         }
+        let overview = &joined.overview;
         let only = whole.and_then(|whole| whole.only);
         let keep = |path: &BStr| only.is_none_or(|only| only.contains(path));
         let mut sure = None;
@@ -257,12 +277,12 @@ impl Gather {
                 let all = (joined.sure.clone()).unwrap_or_else(|| overview.sure(uses, None));
                 let told = Told {
                     places: (joined.places.as_ref())
-                        .map(|spots| places::places(spots, overview, uses, said)),
+                        .map(|spots| places::places(spots, overview, said)),
                     sure: match only {
                         Some(_) => all.only(overview.files(), keep),
                         None => all.clone(),
                     },
-                    ..Told::new(overview, uses)
+                    ..Told::new(overview, uses, joined.relied.as_deref())
                 };
                 sure = Some(all);
                 told
@@ -337,8 +357,19 @@ fn tell(
 }
 
 impl Joined {
+    /// What `uses` and `codebase`, the code that the change leaves alone,
+    /// tell: the places to look at, what's plain and what changed silently.
+    fn read_rest(&mut self, uses: &Uses, codebase: Option<&Codebase>) {
+        let overview = &self.overview;
+        let sure = overview.sure(uses, codebase);
+        self.places = Some(overview.files_to_look_at(uses, codebase, &sure));
+        let relied = overview.relied_on(uses, codebase).into_iter();
+        self.relied = Some(relied.map(Relied::from).collect());
+        self.sure = Some(sure);
+    }
+
     fn take(&mut self, change: Change, registry: &Registry) {
-        (self.places, self.sure) = (None, None);
+        (self.places, self.sure, self.relied) = (None, None, None);
         match change {
             Change::Listed(files) => {
                 let files: Vec<File> = (files.iter())
@@ -393,26 +424,6 @@ pub(crate) enum Asked {
     },
     /// Why there are none.
     Nothing(String),
-}
-
-/// What the user's checks say, escaped.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct Checks {
-    pub listed: Vec<Check>,
-    /// What's said beside them: the key that runs them, or why that can't.
-    pub note: String,
-    /// The user is asked whether to run them, in this directory.
-    pub asking: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Check {
-    pub name: String,
-    pub command: String,
-    pub sign: &'static str,
-    pub role: Role,
-    /// `passed`.
-    pub says: String,
 }
 
 /// What the page shows of a change.
@@ -474,7 +485,7 @@ pub(crate) struct Told {
     pub used: usize,
     /// How many more changed that only their own file uses.
     pub own: usize,
-    /// How many declarations those are.
+    /// How many there are, as listed, and how many of them other files use.
     pub declarations: [usize; 2],
     /// The places to look at, once the code that the change leaves alone is
     /// read too.
@@ -501,8 +512,8 @@ pub(crate) struct Broken {
 pub(crate) enum Text {
     Changed([Marked; 2]),
     Removed(Marked),
-    /// Several of one type's did, as it says.
-    Several(String),
+    /// What did, in words: several of one type's, or what it does alone.
+    Words(String),
 }
 
 /// A declaration's text.
@@ -547,37 +558,75 @@ fn parts(
 }
 
 impl Told {
-    fn new(overview: &Overview, uses: &Uses) -> Self {
+    /// What `uses` tell of `overview`, what could break as one list: each
+    /// declaration that changed, and each of the code that changed silently
+    /// and others rely on, once that's known, as `relied`.
+    fn new(overview: &Overview, uses: &Uses, relied: Option<&[Relied]>) -> Self {
         let breaks = overview.breaks(uses);
-        // The list has what hurts most first.
-        let hurting = breaks.list.iter().take_while(|of| hurts(of.why)).count();
-        let seen = breaks.list.iter().filter(|of| is_used(of.why));
+        let declared = |path: &BString, id: &Id| {
+            (breaks.list.iter()).any(|of| of.path == path && of.of.iter().any(|b| b.id == id))
+        };
+        let relied: Vec<&Relied> = (relied.into_iter().flatten())
+            .filter(|of| !declared(&of.path, &of.id))
+            .collect();
+        // What no build finds first, then by how many other files use it,
+        // then what isn't seen to be used elsewhere.
+        let mut ranked: Vec<((usize, Reverse<usize>), Broken)> = (breaks.list.iter())
+            .filter_map(|of| {
+                let rank = match of.why {
+                    Why::StillUsed | Why::Format | Why::Looser => (0, Reverse(0)),
+                    Why::UsedIn(files) => (1, files),
+                    Why::Exposed | Why::Unseen | Why::Slight => (2, Reverse(0)),
+                };
+                Some((rank, Broken::new(of)?))
+            })
+            .collect();
+        ranked.extend(relied.iter().map(|of| {
+            let rank = match of.risk.files {
+                0 => (2, Reverse(0)),
+                files => (1, Reverse(files)),
+            };
+            (rank, Broken::relied(of))
+        }));
+        ranked.sort_by_key(|(rank, _)| *rank);
+        let elsewhere = breaks.list.iter().filter(|of| is_used(of.why)).count()
+            + relied.iter().filter(|of| of.risk.files > 0).count();
+        let breakable = ranked.len();
+        let hurting = ranked.iter().filter(|((rank, _), _)| *rank < 2).count();
+        let mut shown: Vec<Broken> = (ranked.into_iter().take(MOST_BREAKS))
+            .map(|(_, broken)| broken)
+            .collect();
+        named_apart(&mut shown);
         Self {
             edits: (0..overview.parts().len())
                 .map(|part| overview.edits(part))
                 .collect(),
             arrows: overview.arrows(),
-            breakable: breaks.list.len(),
+            breakable,
             used: hurting,
             own: breaks.own,
-            declarations: [
-                breaks.definitions,
-                seen.map(|of| of.of.len() + of.also.len()).sum::<usize>(),
-            ],
+            declarations: [breakable, elsewhere],
             linked: false,
             unread: 0,
-            breaks: (breaks.list.iter().take(MOST_BREAKS))
-                .filter_map(Broken::new)
-                .collect(),
+            breaks: shown,
             places: None,
             sure: Sure::default(),
         }
     }
 }
 
-/// Whether what's listed for `why` is likely to break something.
-fn hurts(why: Why) -> bool {
-    matches!(why, Why::Format | Why::Looser) || is_used(why)
+/// Has those of `list` that say the file they're in, as no other file is seen
+/// to use them, name it apart from the others' ([`file_names`]).
+fn named_apart(list: &mut [Broken]) {
+    let filed = |of: &Broken| of.at == file_name(of.path.as_bstr());
+    let paths: Vec<&BStr> = (list.iter().filter(|of| filed(of)))
+        .map(|of| of.path.as_bstr())
+        .collect();
+    let mut names = file_names(&paths).into_iter();
+    let filed: Vec<bool> = list.iter().map(filed).collect();
+    for (of, _) in list.iter_mut().zip(filed).filter(|(_, filed)| *filed) {
+        of.at = names.next().unwrap_or_default();
+    }
 }
 
 /// Whether what's listed for `why` is used, as far as that can be seen,
@@ -592,6 +641,31 @@ fn file_name(path: &BStr) -> String {
         .rfind_byte(b'/')
         .map_or(0, |end| path[..end].rfind_byte(b'/').map_or(0, |at| at + 1));
     escape(&path[folder..])
+}
+
+/// The files at `paths`, listed together, each as [`file_name`] has it but
+/// for those it names alike, which have as many more of their folders as
+/// tell them apart.
+fn file_names(paths: &[&BStr]) -> Vec<String> {
+    let parts: Vec<Vec<&[u8]>> = (paths.iter())
+        .map(|path| path.split_str("/").collect())
+        .collect();
+    let mut kept: Vec<usize> = parts.iter().map(|parts| parts.len().min(2)).collect();
+    let name = |i: usize, kept: &[usize]| parts[i][parts[i].len() - kept[i]..].join(&b'/');
+    loop {
+        let names: Vec<Vec<u8>> = (0..parts.len()).map(|i| name(i, &kept)).collect();
+        let alike =
+            |i: usize| (0..parts.len()).any(|j| names[j] == names[i] && paths[j] != paths[i]);
+        let longer: Vec<usize> = (0..parts.len())
+            .filter(|&i| alike(i) && kept[i] < parts[i].len())
+            .collect();
+        if longer.is_empty() {
+            return names.iter().map(|name| escape(name)).collect();
+        }
+        for i in longer {
+            kept[i] += 1;
+        }
+    }
 }
 
 impl Broken {
@@ -623,7 +697,7 @@ impl Broken {
                     plural(names.len(), what),
                     names.join(", ")
                 );
-                (container, Text::Several(says))
+                (container, Text::Words(says))
             }
             (container, _) => {
                 let (old, new) = (&first.declaration.old, first.declaration.new.as_deref());
@@ -640,6 +714,38 @@ impl Broken {
             at,
             text,
         })
+    }
+
+    /// Of code that changed silently, whose declaration didn't.
+    fn relied(of: &Relied) -> Self {
+        let name = escape(of.id.name.as_bytes());
+        let container = of.id.container.as_deref().map(|c| escape(c.as_bytes()));
+        let Risk {
+            what, files, users, ..
+        } = of.risk;
+        let at = match (what, files) {
+            (Silently::Gone, 1) => "named in another file".to_owned(),
+            (Silently::Gone, files) => format!("named in {} files", thousands(files)),
+            (_, 0) => format!("used by {} in its file", plural(users, "function")),
+            (_, 1) => "used in another file".to_owned(),
+            (_, files) => format!("used in {} files", thousands(files)),
+        };
+        // Its declaration didn't change, or it would be listed by that.
+        let says = match what {
+            Silently::Body if of.body_only => "same signature, new body",
+            Silently::Body => "its code changed",
+            Silently::Value => "same declaration, new value",
+            Silently::Gone => "removed, and nothing checks the code that names it",
+        };
+        let text = Text::Words(says.to_owned());
+        Self {
+            path: of.path.clone(),
+            id: of.id.clone(),
+            place: of.place.clone(),
+            name: container.map_or_else(|| name.clone(), |c| format!("{c}::{name}")),
+            at,
+            text,
+        }
     }
 }
 

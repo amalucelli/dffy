@@ -18,7 +18,22 @@ expression: "shown(page, size).join(\"\\n\")"
   Cost            Every look at the basket asks the parcel company for a price, which costs a
                   cent each time
 
+  SURE
+  1 table changed
+  Dependencies  3 files
+  Size          +26,217 -2,339 in 144 files
+
+  NOT KNOWN
+  whether it works, or is what you asked for
 ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  Customer data: Cancelling one order deletes all of that customer's parcels
+
+  It deletes by customer, and only the order that's cancelled should lose its parcel.
+
+  If it goes in as is: customers lose the tracking of orders they didn't cancel.
+
+   a  accept   f  fix it   c  ask the author   esc  map
 
   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, id string) error {
    9  9  │         return err
@@ -31,9 +46,3 @@ expression: "shown(page, size).join(\"\\n\")"
 ▌    16 +│     }
   14 17  │     return s.db.Update(ctx, order.ID, Cancelled)
   15 18  │ }
-
-  It deletes by customer, and only the order that's cancelled should lose its parcel.
-
-  If it goes in as is: customers lose the tracking of orders they didn't cancel.
-
-   a  accept     f  fix it     c  ask the author

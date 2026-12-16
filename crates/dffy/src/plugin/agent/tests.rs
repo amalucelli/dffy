@@ -292,6 +292,7 @@ fn an_ask_hears_what_it_took() {
         turns: Some(20),
         tokens: Some(421_100),
         cost: Some(840_000),
+        api_key: false,
     };
     assert_eq!(
         hear("result", &message("took", "result")),
@@ -302,6 +303,7 @@ fn an_ask_hears_what_it_took() {
         turns: Some(2),
         tokens: Some(0),
         cost: Some(0),
+        api_key: false,
     };
     assert_eq!(
         hear("error", &message("took", "error")),
@@ -310,6 +312,14 @@ fn an_ask_hears_what_it_took() {
     let odd = r#"{"text":"Fine.","took":{"turns":-1,"sent_tokens":4,"usd":"free"}}"#;
     let odd = json::parse(odd.as_bytes()).expect("JSON");
     assert_eq!(hear("result", &odd), Heard::Used(Used::default()));
+    let keyed = r#"{"text":"Fine.","took":{"usd":0.5,"api_key":true}}"#;
+    let keyed = json::parse(keyed.as_bytes()).expect("JSON");
+    let keyed_used = Used {
+        cost: Some(500_000),
+        api_key: true,
+        ..Used::default()
+    };
+    assert_eq!(hear("result", &keyed), Heard::Used(keyed_used));
 }
 
 /// An ask's turns go to an agent the plugin can hold to them, with what the

@@ -1173,7 +1173,15 @@ fn claude_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
         content.filter(move |c| c["type"] == kind)
     };
     match event["type"].as_str().unwrap_or_default() {
-        "system" => Some("starting…"),
+        "system" => {
+            // An API key, not a login: `oauth` is a subscription's.
+            if event["subtype"] == "init" {
+                let source = event["apiKeySource"].as_str();
+                let keys = ["user", "project", "org", "temporary"];
+                stream.used.api_key = source.map(|of| keys.contains(&of));
+            }
+            Some("starting…")
+        }
         "stream_event" => {
             let event = &event["event"];
             match event["type"].as_str().unwrap_or_default() {
@@ -1230,6 +1238,7 @@ fn claude_event(stream: &mut Stream, event: &Value) -> Option<&'static str> {
                 sent: tokens(&event["usage"], &sent),
                 wrote: tokens(&event["usage"], &["output_tokens"]),
                 usd: event["total_cost_usd"].as_f64(),
+                api_key: stream.used.api_key,
             };
             let result = text(&event["result"]);
             if event["subtype"] == "error_max_turns" {

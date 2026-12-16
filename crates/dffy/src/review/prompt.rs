@@ -389,7 +389,7 @@ impl<'a> Syntax<'a> {
         let scopes = match definitions {
             Definitions::Found(found) => found[side.index()],
             Definitions::Parse => {
-                parsed = highlight::scopes(lang, text);
+                parsed = highlight::scopes(lang, text, highlight::PARSE_BUDGET);
                 parsed.as_ref()
             }
         };

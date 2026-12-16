@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/tui/app/tests/command_panel.rs
+assertion_line: 514
 expression: panel(&mut app)
 ---
 ┌─ commands ────────────────────────────────────────────────────────────────── esc close ─┐
@@ -10,6 +11,8 @@ expression: panel(&mut app)
 │ b    Keep both                                                                          │
 │                                                                                         │
 │ ?    All keys                                                                           │
+│                                                                                         │
+│                                                                                         │
 │                                                                                         │
 │                                                                                         │
 │                                                                                         │

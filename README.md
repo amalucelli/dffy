@@ -164,13 +164,13 @@ As git's pager, `dffy` streams the whole 48MB patch in 3.1MB of its own memory, 
 
 **Reading diffs**
 - 🪟 [Split or unified](docs/config.md#settings), picked by terminal width.
-- 🌈 Syntax highlighting for 30 languages and Astro components' scripts, with [changed words emphasized](docs/viewer.md#modified-lines).
+- 🌈 Syntax highlighting for 30 languages, with [changed words emphasized](docs/viewer.md#modified-lines).
 - 🌳 [A syntax-aware diff](docs/architecture.md#the-engine) (`d`) that marks reformatted (`~`) and moved (`»`) code.
 - 🔁 Renames detected the way git detects them.
 
 **Reading code**
 - 📖 [File view](docs/viewer.md#file-view) (`l`) shows each file whole at either version, with its changes marked and opened in place.
-- 🔎 [Go to definition](docs/viewer.md#go-to-definition) (`K`) at either version, with the lines using a name, in 18 languages and Astro components' scripts, without a language server.
+- 🔎 [Go to definition](docs/viewer.md#go-to-definition) (`K`) at either version, with the lines using a name, in 18 languages and without a language server.
 - 🗃️ [Any file of the repository](docs/viewer.md#opening-files), from the picker or [a tree of all files](docs/viewer.md#all-files), at either version.
 
 **Navigation**
@@ -179,7 +179,7 @@ As git's pager, `dffy` streams the whole 48MB patch in 3.1MB of its own memory, 
 - 🎯 [Each file opens at its first change](docs/viewer.md#where-a-file-opens), and `n`/`N` jump between changes.
 
 **Reviewing**
-- 🧭 [An overview of the change](docs/viewer.md#the-overview) (`:`) to decide whether it can go in: what dffy is sure of, such as tests removed or a new host it talks to, whether [checks](docs/checks.md) pass, a map of its parts, and when you ask, [what's left to decide](docs/viewer.md#decisions-by-an-agent) as your coding agent found it, a key on each.
+- 🧭 [An overview of the change](docs/viewer.md#the-overview) (`:`) to decide whether it can go in: what dffy is sure of, such as tests removed or a new host it talks to, whether a pull request's CI passes, a map of its parts, and when you ask, [what's left to decide](docs/viewer.md#decisions-by-an-agent) as your coding agent found it, a key on each.
 - 🪜 [An outline](docs/viewer.md#the-outline) (`:` again) by function and type, with what uses each, and [groups by your coding agent](docs/viewer.md#groups-by-an-agent) when you ask.
 - 💬 [Review comments](docs/comments.md) on lines and files, drawn under their code, with replies, resolve and suggestions. They're kept in a plain file in the repository's git directory.
 - 🗒️ A [Comments panel](docs/viewer.md#the-comments-panel) beside the file tree. Picking a thread takes the diff to it.

@@ -916,6 +916,16 @@ fn an_answer_says_what_it_took() {
         }
         assert_eq!(took, expected, "{agent}");
     }
+    // On an API key its cost is what the key is charged.
+    f.put(
+        "stub/claude/answer.jsonl",
+        &include_str!("fixtures/claude-took.jsonl").replace("\"oauth\"", "\"user\""),
+    );
+    let took = ask_whole(&f, "claude").1.expect("answered")["took"].clone();
+    assert_eq!(
+        (&took["usd"], &took["api_key"]),
+        (&json!(0.84), &json!(true))
+    );
     // One that can't be run took nothing.
     fs::remove_file(f.path("bin/claude")).expect("gone");
     let error = ask_whole(&f, "claude").1.expect_err("not installed");

@@ -42,8 +42,9 @@ pub(crate) struct Pace {
     /// summed: readers read side by side, so a run's time goes by those.
     ms: usize,
     reader_lines: usize,
-    /// Of those whose cost is known: what they cost, in millionths of a
-    /// dollar, whether that's all of it, and their lines.
+    /// Of those whose cost is what an API key was charged: what they cost,
+    /// in millionths of a dollar, whether that's all of it, and their
+    /// lines.
     cost: usize,
     whole: bool,
     cost_lines: usize,
@@ -74,7 +75,7 @@ impl Pace {
             out.runs += 1;
             out.ms = out.ms.saturating_add(millis(took.time));
             out.reader_lines += (lines / readers.max(1)).max(1);
-            if let Some(cost) = took.cost {
+            if let Some(cost) = took.cost.filter(|cost| cost.api_key) {
                 out.cost = out.cost.saturating_add(cost.millionths);
                 out.whole &= cost.whole;
                 out.cost_lines += lines;
@@ -93,6 +94,7 @@ impl Pace {
             cost: (self.cost_lines > 0).then(|| Cost {
                 millionths: self.cost.saturating_mul(lines) / self.cost_lines,
                 whole: self.whole,
+                api_key: true,
             }),
         }
     }
@@ -111,6 +113,11 @@ pub(crate) struct Cost {
     pub millionths: usize,
     /// It's what every agent cost, and not of some alone.
     pub whole: bool,
+    /// Every agent ran on an API key, so it's what those keys were charged,
+    /// at the API's prices. Else it's what the agents' programs say the
+    /// run would cost at those prices, which isn't what a plan's
+    /// subscriber pays.
+    pub api_key: bool,
 }
 
 impl Took {
@@ -134,6 +141,9 @@ impl Took {
             cost: (known > 0).then(|| Cost {
                 millionths: costs().flatten().sum(),
                 whole: known == used.len(),
+                api_key: used
+                    .iter()
+                    .all(|used| used.is_some_and(|used| used.api_key)),
             }),
             first_word: words.max(),
             read: None,
@@ -159,6 +169,9 @@ impl Took {
         }
         if let Some(cost) = &self.cost {
             fields.push(("whole_cost", Value::Bool(cost.whole)));
+            if cost.api_key {
+                fields.push(("api_key", Value::Bool(true)));
+            }
         }
         kept::object(fields)
     }
@@ -176,6 +189,7 @@ impl Took {
             cost: of("cost").map(|millionths| Cost {
                 millionths,
                 whole: value.get("whole_cost") == Some(&Value::Bool(true)),
+                api_key: value.get("api_key") == Some(&Value::Bool(true)),
             }),
             first_word: of("word_ms"),
             read: of("lines").zip(of("readers")),

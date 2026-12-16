@@ -118,9 +118,7 @@ impl App {
                     });
                 }
                 Effect::Ask { id, request } => action = Some(Action::Review { id, request }),
-                Effect::Agent { id, request } => {
-                    self.agent_asks.push((id, request, Cwd::Worktree));
-                }
+                Effect::Agent { id, request, cwd } => self.agent_asks.push((id, request, cwd)),
                 Effect::StopAgents(ids) => self.agent_stops.extend(ids),
                 Effect::Show {
                     range,

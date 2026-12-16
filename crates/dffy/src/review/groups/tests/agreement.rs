@@ -138,6 +138,43 @@ fn what_the_reads_disagree_on_is_never_left_out() {
     );
 }
 
+/// One that the ask that puts them in order shows as one with another says
+/// what it was raised as, which is kept.
+#[test]
+fn what_is_merged_into_another_is_kept_with_it() {
+    let f = Fixture::new();
+    let mut grouping = Grouping::default();
+    let data = raised("customer data", "2-3", "Prompts are kept for 30 days.");
+    let privacy = raised("privacy", "2-3", "Prompts are saved on disk.");
+    let api = raised("API", "8-9", "It breaks.");
+    let (_, order) = read_twice(
+        &f,
+        &mut grouping,
+        1,
+        [&[SAYS, &data, &api, DONE], &[SAYS, &privacy, DONE]],
+    );
+    let order = order.expect("alike, of the two reads");
+    let prompt = prompt_of(&order);
+    assert!(prompt.contains("3. privacy"), "{prompt}");
+    let text = r#"{"order":[[1,3],[2]]}"#;
+    let (taking, _) = grouping.said(order.id, answered(text));
+    grouping.taken(1, taking.expect("all").take(), None);
+    for grouping in [&grouping, &f.opens()] {
+        let sheet = f.sheet(grouping);
+        let merged: Vec<(&str, Vec<(String, String)>)> = (sheet.decisions.iter())
+            .map(|of| (of.stake.as_str(), of.merged.clone()))
+            .collect();
+        let privacy = (
+            "privacy".to_owned(),
+            "Prompts are saved on disk.".to_owned(),
+        );
+        assert_eq!(
+            merged,
+            [("customer data", vec![privacy]), ("API", Vec::new())]
+        );
+    }
+}
+
 /// Past the most there are of, what both reads raised goes before what one
 /// did only where they're as bad: what can't be undone stays first.
 #[test]
@@ -158,13 +195,14 @@ fn what_one_read_raises_goes_after_only_what_is_as_bad() {
             by,
             ..Agreed::default()
         },
+        merged: Vec::new(),
     };
     let mut raised: Vec<Raised> = (0..MOST)
         .map(|i| of(&format!("both {i}"), 1, true, 0b11))
         .collect();
     raised.push(of("as bad", 1, true, 0b01));
     raised.push(of("worst", 5, false, 0b10));
-    let (lost, _) = order::put(&mut raised, None);
+    let lost = order::put(&mut raised, None);
     let stakes: Vec<&str> = raised.iter().map(|of| of.stake.as_str()).collect();
     assert_eq!(stakes.first(), Some(&"worst"), "{stakes:?}");
     assert!(!stakes.contains(&"as bad"), "{stakes:?}");

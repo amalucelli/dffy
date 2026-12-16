@@ -9,29 +9,29 @@ expression: "shown(page, size).join(\"\\n\")"
   Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
   parcel is near.
 
-▸ Customer data: Cancelling one order deletes │   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, …
-  all of that customer's parcels              │    9  9  │         return err
-                                              │   10 10  │     }
-  Existing users: Everyone with a saved       │   11 11  │     if order.Shipped {
-  address has to enter it again               │   12 12  │         return ErrShipped
+▸ Customer data: Cancelling one order deletes │   Customer data: Cancelling one order deletes all of that customer's
+  all of that customer's parcels              │   parcels
+                                              │
+  Existing users: Everyone with a saved       │   It deletes by customer, and only the order that's cancelled should
+  address has to enter it again               │   lose its parcel.
+                                              │
+  Database: Nobody can order while the        │   If it goes in as is: customers lose the tracking of orders they
+  migration runs                              │   didn't cancel.
+                                              │
+  Cost: Every look at the basket asks the     │    a  accept   f  fix it   c  ask the author   esc  map
+  parcel company for a price, which costs a … │
+                                              │   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, …
+  SURE                                        │    9  9  │         return err
+  1 table changed                             │   10 10  │     }
+  Dependencies  3 files                       │   11 11  │     if order.Shipped {
+  Size          +26,217 -2,339 in 144 files   │   12 12  │         return ErrShipped
                                               │   13 13  │     }
-  Database: Nobody can order while the        │ ▌    14 +│     if err := s.parcels.DeleteAll(ctx, order.Customer);
-  migration runs                              │ ▌        │ err != nil {
+  NOT KNOWN                                   │ ▌    14 +│     if err := s.parcels.DeleteAll(ctx, order.Customer);
+  whether it works, or is what you asked for  │ ▌        │ err != nil {
                                               │ ▌    15 +│         return err
-  Cost: Every look at the basket asks the     │ ▌    16 +│     }
-  parcel company for a price, which costs a … │   14 17  │     return s.db.Update(ctx, order.ID, Cancelled)
+                                              │ ▌    16 +│     }
+                                              │   14 17  │     return s.db.Update(ctx, order.ID, Cancelled)
                                               │   15 18  │ }
-                                              │
-                                              │   It deletes by customer, and only the order that's cancelled should
-                                              │   lose its parcel.
-                                              │
-                                              │   If it goes in as is: customers lose the tracking of orders they
-                                              │   didn't cancel.
-                                              │
-                                              │    a  accept     f  fix it     c  ask the author
-                                              │
-                                              │
-                                              │
                                               │
                                               │
                                               │

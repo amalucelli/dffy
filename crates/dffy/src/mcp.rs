@@ -405,7 +405,7 @@ const TOOLS: &str = r#"[
 {
   "name": "definitions",
   "title": "Where a name is defined",
-  "description": "Find where a name (a function, macro, type, class, struct, enum, constant, method, field...) is defined, in Bash, C, C++, C#, Elixir, Go, Java, JavaScript, Kotlin, Lua, PHP, Python, Ruby, Rust, Scala, Swift, TypeScript or Zig code, or an Astro component's script, at either version of a diff, without a language server: names are matched, not resolved, so a common name may have several candidates, nearest first (the same file, then the files it includes or imports, then the same folder or crate, then the rest). Each candidate says whether this diff changes its file (changed) and its lines (in_hunk). With path, the asking file and what it includes or imports rank first; without it, every definition of the name counts. With line and column of the use in path as well, the answer is much better: a local variable, a parameter or an import the use refers to comes first, and an imported name under another name finds what it names. The index of the version's definitions builds in the background from the first call: until it's done, partial is true and a definition may be missing; ask again for the full answer. A name with no definition found returns the lines using it, text_match true. references: true adds the lines using the name, past its definitions, comments and strings, in the first 200 files with one, paged: when next_cursor isn't null, call again with it as cursor and the same arguments. Read-only.",
+  "description": "Find where a name (a function, macro, type, class, struct, enum, constant, method, field...) is defined, in Bash, C, C++, C#, Elixir, Go, Java, JavaScript, Kotlin, Lua, PHP, Python, Ruby, Rust, Scala, Swift, TypeScript or Zig code, at either version of a diff, without a language server: names are matched, not resolved, so a common name may have several candidates, nearest first (the same file, then the files it includes or imports, then the same folder or crate, then the rest). Each candidate says whether this diff changes its file (changed) and its lines (in_hunk). With path, the asking file and what it includes or imports rank first; without it, every definition of the name counts. With line and column of the use in path as well, the answer is much better: a local variable, a parameter or an import the use refers to comes first, and an imported name under another name finds what it names. The index of the version's definitions builds in the background from the first call: until it's done, partial is true and a definition may be missing; ask again for the full answer. A name with no definition found returns the lines using it, text_match true. references: true adds the lines using the name, past its definitions, comments and strings, in the first 200 files with one, paged: when next_cursor isn't null, call again with it as cursor and the same arguments. Read-only.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -1290,8 +1290,10 @@ impl Server<'_> {
             }
         }
         let mut counts = HashMap::new();
-        changes.retain(|change| {
-            let group = Group::of(change.path.as_ref(), crate::grammars());
+        let of = self.groups_of(&range.plan, &changes)?;
+        let mut of = of.into_iter();
+        changes.retain(|_| {
+            let group = of.next().unwrap_or(Group::Other);
             *counts.entry(group).or_insert(0_usize) += 1;
             groups.contains(&group)
         });
@@ -1418,6 +1420,41 @@ impl Server<'_> {
         }
         next_line(next.as_deref(), "files", &mut text);
         Ok(Output { structured, text })
+    }
+
+    /// What each of `changes`, `plan`'s, is for, as its outline's `group`
+    /// says: the code that may be tests by its content is read for it.
+    fn groups_of(&self, plan: &Plan, changes: &[FileChange]) -> Result<Vec<Group>, String> {
+        let grammars = crate::grammars();
+        let read: Vec<FileChange> = (changes.iter())
+            .filter(|change| Group::may_be_tests(change.path.as_ref(), grammars))
+            .cloned()
+            .collect();
+        let options = Options {
+            context: 3,
+            whitespace: self.ctx.config.whitespace,
+        };
+        let (cancelled, request) = (&self.cancelled, &self.request);
+        let found = each(&plan.repo, &read, |repo, change| {
+            if cancelled.has(request) {
+                return Err(Error::Interrupted);
+            }
+            let path = change.path.clone();
+            // One that can't be read is what its path says.
+            let group = (repo.file_diff(change, &options))
+                .map_or(Group::Code, |diff| Group::of_diff(&diff, grammars));
+            Ok(Some((path, group)))
+        })
+        .map_err(message)?;
+        let found: HashMap<BString, Group> = found.into_iter().flatten().collect();
+        let group = |change: &FileChange| {
+            let path = change.path.as_ref();
+            found
+                .get(path)
+                .copied()
+                .unwrap_or_else(|| Group::of(path, grammars))
+        };
+        Ok(changes.iter().map(group).collect())
     }
 
     /// Reads what the code files of `changes`, all of `plan`'s, use of each
@@ -3178,10 +3215,24 @@ fn uses_text(item: &Value, lines: &impl Fn(&Value) -> String, text: &mut String)
         .filter_map(Value::as_str)
         .map(one_line)
         .collect();
+    let exact = field(uses, "exact").as_array().unwrap_or_default();
+    let (sure, guessed): (Vec<_>, Vec<_>) =
+        (by.iter().enumerate()).partition(|(n, _)| exact.get(*n) == Some(&Value::Bool(true)));
+    let list = |of: &[(usize, &String)]| {
+        of.iter()
+            .map(|(_, by)| by.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     if !by.is_empty() {
         let still = if is("still_used") { "still " } else { "" };
         let more = if is("more") { " and more" } else { "" };
-        let _ = write!(text, "; {still}used by name in {}{more}", by.join(", "));
+        let said = match (sure.is_empty(), guessed.is_empty()) {
+            (false, true) => format!("used in {}", list(&sure)),
+            (true, _) => format!("used by name in {}", list(&guessed)),
+            (false, false) => format!("used in {}; by name in {}", list(&sure), list(&guessed)),
+        };
+        let _ = write!(text, "; {still}{said}{more}");
         if is("ambiguous") {
             let most = dffy_core::outline::MOST_ALIKE;
             let others = match field(uses, "shared").as_usize() {

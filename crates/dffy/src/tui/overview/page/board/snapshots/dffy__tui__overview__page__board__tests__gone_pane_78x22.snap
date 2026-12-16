@@ -1,0 +1,18 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "rows.join(\"\\n\")"
+---
+  HOLD    3 decisions before this can go in                        CI ✓ passed
+
+  Sends the shop's parcels with another company: customers pick a delivery
+  day, and get a message when the parcel is near.
+
+  Security: A file with a password written in its code is left out of the
+  message, then the agent is told to open it
+
+  Key file listed to open; only the prompt is checked
+
+  It no longer applies: its code changed since it was raised.
+
+  ▸ checkout/address.ts:21
+  ▸ checkout/address.ts:61

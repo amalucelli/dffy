@@ -174,10 +174,11 @@ impl Outlines {
         self.files.insert(path, outline);
     }
 
-    /// The `uses` object of item `i` of `path`'s `outline`: who uses it by
-    /// name and whether more may, whether the name may be another's and how
-    /// many others have it, whether
-    /// it's removed and still used, and the other end of its move. `None`
+    /// The `uses` object of item `i` of `path`'s `outline`: who uses it, and
+    /// of each whether its language's rules say so or it's matched by name,
+    /// whether more may, whether the name may be another's and how many
+    /// others have it, whether it's removed and still used, and the other
+    /// end of its move. `None`
     /// when it has no such item, or isn't among these.
     pub(crate) fn uses(&self, path: &BStr, i: usize) -> Option<String> {
         self.files.get(path)?.items.get(i)?;
@@ -197,6 +198,11 @@ impl Outlines {
                 by.push_str(&id);
             }
             string(&mut s, &by);
+        }
+        s.push_str(r#"],"exact":["#);
+        for (n, user) in users.iter().take(MAX_USERS).enumerate() {
+            let comma = if n > 0 { "," } else { "" };
+            let _ = write!(s, "{comma}{}", user.exact);
         }
         let _ = write!(
             s,

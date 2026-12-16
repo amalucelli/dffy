@@ -4,7 +4,6 @@
 //! wherever a file's language is needed; nothing in the core holds one.
 
 use std::borrow::Cow;
-use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use gix::bstr::ByteSlice;
@@ -61,21 +60,6 @@ pub struct Grammar {
     /// out of a block with the same tokens in the same order, so the
     /// syntax diff never calls such a change only reformatting.
     pub indentation_is_syntax: bool,
-    /// For a language whose files hold code of another in one region of
-    /// other text, as an Astro component holds TypeScript: that language
-    /// and the region. The grammar and queries are then that language's.
-    pub embeds: Option<Embedded>,
-}
-
-/// Code of one language that a file of another holds in one region.
-pub struct Embedded {
-    /// The [`Grammar::name`] of the language the code is in, which dffy's
-    /// rules for a language read it by.
-    pub language: Cow<'static, str>,
-    /// Where the code is in a file's text, `None` for a file with none. The
-    /// rest of the file is text: it isn't parsed, and the region's positions
-    /// are those it has in the whole file.
-    pub region: fn(&[u8]) -> Option<Range<usize>>,
 }
 
 /// Where a [`Grammar`]'s tree-sitter grammar comes from.
@@ -154,33 +138,6 @@ impl Language {
         &self.0.grammar.name
     }
 
-    /// The name of the language whose rules its code is read by: its own,
-    /// or the one it embeds ([`Grammar::embeds`]).
-    #[must_use]
-    pub fn reads_as(&self) -> &str {
-        match &self.0.grammar.embeds {
-            Some(embedded) => &embedded.language,
-            None => self.name(),
-        }
-    }
-
-    /// Whether its files hold their code in a region of other text.
-    #[must_use]
-    pub fn embeds(&self) -> bool {
-        self.0.grammar.embeds.is_some()
-    }
-
-    /// Where the code of `text`, a file of it, is: all of the text, or the
-    /// region of a language that [`Language::embeds`], empty when the file
-    /// has none.
-    #[must_use]
-    pub fn code(&self, text: &[u8]) -> Range<usize> {
-        match &self.0.grammar.embeds {
-            None => 0..text.len(),
-            Some(embedded) => (embedded.region)(text).unwrap_or(0..0),
-        }
-    }
-
     /// This language, or for a `.h` file at `path` the name says is C but
     /// whose `text` reads as C++ ([`reads_as_cpp`]), C++. Every step that
     /// has a file's text decides by it, as a file's name alone can't.
@@ -226,7 +183,7 @@ impl Language {
     /// and editing the tags query or the rules keeps the highlights.
     pub(super) fn tags_identity(&self) -> &ObjectId {
         (self.0.tags_identity).get_or_init(|| {
-            let rules = Cow::Owned(super::tags::rules_identity(self.reads_as()));
+            let rules = Cow::Owned(super::tags::rules_identity(self.name()));
             self.digest(self.0.grammar.tags.iter().chain([&rules]))
         })
     }
@@ -240,10 +197,6 @@ impl Language {
         };
         number(&mut hasher, g.name.len());
         hasher.update(g.name.as_bytes());
-        if let Some(embedded) = &g.embeds {
-            hasher.update(&[REGION_VERSION]);
-            hasher.update(embedded.language.as_bytes());
-        }
         let ts = self.grammar();
         number(&mut hasher, ts.abi_version());
         let version = ts.metadata().map_or([u8::MAX; 3], |m| {
@@ -335,13 +288,8 @@ impl Language {
         self.0
             .tags
             .get_or_init(|| {
-                (!g.tags.is_empty()).then(|| {
-                    Box::new(TagsQuery::new(
-                        self.grammar(),
-                        self.reads_as(),
-                        &g.tags.concat(),
-                    ))
-                })
+                (!g.tags.is_empty())
+                    .then(|| Box::new(TagsQuery::new(self.grammar(), &g.name, &g.tags.concat())))
             })
             .as_deref()
             .map(Result::as_ref)
@@ -358,7 +306,7 @@ impl Language {
         // outline's says more of it.
         let query = self.0.outline.get_or_init(|| {
             let source = [g.outline.concat(), g.tags.concat()].concat();
-            Box::new(TagsQuery::outline(self.grammar(), self.reads_as(), &source))
+            Box::new(TagsQuery::outline(self.grammar(), &g.name, &source))
         });
         Some(Result::as_ref(query))
     }
@@ -422,10 +370,8 @@ impl Registry {
         Self { languages }
     }
 
-    /// The 31 languages bundled with dffy-core. `.h` counts as C, the common
+    /// The 30 grammars bundled with dffy-core. `.h` counts as C, the common
     /// case in C codebases, until its text says C++ ([`Language::of_text`]).
-    /// An `.astro` file's component script is TypeScript, and the rest of it
-    /// text.
     #[must_use]
     pub fn builtin() -> Self {
         Self::new(builtin())
@@ -461,31 +407,6 @@ impl Registry {
             .or_else(|| find(|g| &g.interpreters, interpreter(content)?))
             .map(|l| l.of_text(path, content))
     }
-}
-
-/// What the [`Embedded::region`]s of [`Registry::builtin`] find: bump it
-/// when one changes, which orphans what's cached of those languages' files.
-const REGION_VERSION: u8 = 1;
-
-/// The component script of an Astro file's `text`, which Astro defines as
-/// what's between a `---` line at its very top and the next `---` line:
-/// TypeScript. `None` for a file that opens with no such line, or never
-/// closes it.
-fn astro_script(text: &[u8]) -> Option<Range<usize>> {
-    let fence = |line: &[u8]| line.trim_ascii() == b"---";
-    let first = text.find_byte(b'\n')?;
-    if !fence(&text[..first]) {
-        return None;
-    }
-    let start = first + 1;
-    let mut at = start;
-    for line in text[start..].lines_with_terminator() {
-        if fence(line) {
-            return Some(start..at);
-        }
-        at += line.len();
-    }
-    None
 }
 
 /// What [`reads_as_cpp`] reads: bump it when that changes, which orphans
@@ -746,7 +667,7 @@ const KOTLIN_JUMPS: &str = r#"(jump_expression) @none
     clippy::too_many_lines,
     reason = "a table with an entry per bundled grammar"
 )]
-fn builtin() -> [Grammar; 31] {
+fn builtin() -> [Grammar; 30] {
     let grammar = |name, language: fn() -> tree_sitter::Language| Grammar {
         name: Cow::Borrowed(name),
         file_names: words![],
@@ -759,39 +680,8 @@ fn builtin() -> [Grammar; 31] {
         outline: words![],
         locals: words![],
         indentation_is_syntax: false,
-        embeds: None,
     };
     [
-        Grammar {
-            extensions: words!["astro"],
-            highlights: words![
-                tree_sitter_javascript::HIGHLIGHT_QUERY,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY,
-            ],
-            scopes: words![
-                include_str!("queries/javascript/scopes.scm"),
-                include_str!("queries/typescript/scopes.scm")
-            ],
-            tags: words![
-                include_str!("queries/javascript/tags.scm"),
-                include_str!("queries/typescript/tags.scm"),
-            ],
-            outline: words![
-                include_str!("queries/javascript/outline.scm"),
-                include_str!("queries/typescript/outline.scm"),
-            ],
-            locals: words![
-                include_str!("queries/javascript/locals.scm"),
-                include_str!("queries/typescript/locals.scm"),
-            ],
-            embeds: Some(Embedded {
-                language: Cow::Borrowed("typescript"),
-                region: astro_script,
-            }),
-            ..grammar("astro", || {
-                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
-            })
-        },
         Grammar {
             file_names: words![
                 "PKGBUILD",

@@ -364,13 +364,9 @@ fn keys_resize_and_quit_restore_the_terminal() {
     // past the file's last, it opens the next file as it opens the first
     // time: here its first change is on the first screen, so from the top.
     term.send("n");
-    assert!(
-        term.contains("3 ▌ More."),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("3 ▌ More.", |t| t.contains("3 ▌ More."));
     term.send("n");
-    assert!(term.contains("▌ line 3"), "{}", term.vt.screen().contents());
+    term.wait_for("▌ line 3", |t| t.contains("▌ line 3"));
     assert!(term.status().contains(" 2/2 "), "{}", term.status());
     assert!(
         term.row(0).contains("src/lib.rs · +3 -3"),
@@ -379,17 +375,17 @@ fn keys_resize_and_quit_restore_the_terminal() {
     );
 
     term.send("T");
-    assert!(term.row(1).starts_with("@@ -1,"), "{}", term.row(1));
+    term.wait_for("@@ -1, on row 1", |t| t.row(1).starts_with("@@ -1,"));
 
     // Once the note about the file `n` went to is gone.
     status_shows(&mut term, "unified");
     term.send("s");
-    assert!(term.status().contains("split"), "{}", term.status());
+    status_shows(&mut term, "split");
 
     term.send("?");
-    assert!(term.contains(" keybinds "), "help shows");
+    term.wait_for("help shows", |t| t.contains(" keybinds "));
     term.send("q");
-    assert!(!term.contains(" keybinds "), "help closes");
+    term.wait_for("help closes", |t| !t.contains(" keybinds "));
 
     // The kernel signals the size change; dffy redraws at the new size,
     // narrow now, so without the frame: the file switcher is the first row
@@ -431,23 +427,23 @@ fn the_keys_overlay_switches_tabs() {
     let mut term = Term::spawn(repo.path(), 100, 24, &[]);
     term.wait_for("the first frame", |t| t.contains("README.md"));
     term.send("?");
-    assert!(term.contains("half page down"), "Move");
+    term.wait_for("Move", |t| t.contains("half page down"));
     term.send("\t");
-    assert!(term.contains("in the tree"), "Files");
+    term.wait_for("Files", |t| t.contains("in the tree"));
     term.send("\x1b[C");
-    assert!(term.contains("toggle wrap"), "View");
+    term.wait_for("View", |t| t.contains("toggle wrap"));
     assert!(!term.contains("in the tree"));
     term.send("2");
-    assert!(term.contains("in the tree"), "Files again");
+    term.wait_for("Files again", |t| t.contains("in the tree"));
     let y = (0..24)
         .find(|&y| term.row(y).contains(" Move  Files  View "))
         .expect("the tab titles");
     let row = term.row(y);
     let x = row[..row.find(" Copy ").expect("Copy")].chars().count() + 2;
     term.send(&format!("\x1b[<0;{x};{}M", y + 1));
-    assert!(term.contains("copy selection"), "Copy, tapped");
+    term.wait_for("Copy, tapped", |t| t.contains("copy selection"));
     term.send("\x1b");
-    assert!(!term.contains(" keybinds "), "closes");
+    term.wait_for("closes", |t| !t.contains(" keybinds "));
     assert!(term.contains("README.md"));
     term.send("q");
     assert!(term.wait_exit().success());
@@ -472,7 +468,7 @@ fn editor_gets_the_terminal_and_the_line() {
     term.wait_for("the diffs", |t| t.contains(" +3 -3"));
     // The second change of src/lib.rs is at line 100.
     term.send("nnn");
-    assert!(term.row(1).contains("▌ line 100"), "{}", term.row(1));
+    term.wait_for("line 100 on row 1", |t| t.row(1).contains("▌ line 100"));
     term.send("e");
     term.wait_for("the editor to run", |_| record.exists());
     let args = std::fs::read_to_string(&record).expect("read args");
@@ -485,7 +481,7 @@ fn editor_gets_the_terminal_and_the_line() {
     // Back in the viewer, keys work again.
     term.wait_for("the redraw", |t| t.row(1).contains("▌ line 100"));
     term.send("N");
-    assert!(term.row(1).contains("▌ line 3"), "{}", term.row(1));
+    term.wait_for("line 3 on row 1", |t| t.row(1).contains("▌ line 3"));
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -549,7 +545,7 @@ fn a_comment_is_written_in_a_box_and_saved() {
     term.wait_for("the box", |t| t.contains("new comment"));
     term.send("Looks off");
     term.send("\x1b[200~ q,\r\nreally\x1b[201~");
-    assert!(term.contains("really▏"), "{}", term.vt.screen().contents());
+    term.wait_for("the paste", |t| t.contains("really▏"));
     term.send("\x1b");
     // Outside a review session nothing is posted, so it isn't a draft.
     term.wait_for("the thread", |t| t.contains("▾ you · just now ━"));
@@ -610,8 +606,8 @@ fn the_editor_round_trip_keeps_the_place() {
     let mut term = Term::spawn(repo.path(), 100, 12, &[("EDITOR", &editor)]);
     term.wait_for("the diffs", |t| t.contains(" +3 -3"));
     term.send("nnn");
+    term.wait_for("line 100 on row 1", |t| t.row(1).contains("▌ line 100"));
     let top = term.row(1);
-    assert!(top.contains("▌ line 100"), "{top}");
     term.send("c");
     term.wait_for("the box", |t| t.contains("new comment"));
     term.send("Begun\x07");
@@ -967,6 +963,33 @@ fn a_warm_pr_is_one_process_and_its_pushes_show() {
     term.send("q");
     assert!(term.wait_exit().success());
     assert_eq!(pull.read("started").lines().count(), 1, "one process");
+}
+
+/// A head the plugin pushes as moved has the overview say that what it
+/// shows is out of date, in place of its verdict, until `p`.
+#[test]
+fn a_pushed_head_puts_the_overview_out_of_date() {
+    let pull = Pull::new();
+    pull.verb(
+        "prepare",
+        &[&session_note(&pull.session(7, &pull.head)), DONE],
+    );
+    pull.verb(
+        "watch",
+        &[r#"{"jsonrpc":"2.0","method":"head/moved","params":{"id":"7","head":"cccc333000000000000000000000000000000000"}}"#],
+    );
+    let mut term = pull.spawn(&["pr", "7"]);
+    term.wait_for("the push", |t| {
+        t.status()
+            .contains("PR #7 updated · new commits · p to update")
+    });
+    term.send(":");
+    term.wait_for("the headline", |t| {
+        t.contains("OUT OF DATE") && t.contains("PR #7 has new commits · p updates")
+    });
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
 }
 
 /// A PR's general comments, such as its description, show as a
@@ -1521,7 +1544,9 @@ fn a_picked_pr_updates_in_place_and_posts() {
     });
     let seen = term.output().len();
     term.send("j");
-    assert!(sent(&term, seen, b"\x1b]7501;state=idle:app=dffy\x1b\\"));
+    term.wait_for("idle", |t| {
+        sent(t, seen, b"\x1b]7501;state=idle:app=dffy\x1b\\")
+    });
     assert!(
         pull.calls().contains(
             "post {\"id\":\"11\",\"event\":\"comment\",\"summary\":\"Looks good\",\"drafts\":[{"
@@ -1961,7 +1986,7 @@ fn watch_mode_keeps_the_position_and_waits_through_an_empty_diff() {
     });
     term.settle();
     term.send("nnn");
-    assert!(term.row(1).contains("▌ line 100"), "{}", term.row(1));
+    term.wait_for("line 100 on row 1", |t| t.row(1).contains("▌ line 100"));
 
     // An edit further down the file shown: the counts change, the top row
     // doesn't move.
@@ -1983,7 +2008,7 @@ fn watch_mode_keeps_the_position_and_waits_through_an_empty_diff() {
     });
 
     term.send("w");
-    assert!(!term.status().contains(" watch "), "{}", term.status());
+    term.wait_for("the watch to stop", |t| !t.status().contains(" watch "));
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -2095,7 +2120,7 @@ fn staging_and_discarding_from_the_viewer() {
     term.send("D");
     term.wait_for("the question", asked);
     term.send("n");
-    assert!(term.status().contains("kept"), "{}", term.status());
+    status_shows(&mut term, "kept");
     term.send("D");
     term.wait_for("the question again", asked);
     term.send("y");
@@ -2155,17 +2180,11 @@ fn resolving_a_conflict_from_the_viewer() {
     let mut term = Term::spawn(d, 100, 30, &[("XDG_CONFIG_HOME", &path(&config))]);
     term.wait_for("the conflict", |t| t.contains("+│ <<<<<<< HEAD"));
     term.send("n");
-    assert!(
-        term.status().contains("conflict 1/2 · o keeps current"),
-        "{}",
-        term.status()
-    );
+    status_shows(&mut term, "conflict 1/2 · o keeps current");
     term.send("t");
-    assert!(
-        term.status()
-            .contains("conflict 1/2: incoming taken · 1 left · w writes"),
-        "{}",
-        term.status()
+    status_shows(
+        &mut term,
+        "conflict 1/2: incoming taken · 1 left · w writes",
     );
     term.wait_for("the preview", |t| {
         t.contains("-│ <<<<<<< HEAD") && t.contains("+│ 2")
@@ -2178,23 +2197,17 @@ fn resolving_a_conflict_from_the_viewer() {
     );
 
     term.send("t");
-    assert!(
-        term.status().contains("choice taken back"),
-        "{}",
-        term.status()
-    );
+    status_shows(&mut term, "choice taken back");
     term.wait_for("the line diff", |t| !t.contains("-│ <<<<<<< HEAD"));
 
     term.send("t");
     term.send("n");
-    assert!(term.status().contains("conflict 2/2"), "{}", term.status());
+    status_shows(&mut term, "conflict 2/2");
     // Diff3 wrote the base, so it can be taken too.
     term.send("a");
-    assert!(
-        term.status()
-            .contains("conflict 2/2: base taken · all chosen · w writes"),
-        "{}",
-        term.status()
+    status_shows(
+        &mut term,
+        "conflict 2/2: base taken · all chosen · w writes",
     );
     term.send("w");
     term.wait_for("the offer to add", |t| {
@@ -2230,7 +2243,7 @@ fn arriving_in_a_conflicted_file_says_its_keys() {
             .contains("conflict 1/2 · o ours · t theirs · b both · w writes")
     });
     term.send("j");
-    assert!(term.status().contains("conflicts"), "{}", term.status());
+    status_shows(&mut term, "conflicts");
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -2246,42 +2259,25 @@ fn conflicts_left_and_refused_say_so() {
     term.wait_for("the conflict", |t| t.contains("<<<<<<< HEAD"));
     term.send("n");
     term.send("a");
-    assert!(
-        term.status()
-            .contains("no base in this conflict: merge.conflictStyle diff3 writes one"),
-        "{}",
-        term.status()
+    status_shows(
+        &mut term,
+        "no base in this conflict: merge.conflictStyle diff3 writes one",
     );
     // The right-click menu of a line in the second conflict has its
     // choices, without a base to take.
     term.right_click("SEVEN");
-    assert!(
-        term.contains("Keep current (ours)")
-            && !term.contains("Take base")
-            && !term.contains("Stage hunk"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("the menu", |t| {
+        t.contains("Keep current (ours)") && !t.contains("Take base") && !t.contains("Stage hunk")
+    });
     term.click("Keep current (ours)");
-    assert!(
-        term.status()
-            .contains("conflict 2/2: current kept · 1 left · w writes"),
-        "{}",
-        term.status()
-    );
+    status_shows(&mut term, "conflict 2/2: current kept · 1 left · w writes");
     term.send("w");
-    assert!(
-        term.status()
-            .contains("write with 1 of 2 conflicts unchosen, markers kept? y/n"),
-        "{}",
-        term.status()
+    status_shows(
+        &mut term,
+        "write with 1 of 2 conflicts unchosen, markers kept? y/n",
     );
     term.send("n");
-    assert!(
-        term.status().contains("nothing written"),
-        "{}",
-        term.status()
-    );
+    status_shows(&mut term, "nothing written");
     term.send("w");
     term.send("y");
     term.wait_for("the write", |t| {
@@ -2297,12 +2293,7 @@ fn conflicts_left_and_refused_say_so() {
     term.send("f");
     term.wait_for("gone.txt", |t| t.row(0).contains("gone.txt"));
     term.send("o");
-    assert!(
-        term.status()
-            .contains("the incoming side (theirs) deleted this file"),
-        "{}",
-        term.status()
-    );
+    status_shows(&mut term, "the incoming side (theirs) deleted this file");
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -2353,13 +2344,14 @@ fn d_toggles_the_syntax_diff_without_blocking_input() {
     assert!(!term.contains("»│ static int"));
 
     term.send("d");
-    assert!(term.status().contains("syntax"), "{}", term.status());
+    status_shows(&mut term, "syntax");
     term.wait_for("the syntax diff", |t| t.contains("»│ static int"));
     assert!(!term.contains("-│ static int"));
 
     term.send("djk");
-    assert!(!term.status().contains("syntax"), "{}", term.status());
-    assert!(term.contains("-│ static int"));
+    term.wait_for("the line diff again", |t| {
+        !t.status().contains("syntax") && t.contains("-│ static int")
+    });
     // Back on, the result is kept: no recomputing.
     term.writer.write_all(b"dq").expect("keys");
     term.writer.flush().expect("flush");
@@ -2497,70 +2489,62 @@ fn tree_keys_move_open_collapse_mark_filter_and_hide() {
 
     // tab: the tree takes the keys; its border says so.
     term.send("\t");
-    assert_eq!(border(&term), Some(vt100::Color::Idx(6)));
+    term.wait_for("the tree's border", |t| {
+        border(t) == Some(vt100::Color::Idx(6))
+    });
     // A folder row doesn't move the diff; a file row does.
     term.send("j");
-    assert!(term.status().contains(" 1/6 "), "{}", term.status());
+    status_shows(&mut term, " 1/6 ");
     term.send("j");
-    assert!(term.status().contains(" 2/6 "), "{}", term.status());
-    assert!(
-        term.row(0).contains("docs/guide/intro.md"),
-        "{}",
-        term.row(0)
-    );
+    term.wait_for("intro.md", |t| {
+        t.status().contains(" 2/6 ") && t.row(0).contains("docs/guide/intro.md")
+    });
 
     // h: to the folder, then closed; l opens it again.
     term.send("h");
     term.send("h");
-    assert!(
-        tree_row(&term, "intro.md").is_none(),
-        "{:#?}",
-        tree_rows(&term, 30)
-    );
-    assert!(tree_row(&term, "▶ docs/guide/").is_some());
+    term.wait_for("the folder closed", |t| {
+        tree_row(t, "intro.md").is_none() && tree_row(t, "▶ docs/guide/").is_some()
+    });
     term.send("l");
-    assert!(
-        tree_row(&term, "intro.md").is_some(),
-        "{:#?}",
-        tree_rows(&term, 30)
-    );
+    term.wait_for("the folder open", |t| tree_row(t, "intro.md").is_some());
 
     // v: viewed, dimmed.
     term.send("jv");
-    let y = tree_row(&term, "intro.md").expect("intro.md");
-    let row = term.vt.screen().contents_between(y, 0, y, 30);
-    let name = row.find("intro").expect("name");
-    let x = u16::try_from(row[..name].chars().count()).expect("column");
-    assert!(term.vt.screen().cell(y, x).is_some_and(vt100::Cell::dim));
+    let dim = |t: &Term| {
+        let Some(y) = tree_row(t, "intro.md") else {
+            return false;
+        };
+        let row = t.vt.screen().contents_between(y, 0, y, 30);
+        let x = row.find("intro").map(|name| row[..name].chars().count());
+        let x = x.and_then(|x| u16::try_from(x).ok());
+        x.is_some_and(|x| t.vt.screen().cell(y, x).is_some_and(vt100::Cell::dim))
+    };
+    term.wait_for("intro.md dimmed", dim);
 
     // /: only matching paths, and the diff goes to the first.
     term.send("/view\r");
-    assert!(tree_row(&term, "view.rs").is_some());
-    assert!(
-        tree_row(&term, "main.rs").is_none(),
-        "{:#?}",
-        tree_rows(&term, 30)
-    );
-    assert!(term.row(0).contains("src/app/view.rs"), "{}", term.row(0));
+    term.wait_for("only view.rs", |t| {
+        tree_row(t, "view.rs").is_some()
+            && tree_row(t, "main.rs").is_none()
+            && t.row(0).contains("src/app/view.rs")
+    });
     term.send("\x1b");
-    assert!(
-        tree_row(&term, "main.rs").is_some(),
-        "{:#?}",
-        tree_rows(&term, 30)
-    );
+    term.wait_for("every path again", |t| tree_row(t, "main.rs").is_some());
 
     // enter on a file opens it and hands the keys to the diff.
     term.send("k\r");
-    assert!(term.row(0).contains("src/app/new.rs"), "{}", term.row(0));
-    assert_ne!(border(&term), Some(vt100::Color::Idx(6)));
+    term.wait_for("src/app/new.rs, the keys to the diff", |t| {
+        t.row(0).contains("src/app/new.rs") && border(t) != Some(vt100::Color::Idx(6))
+    });
 
     // A click on a row opens that file.
     let y = tree_row(&term, "lib.rs").expect("lib.rs");
     term.send(&format!("\x1b[<0;5;{}M", y + 1));
-    assert!(term.row(0).contains("src/lib.rs"), "{}", term.row(0));
+    term.wait_for("src/lib.rs", |t| t.row(0).contains("src/lib.rs"));
 
     term.send("T");
-    assert!(!term.row(0).starts_with("┌ Files"), "{}", term.row(0));
+    term.wait_for("the tree hidden", |t| !t.row(0).starts_with("┌ Files"));
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -2586,9 +2570,11 @@ fn the_tree_doesnt_reflow_between_file_moves() {
     let before = tree_rows(&term, 30);
     let start = highlighted(&term);
     term.send("f");
+    term.wait_for("the highlight to move", |t| highlighted(t) != start);
     let after_one = tree_rows(&term, 30);
     let moved = highlighted(&term);
     term.send("f");
+    term.wait_for("the highlight to move again", |t| highlighted(t) != moved);
     let after_two = tree_rows(&term, 30);
     assert_eq!(before, after_one);
     assert_eq!(after_one, after_two);
@@ -2608,33 +2594,18 @@ fn gaps_open_with_x_and_a_click_and_x_shows_the_whole_file() {
     term.send("f");
     term.wait_for("the gap", |t| t.contains("⋯ 90 unchanged lines"));
     term.send("x");
-    assert!(
-        term.contains("⋯ 70 unchanged lines"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("20 lines opened", |t| t.contains("⋯ 70 unchanged lines"));
     let y = (0..45)
         .find(|&y| term.row(y).contains("⋯ 70"))
         .expect("the separator");
     term.send(&format!("\x1b[<0;40;{}M", y + 1));
-    assert!(
-        term.contains("⋯ 50 unchanged lines"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("20 more opened", |t| t.contains("⋯ 50 unchanged lines"));
     term.send("X");
-    assert!(
-        !term.contains("unchanged lines"),
-        "{}",
-        term.vt.screen().contents()
-    );
-    assert!(term.status().contains(" full"), "{}", term.status());
+    term.wait_for("the whole file", |t| {
+        !t.contains("unchanged lines") && t.status().contains(" full")
+    });
     term.send("gX");
-    assert!(
-        term.contains("⋯ 50 unchanged lines"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("the gaps again", |t| t.contains("⋯ 50 unchanged lines"));
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -2654,22 +2625,16 @@ fn file_view_reads_one_side_and_s_flips_it() {
     term.wait_for("the second change", |t| t.contains("line one hundred"));
     assert!(term.contains("line 100"), "{}", term.vt.screen().contents());
     term.send("l");
-    assert!(
-        term.status().contains(" reading working tree"),
-        "{}",
-        term.status()
-    );
+    status_shows(&mut term, " reading working tree");
     // The whole file shows from the top line kept: on to the second change.
     for _ in 0..3 {
         if !term.contains("line one hundred") {
             term.send("n");
         }
     }
-    assert!(
-        !term.contains("line 100"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("the second change", |t| {
+        t.contains("line one hundred") && !t.contains("line 100")
+    });
     let rows: Vec<String> = (0..45).map(|y| term.row(y)).collect();
     let edited = (rows.iter())
         .position(|r| r.contains("line one hundred"))
@@ -2683,29 +2648,19 @@ fn file_view_reads_one_side_and_s_flips_it() {
         rows[0]
     );
     term.send("x");
-    let rows: Vec<String> = (0..45).map(|y| term.row(y)).collect();
-    let edited = (rows.iter())
-        .position(|r| r.contains("line one hundred"))
-        .unwrap_or_else(|| panic!("{}", term.vt.screen().contents()));
-    assert!(
-        rows[edited - 1].contains(" line 100 "),
-        "{}",
-        rows[edited - 1]
-    );
+    term.wait_for("line 100 above the edited line", |t| {
+        let rows: Vec<String> = (0..45).map(|y| t.row(y)).collect();
+        let edited = rows.iter().position(|r| r.contains("line one hundred"));
+        edited.is_some_and(|edited| edited > 0 && rows[edited - 1].contains(" line 100 "))
+    });
     term.send("x");
-    assert!(
-        !term.contains("line 100"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("the change closed", |t| !t.contains("line 100"));
     term.send("s");
-    assert!(term.status().contains(" reading HEAD"), "{}", term.status());
-    assert!(term.contains("line 100"), "{}", term.vt.screen().contents());
-    assert!(
-        !term.contains("line one hundred"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("HEAD's side", |t| {
+        t.status().contains(" reading HEAD")
+            && t.contains("line 100")
+            && !t.contains("line one hundred")
+    });
     term.send("q");
     assert!(term.wait_exit().success());
     let saved =
@@ -2885,8 +2840,9 @@ fn the_outline_opens_a_file_to_its_functions() {
     assert!(term.row(0).contains(" src/lib.rs"), "{}", term.row(0));
     assert!(term.status().contains("tab diff"), "{}", term.status());
     term.send("\r");
-    assert!(term.status().contains("tab tree"), "{}", term.status());
-    assert!(term.contains("shown_here();"));
+    term.wait_for("the keys to the tree", |t| {
+        t.status().contains("tab tree") && t.contains("shown_here();")
+    });
     term.send(":");
     term.wait_for("the files", |t| t.contains("┌ Files · 3"));
     assert!(tree_row(&term, "Tests (1)").is_none());
@@ -2917,7 +2873,7 @@ fn the_outline_says_what_uses_a_change_and_k_lists_it() {
         "src/cli.rs",
         "pub fn flags() {}\n\npub fn early_flags() {}\n",
     );
-    write("src/main.rs", "fn main() {\n    early_flags();\n}\n");
+    write("src/main.rs", "fn main() {\n    cli::early_flags();\n}\n");
 
     let mut term = Term::spawn(d, 140, 30, &[]);
     term.wait_for("the diff", |t| t.contains("pub fn early_flags() {}"));
@@ -2926,9 +2882,9 @@ fn the_outline_says_what_uses_a_change_and_k_lists_it() {
         tree_rows(t, 39).iter().any(|r| r.contains("A1"))
     });
     term.send("gjl");
-    term.wait_for("who uses it", |t| t.contains("A early_flags ← main"));
+    term.wait_for("who uses it", |t| t.contains("A early_flags ← 1 use: main"));
     term.send("j");
-    status_shows(&mut term, "by name: used by main");
+    status_shows(&mut term, "used by main");
     term.send("K");
     term.wait_for("the lines using it", |t| {
         t.contains("Uses · 2 files") && t.contains("src/old.rs")
@@ -3143,42 +3099,30 @@ fn a_phone_sized_terminal_works_with_letters_alone() {
     term.wait_for("the first file", |t| t.contains("More."));
     assert!(!term.row(1).starts_with('┌'), "{}", term.row(1));
     term.send("n");
-    assert!(
-        term.contains("3 ▌ More."),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("3 ▌ More.", |t| t.contains("3 ▌ More."));
     term.send("n");
-    assert!(
-        term.status().contains("next file: src/lib.rs"),
-        "{}",
-        term.status()
-    );
-    assert!(term.contains("▌ line 3"), "{}", term.vt.screen().contents());
+    term.wait_for("src/lib.rs", |t| {
+        t.status().contains("next file: src/lib.rs") && t.contains("▌ line 3")
+    });
     term.send("F");
-    assert!(term.contains("More."), "{}", term.vt.screen().contents());
+    term.wait_for("README.md", |t| t.contains("More."));
     term.send("f");
-    assert!(term.contains("▌ line 3"), "{}", term.vt.screen().contents());
-    assert!(
-        term.contains("⋯ 90 unchanged lines"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("src/lib.rs", |t| {
+        t.contains("▌ line 3") && t.contains("⋯ 90 unchanged lines")
+    });
     term.send("x");
-    assert!(!term.contains("⋯ 90"), "{}", term.vt.screen().contents());
-    assert!(term.contains("line 11"), "{}", term.vt.screen().contents());
+    term.wait_for("the gap opened", |t| {
+        !t.contains("⋯ 90") && t.contains("line 11")
+    });
     term.send("X");
-    assert!(
-        !term.contains("unchanged lines"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("the whole file", |t| !t.contains("unchanged lines"));
     term.send("\t");
-    assert!(term.row(1).starts_with("┌ Files · 2"), "{}", term.row(1));
+    term.wait_for("the tree", |t| t.row(1).starts_with("┌ Files · 2"));
     // Up past `src/` to README.md, and open it.
     term.send("kk\r");
-    assert!(!term.row(1).starts_with('┌'), "{}", term.row(1));
-    assert!(term.row(0).contains("1/2"), "{}", term.row(0));
+    term.wait_for("README.md open", |t| {
+        !t.row(1).starts_with('┌') && t.row(0).contains("1/2")
+    });
     for y in 0..15 {
         assert!(term.row(y).chars().count() <= 50, "{}", term.row(y));
     }
@@ -3197,29 +3141,19 @@ fn v_j_y_copies_the_selected_code_through_osc_52() {
     term.send("f");
     term.wait_for("src/lib.rs", |t| t.row(0).contains("src/lib.rs"));
     term.send("vjj");
-    assert!(term.status().contains("3 new lines"), "{}", term.status());
+    status_shows(&mut term, "3 new lines");
     let before = term.output().len();
     term.send("y");
-    let out = term.output();
     let sequence = b"\x1b]52;c;bGluZSAxCmxpbmUgMgpsaW5lIHRocmVl\x07";
-    assert!(
-        out[before..].windows(sequence.len()).any(|w| w == sequence),
-        "{:?}",
-        String::from_utf8_lossy(&out[before..])
-    );
-    assert!(
-        term.status().contains("copied 3 lines"),
-        "{}",
-        term.status()
-    );
+    term.wait_for("the copy", |t| {
+        t.status().contains("copied 3 lines") && sent(t, before, sequence)
+    });
     // A change `n` lands on is the first row under the frame's top, which
     // names the file and the hunk.
     term.send("n");
-    assert!(
-        term.row(0).contains("src/lib.rs · +3 -3"),
-        "{}",
-        term.row(0)
-    );
+    term.wait_for("the frame's top", |t| {
+        t.row(0).contains("src/lib.rs · +3 -3")
+    });
     assert!(term.row(0).contains("@@ -1,6 +1,6 @@"), "{}", term.row(0));
     assert!(term.row(1).contains("▌ line 3"), "{}", term.row(1));
     term.send("q");
@@ -3308,30 +3242,17 @@ fn dragging_over_code_copies_exactly_the_text_under_it() {
         y2 + 1
     ));
     // `line 1\nline 2`, numbers and markers left out.
-    assert!(
-        sent(&term, before, b"\x1b]52;c;bGluZSAxCmxpbmUgMg==\x07"),
-        "{:?}",
-        String::from_utf8_lossy(&term.output()[before..])
-    );
-    assert!(
-        term.status().contains("copied 2 lines"),
-        "{}",
-        term.status()
-    );
+    term.wait_for("the copy", |t| {
+        t.status().contains("copied 2 lines")
+            && sent(t, before, b"\x1b]52;c;bGluZSAxCmxpbmUgMg==\x07")
+    });
     let (x, y) = cell_of(&term, "three");
     let before = term.output().len();
     let click = format!("\x1b[<0;{};{}M\x1b[<0;{};{}m", x + 3, y + 1, x + 3, y + 1);
     term.send(&format!("{click}{click}"));
-    assert!(
-        sent(&term, before, b"\x1b]52;c;dGhyZWU=\x07"),
-        "{:?}",
-        String::from_utf8_lossy(&term.output()[before..])
-    );
-    assert!(
-        term.status().contains("copied 5 chars"),
-        "{}",
-        term.status()
-    );
+    term.wait_for("the word copied", |t| {
+        t.status().contains("copied 5 chars") && sent(t, before, b"\x1b]52;c;dGhyZWU=\x07")
+    });
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -3345,12 +3266,16 @@ fn the_panel_hands_the_mouse_to_the_terminal_and_back() {
     term.wait_for("the diffs", |t| t.contains(" +3 -3"));
     let before = term.output().len();
     term.send(" $");
-    assert!(sent(&term, before, b"\x1b[?1006l\x1b[?1002l\x1b[?1000l"));
+    term.wait_for("the mouse off", |t| {
+        sent(t, before, b"\x1b[?1006l\x1b[?1002l\x1b[?1000l")
+    });
     term.send("\x1b");
     term.wait_for("the note", |t| t.status().contains("mouse off (space $)"));
     let before = term.output().len();
     term.send(" $");
-    assert!(sent(&term, before, b"\x1b[?1000h\x1b[?1002h\x1b[?1006h"));
+    term.wait_for("the mouse on", |t| {
+        sent(t, before, b"\x1b[?1000h\x1b[?1002h\x1b[?1006h")
+    });
     assert!(!term.status().contains("mouse off"), "{}", term.status());
     term.send("\x1b");
     term.send("q");
@@ -3372,34 +3297,20 @@ fn angle_brackets_scroll_long_lines_sideways() {
     let mut term = Term::spawn(d, 60, 15, &[]);
     term.wait_for("the diff", |t| t.contains("let value = comp"));
     term.send(">");
-    assert!(
-        term.contains("…e = compute(first_argument"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("a step right", |t| {
+        t.contains("…e = compute(first_argument")
+    });
     term.send(">>");
-    assert!(
-        term.contains("…t_argument, second"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("two more", |t| t.contains("…t_argument, second"));
     assert!(
         !term.contains("compute("),
         "{}",
         term.vt.screen().contents()
     );
     term.send("<");
-    assert!(
-        term.contains("…ute(first_argument"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("a step back", |t| t.contains("…ute(first_argument"));
     term.send("0");
-    assert!(
-        term.contains("let value = comp"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("the first column", |t| t.contains("let value = comp"));
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -3411,7 +3322,7 @@ fn a_remapped_key_runs_its_action() {
     let mut term = Term::spawn(repo.path(), 100, 12, &[("XDG_CONFIG_HOME", &path(&config))]);
     term.wait_for("the diffs", |t| t.contains(" +3 -3"));
     term.send("J");
-    assert!(term.status().contains(" 2/2"), "{}", term.status());
+    status_shows(&mut term, " 2/2");
     term.send("q");
     assert!(
         term.child.try_wait().expect("wait").is_none(),
@@ -3433,6 +3344,9 @@ fn the_absolute_path_is_copied_from_the_root() {
     term.wait_for("src/lib.rs", |t| t.row(0).contains("src/lib.rs"));
     let before = term.output().len();
     term.send("K");
+    term.wait_for("the copy", |t| {
+        t.status().contains("copied ") && sent(t, before, b"\x1b]52;c;")
+    });
     let status = term.status();
     let copied = status
         .split("copied ")
@@ -3558,21 +3472,14 @@ fn a_long_piped_diff_opens_the_viewer() {
     );
     term.send("n");
     term.send("n");
-    assert!(term.status().contains(" 2/40 "), "{}", term.status());
-    assert!(
-        term.status().contains("next file: dir1/f1.txt"),
-        "{}",
-        term.status()
-    );
+    term.wait_for("the second file", |t| {
+        t.status().contains(" 2/40 ") && t.status().contains("next file: dir1/f1.txt")
+    });
     term.wait_for("the second diff", |t| t.contains("new 1"));
     term.send("f");
-    assert!(term.status().contains(" 3/40 "), "{}", term.status());
+    status_shows(&mut term, " 3/40 ");
     term.send("x");
-    assert!(
-        term.status().contains("only its hunks"),
-        "{}",
-        term.status()
-    );
+    status_shows(&mut term, "only its hunks");
     term.send("q");
     assert!(term.wait_exit().success());
     assert!(!term.vt.screen().alternate_screen());
@@ -3690,17 +3597,16 @@ fn a_piped_log_shows_commits_and_their_headers() {
         term.vt.screen().contents()
     );
     term.send("f");
-    assert!(
-        term.status().contains(" commit 1/3 ") && term.status().contains(" 1/1 · "),
-        "{}",
-        term.status()
-    );
+    term.wait_for("the first file", |t| {
+        t.status().contains(" commit 1/3 ") && t.status().contains(" 1/1 · ")
+    });
     term.wait_for("the file", |t| t.row(0).contains("new file · b.txt"));
     // b.txt is new, its one change at the top already: `n` goes on into
     // the next commit's.
     term.send("n");
-    assert!(term.status().contains("commit 2/3"), "{}", term.status());
-    assert!(term.status().contains("Second commit"), "{}", term.status());
+    term.wait_for("the next commit", |t| {
+        t.status().contains("commit 2/3") && t.status().contains("Second commit")
+    });
     term.wait_for("the change", |t| t.contains("changed 0"));
     term.send("q");
     assert!(term.wait_exit().success());
@@ -3899,15 +3805,15 @@ fn a_phone_picks_files_by_name_and_by_tapping_the_title() {
     term.wait_for("the first file", |t| t.contains("README.md"));
     assert!(term.status().ends_with("␣ commands"), "{}", term.status());
     term.send("o");
-    assert!(term.row(0).contains('>'), "{}", term.vt.screen().contents());
+    term.wait_for("the picker", |t| t.row(0).contains('>'));
     term.send("fair\r");
-    assert!(term.row(0).contains(" 3/3 fair.c "), "{}", term.row(0));
+    term.wait_for("fair.c", |t| t.row(0).contains(" 3/3 fair.c "));
     term.wait_for("its diff", |t| t.contains("kernel/sched/fair.c"));
 
     term.send("g");
     term.send("F");
     term.send("F");
-    assert!(term.row(0).contains(" 1/3 README.md "), "{}", term.row(0));
+    term.wait_for("README.md", |t| t.row(0).contains(" 1/3 README.md "));
     let column = |t: &Term, glyph: char| {
         t.row(0)
             .chars()
@@ -3917,14 +3823,10 @@ fn a_phone_picks_files_by_name_and_by_tapping_the_title() {
     let tap = |t: &mut Term, x: usize| t.send(&format!("\x1b[<0;{};1M\x1b[<0;{};1m", x + 1, x + 1));
     let next = column(&term, '›');
     tap(&mut term, next);
-    assert!(term.row(0).contains(" 2/3 inode.c "), "{}", term.row(0));
+    term.wait_for("inode.c", |t| t.row(0).contains(" 2/3 inode.c "));
     let name = column(&term, 'i');
     tap(&mut term, name);
-    assert!(
-        term.row(0).contains("3 files"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("the files", |t| t.row(0).contains("3 files"));
     term.send("\x1b");
     term.send("q");
     assert!(term.wait_exit().success());
@@ -3975,13 +3877,9 @@ fn the_command_panel_runs_entries_by_key() {
     let mut term = Term::spawn(repo.path(), 160, 40, &[("XDG_CONFIG_HOME", &path(&config))]);
     term.wait_for("the diffs", |t| t.contains(" +3 -3"));
     term.send(" ");
-    assert!(
-        term.contains("─ commands ─"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("the panel", |t| t.contains("─ commands ─"));
     term.send("\x1b");
-    assert!(!term.contains("─ commands ─"), "esc closes it");
+    term.wait_for("esc to close it", |t| !t.contains("─ commands ─"));
     // Auto (split at 160 columns), then split, unified, auto again.
     term.send(" s");
     status_shows(&mut term, "layout: split");
@@ -3991,18 +3889,18 @@ fn the_command_panel_runs_entries_by_key() {
     status_shows(&mut term, "layout: auto (split at this width)");
     assert!(term.contains("─ commands ─"), "toggles keep it open");
     term.send(",");
+    status_shows(&mut term, "indicators: classic");
     assert!(
         term.contains("Indicators ‹ classic ›"),
         "{}",
         term.vt.screen().contents()
     );
     term.send("z");
-    assert!(
-        term.contains("[x] Wrap long lines"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("the remapped entry to wrap", |t| {
+        t.contains("[x] Wrap long lines")
+    });
     term.send("\x1b");
+    term.wait_for("esc to close it", |t| !t.contains("─ commands ─"));
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -4032,11 +3930,7 @@ fn the_theme_list_tries_themes_and_the_choice_is_remembered() {
     assert!(!truecolor(&term));
     // The theme row by filtering, then enter opens the list on it.
     term.send(" /theme\r\r");
-    assert!(
-        term.contains("─ themes ─"),
-        "{}",
-        term.vt.screen().contents()
-    );
+    term.wait_for("the list", |t| t.contains("─ themes ─"));
     // default, mono, then github-dark.
     term.send("\x1b[B\x1b[B");
     term.wait_for("github-dark's colors", truecolor);
@@ -4141,7 +4035,7 @@ fn slash_searches_the_diff() {
     let mut term = Term::spawn(repo.path(), 100, 20, &[]);
     term.wait_for("the diffs", |t| t.contains(" +3 -3"));
     term.send("/More");
-    assert!(term.status().starts_with("└ /More▏"), "{}", term.status());
+    term.wait_for("the query", |t| t.status().starts_with("└ /More▏"));
     term.send("\r");
     status_shows(&mut term, "match 1/1");
     term.send("\x1b/line t");
@@ -4193,10 +4087,11 @@ fn the_tree_buttons_hide_and_show_it() {
     term.wait_for("the tree", |t| t.row(0).starts_with("┌ Files"));
     assert!(term.row(19).starts_with("└«"), "{}", term.row(19));
     term.send("\x1b[<0;2;20M\x1b[<0;2;20m");
-    assert!(!term.row(0).starts_with("┌ Files"), "{}", term.row(0));
-    assert!(term.row(19).starts_with("└»"), "{}", term.row(19));
+    term.wait_for("the tree hidden", |t| {
+        !t.row(0).starts_with("┌ Files") && t.row(19).starts_with("└»")
+    });
     term.send("\x1b[<0;2;20M\x1b[<0;2;20m");
-    assert!(term.row(0).starts_with("┌ Files"), "{}", term.row(0));
+    term.wait_for("the tree shown", |t| t.row(0).starts_with("┌ Files"));
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -4297,6 +4192,7 @@ fn whole_files_whitespace_and_watch_are_remembered() {
     // The panel's View tab, after Here.
     let panel_row = |term: &mut Term, label: &str| {
         term.send("  \t");
+        term.wait_for(label, |t| t.contains(label));
         let row = (0..40)
             .map(|y| term.row(y))
             .find(|r| r.contains(label))
@@ -5446,17 +5342,17 @@ fn a_asks_claude_and_its_answer_is_its_reply() {
     assert!(term.wait_exit().success());
 }
 
-/// `esc` on the thread stops its ask: Claude and what it started are
+/// `ctrl+x` on the thread stops its ask: Claude and what it started are
 /// killed, and the status bar says so.
 #[test]
-fn esc_stops_claude() {
+fn ctrl_x_stops_claude() {
     let repo = repo();
     let agents = Agents::new();
     agents.touch("sleep", "");
     let mut term = agents.ask(repo.path());
     let pids = agents.running(&mut term);
     term.wait_for("the ask", |t| t.status().contains("asking claude…"));
-    term.send("\x1b");
+    term.send("\x18");
     term.wait_for("the stop", |t| t.status().contains("stopped asking claude"));
     gone(&pids);
     term.send("q");
@@ -5560,63 +5456,6 @@ fn the_outline_is_sorted_by_claude() {
     assert_eq!(agents.read("stdin"), "", "asked nothing");
 }
 
-/// Sets up two checks in `repo`, one that passes and one that fails, and
-/// returns where they say that they ran.
-fn set_up_checks(repo: &Path) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = tempfile::tempdir().expect("tempdir");
-    let check = dir.path().join("check.sh");
-    std::fs::write(&check, include_str!("fixtures/stubs/check.sh")).expect("write");
-    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    for (name, does) in [("lint", "passes"), ("test", "fails")] {
-        let check = format!("{name}: {} {does}", check.display());
-        git(repo, &["config", "--add", "dffy.check", &check]);
-    }
-    dir
-}
-
-/// On the overview `r` asks, then runs the user's checks. The next viewer
-/// has what they came to, and runs none.
-#[test]
-fn the_overview_runs_the_checks() {
-    let repo = repo_to_sort();
-    let checks = set_up_checks(repo.path());
-    let runs = || std::fs::read_to_string(checks.path().join("runs")).unwrap_or_default();
-    let mut term = Term::spawn(repo.path(), 120, 40, &[]);
-    term.wait_for("the diffs", |t| t.contains("More."));
-    term.send(":");
-    term.wait_for("the overview", |t| t.contains(" not run · r runs them"));
-    term.send("r");
-    term.wait_for("the commands", |t| {
-        t.status().contains("run these 2 checks? enter runs")
-            && t.contains("check.sh passes")
-            && t.contains("check.sh fails")
-    });
-    term.send("\x1b");
-    term.wait_for("no", |t| t.status().contains("nothing run"));
-    assert_eq!(runs(), "");
-    term.send("r");
-    term.wait_for("the commands", |t| {
-        t.status().contains("run these 2 checks? enter runs")
-    });
-    term.send("\r");
-    let came = |t: &Term| t.contains("✓ lint passed   ✗ test failed: why   r runs them");
-    term.wait_for("what they came to", came);
-    assert_eq!(runs(), "passes\nfails\n");
-    term.send("\t");
-    term.wait_for("the overview", |t| t.contains("✗ test failed"));
-    term.send("qq");
-    assert!(term.wait_exit().success());
-
-    let mut term = Term::spawn(repo.path(), 120, 40, &[]);
-    term.wait_for("the diffs", |t| t.contains("More."));
-    term.send(":\t");
-    term.wait_for("what they came to", came);
-    term.send("\tqq");
-    assert!(term.wait_exit().success());
-    assert_eq!(runs(), "passes\nfails\n", "ran nothing");
-}
-
 /// On the overview `R` or `enter` asks, then has Claude Code read the
 /// change through dffy-agent, reading only: what there's to decide shows as
 /// it comes, and a key on each leaves none. The next viewer has all of it
@@ -5702,7 +5541,7 @@ fn a_change_is_decided_on_the_overview() {
         t.contains("● to be fixed") && t.contains("✓ accepted") && t.contains("send the fix to ")
     });
     // Taken back, and accepted as it is.
-    term.send("Gu");
+    term.send("gjju");
     term.wait_for("one of them back", |t| t.contains("1 decision before this"));
     term.send("gja");
     term.wait_for("none left", |t| {
@@ -5745,7 +5584,11 @@ fn a_large_change_is_read_in_pieces() {
         std::fs::write(d.join(folder).join("mod.rs"), code).expect("write");
     }
     let agents = Agents::new();
-    agents.answer(r#"{"summary":"Adds functions.","decisions":[]}"#, false);
+    let decision = r#"{"stake":"API","says":"Every caller breaks","proof":[{"path":"core/mod.rs","lines":"1"}]}"#;
+    agents.answer(
+        &format!(r#"{{"summary":"Adds functions.","decisions":[{decision}]}}"#),
+        false,
+    );
     let mut term = agents.spawn(d, 120, 40);
     term.wait_for("the diffs", |t| t.contains("pub fn f()"));
     term.send(":");
@@ -5762,18 +5605,22 @@ fn a_large_change_is_read_in_pieces() {
     });
     assert_eq!(agents.read("stdin"), "", "asked nothing yet");
     term.send("\r");
-    // With the other piece not read, what's next is the list.
     term.wait_for("both reads", |t| {
         t.contains("piece 1 of 2 · core")
             && t.contains("Adds functions.")
-            && t.contains("back to the pieces, 1 other not ready")
+            && t.contains("1 decision before this can go in")
             && t.status().contains("claude read the change")
     });
-    assert!(!term.contains("commit it"), "the change isn't ready");
     let prompt = agents.read("stdin");
     assert!(prompt.contains("core/mod.rs") && !prompt.contains("web/mod.rs"));
     let runs = agents.read("all-args");
     assert_eq!(runs.lines().count(), 2, "read twice: {runs}");
+    // With the other piece not read, what's next is the list.
+    term.send("ja");
+    term.wait_for("none left", |t| {
+        t.contains("✓ accepted") && t.contains("back to the pieces, 1 other not ready")
+    });
+    assert!(!term.contains("commit it"), "the change isn't ready");
     term.send("\r");
     term.wait_for("the list", |t| {
         t.contains("1  core      17,000   YOUR CALL")
@@ -5782,6 +5629,26 @@ fn a_large_change_is_read_in_pieces() {
     term.send("q");
     term.send("q");
     assert!(term.wait_exit().success());
+
+    // A file more in the piece: what was read of it, and decided, stays.
+    std::fs::write(d.join("core/extra.rs"), "pub fn g() {}\n").expect("write");
+    agents.forget("stdin");
+    let mut term = agents.spawn(d, 120, 40);
+    term.wait_for("the diffs", |t| t.contains("pub fn g()"));
+    term.send(":");
+    term.wait_for("the list", |t| {
+        t.contains("1  core      17,001   changed since read")
+    });
+    term.send("\r");
+    term.wait_for("what was decided", |t| {
+        t.contains("Adds functions.") && t.contains("✓ accepted")
+    });
+    term.send("\x1b");
+    term.wait_for("the list", |t| t.contains("changed since read"));
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
+    assert_eq!(agents.read("stdin"), "", "asked nothing");
 }
 
 /// Claude reads a change with the model and the effort the config names,
@@ -5801,9 +5668,10 @@ fn a_run_is_as_configured_and_says_what_it_took() {
     let said = r#"{\"summary\":\"A sum says so.\",\"decisions\":[]}"#;
     let used =
         r#""num_turns":61,"total_cost_usd":0.84,"usage":{"input_tokens":9,"output_tokens":1}"#;
+    let init = r#"{"type":"system","subtype":"init","apiKeySource":"user"}"#;
     agents.touch(
         "answer.jsonl",
-        &format!(r#"{{"type":"result","is_error":false,"result":"{said}",{used}}}"#),
+        &format!("{init}\n{{\"type\":\"result\",\"is_error\":false,\"result\":\"{said}\",{used}}}"),
     );
     let path = format!("{}:{TOOLS}", agents.bin.path().display());
     let env = [
@@ -5828,13 +5696,14 @@ fn a_run_is_as_configured_and_says_what_it_took() {
         "{args}"
     );
     term.send("\t");
-    // Of both reads.
+    // Of both reads, which ran on an API key.
     term.wait_for("what it took", |t| {
-        t.contains(" · took ") && t.contains(" · 2 agents · 122 turns · $1.68")
+        t.contains(" · took ")
+            && t.contains(" · 2 agents · 122 turns · 20 tokens · $1.68 at API prices")
     });
     term.send("\tR");
     term.wait_for("the next question", |t| {
-        t.status().contains(" · last time: ") && t.status().contains(", $1.68")
+        t.status().contains(" · last time: ") && !t.status().contains('$')
     });
     term.send("\x1b");
     term.wait_for("no", |t| t.status().contains("nothing sent"));
@@ -5889,10 +5758,10 @@ fn a_prs_readers_are_held_to_their_turns() {
     assert!(term.wait_exit().success());
 }
 
-/// `esc` on the overview stops Claude judging it, and what it started,
+/// `x` on the overview stops Claude judging it, and what it started,
 /// and leaves the page there.
 #[test]
-fn esc_on_the_overview_stops_claude() {
+fn x_on_the_overview_stops_claude() {
     let repo = repo_to_sort();
     let agents = Agents::new();
     agents.touch("sleep", "");
@@ -5908,7 +5777,7 @@ fn esc_on_the_overview_stops_claude() {
     term.wait_for("time going by", |t| {
         (1..9).any(|s| t.contains(&format!(" reading the change · {s}s")))
     });
-    term.send("\x1b");
+    term.send("x");
     term.wait_for("the stop", |t| t.status().contains("stopped asking claude"));
     gone(&pids);
     assert!(term.row(0).starts_with("┌─ Overview ─"), "{}", term.row(0));
@@ -5917,9 +5786,9 @@ fn esc_on_the_overview_stops_claude() {
     assert!(term.wait_exit().success());
 }
 
-/// `esc` in the outline stops Claude sorting it, and what it started.
+/// `ctrl+x` in the outline stops Claude sorting it, and what it started.
 #[test]
-fn esc_in_the_outline_stops_claude_sorting() {
+fn ctrl_x_in_the_outline_stops_claude_sorting() {
     let repo = repo_to_sort();
     let agents = Agents::new();
     agents.touch("sleep", "");
@@ -5930,7 +5799,7 @@ fn esc_in_the_outline_stops_claude_sorting() {
     term.wait_for("the run", |t| {
         t.status().contains("sorting: asking claude…")
     });
-    term.send("\x1b");
+    term.send("\x18");
     term.wait_for("the stop", |t| t.status().contains("stopped asking claude"));
     gone(&pids);
     assert!(term.row(0).starts_with("┌ Outline · 2"), "{}", term.row(0));
@@ -7446,6 +7315,51 @@ fn k_looks_up_the_use_picked_of_two_on_a_line() {
     };
     pick(&mut term, "\r", "a.go:7");
     pick(&mut term, "\x1b[B\r", "a.go:4");
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// In the outline a tap on an open file's row closes it as one on a
+/// folder's does, and on a closed one opens it, the keys staying in the
+/// tree and the diff on that file. A tap on an open fold closes it.
+#[test]
+fn a_tap_on_an_open_files_row_in_the_outline_closes_it() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    let d = repo.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(d.join("src")).expect("mkdir");
+    let write = |path: &str, text: &str| std::fs::write(d.join(path), text).expect("write");
+    write("src/b.rs", "fn b() {}\n");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "init"]);
+    write(
+        "src/a.rs",
+        "pub fn shown() {}\n\nfn helper() {}\n\nfn other() {\n    helper();\n}\n",
+    );
+    write("src/b.rs", "fn b(x: u8) {}\n");
+    git(d, &["add", "-N", "src/a.rs"]);
+
+    let mut term = Term::spawn(d, 120, 20, &[]);
+    term.wait_for("the diff", |t| t.contains("pub fn shown() {}"));
+    term.send("1");
+    term.wait_for("the outline", |t| {
+        tree_rows(t, 33).iter().any(|r| r.contains("A3"))
+    });
+    let in_tree = |t: &Term| t.status().contains("/ filter");
+    let on_a = |t: &Term| t.row(0).contains("src/a.rs");
+    term.click("a.rs");
+    term.wait_for("a.rs open", |t| t.contains("▶ 2 used only here"));
+    assert!(in_tree(&term) && on_a(&term), "{}", term.status());
+    term.click("a.rs");
+    term.wait_for("a.rs closed", |t| !t.contains("used only here"));
+    assert!(in_tree(&term) && on_a(&term), "{}", term.status());
+    term.click("a.rs");
+    term.wait_for("a.rs open again", |t| t.contains("▶ 2 used only here"));
+    term.click("used only here");
+    term.wait_for("the fold open", |t| t.contains("▼ 2 used only here"));
+    term.click("used only here");
+    term.wait_for("the fold closed", |t| t.contains("▶ 2 used only here"));
+    assert!(tree_row(&term, "A other").is_none());
     term.send("q");
     assert!(term.wait_exit().success());
 }

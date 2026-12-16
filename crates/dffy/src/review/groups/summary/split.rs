@@ -238,6 +238,9 @@ pub(in crate::review::groups) fn put(
     files: &[File],
     uses: Option<&Uses>,
 ) {
+    if others.is_empty() {
+        return;
+    }
     let code: Vec<usize> = readers.iter().flatten().copied().collect();
     let uses_of = uses.map(|uses| using(uses, files, code.into_iter()));
     put_by(readers, others, files, uses_of.as_ref());

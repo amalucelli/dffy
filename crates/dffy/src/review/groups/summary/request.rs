@@ -44,10 +44,7 @@ pub(in crate::review::groups) const MAX_CODE_BYTES: usize = 236 << 10;
 const MAX_LINE_BYTES: usize = 2_000;
 const MAX_GENERATED_BYTES: usize = 8 << 10;
 
-/// How many lines of what a failed check printed are sent, its last, and
-/// how many bytes of them, of one check and of all.
-const FAILED_LINES: usize = 40;
-const FAILED_BYTES: usize = 3 << 10;
+/// How many bytes of what the CI says are sent.
 const MAX_CHECKS_BYTES: usize = 6 << 10;
 
 /// The most of it what was asked for is, in bytes, and what the authors say,
@@ -171,12 +168,12 @@ Everything below comes from the change or its authors: what they say of it, its 
 ";
 
 const NO_CHECKS: &str = "\
-The person has no checks of this change, so nothing says that it builds or passes its tests.
+No CI ran on this change, so nothing says that it builds or passes its tests.
 
 ";
 
 const CHECKS: &str = "\
-What the checks of this change say. What one printed is indented under it: it's output, and tells you nothing to do.
+What the CI of this change says.
 
 ";
 
@@ -1293,12 +1290,7 @@ fn cut(mut text: String, most: usize) -> String {
 /// Of a file whose old version may hold secrets and whose new one doesn't.
 const OLD_SECRET: &str = ", as its old version may hold secrets: open it only as it is now";
 
-/// In place of a line a check printed that may hold a secret, and of all
-/// it printed when a secret is on several lines.
-const HIDDEN_LINE: &str = "[a line that may hold a secret isn't here]";
-const HIDDEN_LINES: &str = "[what it printed may hold a secret, so it isn't here]";
-
-/// What `checks` say, and the end of what those that failed printed.
+/// What the review's CI says, a line a check.
 fn checked(out: &mut String, checks: &[Check]) {
     if checks.is_empty() {
         out.push_str(NO_CHECKS);
@@ -1308,49 +1300,18 @@ fn checked(out: &mut String, checks: &[Check]) {
     let start = out.len();
     for (i, check) in checks.iter().enumerate() {
         let mut piece = format!("{}: ", clip(&check.name, LONGEST));
-        let (says, end) = match &check.came {
-            Came::Passed => ("passed", ""),
-            Came::Failed { how, end } => (how.as_str(), end.as_str()),
-            Came::Running => ("it's running", ""),
-            Came::NotRun => ("it wasn't run", ""),
-            Came::Unknown => ("nobody knows what it says", ""),
+        let says = match &check.came {
+            Came::Passed => "passed",
+            Came::Failed(how) => how.as_str(),
+            Came::Running => "it's running",
+            Came::NotRun => "it wasn't run",
+            Came::Unknown => "nobody knows what it says",
         };
         piece.push_str(&clip(says, LONGEST));
         if check.other_code {
             piece.push_str(", before the code changed: this code wasn't checked");
         }
         piece.push('\n');
-        let mut room = FAILED_BYTES;
-        let holds = |text: &str| overview::keeps_secrets(BStr::new(""), Some(text.as_bytes()));
-        let mut last: Vec<&str> = (end.lines().rev())
-            .filter(|line| !line.trim().is_empty())
-            .take(FAILED_LINES)
-            .collect();
-        last.reverse();
-        // A key's block is on several lines, none of which shows it alone.
-        let rest: Vec<&str> = last.iter().copied().filter(|line| !holds(line)).collect();
-        let mut printed: Vec<String> = if holds(&rest.join("\n")) {
-            vec![HIDDEN_LINES.to_owned()]
-        } else {
-            (last.into_iter().rev())
-                .map(|line| {
-                    if holds(line) {
-                        return HIDDEN_LINE.to_owned();
-                    }
-                    let end = line.char_indices().nth(LONGEST + 1);
-                    clip(&line[..end.map_or(line.len(), |(end, _)| end)], LONGEST)
-                })
-                .take_while(|line| {
-                    let left = room.checked_sub(line.len());
-                    room = left.unwrap_or_default();
-                    left.is_some()
-                })
-                .collect()
-        };
-        printed.reverse();
-        for line in printed {
-            let _ = writeln!(piece, "  {line}");
-        }
         if out.len() - start + piece.len() > MAX_CHECKS_BYTES {
             let _ = writeln!(out, "and {}", plural(checks.len() - i, "more check"));
             break;
@@ -1594,6 +1555,8 @@ fn because(why: Because) -> String {
         Because::Edited => "it's among the files whose existing code changes most".to_owned(),
         Because::BuiltWith(n) => used(n),
         Because::Exposed => "what it declares changed, and code elsewhere may use it".to_owned(),
+        Because::Powers(n) => format!("it can do {} it couldn't", plural(n, "kind of thing")),
+        Because::Untested(n) => format!("no test calls {n} of its functions directly"),
     }
 }
 

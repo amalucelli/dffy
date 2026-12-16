@@ -21,7 +21,8 @@ impl Files {
 
     fn put(&mut self, path: &str, old: &str, new: &str) {
         let diff = diff(path, old, new);
-        let outline = Outline::of(&diff, &GRAMMARS).expect("the query compiles");
+        let none = std::time::Duration::MAX;
+        let outline = Outline::within(&diff, &GRAMMARS, none, none).expect("the query compiles");
         let mentions = Mentions::of(&diff, &outline, &GRAMMARS);
         self.uses.put(path.into(), &outline, mentions);
         self.outlines.insert(path.to_owned(), outline);
@@ -145,8 +146,8 @@ fn an_item_knows_who_uses_it() {
         ),
         (
             "src/cli.rs",
-            "fn parse() {}\n\nfn other() {\n    Review;\n}\n",
-            "fn parse() -> Review {}\n\nfn other() {\n    Review;\n}\n",
+            "use crate::plugin::Review;\n\nfn parse() {}\n\nfn other() {\n    Review;\n}\n",
+            "use crate::plugin::Review;\n\nfn parse() -> Review {}\n\nfn other() {\n    Review;\n}\n",
         ),
     ]);
     assert_eq!(
@@ -159,6 +160,469 @@ fn an_item_knows_who_uses_it() {
         ]
     );
     assert_eq!(files.used_by("src/cli.rs", "parse"), [""; 0]);
+}
+
+/// Code uses only what its language lets it name: none of a Rust module's
+/// private items outside it, nor what another file names alike that it
+/// doesn't import, and a macro's call calls no function. The shapes of this
+/// repository's `overview/sure/cases.rs` and the files around it.
+#[test]
+fn code_uses_only_what_its_language_lets_it_name() {
+    let cases = (
+        "crates/core/src/overview/sure/cases.rs",
+        "",
+        "pub(super) struct Case;
+
+struct Made;
+
+fn is_test(text: &[u8]) -> bool {
+    true
+}
+
+fn assert(x: u8) -> Made {
+    Made
+}
+
+pub(super) fn cases() -> Case {
+    assert(1);
+    assert!(is_test(b\"\"));
+    Case
+}
+",
+    );
+    let path = cases.0;
+    let files = Files::of(&[
+        cases,
+        (
+            "crates/core/src/overview/sure.rs",
+            "",
+            "mod cases;\n\nuse cases::Case;\n\nfn tests_left() -> Case {\n    cases::cases()\n}\n",
+        ),
+        (
+            "crates/core/src/navigate.rs",
+            "",
+            "pub(crate) fn is_test(path: &str) -> bool {\n    true\n}\n",
+        ),
+        (
+            "crates/core/src/outline.rs",
+            "",
+            "use crate::navigate::is_test;\n\nfn of(path: &str) -> bool {\n    is_test(path)\n}\n",
+        ),
+        (
+            "crates/core/src/outline/tests.rs",
+            "",
+            "#[test]\nfn works() {\n    assert!(true);\n    assert(1);\n}\n",
+        ),
+        (
+            "crates/core/tests/api.rs",
+            "",
+            "use core::*;\n\n#[test]\nfn api() {\n    assert(1);\n}\n",
+        ),
+        (
+            "crates/app/src/review/groups.rs",
+            "",
+            "struct Made;\n\nfn turn_to() -> Made {\n    Made\n}\n",
+        ),
+        (
+            "crates/core/src/overview/sure/cases/tests.rs",
+            "",
+            "use super::*;\n\nfn made() {\n    let _ = Made;\n}\n",
+        ),
+        ("crates/graph/src/columns.rs", "", "pub struct Columns;\n"),
+        (
+            "crates/app/src/page.rs",
+            "",
+            "use crate::columns::Columns;\n\nmod tests;\n\nfn page() -> Columns {\n    let tests = 1;\n    Columns\n}\n",
+        ),
+    ]);
+    let here = |item: &str| format!("{path} {item}");
+    assert_eq!(files.used_by(path, "assert"), [here("cases")]);
+    assert_eq!(files.used_by(path, "is_test"), [here("cases")]);
+    assert_eq!(
+        exactly(&files, path, "Made"),
+        [
+            "crates/core/src/overview/sure/cases/tests.rs made",
+            &here("assert"),
+        ]
+    );
+    // A path from the code's own crate, and a module's name alone.
+    assert_eq!(
+        files.used_by("crates/graph/src/columns.rs", "Columns"),
+        [""; 0]
+    );
+    assert_eq!(files.used_by("crates/app/src/page.rs", "tests"), [""; 0]);
+    assert_eq!(
+        files.used_by(path, "Case"),
+        [
+            "crates/core/src/overview/sure.rs tests_left",
+            "crates/core/src/overview/sure.rs outside",
+            &here("cases"),
+        ]
+    );
+    assert_eq!(
+        files.used_by(path, "cases"),
+        ["crates/core/src/overview/sure.rs tests_left"]
+    );
+    assert_eq!(
+        files.used_by("crates/core/src/navigate.rs", "is_test"),
+        [
+            "crates/core/src/outline.rs of",
+            "crates/core/src/outline.rs outside"
+        ]
+    );
+    for name in ["assert", "is_test", "Made", "Case"] {
+        assert!(!files.ambiguous(path, name), "{name}");
+    }
+}
+
+/// Each language's own rules of who sees a name: Go's lowercase names are
+/// their package's, a module script's names that it doesn't export are its
+/// own, and so are a `private` member and C's `static`.
+#[test]
+fn each_language_says_who_sees_a_name() {
+    let files = Files::of(&[
+        ("a/x.go", "", "package a\n\nfunc helper() {}\n"),
+        ("a/y.go", "", "package a\n\nfunc Y() {\n\thelper()\n}\n"),
+        ("b/z.go", "", "package b\n\nfunc Z() {\n\thelper()\n}\n"),
+        (
+            "src/a.ts",
+            "",
+            "export function shown() {}\nfunction hidden() {}\n",
+        ),
+        (
+            "src/b.ts",
+            "",
+            "import { shown } from './a';\nexport function b() {\n  shown();\n  hidden();\n}\n",
+        ),
+        (
+            "A.java",
+            "",
+            "class A {\n  private void hidden() {}\n  public void shown() {}\n}\n",
+        ),
+        (
+            "B.java",
+            "",
+            "class B {\n  void b(A a) {\n    a.hidden();\n    a.shown();\n  }\n}\n",
+        ),
+        ("a.c", "", "static int hidden(void)\n{\n\treturn 1;\n}\n"),
+        ("b.c", "", "int b(void)\n{\n\treturn hidden();\n}\n"),
+        ("src/k.ts", "", "export const afterStatusCodes = [1];\n"),
+        (
+            "src/l.ts",
+            "",
+            "export function l(options) {\n  options.retry.afterStatusCodes = [2];\n}\n",
+        ),
+    ]);
+    // A member of a value is no module's top.
+    assert_eq!(files.used_by("src/k.ts", "afterStatusCodes"), [""; 0]);
+    assert_eq!(files.used_by("a/x.go", "helper"), ["a/y.go Y"]);
+    assert_eq!(files.used_by("src/a.ts", "hidden"), [""; 0]);
+    assert_eq!(
+        files.used_by("src/a.ts", "shown"),
+        ["src/b.ts b", "src/b.ts outside"]
+    );
+    assert_eq!(files.used_by("A.java", "hidden"), [""; 0]);
+    assert_eq!(files.used_by("A.java", "shown"), ["B.java b"]);
+    assert_eq!(files.used_by("a.c", "hidden"), [""; 0]);
+}
+
+/// Who uses `name` of `path`, each as `path item`, with a `!` after one
+/// that's matched by name.
+fn exactly(files: &Files, path: &str, name: &str) -> Vec<String> {
+    let item = files.item(path, name);
+    (files.uses.used_by(path.into(), item).iter())
+        .zip(files.users(path, item))
+        .map(|(user, named)| format!("{named}{}", if user.exact { "" } else { "!" }))
+        .collect()
+}
+
+/// A use that its language's rules pin to one definition is that one's
+/// alone: through an import, a path, a type's member or `self`. Another
+/// definition of the name doesn't share it then.
+#[test]
+fn a_use_pinned_to_its_definition_is_exact() {
+    let files = Files::of(&[
+        (
+            "src/cases.rs",
+            "",
+            "struct Assert;
+
+impl Assert {
+    fn of(x: u8) -> Self {
+        Self::check();
+        Assert
+    }
+
+    fn check() {}
+}
+
+fn assert() {
+    Assert::of(1);
+}
+",
+        ),
+        (
+            "src/outline.rs",
+            "",
+            "pub struct Group;\n\nimpl Group {\n    pub fn of(path: &str) -> Self {\n        Group\n    }\n}\n",
+        ),
+        (
+            "src/review.rs",
+            "",
+            "use crate::outline::Group;\n\nfn kind() {\n    Group::of(\"a\");\n}\n",
+        ),
+        (
+            "src/other.rs",
+            "",
+            "fn other(x: Thing) {\n    x.of(1);\n}\n",
+        ),
+        ("src/f.rs", "", "pub fn diff() {}\n"),
+        (
+            "src/g.rs",
+            "use crate::f::diff;\n",
+            "use crate::f::diff;\n\nfn g() {\n    let diff = 1;\n    go(diff);\n}\n",
+        ),
+        (
+            "src/page.rs",
+            "",
+            "pub struct Page {\n    looked: u8,\n}\n\nimpl Page {\n    fn looked(&self) -> u8 {\n        1\n    }\n\n    fn look(&self) -> u8 {\n        self.looked + 1\n    }\n}\n",
+        ),
+        (
+            "src/h.rs",
+            "",
+            "use crate::diff::Hunk;\n\nfn h() {\n    let diff = |x: u8| x;\n    diff(1);\n}\n",
+        ),
+    ]);
+    // A local's, though the function is imported; a module's in a path; a
+    // closure's; a field's.
+    assert_eq!(exactly(&files, "src/f.rs", "diff"), [""; 0]);
+    assert_eq!(exactly(&files, "src/page.rs", "looked"), [""; 0]);
+    assert_eq!(
+        exactly(&files, "src/cases.rs", "of"),
+        ["src/cases.rs assert"]
+    );
+    assert_eq!(
+        exactly(&files, "src/cases.rs", "check"),
+        ["src/cases.rs of"]
+    );
+    assert_eq!(
+        exactly(&files, "src/outline.rs", "of"),
+        ["src/review.rs kind"]
+    );
+    assert_eq!(
+        exactly(&files, "src/outline.rs", "Group"),
+        ["src/review.rs kind", "src/review.rs outside"]
+    );
+    for path in ["src/cases.rs", "src/outline.rs"] {
+        let of = files.item(path, "of");
+        assert_eq!(files.uses.sharing(path.into(), of), 0, "{path}");
+    }
+}
+
+/// Where the language's rules don't tell, a use is matched by name, and a
+/// name others have is shared with those that use may mean.
+#[test]
+fn a_use_nothing_pins_may_mean_any_it_sees() {
+    let resolve =
+        |of: &str| format!("pub struct {of};\nimpl {of} {{\n    pub fn resolve(&self) {{}}\n}}\n");
+    let files = Files::of(&[
+        ("src/a.rs", "", &resolve("A")),
+        ("src/b.rs", "", &resolve("B")),
+        (
+            "src/c.rs",
+            "",
+            "use crate::a::A;\nuse crate::b::B;\n\nfn c(a: &A, b: &B) {\n    a.resolve();\n}\n",
+        ),
+        (
+            "src/d.rs",
+            "",
+            "use crate::a::A;\n\nfn d(a: &A) {\n    A::resolve(a);\n}\n",
+        ),
+    ]);
+    assert_eq!(
+        exactly(&files, "src/a.rs", "resolve"),
+        ["src/c.rs c!", "src/d.rs d"]
+    );
+    assert_eq!(exactly(&files, "src/b.rs", "resolve"), ["src/c.rs c!"]);
+    let sharing = |path: &str| files.uses.sharing(path.into(), files.item(path, "resolve"));
+    assert_eq!((sharing("src/a.rs"), sharing("src/b.rs")), (1, 1));
+}
+
+/// Each language whose imports go to definition reads pins a use through
+/// them: one names the other file's definition, and none of the same name
+/// elsewhere.
+#[test]
+fn an_import_pins_a_use_in_each_language() {
+    let open = |path: &'static str, text: &'static str| (path, "", text);
+    let files = Files::of(&[
+        open("src/a.ts", "export function open() {}\n"),
+        open("src/b.ts", "export function open() {}\n"),
+        open(
+            "src/c.ts",
+            "import { open } from './a';\nexport function c() {\n  open();\n}\n",
+        ),
+        open("lib/index.ts", "export { open } from '../src/b';\n"),
+        open(
+            "lib/d.ts",
+            "import { open } from './index';\nexport function d() {\n  open();\n}\n",
+        ),
+        open("p/a.py", "def open():\n    pass\n"),
+        open("p/b.py", "def open():\n    pass\n"),
+        open("p/c.py", "from .a import open\n\ndef c():\n    open()\n"),
+        (
+            "p/m.py",
+            "class C:\n    def __init__(self):\n        pass\n",
+            "class C:\n    def __init__(self):\n        self.run = 1\n",
+        ),
+        open("p/n.py", "import p.m as m\n\ndef n(c: m.C):\n    m.run()\n"),
+        open("store/a.go", "package store\n\nfunc Open() {}\n"),
+        open("file/a.go", "package file\n\nfunc Open() {}\n"),
+        open(
+            "cmd/main.go",
+            "package main\n\nimport \"example.com/m/store\"\n\nfunc main() {\n\tstore.Open()\n}\n",
+        ),
+        open(
+            "src/a/Store.java",
+            "package a;\n\npublic class Store {\n  public static void open() {}\n}\n",
+        ),
+        open(
+            "src/b/Store.java",
+            "package b;\n\npublic class Store {\n  public static void open() {}\n}\n",
+        ),
+        open(
+            "src/c/User.java",
+            "package c;\n\nimport a.Store;\n\npublic class User {\n  void use() {\n    Store.open();\n  }\n}\n",
+        ),
+    ]);
+    assert_eq!(
+        exactly(&files, "src/a.ts", "open"),
+        ["src/c.ts c", "src/c.ts outside"]
+    );
+    assert_eq!(
+        exactly(&files, "src/b.ts", "open"),
+        ["lib/d.ts d", "lib/d.ts outside"]
+    );
+    assert_eq!(
+        exactly(&files, "p/a.py", "open"),
+        ["p/c.py c", "p/c.py outside"]
+    );
+    assert_eq!(exactly(&files, "p/b.py", "open"), [""; 0]);
+    // What a module has is no class's member.
+    assert_eq!(exactly(&files, "p/m.py", "run"), [""; 0]);
+    assert_eq!(exactly(&files, "store/a.go", "Open"), ["cmd/main.go main"]);
+    assert_eq!(exactly(&files, "file/a.go", "Open"), [""; 0]);
+    assert_eq!(
+        exactly(&files, "src/a/Store.java", "open"),
+        ["src/c/User.java use"]
+    );
+    assert_eq!(exactly(&files, "src/b/Store.java", "open"), [""; 0]);
+}
+
+/// A file the diff adds shows first what it gives other files: what they
+/// use and what its language exports. What only it can use comes after.
+#[test]
+fn a_new_files_surface_shows_first() {
+    let files = Files::of(&[
+        (
+            "src/a.rs",
+            "",
+            "pub struct Shown;\n\nstruct Hidden;\n\npub(crate) fn used() {}\n\nfn helper() -> Hidden {\n    Hidden\n}\n",
+        ),
+        (
+            "src/b.rs",
+            "fn b() {}\n",
+            "use crate::a::used;\n\nfn b() {\n    used();\n}\n",
+        ),
+        (
+            "src/c.ts",
+            "",
+            "export function shown() {}\nfunction own() {}\nexport function uses() {\n  own();\n}\n",
+        ),
+    ]);
+    assert_eq!(files.first("src/a.rs"), ["Shown", "used"]);
+    assert_eq!(files.first("src/c.ts"), ["shown", "uses"]);
+    assert_eq!(files.first("src/b.rs"), [""; 0]);
+}
+
+/// What a file of code has for its tests: its tests, by its language's
+/// rules, and what only they use. Go's, Python's and a script's tests live
+/// in test files of their own, so in a file of code what's named like one
+/// isn't.
+#[test]
+fn a_code_files_tests_are_told_apart() {
+    let files = Files::of(&[
+        (
+            "src/lib.rs",
+            "",
+            "pub fn code() {}\n\nfn helper() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn it_works() {\n        helper();\n    }\n}\n",
+        ),
+        ("a/x.go", "", "package a\n\nfunc TestX(t *testing.T) {}\n"),
+        (
+            "a/x_test.go",
+            "",
+            "package a\n\nfunc TestY(t *testing.T) {}\n",
+        ),
+        ("p/a.py", "", "def test_x():\n    pass\n"),
+        (
+            "src/a.ts",
+            "",
+            "export function shown() {}\ndescribe('a', () => {\n  it('works', () => {});\n});\n",
+        ),
+    ]);
+    let for_tests = |path: &str, name| files.uses.is_for_tests(path.into(), files.item(path, name));
+    for name in ["tests", "it_works", "helper"] {
+        assert!(for_tests("src/lib.rs", name), "{name}");
+    }
+    assert!(!for_tests("src/lib.rs", "code"));
+    assert!(!for_tests("a/x.go", "TestX"));
+    assert!(!for_tests("a/x_test.go", "TestY"));
+    assert!(!for_tests("p/a.py", "test_x"));
+    assert!(!for_tests("src/a.ts", "shown"));
+}
+
+/// A type listed for its members, which didn't change itself, is for the
+/// tests only when they are: not one that only tests name while other code
+/// uses its changed field, in any language.
+#[test]
+fn a_type_listed_for_its_members_goes_with_them() {
+    let files = Files::of(&[
+        (
+            "src/lib.rs",
+            "pub struct Said {\n    pub gone: u8,\n}\n\npub struct Kept {\n    pub n: u8,\n}\n",
+            "pub struct Said {\n    pub gone: u16,\n}\n\npub struct Kept {\n    pub n: u16,\n}\n",
+        ),
+        (
+            "src/b.rs",
+            "fn b() {}\n",
+            "fn b() -> u16 {\n    load().gone\n}\n",
+        ),
+        (
+            "tests/api.rs",
+            "",
+            "use demo::{Kept, Said};\n\nfn said() -> Said {\n    Said::default()\n}\n\nfn kept() -> u16 {\n    Kept::default().n\n}\n",
+        ),
+        (
+            "web/said.ts",
+            "export class Said {\n  gone = 1;\n}\n",
+            "export class Said {\n  gone = 2;\n}\n",
+        ),
+        (
+            "web/b.ts",
+            "",
+            "export function b() {\n  return load().gone;\n}\n",
+        ),
+        (
+            "web/said.test.ts",
+            "",
+            "import { Said } from './said';\nit('says', () => {\n  new Said();\n});\n",
+        ),
+    ]);
+    let for_tests = |path: &str, name| files.uses.is_for_tests(path.into(), files.item(path, name));
+    assert!(!for_tests("src/lib.rs", "Said"));
+    assert!(!for_tests("src/lib.rs", "gone"));
+    assert!(for_tests("src/lib.rs", "Kept"));
+    assert!(for_tests("src/lib.rs", "n"));
+    assert!(!for_tests("web/said.ts", "Said"));
 }
 
 /// A comment or a string may name anything, and one may start lines before
@@ -184,7 +648,7 @@ fn a_name_in_a_comment_or_a_string_is_no_use() {
 #[test]
 fn a_conflicted_file_uses_nothing() {
     let mut diff = diff("a.rs", "", "fn a() {\n    frob();\n}\n");
-    diff.change.status = crate::git::Status::Unmerged;
+    diff.change.status = Status::Unmerged;
     let outline = Outline::of(&diff, &GRAMMARS).expect("the query compiles");
     let mut files = Files::of(&[("b.rs", "", "fn frob() {}\n")]);
     let mentions = Mentions::of(&diff, &outline, &GRAMMARS);
@@ -310,7 +774,11 @@ fn a_changed_function_uses_a_changed_declaration_on_lines_it_keeps() {
 fn a_use_above_an_item_is_the_items() {
     let files = Files::of(&[
         ("a.py", "", "def cached(f):\n    return f\n"),
-        ("b.py", "", "x = 1\n\n\n@cached\ndef f():\n    pass\n"),
+        (
+            "b.py",
+            "from a import cached\n",
+            "from a import cached\nx = 1\n\n\n@cached\ndef f():\n    pass\n",
+        ),
     ]);
     assert_eq!(files.used_by("a.py", "cached"), ["b.py f"]);
 }
@@ -355,14 +823,14 @@ fn a_function_is_used_where_it_is_called() {
         uses("frob", ("a.rb", "def frob(x)\nend\n"), ("b.rb", rb)),
         ["user"]
     );
-    let tsx = "export function Page() {\n  return <Item />;\n}\n";
+    let tsx = "import { Item } from './a';\nexport function Page() {\n  return <Item />;\n}\n";
     assert_eq!(
         uses(
             "Item",
             ("a.tsx", "export function Item() {\n  return 1;\n}\n"),
             ("b.tsx", tsx)
         ),
-        ["Page"]
+        ["Page", "outside"]
     );
 }
 
@@ -405,7 +873,9 @@ fn a_member_is_used_where_its_type_is_named() {
 fn an_item_is_used_through_what_it_is_in() {
     let go = ("store/a.go", "package store\n\nfunc Open() {}\n");
     for (call, want) in [("store.Open()", true), ("file.Open()", false)] {
-        let text = format!("package b\n\nfunc User() {{\n\t{call}\n}}\n");
+        let text = format!(
+            "package b\n\nimport \"example.com/m/store\"\n\nfunc User() {{\n\t{call}\n}}\n"
+        );
         assert_eq!(
             !uses("Open", go, ("b/b.go", &text)).is_empty(),
             want,
@@ -414,7 +884,7 @@ fn an_item_is_used_through_what_it_is_in() {
     }
     let py = ("p/store.py", "def open():\n    pass\n");
     for (call, want) in [("store.open()", true), ("path.open()", false)] {
-        let text = format!("def user():\n    {call}\n");
+        let text = format!("import p.store as store\n\n\ndef user():\n    {call}\n");
         assert_eq!(
             !uses("open", py, ("b.py", &text)).is_empty(),
             want,
@@ -443,6 +913,17 @@ fn a_name_two_items_carry_is_ambiguous() {
             "class F {\n public:\n  F();\n  int find(int x);\n};\n",
         ),
         ("f.cpp", "", "int F::find(int x) {\n  return x;\n}\n"),
+        (
+            "u.rs",
+            "",
+            "fn u(a: A, b: B) -> Kind {\n    a.resolve();\n}\n",
+        ),
+        (
+            "e.java",
+            "",
+            "class E {\n  void e(D d) {\n    d.f(1);\n  }\n}\n",
+        ),
+        ("g.cpp", "", "int g(F f) {\n  return f.find(1);\n}\n"),
     ]);
     assert!(files.ambiguous("a.rs", "resolve"));
     assert!(!files.ambiguous("a.rs", "A"));
@@ -451,7 +932,7 @@ fn a_name_two_items_carry_is_ambiguous() {
     assert!(!files.ambiguous("f.cpp", "find"));
 }
 
-/// An ambiguous name says how many other changes have it.
+/// An ambiguous name says how many other changes with it its uses may mean.
 #[test]
 fn an_ambiguous_name_counts_the_others_that_have_it() {
     let resolve =
@@ -460,6 +941,11 @@ fn an_ambiguous_name_counts_the_others_that_have_it() {
         ("a.rs", "", &resolve("A")),
         ("b.rs", "", &resolve("B")),
         ("c.rs", "", &resolve("C")),
+        (
+            "d.rs",
+            "",
+            "fn d(a: A, b: B, c: C) {\n    a.resolve();\n}\n",
+        ),
     ]);
     let sharing = |path: &str, name: &str| files.uses.sharing(path.into(), files.item(path, name));
     assert_eq!(sharing("a.rs", "resolve"), 2);
@@ -483,6 +969,7 @@ fn a_re_export_does_not_make_its_definition_ambiguous() {
             "pub use a::One;\npub use other::Four as Three;\n",
         ),
         ("b.rs", "", "struct Two;\n"),
+        ("u.rs", "", "fn u(x: One, y: Two, z: Three) {}\n"),
     ]);
     assert!(!files.ambiguous("a/one.rs", "One"));
     assert!(files.ambiguous("a.rs", "One"));
@@ -490,19 +977,41 @@ fn a_re_export_does_not_make_its_definition_ambiguous() {
     assert!(files.ambiguous("a/one.rs", "Three"));
 }
 
+/// Where a use's import leads through re-exports is as the files are now:
+/// one taken out after it was asked leads nowhere.
+#[test]
+fn a_re_export_taken_out_no_longer_leads_to_it() {
+    let mut files = Files::of(&[
+        ("src/a/one.rs", "", "pub struct One;\n"),
+        ("src/a.rs", "", "pub use one::One;\n"),
+        ("src/u.rs", "", "use crate::a::One;\n\nfn u(x: One) {}\n"),
+    ]);
+    let exact = |files: &Files| {
+        let item = files.item("src/a/one.rs", "One");
+        let users = files.uses.used_by("src/a/one.rs".into(), item);
+        users.iter().map(|user| user.exact).collect::<Vec<_>>()
+    };
+    assert_eq!(exact(&files), [true, true]);
+    files.put("src/a.rs", "", "pub struct Other;\n");
+    assert_eq!(exact(&files), [false, false]);
+    files.put("src/a.rs", "", "pub use one::One;\n");
+    assert_eq!(exact(&files), [true, true]);
+}
+
+/// Unless it's ambiguous: here a glob import's, which may be another's.
 #[test]
 fn a_new_item_another_file_uses_shows_first() {
     let mut files = Files::of(&[
-        REVIEW,
+        (REVIEW.0, "\n", REVIEW.2),
         (
             "src/lib.rs",
             "",
-            "fn run() {\n    start(Review::Auto);\n    helper();\n}\n\nfn helper() {}\n",
+            "use crate::plugin::*;\nuse crate::more::*;\n\nfn run() {\n    start(Review::Auto);\n    helper();\n}\n\nfn helper() {}\n",
         ),
     ]);
     assert_eq!(files.first("src/plugin.rs"), ["Review"]);
     assert_eq!(files.first("src/lib.rs"), [""; 0]);
-    files.put("src/more.rs", "", "struct Review;\n");
+    files.put("src/more.rs", "", "pub struct Review;\n");
     assert_eq!(files.first("src/plugin.rs"), [""; 0]);
     files.remove("src/more.rs");
     files.remove("src/lib.rs");
@@ -514,16 +1023,16 @@ fn a_new_item_another_file_uses_shows_first() {
 #[test]
 fn a_test_does_not_show_what_it_uses() {
     let files = Files::of(&[
-        ("src/a.rs", "", "pub fn frob() {}\n"),
+        ("src/a.rs", "\n", "pub fn frob() {}\n"),
         (
             "src/b.rs",
             "",
-            "#[cfg(test)]\nmod tests {\n    fn t() {\n        frob();\n    }\n}\n",
+            "#[cfg(test)]\nmod tests {\n    fn t() {\n        crate::a::frob();\n    }\n}\n",
         ),
         (
             "tests/b.rs",
             "",
-            "fn t() {\n    frob();\n    helper();\n}\n",
+            "use lib::*;\n\nfn t() {\n    frob();\n    common::helper();\n}\n",
         ),
         ("tests/common.rs", "", "pub fn helper() {}\n"),
     ]);
@@ -675,14 +1184,22 @@ fn what_moved_and_is_still_used_where_it_was_shows_first() {
     let mut files = Files::of(&[
         ("a/a.go", &format!("package a\n{open}"), "package a\n"),
         ("b/b.go", "package b\n", &format!("package b\n{open}")),
-        ("c/c.go", "", "package c\n\nfunc User() {\n\ta.Open()\n}\n"),
+        (
+            "c/c.go",
+            "",
+            "package c\n\nimport \"m/a\"\n\nfunc User() {\n\ta.Open()\n}\n",
+        ),
     ]);
     assert_eq!(
         files.moved("a/a.go", "Open").as_deref(),
         Some("b/b.go +3-5")
     );
     assert_eq!(files.first("a/a.go"), ["Open"]);
-    files.put("c/c.go", "", "package c\n\nfunc User() {\n\tb.Open()\n}\n");
+    files.put(
+        "c/c.go",
+        "",
+        "package c\n\nimport \"m/b\"\n\nfunc User() {\n\tb.Open()\n}\n",
+    );
     assert_eq!(files.first("a/a.go"), [""; 0]);
 }
 

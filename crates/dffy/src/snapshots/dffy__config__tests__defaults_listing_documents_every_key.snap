@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/config.rs
+assertion_line: 1094
 expression: text
 ---
 <dim># Color output: auto, always or never. With auto, NO_COLOR and CLICOLOR_FORCE apply.</>
@@ -463,7 +464,7 @@ expression: text
 <dim># move_thread: move the focused thread, or the comments panel's selected one, from the branch it was written on to the current branch</>
 <hint>keybind</><dim> = </>V=move_thread
 
-<dim># ask_agent: ask a coding agent, through the agent plugin dffy-agent, about the focused thread: write your question in a reply box, which enter sends with the thread to the agent that answered last, else the default one; enter on the empty box asks about the thread as it is, and esc keeps the question without asking. Elsewhere, write the question on the selected lines, or the line v would start on, in a text box, and enter asks. The answer comes as the agent's reply, with a suggestion when it proposes a change; esc on the thread stops it. A comment you write starting @ and an agent's name, as @name, asks that agent too (experimental, see agent)</>
+<dim># ask_agent: ask a coding agent, through the agent plugin dffy-agent, about the focused thread: write your question in a reply box, which enter sends with the thread to the agent that answered last, else the default one; enter on the empty box asks about the thread as it is, and esc keeps the question without asking. Elsewhere, write the question on the selected lines, or the line v would start on, in a text box, and enter asks. The answer comes as the agent's reply, with a suggestion when it proposes a change; stop_agent on the thread stops it. A comment you write starting @ and an agent's name, as @name, asks that agent too (experimental, see agent)</>
 <hint>keybind</><dim> = </>a=ask_agent
 <hint>keybind</><dim> = </>thread:a=ask_agent
 <hint>keybind</><dim> = </>leader:a=ask_agent
@@ -497,18 +498,28 @@ expression: text
 <dim># confirm_send_open_threads: send open threads, asking first and naming the session or the new agent they go to: enter sends, any other key keeps them. With several sessions and none of them clear, the list to pick from opens instead</>
 <hint>keybind</><dim> = </>h=confirm_send_open_threads
 
-<dim># sort_outline: have a coding agent, through the agent plugin dffy-agent, sort the outline's changes into groups by risk, explain each and leave the problems it finds as threads kept private. It sends the agent their code, so it asks first: enter sends, any other key keeps it. With the changes sorted, the outline shows the groups or its files again; enter on the groups' first row sorts them again, asking too. On the overview it does what read_change does. esc stops a run (experimental, see agent)</>
+<dim># sort_outline: have a coding agent, through the agent plugin dffy-agent, sort the outline's changes into groups by risk, explain each and leave the problems it finds as threads kept private. It sends the agent their code, so it asks first: enter sends, any other key keeps it. With the changes sorted, the outline shows the groups or its files again; enter on the groups' first row sorts them again, asking too. On the overview it does what read_change does. stop_agent stops a run (experimental, see agent)</>
 <hint>keybind</><dim> = </>`=sort_outline
 <hint>keybind</><dim> = </>leader:`=sort_outline
 
-<dim># read_change: on the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. esc stops it (experimental, see agent)</>
+<dim># stop_agent: stop the agent at work: on a thread whose ask runs, that ask; else the run that reads the change, which keeps the decisions it raised so far, or sorts the outline; else every ask running (experimental, see agent)</>
+<hint>keybind</><dim> = </>ctrl+x=stop_agent
+<hint>keybind</><dim> = </>overview:x=stop_agent
+
+<dim># read_change: on the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. stop_agent stops it (experimental, see agent)</>
 <hint>keybind</><dim> = </>overview:R=read_change
 
 <dim># accept_decision: on the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back</>
 <hint>keybind</><dim> = </>overview:a=accept_decision
 
-<dim># ask_author: on the overview of a review: ask its author about the decision selected, in a draft on its code that posts with your review. A box opens with the question first, for you to change: enter drafts it, esc doesn't. Again deletes the draft</>
-<hint>keybind</><dim> = </>overview:c=ask_author
+<dim># comment_decision: on the overview: comment on the decision selected, in a box: enter makes it, esc doesn't. On a review it asks the author, in a draft on its code that posts with your review, the box holding the question for you to change; again deletes the draft. On your own work it's a note of yours on its code, kept local, under what the agent said, and the decision stays open</>
+<hint>keybind</><dim> = </>overview:c=comment_decision
+
+<dim># ask_about_decision: on the overview: ask your coding agent, through the agent plugin dffy-agent, about the decision selected: write the question in a box, and enter asks it in a thread on its code, under what the agent that read the change said. It answers there, read-only: why it's a risk, what it would do, a simpler way. Nothing is edited, and the decision stays open (experimental, see agent)</>
+<hint>keybind</><dim> = </>overview:A=ask_about_decision
+
+<dim># suggest_fix: on the overview of a review that isn't checked out: say what should change of the decision selected, in a box, and your agent writes the change: a draft of yours on its code, your words then the suggested lines, that posts with your review</>
+<hint>keybind</><dim> = </>overview:F=suggest_fix
 
 <dim># undo_decision: on the overview: take back what you did about the decision selected</>
 <hint>keybind</><dim> = </>overview:u=undo_decision
@@ -525,11 +536,19 @@ expression: text
 <dim># scroll_proof_up: on the overview: scroll the code of the decision selected up</>
 <hint>keybind</><dim> = </>overview:K=scroll_proof_up
 
-<dim># run_checks: on the overview: run your checks, the commands that git's config names as dffy.check, on the code the diff shows. It lists them and asks first when one is new to you: enter runs them. esc stops them</>
-<hint>keybind</><dim> = </>overview:r=run_checks
+<dim># next_proof: on the overview: open the next place of the code of the decision selected, the others a line each, after the last the first again</>
+<hint>keybind</><dim> = </>overview:n=next_proof
+<hint>keybind</><dim> = </>overview:}=next_proof
+
+<dim># prev_proof: on the overview: open the place of the code of the decision selected before the one open, the others a line each, before the first the last again</>
+<hint>keybind</><dim> = </>overview:N=prev_proof
+<hint>keybind</><dim> = </>overview:{=prev_proof
 
 <dim># copy_map: on the overview: copy the map, the change's parts and which import which, as Markdown with a Mermaid flowchart that code hosts such as GitHub draw, for a pull request's description</>
 <hint>keybind</><dim> = </>overview:y=copy_map
+
+<dim># show_map: on the overview: draw the map across the whole page, over the rest, its boxes selected as in its pane; esc goes back. Where even that has no room for it, it lists the parts and says so</>
+<hint>keybind</><dim> = </>overview:m=show_map
 
 <dim># open_on_host: on a thread: open it on its code host, in the browser</>
 <hint>keybind</><dim> = </>thread:o=open_on_host

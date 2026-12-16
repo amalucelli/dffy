@@ -55,18 +55,6 @@ pub(crate) fn update(path: &Path, change: impl FnOnce(&mut Vec<Value>)) -> Resul
     replace(path, out.as_bytes())
 }
 
-/// Puts `entry` last in the list at `path`, in place of those `replaces`.
-pub(crate) fn put(
-    path: &Path,
-    entry: Value,
-    replaces: impl Fn(&Value) -> bool,
-) -> Result<(), String> {
-    update(path, |list| {
-        list.retain(|old| !replaces(old));
-        list.push(entry);
-    })
-}
-
 /// Why the file at `path` isn't used, and what to do about it.
 pub(crate) fn unusable(path: &Path, why: &str) -> String {
     // The words first: the status bar may have no room for the path.

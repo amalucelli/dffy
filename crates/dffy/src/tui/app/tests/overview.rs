@@ -11,8 +11,6 @@ pub(super) struct Fixture {
     set: ChangeSet,
     pub repo: Repo,
     pub dir: std::rc::Rc<tempfile::TempDir>,
-    /// How many times the checks were to be run, which nothing here does.
-    pub ran: usize,
     /// How many times it was to be remembered that the user was told of
     /// their prompts.
     pub told: usize,
@@ -62,8 +60,6 @@ impl Fixture {
     pub(super) fn of(revs: &[&str], size: (usize, usize)) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         git(dir.path(), &["init", "-q", "-b", "main"]);
-        // None of the user's own.
-        git(dir.path(), &["config", "dffy.check", ""]);
         for folder in ["src", "src/fresh", "tests"] {
             std::fs::create_dir(dir.path().join(folder)).expect("mkdir");
         }
@@ -121,7 +117,6 @@ impl Fixture {
             set,
             repo,
             dir,
-            ran: 0,
             told: 0,
         };
         fixture.settle();
@@ -216,14 +211,14 @@ impl Fixture {
     /// What the loop would do for the page.
     fn errand(&mut self, errand: Errand) -> Option<Event> {
         match errand {
-            Errand::Read => {
-                let reading = self.app.checks_reading(&self.repo)?;
-                Some(Event::ChecksRead(Box::new(reading.read())))
-            }
-            Errand::Run(_) => {
-                self.ran += 1;
-                None
-            }
+            Errand::Relate(of) => Some(Event::Related {
+                relation: relation(&self.repo, &of),
+                of,
+            }),
+            Errand::Count(of) => Some(Event::NewerCounted {
+                count: new_commits(self.dir.path(), &of),
+                of,
+            }),
             Errand::Asked { diff, wrote } => Some(Event::Asked {
                 diff: diff.diff,
                 wrote: wrote.is_some(),
@@ -377,8 +372,7 @@ fn colon_goes_to_the_overview_the_outline_and_the_files() {
         "used in another file",
         "+ (x: u8)",
         "+ fresh",
-        "1 of 1 changed declaration used in other files",
-        "CHECKS        none set up: git config --add dffy.check 'test: …' adds one",
+        "1 of 1 changed definition used in other files",
         "LOOK AT  3 of 3 left",
         "○ fresh         new, 6 lines",
     ] {
@@ -416,7 +410,8 @@ fn the_outline_after_the_overview_is_the_outline_alone() {
 }
 
 /// `esc` and `q` in the overview go back to where the user was, and the
-/// files are the files again.
+/// files are the files again. With something of the list selected, `esc`
+/// first selects the change itself.
 #[test]
 fn esc_and_q_go_back_to_where_the_user_was() {
     for key in [Key::Esc, Key::Char('q'), Key::Backspace] {
@@ -428,6 +423,10 @@ fn esc_and_q_go_back_to_where_the_user_was() {
         let (item, at) = (f.app.tree.item(), f.app.doc.document.pos);
         f.keys(":j");
         f.press(key);
+        if key != Key::Char('q') {
+            assert!(f.app.overview_shown(), "{key:?}");
+            f.press(key);
+        }
         assert!(!f.app.overview_shown() && !f.app.tree.outlined());
         assert_eq!(f.app.pane, Pane::Tree, "{key:?}");
         assert_eq!((f.app.tree.item(), f.app.doc.document.pos), (item, at));
@@ -436,6 +435,9 @@ fn esc_and_q_go_back_to_where_the_user_was() {
         let before = f.screen();
         f.keys(":j");
         f.press(key);
+        if key != Key::Char('q') {
+            f.press(key);
+        }
         assert_eq!(f.app.pane, Pane::Diff);
         assert_eq!(f.screen(), before);
     }
@@ -506,7 +508,7 @@ fn backspace_goes_over_the_jumps_and_to_the_overview() {
     f.select("flags");
     f.press(Key::Enter);
     assert_eq!(f.app.pane, Pane::Tree);
-    f.press(Key::Enter);
+    f.press(Key::Tab);
     assert_eq!(f.app.pane, Pane::Diff);
     // To another file, as a jump.
     let main = f.app.listed_entry("src/main.rs".into()).expect("listed");
@@ -596,7 +598,7 @@ fn the_way_back_to_the_overview_is_always_said() {
     f.select("+ fresh");
     f.press(Key::Enter);
     says(&mut f, "backspace overview", Pane::Tree);
-    f.press(Key::Enter);
+    f.press(Key::Tab);
     says(&mut f, "backspace overview", Pane::Diff);
     f.app.status_bar = StatusBar::Top;
     f.app.dirty = true;
@@ -717,6 +719,8 @@ fn the_other_entries_open_the_outline_too() {
     let uses =
         ["flags", "alpha", "beta", "gamma", "delta"].map(|of| format!("    flags::{of}(1);\n"));
     let main = format!("mod flags;\n\nfn main() {{\n{}}}\n", uses.concat());
+    let public = FILES[1].2.replace("\nfn ", "\npub fn ");
+    f.edit("src/flags.rs", &public);
     f.edit("src/main.rs", &main);
     f.details();
     f.select("src/flags.rs");
@@ -724,7 +728,11 @@ fn the_other_entries_open_the_outline_too() {
     assert_eq!(f.path(), "src/flags.rs");
     let file = f.app.doc.document.pos.file;
     assert_eq!(f.app.tree.item(), Some(Item::File(file)));
-    assert!(f.screen().contains("M flags ← main"), "{}", f.screen());
+    assert!(
+        f.screen().contains("M flags ← 1 use: main"),
+        "{}",
+        f.screen()
+    );
 
     f.press(Key::Backspace);
     f.select(" more ");
@@ -844,7 +852,8 @@ fn a_reviews_overview_starts_with_its_title_and_description() {
     assert!(rows[1].contains("THE AUTHORS SAY  review 7"), "{shown}");
     assert!(rows[2].contains("Spell out five"), "{shown}");
     assert!(rows[3].contains("Spells out five."), "{shown}");
-    assert!(rows[4].contains("The count was off by one."), "{shown}");
+    assert!(rows[4].trim_matches(['│', ' ']).is_empty(), "{shown}");
+    assert!(rows[5].contains("The count was off by one."), "{shown}");
     // The page of comments isn't one of the files.
     esc(&mut app);
     esc(&mut app);
@@ -968,7 +977,7 @@ fn other_keys_work_over_the_overview() {
     f.keys("B");
     assert!(f.app.overview_shown());
     let before = f.app.doc.document.pos;
-    for key in ['A', 'D', 'Y', 'x'] {
+    for key in ['U', 'D', 'Y', 'z'] {
         f.keys(&key.to_string());
         assert!(f.app.overview_shown(), "{key}");
         let said = f.status();

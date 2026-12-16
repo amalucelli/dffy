@@ -20,14 +20,14 @@ use std::sync::Arc;
 use dffy_core::bstr::BString;
 use dffy_core::outline::{Id, Place};
 use dffy_core::overview;
-use dffy_core::view::{Attributes, Side};
+use dffy_core::view::{Attributes, Side, Syntax};
 use dffy_graph::Drawing;
 
-use super::{Asked, Checks, Model, Purpose, Summed};
+use super::{Asked, Model, Purpose, Summed};
 use crate::columns::Columns as _;
 use crate::review::groups::looked::Looked;
 use crate::term::Grid;
-use crate::theme::{Role, Style, Theme};
+use crate::theme::{Ink, Role, Style, Theme};
 
 /// The most columns a line of prose takes.
 pub(super) const PROSE: usize = 100;
@@ -53,8 +53,6 @@ pub(in crate::tui) enum Spot {
     File(BString),
     /// A part, by its path.
     Part(BString),
-    /// A check, by its command.
-    Check(String),
     /// The rest of what's said of the change.
     Words,
     /// What's plain from the change or worth a look, by what it's listed
@@ -87,8 +85,6 @@ pub(in crate::tui) enum Goes {
         side: Side,
         line: usize,
     },
-    /// What the check of this command printed.
-    Output(String),
     /// What's said of the change, whole ([`Page::words`]).
     Words,
     /// The whole outline.
@@ -120,7 +116,6 @@ pub(in crate::tui) struct Page {
     /// What an agent makes of the change.
     summed: Summed,
     asked: Option<Asked>,
-    checks: Option<Checks>,
     looked: Looked,
     /// The code changed since the places were found, and they're found
     /// again.
@@ -132,22 +127,12 @@ pub(in crate::tui) struct Page {
     selected: Option<(Kind, Spot)>,
     chosen: bool,
     scroll: usize,
-    /// What's scrolled to on the next frame.
-    to: Option<To>,
-    /// [`Laid::question`] was on screen, to its last row, and
-    /// [`Laid::notice`] is.
-    question_seen: bool,
+    /// The selected entry is scrolled to on the next frame.
+    to_selected: bool,
+    /// All of [`Laid::notice`] is on screen.
     notice_seen: bool,
     plan: Option<Plan>,
     laid: Option<Laid>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum To {
-    /// The selected entry.
-    Selected,
-    /// The question whether to run the checks.
-    Question,
 }
 
 /// What a page of some size has where.
@@ -173,8 +158,6 @@ struct Laid {
     map: Option<Map>,
     /// The map's rows as they are while the part at this index is selected.
     lit: Option<(usize, Vec<Row>)>,
-    /// Where the question whether to run the checks is.
-    question: Option<Range<usize>>,
     /// Where it's said how the user's prompts are kept.
     notice: Option<Range<usize>>,
 }
@@ -190,7 +173,6 @@ struct Map {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     What,
-    Checks,
     Look,
     Sure,
     Breaks,
@@ -222,8 +204,7 @@ struct Block {
     /// Their rows are the block's, as those of the map are.
     entries: Vec<Entry>,
     map: Option<Map>,
-    /// [`Laid::question`] and [`Laid::notice`].
-    question: Option<Range<usize>>,
+    /// [`Laid::notice`].
     notice: Option<Range<usize>>,
 }
 
@@ -235,6 +216,26 @@ struct Piece {
     text: String,
     role: Role,
     bold: bool,
+    /// Inline code, colored as a comment's is.
+    code: bool,
+}
+
+impl Piece {
+    fn style(&self, theme: &Theme) -> Style {
+        let mut style = if self.code {
+            theme.ink_style(Ink {
+                role: self.role,
+                syntax: Some(Syntax::String),
+                attributes: Attributes::NONE,
+            })
+        } else {
+            theme.style(self.role)
+        };
+        if self.bold {
+            style.attributes |= Attributes::BOLD;
+        }
+        style
+    }
 }
 
 /// Something to select.
@@ -254,6 +255,7 @@ fn piece(text: impl Into<String>, role: Role) -> Piece {
         text: text.into(),
         role,
         bold: false,
+        code: false,
     }
 }
 
@@ -338,29 +340,7 @@ impl Page {
         }
     }
 
-    /// Takes what the checks say, `None` before that's read. The question
-    /// whether to run them is scrolled to.
-    pub(in crate::tui) fn set_checks(&mut self, checks: Option<Checks>) {
-        if self.checks != checks {
-            let asks = |of: &Option<Checks>| of.as_ref().is_some_and(|of| of.asking.is_some());
-            let asking = asks(&checks) && !asks(&self.checks);
-            self.checks = checks;
-            self.remake();
-            if asking {
-                self.to = Some(To::Question);
-                self.question_seen = false;
-            }
-        }
-    }
-
-    /// Whether all of the question whether to run the checks was on
-    /// screen.
-    pub(in crate::tui) fn question_seen(&self) -> bool {
-        self.question_seen
-    }
-
-    /// Whether how the user's prompts are kept is on screen, to its last
-    /// row.
+    /// Whether all of how the user's prompts are kept is on screen.
     pub(in crate::tui) fn notice_seen(&self) -> bool {
         self.notice_seen
     }
@@ -434,7 +414,7 @@ impl Page {
             self.selected = Some((Kind::Look, now[was.min(last)].clone()));
         }
         self.chosen = true;
-        self.to = Some(To::Selected);
+        self.to_selected = true;
     }
 
     /// How many rows there are below the screen.
@@ -454,7 +434,7 @@ impl Page {
 
     /// Where `enter` goes.
     pub(in crate::tui) fn goes(&self) -> Option<Goes> {
-        if self.decides() {
+        if self.on_board() {
             return self.decision_goes();
         }
         self.at().map(|at| self.entries()[at].goes.clone())
@@ -480,13 +460,13 @@ impl Page {
         if let Some(entry) = self.entries().get(at) {
             self.selected = Some((entry.section, entry.spot.clone()));
             self.chosen = true;
-            self.to = Some(To::Selected);
+            self.to_selected = true;
         }
     }
 
     /// Selects the entry `by` further, as far as there are any.
     pub(in crate::tui) fn step(&mut self, by: isize) {
-        if self.decides() {
+        if self.on_board() {
             return self.decisions_step(by);
         }
         let last = self.entries().len().saturating_sub(1);
@@ -498,7 +478,7 @@ impl Page {
     /// the last box that way, the entry before or after, or the one across
     /// in the page's other column.
     pub(in crate::tui) fn go(&mut self, way: Way) {
-        if self.decides() {
+        if self.on_board() {
             return self.decisions_go(way);
         }
         let step = match way {
@@ -547,7 +527,7 @@ impl Page {
     /// Selects the entry at column `x` of the page's row `y` on screen.
     /// Returns whether it was selected already.
     pub(in crate::tui) fn click(&mut self, x: usize, y: usize) -> bool {
-        if self.decides() {
+        if self.on_board() {
             return self.click_decisions(x, y);
         }
         let y = y + self.scroll;
@@ -556,7 +536,7 @@ impl Page {
         let again = at.is_some() && at == self.at();
         if let Some(at) = at {
             self.select(at);
-            self.to = None;
+            self.to_selected = false;
         }
         again
     }
@@ -564,7 +544,7 @@ impl Page {
     /// Scrolls the page by `rows` where it's longer than the screen, else
     /// selects another entry. The wheel is `at` a column and row.
     pub(in crate::tui) fn wheel(&mut self, rows: isize, at: (usize, usize)) {
-        if self.decides() {
+        if self.on_board() {
             return self.wheel_decisions(rows, at);
         }
         let longer = (self.laid.as_ref()).is_some_and(|laid| laid.rows.len() > laid.size.1);
@@ -598,6 +578,10 @@ impl Page {
         if width <= INDENT || height == 0 {
             return;
         }
+        if self.shows_map() {
+            self.draw_map_over(grid, (x, y), (width, height), theme);
+            return;
+        }
         if self.decides() {
             self.draw_decisions(grid, (x, y), (width, height), theme);
             return;
@@ -610,9 +594,7 @@ impl Page {
             let before = start(self);
             self.laid = Some(self.lay(&plan, height));
             self.plan = Some(plan);
-            if resized {
-                self.to.get_or_insert(To::Selected);
-            }
+            self.to_selected |= resized;
             // The selected entry stays where it is on screen.
             if let (Some(before), Some(now)) = (before, start(self))
                 && self.scroll > 0
@@ -623,7 +605,7 @@ impl Page {
         }
         if self.at().is_none() {
             let mut entries = self.entries().iter();
-            let first = entries.find(|of| !matches!(of.section, Kind::What | Kind::Checks));
+            let first = entries.find(|of| of.section != Kind::What);
             let first = first.or_else(|| self.entries().first());
             self.selected = first.map(|entry| (entry.section, entry.spot.clone()));
             self.chosen = false;
@@ -633,31 +615,26 @@ impl Page {
         let Some(laid) = &self.laid else {
             return;
         };
-        let to = match self.to.take() {
+        let to = match std::mem::take(&mut self.to_selected) {
             // The first entry shows what's above it.
-            Some(To::Selected) if at == Some(0) => Some(0..laid.entries[0].rows.end),
-            Some(To::Selected) => at.map(|at| laid.entries[at].rows.clone()),
-            Some(To::Question) => laid.question.clone(),
-            None => None,
+            true if at == Some(0) => Some(0..laid.entries[0].rows.end),
+            true => at.map(|at| laid.entries[at].rows.clone()),
+            false => None,
         };
         if let Some(rows) = to {
             let bottom = rows.end.min(rows.start + height);
             self.scroll = (self.scroll).clamp(bottom.saturating_sub(height), rows.start);
         }
         self.scroll = (self.scroll).min(laid.rows.len().saturating_sub(height));
-        let last_shown = |rows: &Option<Range<usize>>| {
-            let on_screen = self.scroll..self.scroll + height;
-            rows.as_ref()
-                .is_some_and(|rows| rows.end > rows.start && on_screen.contains(&(rows.end - 1)))
-        };
-        self.question_seen |= last_shown(&laid.question);
-        self.notice_seen = last_shown(&laid.notice);
+        let on_screen = self.scroll..self.scroll + height;
+        self.notice_seen = laid.notice.as_ref().is_some_and(|rows| {
+            rows.end > rows.start
+                && on_screen.contains(&rows.start)
+                && on_screen.contains(&(rows.end - 1))
+        });
         let mut put = |pieces: &mut dyn Iterator<Item = &(usize, Piece)>, left, line| {
             for (column, piece) in pieces {
-                let mut style = theme.style(piece.role);
-                if piece.bold {
-                    style.attributes |= Attributes::BOLD;
-                }
+                let style = piece.style(theme);
                 grid.put_str(left + column, y + line, x + width, &piece.text, style);
             }
         };
@@ -739,7 +716,6 @@ impl Page {
             entries: block.entries,
             map: block.map,
             lit: None,
-            question: block.question,
             notice: block.notice,
         }
     }
@@ -824,7 +800,6 @@ fn column(sections: &[Section], height: usize) -> Block {
         out.rows.extend(block.rows);
         out.entries.extend(block.entries);
         out.map = out.map.or(block.map);
-        out.question = out.question.or(block.question);
         out.notice = out.notice.or(block.notice);
     }
     out
@@ -882,7 +857,7 @@ impl Block {
             by(&mut map.rows, down);
             by(&mut map.columns, right);
         }
-        for rows in [&mut self.question, &mut self.notice].into_iter().flatten() {
+        if let Some(rows) = &mut self.notice {
             by(rows, down);
         }
         self
@@ -898,7 +873,6 @@ impl Block {
         }
         self.entries.extend(other.entries);
         self.map = self.map.or(other.map);
-        self.question = self.question.or(other.question);
         self.notice = self.notice.or(other.notice);
         self
     }

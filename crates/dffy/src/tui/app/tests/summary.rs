@@ -3,6 +3,7 @@
 use super::overview::{FILES, Fixture, git};
 use super::support::*;
 use crate::plugin::agent::{Agent, Answer, Request, Said};
+use crate::plugin::review::CheckState;
 
 const QUESTION: &str = "enter: sends the change's 6 files twice to an agent, in a few minutes";
 
@@ -111,7 +112,7 @@ fn the_key_has_an_agent_read_the_change() {
     assert!(says.contains("READING  "), "{says}");
     assert!(says.contains("asking claude… thinking…"), "{says}");
     let status = f.status();
-    assert!(status.contains("esc stops it"), "{status}");
+    assert!(status.contains("x stops it"), "{status}");
     f.keys("R");
     let status = f.status();
     assert!(status.contains("still reading: asking claude…"), "{status}");
@@ -236,7 +237,6 @@ fn a_decision_says_which_reads_raised_it() {
 fn large(lines: [usize; 2]) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     git(dir.path(), &["init", "-q", "-b", "main"]);
-    git(dir.path(), &["config", "dffy.check", ""]);
     std::fs::write(dir.path().join("README.md"), "# demo\n").expect("write");
     git(dir.path(), &["add", "-A"]);
     git(dir.path(), &["commit", "-q", "-m", "first"]);
@@ -308,7 +308,6 @@ fn a_piece_keeps_its_reading_after_new_commits() {
     let dir = tempfile::tempdir().expect("tempdir");
     let d = dir.path();
     git(d, &["init", "-q", "-b", "main"]);
-    git(d, &["config", "dffy.check", ""]);
     std::fs::write(d.join("README.md"), "# demo\n").expect("write");
     git(d, &["add", "-A"]);
     git(d, &["commit", "-q", "-m", "first"]);
@@ -362,6 +361,63 @@ fn a_piece_keeps_its_reading_after_new_commits() {
     assert!(status.contains("sends piece 2 of 2"), "{status}");
 }
 
+/// A piece that gains a file keeps its reading: it shows its decisions,
+/// with what the user decided of them, and says it changed since it was
+/// read, in this viewer and the next.
+#[test]
+fn a_piece_that_gains_a_file_keeps_its_reading() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::write(d.join("README.md"), "# demo\n").expect("write");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "first"]);
+    git(d, &["tag", "base"]);
+    for (folder, lines) in [("core", 17_000), ("web", 16_000)] {
+        std::fs::create_dir(d.join(folder)).expect("mkdir");
+        std::fs::write(
+            d.join(folder).join("mod.rs"),
+            "pub fn f() {}\n".repeat(lines),
+        )
+        .expect("write");
+    }
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "large"]);
+    let dir = std::rc::Rc::new(dir);
+    let mut f = Fixture::open(std::rc::Rc::clone(&dir), &["base", "main"], (120, 40));
+    f.keys(":R");
+    f.press(Key::Enter);
+    let [(id, _), _] = f.asks().try_into().expect("two reads");
+    f.said(id, Said::Asking(claude()));
+    let answer = r#"{"summary":"Adds functions.","decisions":[{"stake":"API","says":"It breaks.","proof":[{"path":"core/mod.rs","lines":"1"}]}]}"#;
+    f.answered(id, answer);
+    f.keys("ja");
+    assert!(f.screen().contains("✓ accepted"), "{}", f.screen());
+
+    let d = dir.path();
+    std::fs::write(d.join("core/extra.rs"), "pub fn g() {}\n").expect("write");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "more"]);
+    for _ in 0..2 {
+        let mut f = Fixture::open(std::rc::Rc::clone(&dir), &["base", "main"], (120, 40));
+        f.keys(":");
+        let shown = f.screen();
+        assert!(
+            shown.contains("core      17,001   changed since read"),
+            "{shown}"
+        );
+        f.press(Key::Enter);
+        let shown = f.screen();
+        for text in ["piece 1 of 2 · core", "Adds functions.", "API  ✓ accepted"] {
+            assert!(shown.contains(text), "{text}:\n{shown}");
+        }
+        f.press(Key::Esc);
+        f.keys("R");
+        let status = f.status();
+        assert!(status.contains("sends piece 1 of 2, 2 files"), "{status}");
+    }
+}
+
 /// The list's headline sums its pieces up: what's worst of them, else that
 /// some aren't read, else that every piece is ready or is the user's call.
 #[test]
@@ -389,11 +445,10 @@ fn the_pieces_headline_sums_them_up() {
             "2 decisions before this can go in, in 2 pieces",
         ),
     ] {
-        let f = large([17_000, 16_000]);
-        git(f.dir.path(), &["config", "dffy.check", "test: make test"]);
-        let mut f = Fixture::open(f.dir, &[], (120, 40));
+        let mut f = large([17_000, 16_000]);
         if passed {
-            checks::pass_in(f.dir.path(), &f.dir.path().join(".git/state"));
+            f.review_with_checks();
+            f.ci(CheckState::Passed);
         }
         f.keys(":");
         assert!(f.screen().contains(" 2 PIECES "), "{}", f.screen());
@@ -437,8 +492,8 @@ fn the_question_says_what_a_run_would_drop() {
     std::fs::write(f.dir.path().join(".git/dffy/summaries.json"), file).expect("write");
     f.keys(":R");
     let status = f.status();
-    let drops = "drops kept results of 1 older change ($0.70)";
-    assert!(status.contains(drops), "{status}");
+    let drops = "drops kept results of 1 older change";
+    assert!(status.contains(drops) && !status.contains('$'), "{status}");
 }
 
 /// What one run reads has no pieces: the page is as it always was.
@@ -465,11 +520,13 @@ fn large_with_a_power() -> Fixture {
 }
 
 /// A piece's page says what dffy is sure of in the piece's files alone:
-/// their size and their facts. The checks are the whole change's, and say
-/// so.
+/// their size and their facts. The review's CI is the whole change's, and
+/// says so.
 #[test]
 fn a_pieces_page_is_of_its_own_files() {
     let mut f = large_with_a_power();
+    f.review_with_checks();
+    f.ci(CheckState::Passed);
     f.keys(":");
     f.press(Key::Enter);
     let shown = f.screen();
@@ -493,7 +550,8 @@ fn a_pieces_page_is_of_its_own_files() {
 }
 
 /// The list of pieces says what's strongest of each before it's read, and
-/// what a read of it would take where earlier runs here say.
+/// how long a read of it would take where earlier runs here say. What a run
+/// costs is in the details, of runs on an API key alone.
 #[test]
 fn the_pieces_list_says_what_each_has_and_would_take() {
     let f = large_with_a_power();
@@ -506,20 +564,37 @@ fn the_pieces_list_says_what_each_has_and_would_take() {
     assert!(screen.contains("1 new power"), "{screen}");
     assert!(!screen.contains("about "), "{screen}");
     // An earlier run: a minute and $2.00 for 10,000 lines, by 4 readers.
-    let kept = r#"{"key":"range 0","took":{"ms":60000,"agents":9,"cost":2000000,"whole_cost":true,"lines":10000,"readers":4}}"#;
-    let file = format!(
-        "{{\"version\":{},\"results\":[{kept}]}}\n",
-        crate::listed::VERSION
-    );
+    let file = |api_key: &str| {
+        let kept = format!(
+            r#"{{"key":"range 0","took":{{"ms":60000,"agents":9,"cost":2000000,"whole_cost":true{api_key},"lines":10000,"readers":4}}}}"#
+        );
+        format!(
+            "{{\"version\":{},\"results\":[{kept}]}}\n",
+            crate::listed::VERSION
+        )
+    };
+    let summaries = f.dir.path().join(".git/dffy/summaries.json");
     std::fs::create_dir_all(f.dir.path().join(".git/dffy")).expect("mkdir");
-    std::fs::write(f.dir.path().join(".git/dffy/summaries.json"), file).expect("write");
-    let mut f = Fixture::open(f.dir, &[], (140, 40));
-    let screen = shown(&mut f);
-    // 17,000 lines read by one reader, at 24ms a line, and $0.20 a 1,000.
-    assert!(screen.contains("about 7m · $3"), "{screen}");
-    f.press(Key::Tab);
-    let screen = f.screen();
-    assert!(screen.contains("from 1 earlier run here"), "{screen}");
+    for api_key in [false, true] {
+        let keyed = if api_key { r#","api_key":true"# } else { "" };
+        std::fs::write(&summaries, file(keyed)).expect("write");
+        let mut f = Fixture::open(std::rc::Rc::clone(&f.dir), &[], (140, 40));
+        let screen = shown(&mut f);
+        // 17,000 lines read by one reader, at 24ms a line.
+        assert!(screen.contains("a read: about 7m "), "{screen}");
+        assert!(!screen.contains('$'), "{screen}");
+        f.press(Key::Tab);
+        let screen = f.screen();
+        // A minute a reader for 2,500 lines.
+        assert!(
+            screen.contains("a read takes about 24s per 1,000 lines"),
+            "{screen}"
+        );
+        assert!(screen.contains("(1 run here)"), "{screen}");
+        // $0.20 for each 1,000 lines.
+        let cost = screen.contains("$0.20") && screen.contains("API prices");
+        assert_eq!((cost, screen.contains('$')), (api_key, api_key), "{screen}");
+    }
 }
 
 /// Pressed before the lines are counted, the key waits until it can say how
@@ -580,17 +655,20 @@ fn the_command_panel_has_the_change_read_on_the_page() {
     assert!(status.contains(QUESTION), "{status}");
 }
 
-/// `esc` on the page stops its run and stays there, what it still says
-/// ignored; again, it goes back.
+/// `esc` on the page goes back while its run goes on; `x` there stops it
+/// and stays, what it still says ignored.
 #[test]
-fn esc_on_the_page_stops_the_run() {
+fn x_on_the_page_stops_the_run_and_esc_goes_back() {
     let mut f = Fixture::new();
     f.keys(":");
     let id = f.ask();
     f.said(id, Said::Asking(claude()));
     let status = f.status();
-    assert!(status.contains("· esc stops it ·"), "{status}");
+    assert!(status.contains("· x stops it · esc back"), "{status}");
     f.press(Key::Esc);
+    assert!(!f.app.overview_shown() && f.app.grouping.busy());
+    f.keys(":");
+    f.keys("x");
     assert!(f.status().contains("stopped asking claude"));
     assert_eq!(f.app.take_agent_work(), (vec![], vec![id, twin(id)]));
     assert!(f.app.overview_shown());
@@ -598,6 +676,33 @@ fn esc_on_the_page_stops_the_run() {
     assert!(f.says().contains("NOT READ YET"), "{}", f.says());
     f.press(Key::Esc);
     assert!(!f.app.overview_shown());
+}
+
+/// Off the page, `esc` backs out in the left panel and the diff as it
+/// does with no run, and the run goes on; `ctrl+x` stops it there.
+#[test]
+fn off_the_page_esc_leaves_the_run_and_ctrl_x_stops_it() {
+    for pane in [Pane::Tree, Pane::Diff] {
+        let mut f = Fixture::new();
+        f.keys(":");
+        let id = f.ask();
+        f.said(id, Said::Asking(claude()));
+        f.press(Key::Esc);
+        if f.app.pane != pane {
+            f.press(Key::Tab);
+        }
+        assert_eq!(f.app.pane, pane);
+        (f.app.message, f.app.dirty) = (None, true);
+        let status = f.status();
+        assert!(status.contains("ctrl+x stops it"), "{status}");
+        f.press(Key::Esc);
+        assert!(f.app.grouping.busy(), "{pane:?}");
+        assert_eq!(f.app.pane, Pane::Diff, "out of the tree, as with no run");
+        ctrl(&mut f.app, 'x');
+        f.settle();
+        assert!(f.status().contains("stopped asking claude"), "{pane:?}");
+        assert_eq!(f.app.take_agent_work(), (vec![], vec![id, twin(id)]));
+    }
 }
 
 /// A run goes on with the page closed, and the status bar has where it is.
@@ -610,7 +715,7 @@ fn a_run_goes_on_past_the_page() {
     f.keys("q");
     let status = f.status();
     assert!(
-        status.contains("reading: asking claude… · esc stops it"),
+        status.contains("reading: asking claude… · ctrl+x stops it"),
         "{status}"
     );
     f.answered(id, ANSWER);
@@ -818,8 +923,8 @@ fn the_outline_alone_reads_no_summary() {
     assert!(!f.status().contains("summaries.json"), "{}", f.status());
 }
 
-/// The groups' run goes on under the page, whose key says so, and `esc`
-/// there goes back.
+/// The groups' run goes on under the page, whose key says so and that `x`
+/// stops it, and `esc` there goes back.
 #[test]
 fn a_run_of_the_groups_is_not_the_pages() {
     let mut f = Fixture::new();
@@ -831,8 +936,10 @@ fn a_run_of_the_groups_is_not_the_pages() {
     assert!(f.app.overview_shown());
     f.keys("R");
     let status = f.status();
-    assert!(status.contains("still sorting: asking claude…"), "{status}");
-    assert!(!status.contains("stops it"), "{status}");
+    assert!(
+        status.contains("still sorting: asking claude… · x stops it"),
+        "{status}"
+    );
     f.press(Key::Esc);
     assert!(!f.app.overview_shown() && f.app.grouping.busy());
 }

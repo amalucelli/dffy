@@ -114,7 +114,24 @@ fn two_decisions_of_a_run_are_two() {
     let sheet = f.sheet(&grouping);
     let here: Vec<&str> = sheet.decisions.iter().map(|of| &*of.says).collect();
     assert_eq!(here, ["The first, again.", "The second."]);
-    assert_eq!(sheet.notes, ["1 decision shown as one with another"]);
+    assert_eq!(sheet.merged, 1);
+    assert_eq!(sheet.notes, Vec::<String>::new());
+}
+
+/// What a read says again under the same title, in other words below it,
+/// is that one: only what the page lists beside the decision it went into
+/// counts as merged.
+#[test]
+fn only_what_is_listed_counts_as_merged() {
+    let f = Fixture::alike();
+    let mut grouping = Grouping::default();
+    let one = says("API", "2-3", "The first.");
+    let reworded = one.replace("It wraps.", "It wraps around.");
+    assert_ne!(one, reworded);
+    f.reads(&mut grouping, 1, &[SAYS, &one, &reworded, DONE]);
+    let sheet = f.sheet(&grouping);
+    assert_eq!(open(&sheet), ["The first."]);
+    assert_eq!((sheet.merged, sheet.notes), (0, Vec::<String>::new()));
 }
 
 /// What's plainly meant is read, however it's written.
@@ -192,7 +209,8 @@ fn what_cant_be_read_is_counted() {
 }
 
 /// What's taken back can be raised again, word for word, and one of several
-/// with the same at stake isn't taken back by that alone.
+/// with the same at stake isn't taken back by that alone. What it took back
+/// is kept by its title, to list.
 #[test]
 fn whats_taken_back_is_only_that() {
     let drop = r#"{"drop":"API"}"#;
@@ -200,18 +218,21 @@ fn whats_taken_back_is_only_that() {
         says("API", "2-3", "The first."),
         says("API", "8-9", "The second."),
     );
-    for (lines, left, notes) in [
-        (vec![&*one, drop, &one], vec!["The first."], vec![]),
-        (vec![&*one, drop], vec![], vec!["1 decision it took back"]),
+    let title = |says: &str| ("API".to_owned(), says.to_owned());
+    for (lines, left, notes, back) in [
+        (vec![&*one, drop, &one], vec!["The first."], vec![], vec![]),
+        (vec![&*one, drop], vec![], vec![], vec![title("The first.")]),
         (
             vec![&*one, &two, drop],
             vec!["The first.", "The second."],
             vec!["1 decision taken back, but not which"],
+            vec![],
         ),
         (
             vec![&*one, &two, r#"{"drop":"API","says":"the second"}"#],
             vec!["The first."],
-            vec!["1 decision it took back"],
+            vec![],
+            vec![title("The second.")],
         ),
     ] {
         let f = Fixture::alike();
@@ -224,9 +245,12 @@ fn whats_taken_back_is_only_that() {
         let all = lines.join("\n");
         grouping.heard(1, &format!("{all}\n\n"));
         taken(&mut grouping, 1, &lines[lines.len() - 2..].join("\n"), None);
-        let sheet = f.sheet(&grouping);
-        assert_eq!(open(&sheet), left, "{lines:?}");
-        assert_eq!(sheet.notes, notes, "{lines:?}");
+        for grouping in [&grouping, &f.opens()] {
+            let sheet = f.sheet(grouping);
+            assert_eq!(open(&sheet), left, "{lines:?}");
+            assert_eq!(sheet.notes, notes, "{lines:?}");
+            assert_eq!(sheet.withdrawn, back, "{lines:?}");
+        }
     }
 }
 
@@ -417,15 +441,16 @@ fn what_nobody_read_isnt_ready() {
         let sheet = f.sheet(&grouping);
         let read = sheet.read.expect("known").words();
         let expected = match how {
-            // What's in the prompt is given, and only sum.rs is opened.
+            // What's in the prompt is given, and only sum.rs, given too, is
+            // opened.
             As::Opened => {
                 let why = "dffy didn't see claude open 1 file";
                 assert_eq!(*sheet.unread, [path]);
-                assert_eq!(read, "1 file given · 1 opened · 1 unread", "{path}");
+                assert_eq!(read, "1 file in the prompt · 1 not read", "{path}");
                 Headline::YourCall(why.to_owned())
             }
             As::Sent => {
-                assert_eq!(read, "2 files given · 1 opened", "{path}");
+                assert_eq!(read, "2 files in the prompt", "{path}");
                 Headline::Ready
             }
             As::LeftOut(left_out) => {

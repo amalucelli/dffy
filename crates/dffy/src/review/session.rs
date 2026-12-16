@@ -49,8 +49,13 @@ pub(crate) enum Effect {
     Finished(String),
     /// Ask the plugin `request`; what it says comes back under `id`.
     Ask { id: u64, request: Request },
-    /// Ask the agent plugin `request`; what it says comes back under `id`.
-    Agent { id: u64, request: agent::Request },
+    /// Ask the agent plugin `request`, its agent running in `cwd`; what it
+    /// says comes back under `id`.
+    Agent {
+        id: u64,
+        request: agent::Request,
+        cwd: agent::Cwd,
+    },
     /// Tell the agent plugin to stop these asks.
     StopAgents(Vec<u64>),
     /// Show `range` when given, and `comments` when it's another file.
@@ -244,6 +249,17 @@ pub(crate) enum Standing {
     Unread,
     /// They're of another commit than what's shown, whatever they say.
     OtherCommit,
+}
+
+/// A review whose host has a newer head than the session's. The label is
+/// the plugin's words, for a frontend to escape as it draws them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Newer<'a> {
+    pub label: &'a str,
+    /// The session's head, and the newer one, as full ids where the plugin
+    /// gives them.
+    pub shown: &'a str,
+    pub head: &'a str,
 }
 
 /// What a review's host says of its checks, and of merging it. The host's
@@ -1444,16 +1460,28 @@ impl Reviewing {
     /// What the host of the review shown says that keeps it from going in,
     /// besides its checks and the user's own review, a few words each.
     pub(crate) fn held_back(&self) -> Vec<String> {
-        let Some(mode) = &self.mode else {
-            return Vec::new();
-        };
         let merge = self.host_says().and_then(|host| host.merge);
         let merge = merge.filter(|merge| !merge.can && !merge.waits);
         let merge = merge.map(|merge| merge.words);
+        let Some(mode) = &self.mode else {
+            return Vec::new();
+        };
         let checked = mode.checks.0.as_ref().map(|checks| &checks.head);
         let newer = mode.moved.is_some() || checked.is_some_and(|head| *head != mode.session.head);
         let newer = newer.then(|| format!("{} has newer commits than these", mode.label));
         merge.into_iter().chain(newer).collect()
+    }
+
+    /// The review open's head on its host, when the plugin pushed that it
+    /// moved from the session's. Checks that ran on another head don't say
+    /// so: until the host has run them again they may be of an older one.
+    pub(crate) fn newer(&self) -> Option<Newer<'_>> {
+        let mode = self.mode.as_ref()?;
+        Some(Newer {
+            label: &mode.label,
+            shown: &mode.session.head,
+            head: mode.moved.as_deref()?,
+        })
     }
 
     /// Before a `prepare`'s or `pull`'s word is read: the threads the

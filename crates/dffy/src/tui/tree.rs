@@ -133,9 +133,9 @@ impl Section {
         }
     }
 
-    /// The outline's section for the diff's file at `path`.
-    fn outlined(path: &BStr) -> Self {
-        match Group::of(path, crate::grammars()) {
+    /// The outline's section for files of `group`.
+    fn outlined(group: Group) -> Self {
+        match group {
             Group::Code => Self::Changed,
             Group::Tests => Self::Tests,
             Group::Docs => Self::Docs,
@@ -249,6 +249,8 @@ pub(super) enum Under {
     Change(Side, (usize, usize)),
     /// What the rest of the file's changes are under.
     More,
+    /// What the file's tests are under.
+    Tests,
     /// Why no changes are listed, or some may not be.
     Note,
 }
@@ -354,7 +356,7 @@ fn place_counts(
     .into_iter()
     .filter(|&(_, n, ..)| n > 0)
     .map(|(sign, n, digits, role, at)| {
-        let text = format!("{sign}{}", short(n, digits));
+        let text = short(sign, n, digits);
         let pad = (digits + 1).saturating_sub(text.chars().count());
         (text, role, at + pad)
     })
@@ -388,7 +390,7 @@ fn place_marks(
         .enumerate()
         .filter(|(_, (_, n))| *n > 0)
         .map(|(i, ((letter, role), n))| {
-            let text = format!("{letter}{}", short(n, MARK_COLUMNS - 1));
+            let text = short(letter, n, MARK_COLUMNS - 1);
             let pad = MARK_COLUMNS.saturating_sub(text.chars().count());
             (text, role, stats_x + i * MARK_COLUMNS + pad)
         })
@@ -455,6 +457,11 @@ fn draw_shown(
     let x = x + 2;
     let name = fit_right(&shown.name, end.saturating_sub(x + 1));
     let mut x = grid.put_str(x, line, end, &name, look.named(shown.name_role, dim)) + 1;
+    if let Some(gone) = &shown.gone {
+        let room = end.saturating_sub(x + 1);
+        let text = fit_right(gone, room);
+        x = grid.put_str(x, line, end, &text, look.style(Role::Removed, dim)) + 1;
+    }
     let container = shown.container.map(|c| escape(c.as_bytes()));
     let uses = shown.uses.clone();
     for text in [file, container, uses].into_iter().flatten() {
@@ -489,13 +496,25 @@ fn draw_legend(grid: &mut Grid, (x, line, end): (usize, usize, usize), theme: &T
     }
 }
 
-/// `n` within `digits` columns: in thousands or millions when it's longer.
-fn short(n: usize, digits: usize) -> String {
-    [(1, ""), (1000, "k"), (1_000_000, "M")]
-        .iter()
-        .map(|&(unit, suffix)| format!("{}{suffix}", n / unit))
-        .find(|text| text.len() <= digits)
-        .unwrap_or_else(|| "∞".to_owned())
+/// `prefix`, then `n` within `digits` columns: in thousands or millions when
+/// it's longer.
+fn short(prefix: char, n: usize, digits: usize) -> String {
+    use std::fmt::Write as _;
+    // Measured until one fits, then written once: every file row draws one
+    // or two of these each frame.
+    let width = |n: usize| n.checked_ilog10().map_or(1, |l| l as usize + 1);
+    let mut text = String::with_capacity(8);
+    text.push(prefix);
+    match [(1, ""), (1000, "k"), (1_000_000, "M")]
+        .into_iter()
+        .find(|&(unit, suffix)| width(n / unit) + suffix.len() <= digits)
+    {
+        Some((unit, suffix)) => {
+            let _ = write!(text, "{}{suffix}", n / unit);
+        }
+        None => text.push('∞'),
+    }
+    text
 }
 
 #[expect(
@@ -541,6 +560,9 @@ pub(super) struct Tree {
     page: Option<usize>,
     /// Each [`Section`]'s node, once it has a file.
     sections: [Option<usize>; 5],
+    /// By file, the outline's section it went in, of those the diff
+    /// lists: by its path until its outline is read.
+    placed: HashMap<usize, Section>,
     /// There are files outside the diff: the diff's go in a group too.
     grouped: bool,
     /// While the tree is the outline.
@@ -652,6 +674,7 @@ impl Default for Tree {
             only: None,
             page: None,
             sections: [None; 5],
+            placed: HashMap::new(),
             grouped: false,
             outline: None,
             at_old: (HashSet::new(), String::new()),
@@ -668,7 +691,9 @@ impl Tree {
     pub(super) fn insert(&mut self, file: usize, path: &[u8], section: Section) {
         let outlined = self.outline.is_some();
         let section = if outlined && section == Section::Changed {
-            Section::outlined(path.as_bstr())
+            let section = self.outlined_section(file, path.as_bstr());
+            self.placed.insert(file, section);
+            section
         } else {
             section
         };
@@ -842,13 +867,14 @@ impl Tree {
             } else if e.is_commit() {
                 self.insert_commit(i, &e.change().path);
             } else {
-                self.insert(i, &e.change().path, Section::of(e));
+                // Put back first: its outline says the section it goes in.
                 if !read.is_empty()
                     && let Some(outline) = &mut self.outline
                     && let Some(listed) = read.remove(&e.change().path)
                 {
                     outline.put(i, e, listed);
                 }
+                self.insert(i, &e.change().path, Section::of(e));
             }
         }
         self.stale = true;
@@ -888,6 +914,23 @@ impl Tree {
     /// Whether the tree is the outline.
     pub(super) fn outlined(&self) -> bool {
         self.outline.is_some()
+    }
+
+    /// The outline's section for the diff's file `file` at `path`: its
+    /// outline's group once that's read, which reads its content, else its
+    /// path's.
+    fn outlined_section(&self, file: usize, path: &BStr) -> Section {
+        let read = self
+            .outline
+            .as_ref()
+            .and_then(|outline| outline.group(file));
+        Section::outlined(read.unwrap_or_else(|| Group::of(path, crate::grammars())))
+    }
+
+    /// Whether the outline's file `file`, at `path`, is in another section
+    /// than its outline read since says: the tree is to be built again.
+    pub(super) fn misplaced(&self, file: usize, path: &BStr) -> bool {
+        (self.placed.get(&file)).is_some_and(|&was| was != self.outlined_section(file, path))
     }
 
     /// Makes the tree the outline, every file closed, or lists only files
@@ -1212,6 +1255,28 @@ impl Tree {
         true
     }
 
+    /// Closes the open "more" or tests' row selected, or the one whose
+    /// fold the row selected is in, its own row taking the selection.
+    /// False on any other row.
+    pub(super) fn close_fold(&mut self) -> bool {
+        if self.grouped() {
+            return false;
+        }
+        let Some((outline, file, line)) = self.selected_under() else {
+            return false;
+        };
+        let fold = outline.fold_of(file, line).unwrap_or(line);
+        if fold < line {
+            self.select(self.selected - (line - fold));
+        }
+        let closed = (self.outline.as_mut()).is_some_and(|o| o.close_fold(file, fold));
+        if closed {
+            self.stale = true;
+            self.refresh();
+        }
+        closed
+    }
+
     /// Whether `file` is in a folded group of the outline's.
     pub(super) fn folds_away(&mut self, file: usize) -> bool {
         self.refresh();
@@ -1228,6 +1293,15 @@ impl Tree {
     pub(super) fn toggle_rest(&mut self, file: usize) {
         if let Some(outline) = &mut self.outline {
             outline.toggle_rest(file);
+            self.stale = true;
+            self.refresh();
+        }
+    }
+
+    /// Opens or closes what's under the tests' row of `file`.
+    pub(super) fn toggle_tests(&mut self, file: usize) {
+        if let Some(outline) = &mut self.outline {
+            outline.toggle_tests(file);
             self.stale = true;
             self.refresh();
         }
@@ -2424,10 +2498,7 @@ impl Tree {
         } else if outline.unknown(*file) {
             last(NO_OUTLINE.to_owned(), Role::Dim)
         } else if outline.moved(*file) > 0 {
-            last(
-                format!("»{}", short(outline.moved(*file), MAX_DIGITS)),
-                Role::Moved,
-            )
+            last(short('»', outline.moved(*file), MAX_DIGITS), Role::Moved)
         } else {
             lines
         };

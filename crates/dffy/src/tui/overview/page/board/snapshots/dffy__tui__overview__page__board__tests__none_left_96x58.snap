@@ -14,6 +14,13 @@ expression: "shown(page, size).join(\"\\n\")"
   Database        ✓ accepted · Nobody can order while the migration runs
   Cost            ✓ accepted · Every look at the basket asks the parcel company for a price, wh…
 
+  SURE
+  1 table changed
+  Dependencies  3 files
+  Size          +26,217 -2,339 in 144 files
+
+  NOT KNOWN
+  whether it works, or is what you asked for
 
 
 
@@ -25,23 +32,20 @@ expression: "shown(page, size).join(\"\\n\")"
    enter  approve the review
 
 MAP                                          A ──▶ B: A imports B    + new  ~ changed  - removed
-  ┌───────────────────────┐  ┌────────────────────────┐
-  │      ~ tui/tree       │  │       ~ plugins        │
-  │ +3,154 -68 · 27 edits │  │ +59 -1,869 · 117 edits │
-  └─────┬───────────┬─────┘  └────────────┬───────────┘
-        │           │                     │
-        └───────┐   └─────┐           ┌───┘
-                │         │          new
-                │         ▼           ▼
-                │  ┌────────────────────────┐
-                │  │      ~ dffy-core       │
-                │  │ +2,760 -114 · 35 edits │
-                │  └────────────┬───────────┘
-                │               │
-                └───┐       ┌───┘
-                    ▼       ▼
-               ┌────────────────┐
-               │ + core/outline │
-               │  +2,378 · new  │
-               └────────────────┘
+  ┌───────────────────────┐  ┌──────────────────────┐
+  │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
+  └─────┬───────────┬─────┘  └───────────┬──────────┘
+        │           │                    │
+        └──────┐    └────┐           ┌───┘
+               │         │          new
+               │         ▼           ▼
+               │  ┌─────────────────────────┐
+               │  │ ~ dffy-core +2,760 -114 │
+               │  └────────────┬────────────┘
+               │               │
+               └─┐           ┌─┘
+                 ▼           ▼
+           ┌───────────────────────┐
+           │ + core/outline +2,378 │
+           └───────────────────────┘
   Select a part to see what it imports and what imports it.

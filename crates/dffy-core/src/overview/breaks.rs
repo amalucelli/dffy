@@ -85,7 +85,7 @@ impl Reading {
             };
             return Ok((outline, reading));
         }
-        let language = registry.detect(path, b"").map_or("", Language::reads_as);
+        let language = registry.detect(path, b"").map_or("", Language::name);
         let marks = || {
             let items = outline.items.iter().filter(|item| !item.test);
             items.filter_map(|item| item.mark)

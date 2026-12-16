@@ -419,6 +419,16 @@ fn a_route_is_seen() {
             &["RouteAdded GET /api/users", "RouteAdded POST /api/users"],
         ),
         (
+            "app/og/route.tsx",
+            "export async function GET() {}\n",
+            &["RouteAdded GET /og"],
+        ),
+        (
+            "app/og/route.jsx",
+            "export async function GET() {}\n",
+            &["RouteAdded GET /og"],
+        ),
+        (
             "src/a.py",
             "@app.get(\"/a\")\ndef b():\n    pass\n\n@bp.route(\"/c\", methods=[\"POST\"])\ndef d():\n    pass\n\n@lru_cache(\"/e\")\ndef f():\n    client.get(\"/g\")\n",
             &["RouteAdded GET /a", "RouteAdded /c"],
@@ -526,6 +536,27 @@ fn what_runs_in_the_background_is_seen() {
             ],
         ),
     ]);
+}
+
+/// A name the file declares itself, as a React state setter, isn't the timer
+/// or the cookie it shadows. An import of one, or a `require` of it, is
+/// still one.
+#[test]
+fn a_power_the_file_declares_itself_is_not_seen() {
+    let tsx = "const [interval, setInterval] = useState('month');\nconst [cookie, setCookie] = useState('');\nsetInterval('year');\nsetCookie('a');\nconst id = window.setInterval(tick, 1000);\n";
+    assert_eq!(
+        powers("src/a.tsx", tsx),
+        ["Timed const id = window.setInterval(tick, 1000);"]
+    );
+    let declared = "function setInterval(a: number) {}\nsetInterval(1);\n";
+    assert_eq!(powers("src/a.ts", declared), [""; 0]);
+    let imported = "import { setInterval } from 'node:timers/promises';\nfor await (const a of setInterval(100)) {}\n";
+    assert_eq!(
+        powers("src/a.ts", imported),
+        ["Timed for await (const a of setInterval(100)) {}"]
+    );
+    let required = "const { setInterval } = require('node:timers');\nsetInterval(a, 100);\n";
+    assert_eq!(powers("src/a.js", required), ["Timed setInterval(a, 100);"]);
 }
 
 const REST: &str = "Ab3dE6gH9jK2mN5pQ8rT1vW4xY7zB0cD3fG6";

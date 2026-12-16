@@ -48,7 +48,11 @@ impl App {
         }
         // A run goes on: what it was sent is paid for.
         let note = match self.sorting_status() {
-            Some(sorting) => format!("the files · still {sorting} · esc stops it"),
+            Some(sorting) => {
+                let stops =
+                    (self.stops_it()).map_or_else(String::new, |stops| format!(" · {stops}"));
+                format!("the files · still {sorting}{stops}")
+            }
             None => "the files".to_owned(),
         };
         self.message(note);
@@ -166,6 +170,12 @@ impl App {
         }
         let entry = &self.doc.document.files()[file];
         self.dirty |= self.tree.outline_read(file, entry, read) && self.tree_shown;
+        // Its content may say it's tests, which its path doesn't.
+        let path = entry.change().path.as_ref();
+        if self.tree.misplaced(file, path) {
+            self.resort_tree();
+            self.dirty |= self.tree_shown;
+        }
     }
 
     /// `done` is of a file that changed since: if it's an outline, the file
@@ -206,10 +216,11 @@ impl App {
         }
     }
 
-    /// `enter` or a tap on `file`'s row: in the outline, opens it to its
-    /// changes when it has some and isn't open, else goes to it.
+    /// `enter` or a tap on `file`'s row, the one selected: in the outline,
+    /// opens it to its changes or closes it again, as a folder, else goes
+    /// to it.
     pub(super) fn open_file_row(&mut self, file: usize) {
-        if (self.tree).open_file(file, &self.doc.document.files()[file]) {
+        if (self.tree).open_file(file, &self.doc.document.files()[file]) || self.tree.close_file() {
             self.show_row(Item::File(file));
         } else {
             self.open(file);
@@ -239,6 +250,7 @@ impl App {
                 self.land_at(side, start..end, None);
             }
             Under::More => self.tree.toggle_rest(file),
+            Under::Tests => self.tree.toggle_tests(file),
             Under::Note => self.open(file),
         }
     }
@@ -255,7 +267,7 @@ impl App {
         let path = &self.doc.document.files()[file].change().path;
         let language = crate::grammars()
             .detect(path, b"")
-            .map_or("", Language::reads_as);
+            .map_or("", Language::name);
         let named = named_in_code(&name, language).map(str::to_owned);
         if named.is_none() {
             let name = escape(name.as_bytes());

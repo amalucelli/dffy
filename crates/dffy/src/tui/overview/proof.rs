@@ -62,8 +62,9 @@ struct Shown {
     emphasis: Vec<Emphasis>,
     /// Which lines of the hunk matter.
     marked: Vec<bool>,
-    /// The first of those, 1-based.
+    /// The first of those, 1-based, and the side it's on.
     line: usize,
+    side: Side,
     /// The function they're in, escaped.
     heading: String,
     /// How many more matter than are shown.
@@ -193,18 +194,19 @@ impl Shown {
                 }
                 let first = marked.iter().position(|&m| m).unwrap_or(0);
                 let first = &hunk.lines[first];
-                let line = 1 + match (first.kind, &diff.change.new) {
-                    (LineKind::Removed, _) | (_, None) => first.old,
-                    _ => first.new,
+                let (side, line) = match (first.kind, &diff.change.new) {
+                    (LineKind::Removed, _) | (_, None) => (Side::Old, first.old),
+                    _ => (Side::New, first.new),
                 };
                 Self {
+                    side,
+                    line: line + 1,
                     left: matters[shown.end..run.end].iter().filter(|&&m| m).count(),
                     heading: escape(heading.find(&diff.old, hunk.old_start)),
                     emphasis: Vec::new(),
                     syntax: HunkSyntax::default(),
                     diff: Arc::clone(diff),
                     marked,
-                    line,
                     hunk,
                 }
             })
@@ -263,7 +265,8 @@ fn sliced(whole: &Hunk, lines: Range<usize>) -> Hunk {
 #[derive(Debug, Default)]
 pub(crate) struct Proof {
     excerpts: Vec<Excerpt>,
-    laid: Option<(Layout, Laid)>,
+    /// As it was laid out, and which excerpt was open then.
+    laid: Option<(Layout, Option<usize>, Laid)>,
 }
 
 #[derive(Debug, Default)]
@@ -273,6 +276,11 @@ struct Laid {
     marked: Vec<bool>,
     /// The rows that say where what follows is.
     heads: Vec<usize>,
+    /// Of each row, the line of its file it's of, by path, side and number
+    /// from 1.
+    lines: Vec<Option<(String, Side, usize)>>,
+    /// Where each excerpt not laid out is.
+    folded: Vec<String>,
 }
 
 impl Proof {
@@ -283,9 +291,22 @@ impl Proof {
         }
     }
 
-    /// Lays it out in `width` columns as `layout` has the viewer's diff.
-    /// Returns how many rows it is.
-    pub(crate) fn lay(&mut self, layout: &Layout, width: usize) -> usize {
+    /// How many places of code it has, each of which [`Proof::lay`] can
+    /// have open.
+    pub(crate) fn excerpts(&self) -> usize {
+        self.excerpts.len()
+    }
+
+    /// Where each excerpt but the one open is, `path:line`, escaped, as
+    /// [`Proof::lay`] laid it out last.
+    pub(crate) fn folded(&self) -> &[String] {
+        self.laid.as_ref().map_or(&[], |(.., laid)| &laid.folded)
+    }
+
+    /// Lays it out in `width` columns as `layout` has the viewer's diff:
+    /// only the excerpt `open`, or with `None` all of them. Returns how
+    /// many rows it is.
+    pub(crate) fn lay(&mut self, layout: &Layout, width: usize, open: Option<usize>) -> usize {
         // One column of code: what matters is read down, and the pane is
         // narrower than the screen the diff's arrangement was chosen for.
         let layout = Layout {
@@ -297,30 +318,62 @@ impl Proof {
             one_sided: None,
             ..*layout
         };
-        if self.laid.as_ref().is_none_or(|(of, _)| *of != layout) {
+        let open = open.filter(|_| self.excerpts.len() > 1);
+        if (self.laid.as_ref()).is_none_or(|(of, was, _)| (*of, *was) != (layout, open)) {
             let mut laid = Laid::default();
-            for (i, excerpt) in self.excerpts.iter().enumerate() {
+            let (shown, folded): (Vec<_>, Vec<_>) = (self.excerpts.iter().enumerate())
+                .partition(|(i, _)| open.is_none_or(|open| open == *i));
+            laid.folded = folded
+                .into_iter()
+                .map(|(_, excerpt)| excerpt.place())
+                .collect();
+            for (i, (_, excerpt)) in shown.into_iter().enumerate() {
                 if i > 0 {
                     laid.canvas.end_line();
                 }
                 laid.heads.push(laid.canvas.len());
-                excerpt.lay(&layout, &mut laid);
+                excerpt.lay(&layout, &mut laid, open.map(|_| "▾ "));
                 laid.marked.resize(laid.canvas.len(), false);
+                laid.lines.resize(laid.canvas.len(), None);
             }
-            self.laid = Some((layout, laid));
+            self.laid = Some((layout, open, laid));
         }
-        self.laid.as_ref().map_or(0, |(_, laid)| laid.canvas.len())
+        self.laid.as_ref().map_or(0, |(.., laid)| laid.canvas.len())
     }
 
     /// The row to start at for the first lines that matter to show in
     /// `height` rows.
     pub(crate) fn start(&self, height: usize) -> usize {
-        let marked = self.laid.iter().flat_map(|(_, laid)| &laid.marked);
+        let marked = self.laid.iter().flat_map(|(.., laid)| &laid.marked);
         let before = marked.clone().take_while(|marked| !**marked).count();
         let first = marked.skip(before).take_while(|marked| **marked).count();
         (before + first)
             .saturating_sub(height)
             .min(before.saturating_sub(1))
+    }
+
+    /// Where excerpt `at` is: its file's path on its side, the side and the
+    /// first line of it that matters, from 1.
+    pub(crate) fn start_of(&self, at: usize) -> Option<(String, Side, usize)> {
+        let shown = self.excerpts.get(at)?.shown.as_ref().ok()?;
+        let change = &shown.diff.change;
+        let path = match shown.side {
+            Side::Old => change.old_path(),
+            Side::New => change.path.as_ref(),
+        };
+        Some((path.to_string(), shown.side, shown.line))
+    }
+
+    /// The line of its file that the `nth` row [`Proof::draw`] draws from
+    /// `top` is of: its path, side and number from 1. `None` for a row
+    /// that says where the code is.
+    pub(crate) fn line_at(&self, top: usize, nth: usize) -> Option<(&str, Side, usize)> {
+        let (.., laid) = self.laid.as_ref()?;
+        let head = laid.heads.iter().rev().find(|head| **head <= top);
+        let mut rows = (0..laid.canvas.len()).filter(|i| head == Some(i) || *i > top);
+        let row = rows.nth(nth)?;
+        let (path, side, line) = laid.lines.get(row)?.as_ref()?;
+        Some((path, *side, *line))
     }
 
     /// Draws the rows from `top` on of what [`Proof::lay`] laid out, in
@@ -333,7 +386,7 @@ impl Proof {
         (top, height): (usize, usize),
         theme: &Theme,
     ) {
-        let Some((_, laid)) = &self.laid else { return };
+        let Some((.., laid)) = &self.laid else { return };
         let head = laid.heads.iter().rev().find(|head| **head <= top);
         let rows = laid.canvas.rows().enumerate();
         let rows = rows.filter(|(i, _)| head == Some(i) || *i > top);
@@ -351,13 +404,26 @@ impl Proof {
 }
 
 impl Excerpt {
-    fn lay(&self, layout: &Layout, out: &mut Laid) {
+    /// `path:line`, escaped, or the path where it couldn't be read.
+    fn place(&self) -> String {
+        match &self.shown {
+            Ok(shown) => format!("{}:{}", self.path, shown.line),
+            Err(_) => self.path.clone(),
+        }
+    }
+
+    /// Lays it out: after `sign`, where it has one, its path and line, and
+    /// its code.
+    fn lay(&self, layout: &Layout, out: &mut Laid, sign: Option<&str>) {
         let c = &mut out.canvas;
         let width = layout.width.unwrap_or(80);
         let name = Ink {
             attributes: Attributes::BOLD,
             ..Role::FileHeader.into()
         };
+        let sign = sign.unwrap_or_default();
+        c.push(Role::Hint, sign);
+        let width = width.saturating_sub(sign.width());
         let shown = match &self.shown {
             Ok(shown) => shown,
             Err(why) => {
@@ -388,8 +454,17 @@ impl Excerpt {
                 diff_line(&shown.diff, line, state, emphasis, Some(&shown.syntax))
             };
             out.marked.resize(out.canvas.len(), false);
+            out.lines.resize(out.canvas.len(), None);
             layout.hunk_row(&header, view::Row::Line(i), row, &mut out.canvas);
             out.marked.resize(out.canvas.len(), *matters);
+            let line = &shown.hunk.lines[i];
+            let change = &shown.diff.change;
+            let at = match (line.kind, &change.new) {
+                (LineKind::Removed, _) | (_, None) => (change.old_path(), Side::Old, line.old),
+                _ => (change.path.as_ref(), Side::New, line.new),
+            };
+            let at = (at.0.to_string(), at.1, at.2 + 1);
+            out.lines.resize(out.canvas.len(), Some(at));
         }
         if shown.left > 0 {
             let words = format!("… {} more lines", shown.left);

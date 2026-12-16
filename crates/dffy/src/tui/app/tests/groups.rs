@@ -18,12 +18,12 @@ const FILES: [(&str, &str, &str); 4] = [
     (
         "src/flags.rs",
         "fn flags() {}\nfn gone() {}\n",
-        "fn flags(x: u8) {}\nfn early_flags() {}\n",
+        "fn flags(x: u8) {}\npub fn early_flags() {}\n",
     ),
     (
         "src/main.rs",
         "fn main() {}\n",
-        "use flags;\n\nfn main() {\n    early_flags();\n}\n",
+        "use flags;\n\nfn main() {\n    flags::early_flags();\n}\n",
     ),
     ("tests/api.rs", "fn api() {}\n", "fn api() { 1; }\n"),
 ];
@@ -380,7 +380,7 @@ fn the_key_has_an_agent_sort_the_outline() {
     f.settle();
     let (id, prompt) = f.confirm();
     assert!(
-        f.status().contains("sorting: asking… · esc stops it"),
+        f.status().contains("sorting: asking… · ctrl+x stops it"),
         "{}",
         f.status()
     );
@@ -395,7 +395,7 @@ fn the_key_has_an_agent_sort_the_outline() {
     f.key('`');
     let shown = f.status();
     assert!(
-        shown.contains("still sorting: asking claude… thinking… · esc stops it"),
+        shown.contains("still sorting: asking claude… thinking… · ctrl+x stops it"),
         "{shown}"
     );
     assert!(f.panel()[0].contains("Outline"));
@@ -443,7 +443,7 @@ fn every_change_is_in_a_group_or_not_sorted() {
             "claude · just now",
             "▼ high Read flags early (3)",
             "M flags flags.rs",
-            "A early_flags ← main",
+            "A early_flags ← 1 use: main",
             "b main main.rs",
             "▼ low Words (1)",
             "M README.md",
@@ -660,10 +660,11 @@ fn only_what_changed_leaves_its_group() {
     assert_eq!(held(&mut f).as_deref(), Some("early_flags"));
 }
 
-/// `esc` stops a run where nothing else is open, in the outline and in the
-/// diff, which the status bar says; what it still says is ignored.
+/// `ctrl+x` stops a run, in the outline and in the diff, which the status
+/// bar says; what it still says is ignored. `esc` in the outline leaves it,
+/// as with no run.
 #[test]
-fn esc_stops_the_run() {
+fn ctrl_x_stops_the_run() {
     for pane in [Pane::Tree, Pane::Diff] {
         let mut f = Fixture::new();
         let (id, prompt) = f.run();
@@ -673,17 +674,20 @@ fn esc_stops_the_run() {
         }
         let shown = f.status();
         assert!(
-            shown.contains("sorting: asking claude… · esc stops it"),
+            shown.contains("sorting: asking claude… · ctrl+x stops it"),
             "{shown}"
         );
-        f.press(Key::Esc);
+        if pane == Pane::Tree {
+            f.press(Key::Esc);
+            assert!(f.app.grouping.busy() && f.app.pane == Pane::Diff);
+            f.press(Key::Tab);
+        }
+        ctrl(&mut f.app, 'x');
         assert!(f.status().contains("stopped asking claude"));
         assert_eq!(f.app.take_agent_work(), (vec![], vec![id]));
         f.said(id, answered(&prompt, &[("All", "low", &["main"])], ""));
         assert!(f.panel()[0].contains("Outline"), "{:?}", f.panel());
         assert_eq!(f.app.pane, pane);
-        f.press(Key::Esc);
-        assert_eq!(f.app.pane, Pane::Diff);
     }
 }
 
@@ -701,13 +705,13 @@ fn the_key_that_stops_a_run_is_said_beside_the_rest() {
     f.app.message = None;
     let shown = f.status();
     assert!(
-        shown.contains("sorting · esc stops it · by name: used by main"),
+        shown.contains("sorting · ctrl+x stops it · used by main"),
         "{shown}"
     );
     f.key(':');
     let shown = f.status();
     assert!(
-        shown.contains("the files · still sorting: asking claude… · esc stops it"),
+        shown.contains("the files · still sorting: asking claude… · ctrl+x stops it"),
         "{shown}"
     );
     f.app.message = None;
@@ -721,7 +725,7 @@ fn the_key_that_stops_a_run_is_said_beside_the_rest() {
     f.app.resize(200, 24);
     let shown = f.status();
     assert!(
-        shown.contains("r reply") && shown.contains("sorting: asking claude… · esc stops it"),
+        shown.contains("r reply") && shown.contains("sorting: asking claude… · ctrl+x stops it"),
         "{shown}"
     );
     f.press(Key::Esc);
@@ -729,8 +733,10 @@ fn the_key_that_stops_a_run_is_said_beside_the_rest() {
     f.app.resize(60, 24);
     f.quiet();
     let shown = f.status();
-    assert!(shown.contains("esc stops it · sorting"), "{shown}");
+    assert!(shown.contains("ctrl+x stops it · sorting"), "{shown}");
     f.press(Key::Esc);
+    assert!(f.app.grouping.busy(), "esc stops no run");
+    ctrl(&mut f.app, 'x');
     assert!(!f.app.grouping.busy());
 }
 
@@ -1135,7 +1141,7 @@ fn the_filter_keeps_the_groups_changes_by_file() {
         f.rows()[2..],
         [
             "M flags flags.rs",
-            "A early_flags ← main",
+            "A early_flags ← 1 use: main",
             "b main main.rs",
             "▶ low Words (1)",
             "▶ Not sorted (3)",

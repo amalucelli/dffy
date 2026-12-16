@@ -49,10 +49,8 @@ pub(in crate::review::groups) struct Telling {
     /// By the part's number, from 0.
     pub(super) parts: HashMap<usize, Words>,
     pub(super) decisions: Vec<Raised>,
-    /// Those it took back, and how many others took the place of one that
-    /// said something else of the same lines.
+    /// Those it took back.
     pub(super) back: Vec<Raised>,
-    pub(super) merged: usize,
     /// It said so when it was done.
     decided: bool,
     pub(super) dropped: Dropped,
@@ -254,9 +252,14 @@ impl Telling {
         };
         self.back.retain(|of| !of.repeats(&raised));
         if let Some(was) = self.decisions.iter_mut().find(|was| was.repeats(&raised)) {
-            self.merged += usize::from(was.words() != raised.words());
+            let other = was.words() != raised.words();
             raised.id.clone_from(&was.id);
-            *was = raised;
+            let before = std::mem::replace(was, raised);
+            if other {
+                was.take_in(before);
+            } else {
+                was.merged = before.merged;
+            }
         } else if self.decisions.len() == MOST {
             self.dropped.extra += 1;
         } else {

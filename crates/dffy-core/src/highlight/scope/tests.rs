@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use crate::diff::Text;
 use crate::highlight::{CACHE_MIN_BYTES, FileSyntax, Highlighter, Registry, Source, parse};
@@ -11,7 +12,7 @@ static GRAMMARS: LazyLock<Registry> = LazyLock::new(Registry::builtin);
 fn scopes_of(lang: &str, source: &str) -> Scopes {
     let lang = GRAMMARS.named(lang).expect("a bundled language");
     let text = Text::new(source.into());
-    parse(lang, text.bytes())
+    parse(lang, text.bytes(), Duration::MAX)
         .expect("parses")
         .scopes(&text)
         .expect("a scope query")
@@ -65,7 +66,6 @@ fn every_bundled_scope_query_compiles() {
     assert_eq!(
         with,
         [
-            "astro",
             "c",
             "cpp",
             "go",
@@ -389,7 +389,7 @@ fn a_language_without_a_scope_query_has_none() {
     assert!(!toml.has_scopes());
     let text = Text::new(b"[a]\nb = 1\n".to_vec());
     assert!(
-        parse(toml, text.bytes())
+        parse(toml, text.bytes(), Duration::MAX)
             .expect("parses")
             .scopes(&text)
             .is_none()
@@ -407,7 +407,7 @@ fn a_parsed_sides_scopes_are_a_step_after_its_highlighting() {
         text: &text,
         id: None,
     };
-    let syntax = FileSyntax::new(&GRAMMARS, [side, side], &[], None, false);
+    let syntax = FileSyntax::new(&GRAMMARS, [side, side], &[], None, false, Duration::MAX);
     assert_eq!(syntax.scopes(), None);
     syntax.find_scopes(&text, &text);
     let fresh = scopes_of("rust", RUST);
@@ -419,7 +419,7 @@ fn a_parsed_sides_scopes_are_a_step_after_its_highlighting() {
         text: &toml,
         id: None,
     };
-    let syntax = FileSyntax::new(&GRAMMARS, [side, side], &[], None, false);
+    let syntax = FileSyntax::new(&GRAMMARS, [side, side], &[], None, false, Duration::MAX);
     assert_eq!(syntax.scopes(), Some([None, None]));
 }
 
@@ -444,7 +444,14 @@ fn a_cached_side_keeps_its_scopes() {
     let fresh = scopes_of("rust", std::str::from_utf8(text.bytes()).expect("utf-8"));
     assert_eq!(fresh.at(2), ["impl A", "fn f"]);
     for store in [true, false] {
-        let syntax = FileSyntax::new(&GRAMMARS, [side, side], &[], Some(&cache), store);
+        let syntax = FileSyntax::new(
+            &GRAMMARS,
+            [side, side],
+            &[],
+            Some(&cache),
+            store,
+            Duration::MAX,
+        );
         assert_eq!(
             syntax.scopes(),
             Some([Some(&fresh), Some(&fresh)]),
@@ -452,7 +459,7 @@ fn a_cached_side_keeps_its_scopes() {
         );
     }
     assert!(matches!(
-        Highlighter::for_side(&GRAMMARS, side, Some(&cache), false),
+        Highlighter::for_side(&GRAMMARS, side, Some(&cache), false, Duration::MAX),
         Some(Highlighter::Cached(cached)) if cached.1.is_some()
     ));
 }

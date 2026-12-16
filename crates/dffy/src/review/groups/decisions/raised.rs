@@ -46,6 +46,9 @@ pub(in crate::review::groups) struct Raised {
     /// One or more, some of it in what changes.
     pub proof: Vec<Pinned>,
     pub agreed: Agreed,
+    /// What else was raised in other words that shows as this, by what's at
+    /// stake and what it says.
+    pub merged: Vec<(String, String)>,
 }
 
 /// Which of a run's two reads raised a decision, and what the other said of
@@ -217,6 +220,7 @@ pub(in crate::review::groups) fn read(
         harm: harm(value).unwrap_or(UNSAID),
         proof,
         agreed: Agreed::default(),
+        merged: Vec::new(),
     };
     raised.id = format!("{:016x}", hash(raised.named().as_bytes()));
     Some(raised)
@@ -361,6 +365,14 @@ impl Raised {
             || (self.is_called(&other.stake) && self.file() == other.file())
     }
 
+    /// Whether an agent that puts them in order can say it's the same as
+    /// `other`: [`Raised::is_like`], or what's at stake is the same, whatever
+    /// code shows it, as one where something is kept and one that turns that
+    /// on.
+    pub(in crate::review::groups) fn may_be(&self, other: &Self) -> bool {
+        self.is_like(other) || self.is_called(&other.stake)
+    }
+
     /// Whether it's `other` said again in one run: what's at stake is the
     /// same, and they show some of the same lines of what changes.
     pub(in crate::review::groups) fn repeats(&self, other: &Self) -> bool {
@@ -412,7 +424,29 @@ impl Raised {
         }
         let against = self.agreed.against.as_deref();
         fields.extend(against.map(|says| ("against", kept::string(says))));
+        if !self.merged.is_empty() {
+            let merged = self.merged.iter().map(|(stake, says)| {
+                kept::object(vec![
+                    ("stake", kept::string(stake)),
+                    ("says", kept::string(says)),
+                ])
+            });
+            fields.push(("merged", Value::Array(merged.collect())));
+        }
         kept::object(fields)
+    }
+
+    /// Shows `other` as this: what it was raised as goes with it, but for
+    /// what this says itself or lists already.
+    pub(in crate::review::groups) fn take_in(&mut self, other: Self) {
+        let titles = std::iter::once((other.stake, other.says)).chain(other.merged);
+        for title in titles {
+            let own =
+                (title.0 == self.stake && title.1 == self.says) || self.merged.contains(&title);
+            if !own {
+                self.merged.push(title);
+            }
+        }
     }
 
     /// Whether it shows some of the same lines as `other`.
@@ -451,6 +485,11 @@ impl Raised {
                 against: kept::text(value, "against"),
                 twin: None,
             },
+            // One kept before these were says none.
+            merged: kept::list(value, "merged", |of| {
+                Some((kept::text(of, "stake")?, kept::text(of, "says")?))
+            })
+            .unwrap_or_default(),
         })
     }
 }

@@ -410,7 +410,7 @@ impl App {
         let answered = (after == OnSave::Ask)
             .then(|| root.as_deref().and_then(|r| self.answered_by(r)))
             .flatten();
-        // An ask keeps its thread focused, where `esc` stops it.
+        // An ask keeps its thread focused, where `stop_agent` stops it.
         let asks = match (&mention, after) {
             (_, OnSave::Keep) | (None, OnSave::Nothing | OnSave::Fix) => false,
             (Some(_), _) | (None, OnSave::Ask) => true,
@@ -793,13 +793,9 @@ impl App {
         deleting: bool,
     ) -> Result<Option<Action>, ()> {
         if (key, mods) == (Key::Esc, Mods::NONE) {
-            let thread = self.target_thread().ok_or(())?;
-            // An ask on it stops first, the selection ends alone, and the
-            // focus stays for the next `esc`.
-            if self.asking.asking(&thread.root) {
-                let effects = self.asking.stop(Some(&thread.root));
-                return Ok(self.review_effects(effects));
-            }
+            self.target_thread().ok_or(())?;
+            // The selection ends alone, and the focus stays for the next
+            // `esc`. An ask on it goes on: stopping it has a key of its own.
             if self.doc.comment_selection.take().is_none() {
                 self.doc.set_focus(None);
             }
@@ -1369,7 +1365,7 @@ impl App {
         (root, at): (&str, Option<model::At>),
         (agent, mention): (Option<String>, Option<String>),
     ) {
-        let made = match self.root_prompt(root, at) {
+        let made = match self.root_prompt(root, at, false) {
             Some(Ok(made)) => made,
             Some(Err(why)) => {
                 self.message(why);
@@ -1403,11 +1399,13 @@ impl App {
 
     /// The thread with first comment `root`, shown `at`, as a prompt; without
     /// `at`, where the diff shows it, or for one just written and not placed
-    /// yet, on its own lines.
-    fn root_prompt(
+    /// yet, on its own lines. With `copied`, for an agent that reads a copy
+    /// of the change rather than the working tree.
+    pub(super) fn root_prompt(
         &self,
         root: &str,
         at: Option<model::At>,
+        copied: bool,
     ) -> Option<Result<prompt::Prompt, &'static str>> {
         let placed = (self.doc.threads().iter()).find(|t| t.root == root);
         let at = if let Some(at) = at.or_else(|| placed.map(|t| t.at.clone())) {
@@ -1426,7 +1424,7 @@ impl App {
                 None => model::At::File,
             }
         };
-        Some(self.thread_prompt(root, &at)?.map(|(made, _)| made))
+        Some(self.thread_prompt(root, &at, copied)?.map(|(made, _)| made))
     }
 
     /// `clear_resolved`: asks before deleting the resolved threads shown,

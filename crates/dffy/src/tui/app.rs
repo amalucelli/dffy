@@ -53,7 +53,7 @@ use dffy_core::git::{
 use dffy_core::highlight::Language;
 use dffy_core::watch::Notice;
 
-pub(crate) use deciding::{Errand, Found as FoundAsked, Wrote};
+pub(crate) use deciding::{Errand, Found as FoundAsked, Relation, Wrote, new_commits, relation};
 pub(crate) use groups::{Kept, Sorting, Then};
 pub(crate) use listeners::{HandTo, Listening};
 pub(crate) use opening::Found;
@@ -69,7 +69,6 @@ use super::tree::{self, Item, Tree};
 use super::view::{Doc, Hit};
 use super::worker::{Counted, Done, Job, PlaceJob, RenderJob};
 use super::{Event, view};
-use crate::checks;
 use crate::config::{
     self, Background, Config, Context, DefaultDiff, Indicators, ModifiedLines, StatusBar, TreeMode,
     View,
@@ -245,8 +244,6 @@ enum Confirmed {
     /// Have an agent sort the outline's changes, or sum them up: `enter`'s
     /// to answer, as [`Confirmed::Send`]'s.
     Sort { asked: groups::Asked, frame: u64 },
-    /// Run these checks: `enter`'s to answer, as [`Confirmed::Send`]'s.
-    Checks { ask: checks::Ask, frame: u64 },
 }
 
 /// A suggestion being applied: what's said of it once it is, and the
@@ -607,8 +604,6 @@ pub(crate) struct App {
     outline_pass: bool,
     /// The overview, from when it opens until the tree is the files again.
     overview: Option<Box<overview::Overview>>,
-    /// The user's checks, from the first overview on.
-    checks: Option<checks::Checks>,
     /// Where dffy keeps what it remembers.
     state: Option<PathBuf>,
     /// Work for the overview's page for the loop to take once a frame is
@@ -743,6 +738,13 @@ pub(crate) struct App {
     /// And that commit's tree: whether the code after a change is what's
     /// checked out.
     head_tree: Option<dffy_core::git::ObjectId>,
+    /// Where HEAD is from the head of the review shown, as last worked out,
+    /// of those two commits; `None` while that's under way.
+    relation: Option<([String; 2], Option<Relation>)>,
+    /// How many commits the review's newer head on its host has after the
+    /// head shown, of those two; `None` while that's counted, or when git
+    /// can't tell.
+    newer: Option<([String; 2], Option<usize>)>,
     /// The text box opened again after its save failed: `esc` now
     /// discards it.
     save_failed: bool,
@@ -956,7 +958,6 @@ impl App {
             outline_over: None,
             outline_pass: false,
             overview: None,
-            checks: None,
             state: None,
             errands: Vec::new(),
             tree_tap: None,
@@ -1010,6 +1011,8 @@ impl App {
             branch: None,
             head: None,
             head_tree: None,
+            relation: None,
+            newer: None,
             save_failed: false,
             switcher: None,
             tree_button: None,
@@ -1708,6 +1711,8 @@ impl App {
                 self.check_groups();
             }
             Event::Head { commit, tree } => (self.head, self.head_tree) = (commit, tree),
+            Event::Related { of, relation } => self.related(&of, relation),
+            Event::NewerCounted { of, count } => self.newer_counted(&of, count),
             Event::Checkpoint(latest) => self.checkpoint_read(latest),
             Event::Checkpointed { taken, handoff } => return self.checkpointed(taken, handoff),
             Event::Tick => return self.tick(),
@@ -1743,8 +1748,6 @@ impl App {
             Event::SortTaken { id, taken } => {
                 self.groups_taken(id, taken.map(|taken| *taken));
             }
-            Event::ChecksRead(look) => self.checks_read(*look),
-            Event::Checks(said) => self.checks_said(said),
             Event::Asked { diff, found, wrote } => self.asked_read(diff, found, wrote),
             Event::AgentLookedFor(found) => self.agent_looked_for(found),
             Event::Marked(kept) => self.marked(kept),
@@ -2197,17 +2200,12 @@ impl App {
     fn answer(&mut self, input: &Input, then: Confirmed, declined: &str) -> Option<Action> {
         let yes = match then {
             // An `enter` typed before the question showed isn't its answer.
-            Confirmed::Send { frame, .. }
-            | Confirmed::Sort { frame, .. }
-            | Confirmed::Checks { frame, .. }
+            Confirmed::Send { frame, .. } | Confirmed::Sort { frame, .. }
                 if frame == self.frame =>
             {
                 None
             }
-            Confirmed::Checks { .. } if !self.checks_seen() => None,
-            Confirmed::Send { .. } | Confirmed::Sort { .. } | Confirmed::Checks { .. } => {
-                Some(Key::Enter)
-            }
+            Confirmed::Send { .. } | Confirmed::Sort { .. } => Some(Key::Enter),
             Confirmed::Run(_) | Confirmed::Clear(_) => Some(Key::Char('y')),
         };
         if yes.is_none_or(|yes| *input != Input::Key(yes, Mods::NONE)) {
@@ -2219,7 +2217,6 @@ impl App {
             Confirmed::Clear(cleared) => self.cleared(cleared),
             Confirmed::Send { to, count, .. } => self.send_asked(&to, count),
             Confirmed::Sort { asked, .. } => self.sort_asked(asked),
-            Confirmed::Checks { ask, .. } => self.checks_agreed(ask),
         }
         None
     }
@@ -2276,9 +2273,6 @@ impl App {
         self.sort_unseen = None;
         if std::mem::take(&mut self.tip) {
             self.message = None;
-        }
-        if self.question_input(&input) {
-            return None;
         }
         if let Some((_, action, declined)) = self.confirm.take() {
             return self.answer(&input, action, declined);
@@ -2613,6 +2607,7 @@ impl App {
             | Act::OpenTerminal
             | Act::Help
             | Act::Leader
+            | Act::StopAgent
             | Act::Quit => return Ok(self.act(action)),
             _ => return Err(()),
         }
@@ -2636,15 +2631,19 @@ impl App {
             | Act::ShowOverview
             | Act::ShowOutline
             | Act::SortOutline => !self.piped,
-            Act::RunChecks
-            | Act::CopyMap
+            Act::CopyMap
+            | Act::ShowMap
             | Act::ReadChange
             | Act::AcceptDecision
-            | Act::AskAuthor
+            | Act::CommentDecision
+            | Act::AskAboutDecision
+            | Act::SuggestFix
             | Act::UndoDecision
             | Act::ShowDetails
             | Act::ScrollProofDown
             | Act::ScrollProofUp
+            | Act::NextProof
+            | Act::PrevProof
             | Act::SendFixes => self.overview_shown(),
             Act::ToggleAllFiles => self.snapshot(Side::New).is_ok(),
             Act::SendOpenThreads | Act::ConfirmSendOpenThreads => {
@@ -2672,13 +2671,7 @@ impl App {
         let half = (height / 2).max(1);
         let tree = self.pane == Pane::Tree;
         match action {
-            // Nothing else to back out of: the asks running stop, the one
-            // that sorts the outline or sums it up too.
-            Act::Cancel if !tree && (self.asking.busy() || self.grouping.busy()) => {
-                let mut effects = self.asking.stop(None);
-                effects.extend(self.stop_run());
-                return self.review_effects(effects);
-            }
+            Act::StopAgent => return self.stop_agent(),
             Act::AskAgent => return self.ask_agent(),
             Act::FixWithAgent => return self.fix_with_agent(),
             Act::SendOpenThreads => self.send_open_threads(),
@@ -2706,15 +2699,19 @@ impl App {
             Act::ShowOverview => self.toggle_overview(),
             Act::ShowOutline => self.toggle_outline(),
             Act::SortOutline => self.sort_outline(),
-            Act::RunChecks => self.run_checks(),
             Act::CopyMap => return self.copy_map(),
+            Act::ShowMap => self.show_map(),
             Act::ReadChange => self.read_change(),
             Act::AcceptDecision
-            | Act::AskAuthor
+            | Act::CommentDecision
+            | Act::AskAboutDecision
+            | Act::SuggestFix
             | Act::UndoDecision
             | Act::ShowDetails
             | Act::ScrollProofDown
-            | Act::ScrollProofUp => self.decide(action),
+            | Act::ScrollProofUp
+            | Act::NextProof
+            | Act::PrevProof => self.decide(action),
             Act::SendFixes => self.send_fixes_now(),
             // The all-files tree's version, from the tree.
             Act::CycleLayout if tree && self.all_files.is_some() && self.panel.is_none() => {
@@ -3603,7 +3600,7 @@ impl App {
     /// prompt for a coding agent.
     fn copy_prompt(&mut self) -> Option<Action> {
         let made = if let Some(thread) = self.target_thread() {
-            (self.thread_prompt(&thread.root, &thread.at))
+            (self.thread_prompt(&thread.root, &thread.at, false))
                 .map(|made| made.map(|(made, what)| (made, what.to_owned())))
         } else if self.doc.selection.is_some() {
             self.doc
@@ -3640,11 +3637,13 @@ impl App {
     }
 
     /// The thread with first comment `root`, shown `at`, as a prompt, on
-    /// its file's diff when it's loaded.
+    /// its file's diff when it's loaded, for an agent that reads the
+    /// working tree, or with `copied` a copy of the change.
     fn thread_prompt(
         &self,
         root: &str,
         at: &model::At,
+        copied: bool,
     ) -> Option<Result<(prompt::Prompt, &'static str), &'static str>> {
         let comments = self.comments.as_ref()?;
         let list = comments.thread(root);
@@ -3661,9 +3660,10 @@ impl App {
             prompt::Definitions::Found(file.map(model::line_scopes).unwrap_or_default());
         // A review opened by its id, as the changes to the working tree
         // check: the one plain `dffy` found is the branch checked out.
-        let elsewhere = (self.checkout())
-            .zip(self.head.as_ref())
-            .is_some_and(|(checkout, head)| *head != checkout.head);
+        let elsewhere = !copied
+            && (self.checkout())
+                .zip(self.head.as_ref())
+                .is_some_and(|(checkout, head)| *head != checkout.head);
         let made = prompt::thread(&list, at, diff.map(|d| &**d), definitions, elsewhere);
         Some(Ok((made, "a thread")))
     }
@@ -3747,7 +3747,7 @@ impl App {
                         | Item::Commit { open: true, .. }
                         | Item::Group { open: true, .. },
                     ) => self.tree.set_open(false),
-                    _ if self.tree.close_file() => {}
+                    _ if self.tree.close_fold() || self.tree.close_file() => {}
                     _ => self.tree.select_parent(),
                 }
                 None
@@ -3766,7 +3766,6 @@ impl App {
                 self.message("tree filter cleared");
                 None
             }
-            Act::Cancel if self.stop_sorting() => None,
             Act::Cancel if !self.side_tree() => {
                 self.show_tree(false);
                 None

@@ -11,6 +11,8 @@ use tree_sitter::{Node, Tree};
 use super::reader::{self, Above, Reader};
 use super::{Kind, hash};
 use crate::highlight::each_leaf;
+use crate::highlight::tested::{self, Marked};
+use crate::navigate::is_test as is_test_path;
 use crate::outline::{Group, hosts};
 use crate::view::Side;
 
@@ -54,7 +56,33 @@ struct Assert {
     words: Vec<u64>,
 }
 
-/// Whether the file at `path`, `text`, in `language`, may have tests.
+/// Whether `text`, in `language`, has the words of a test framework's
+/// marks ([`tested`]), and so is worth parsing for them.
+pub(super) fn may_mark(text: &[u8], language: &str) -> bool {
+    let marks: &[&str] = match language {
+        "csharp" => &["Fact", "Theory", "Test"],
+        "java" | "kotlin" => &[
+            "Test",
+            "org.junit",
+            "org.testng",
+            "kotlin.test",
+            "io.kotest",
+        ],
+        "swift" => &["Test", "Suite"],
+        "php" => &["TestCase"],
+        "scala" => &["Suite", "Spec", "org.scalatest", "munit"],
+        "elixir" => &["ExUnit.Case"],
+        "python" => &["pytest", "unittest"],
+        "javascript" | "typescript" | "tsx" => &["vitest", "@jest/globals", ":test"],
+        "ruby" => &["minitest", "test/unit", "rspec"],
+        "cpp" => &["gtest", "gmock", "catch", "boost/test"],
+        _ => &[],
+    };
+    marks.iter().any(|mark| text.contains_str(mark))
+}
+
+/// Whether the file at `path`, `text`, in `language` and of `group`, may
+/// have tests.
 pub(super) fn may_have(path: &BStr, text: &[u8], language: &str, group: Group) -> bool {
     match language {
         "rust" => [
@@ -177,19 +205,17 @@ fn other_test<'t>(reader: &Reader, node: Node<'t>, above: &Above<'t>) -> Option<
                 let mut children = node.children(&mut walk);
                 children.find(|of| of.kind() == "simple_identifier")
             })?;
-            let before = &reader.text.bytes()[node.start_byte()..name.start_byte()];
-            let has = |words: &[&str]| words.iter().any(|word| before.contains_str(word));
-            let named = reader.language == "swift" && reader.slice(name).starts_with(b"test");
-            skipped = has(&["@Disabled", "@Ignore", "[Ignore", "Skip =", "Skip="]);
-            let marks = [
-                "@Test",
-                "@ParameterizedTest",
-                "@RepeatedTest",
-                "[Test",
-                "[Fact",
-                "[Theory",
-            ];
-            (named || has(&marks)).then_some(name)?
+            // In a file of tests by its path, a class may inherit `XCTestCase`
+            // through another file's, which XCTest runs the same.
+            let xctest = reader.language == "swift"
+                && is_test_path(reader.path)
+                && reader.slice(name).starts_with(b"test");
+            match tested::marked(node, reader.text.bytes(), reader.language) {
+                Some(Marked::Test(test)) => skipped = test.skipped,
+                _ if xctest => {}
+                _ => return None,
+            }
+            name
         }
         ("php", "method_declaration") => {
             let name = name_of(node)?;
@@ -527,9 +553,20 @@ fn assert(reader: &Reader, node: Node) -> Option<Assert> {
         ],
     };
     let mut named = head.split(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+    // NUnit's and MSTest's classes of checks but `Assert`.
+    let classes: &[&[u8]] = match reader.language {
+        "csharp" => &[
+            b"ClassicAssert",
+            b"CollectionAssert",
+            b"StringAssert",
+            b"FileAssert",
+            b"DirectoryAssert",
+        ],
+        _ => &[],
+    };
     let is = named.any(|word| {
-        let word = word.to_ascii_lowercase();
-        words.iter().any(|of| word.starts_with(of.as_bytes()))
+        let lower = word.to_ascii_lowercase();
+        words.iter().any(|of| lower.starts_with(of.as_bytes())) || classes.contains(&word)
     });
     let not = match reader.language {
         "rust" => kind != "macro_invocation" && head.contains(&b'.'),
@@ -673,7 +710,9 @@ fn limits(reader: &Reader, node: Node) -> Vec<(usize, usize)> {
     let mut next = Some(node);
     while let Some(of) = next {
         let field = |name| of.child_by_field_name(name);
-        let called = field("function").or_else(|| field("macro"));
+        // Swift's calls and macros name what they call first.
+        let first = || of.named_child(0).filter(|_| reader.language == "swift");
+        let called = field("function").or_else(|| field("macro")).or_else(first);
         let given = field("arguments").or_else(|| of.child(of.child_count().saturating_sub(1)));
         if let (Some(called), Some(given)) = (called, given)
             && let Some(most) = limit(reader, reader.slice(called), given)
@@ -753,6 +792,33 @@ fn limit(reader: &Reader, called: &[u8], given: Node) -> Option<usize> {
             }
             of => of.first().is_some_and(u8::is_ascii_uppercase).then_some(2),
         },
+        // Swift Testing's and XCTest's.
+        "swift" => match name {
+            b"expect"
+            | b"require"
+            | b"XCTAssert"
+            | b"XCTAssertTrue"
+            | b"XCTAssertFalse"
+            | b"XCTAssertNil"
+            | b"XCTAssertNotNil"
+            | b"XCTAssertNoThrow"
+            | b"XCTAssertThrowsError" => Some(1),
+            _ if name.starts_with(b"XCTAssert") => Some(2),
+            _ => None,
+        },
+        // xUnit's, NUnit's and MSTest's.
+        "csharp"
+            if of
+                .strip_suffix(b".")
+                .is_some_and(|of| of.ends_with(b"Assert")) =>
+        {
+            match name {
+                b"True" | b"False" | b"Null" | b"NotNull" | b"Empty" | b"NotEmpty" | b"IsTrue"
+                | b"IsFalse" | b"IsNull" | b"IsNotNull" | b"IsEmpty" | b"IsNotEmpty" => Some(1),
+                b"AreEqual" | b"AreNotEqual" | b"AreSame" | b"AreNotSame" | b"That" => Some(2),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

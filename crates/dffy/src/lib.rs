@@ -3,7 +3,6 @@
 
 mod agents;
 mod asked;
-mod checks;
 mod cli;
 mod columns;
 mod config;
@@ -324,15 +323,13 @@ impl Ctx {
 }
 
 /// A hidden command dffy runs for itself, before any config is read: a
-/// plugin detached from the terminal, a check, the navigator helper, or
-/// dffyd's start.
+/// plugin detached from the terminal, the navigator helper, or dffyd's
+/// start.
 fn hidden() -> Option<ExitCode> {
     let mut raw = std::env::args_os();
     let first = raw.nth(1)?;
     if first == plugin::rpc::DETACH {
         Some(plugin::rpc::exec_detached(raw))
-    } else if first == checks::COMMAND {
-        Some(checks::serve(raw))
     } else if first == navigator::COMMAND {
         // `--build` says which build this is, for the tests that run it.
         if raw.next().is_some_and(|a| a == "--build") {

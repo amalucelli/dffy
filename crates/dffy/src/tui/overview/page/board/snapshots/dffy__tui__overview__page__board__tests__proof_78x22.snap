@@ -13,6 +13,7 @@ expression: "shown(page, size).join(\"\\n\")"
   Cost            Every look at the basket asks the parcel company for a
                   price, which costs a cent each time
 
+  ▸ what dffy is sure of: 3 facts
 
 
 
@@ -22,5 +23,4 @@ expression: "shown(page, size).join(\"\\n\")"
 
 
 
-
-   a  accept     f  fix it     c  ask the author     l  its code
+   a  accept   f  fix it   c  ask the author   l  its code

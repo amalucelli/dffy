@@ -27,18 +27,20 @@ use crate::diff::{Hunk, LineKind, Text};
 use crate::git::{FileDiff, Status};
 use crate::highlight::{
     self, Body, DefinitionKind, Language, Registry, Shape, Shapes, Skipped, TAGS_PARSE_BUDGET,
-    TagsError, TextHash, Twin, holds_value, is_function, is_type, shapes,
+    TagsError, TextHash, Twin, holds_value, is_function, is_type, shapes, tested,
 };
 use crate::navigate::{is_keyword, is_test, reexports};
 use crate::view::Side;
 
 mod declaration;
 pub(crate) mod digest;
+mod seen;
 mod uses;
 
 pub use declaration::Declaration;
 pub(crate) use declaration::{Uncut, Whole};
 pub use digest::{changed_lines, digest, item_digests};
+pub(crate) use seen::Seen;
 pub use uses::{
     Came, Codebase, Copied, MOST_ALIKE, Mentions, Moved, Reach, Reached, Risk, Silent, Silently,
     Unused, User, Uses,
@@ -61,7 +63,9 @@ pub enum Group {
 impl Group {
     /// The group of the file at `path`, by its name and its folders: it
     /// needs no content, so it's known as soon as the file is listed. A
-    /// script whose name doesn't say so is [`Group::Other`].
+    /// script whose name doesn't say so is [`Group::Other`]. Code whose
+    /// content shows it's tests is tests all the same, which its
+    /// [`Outline::group`] and [`Group::of_diff`] say.
     #[must_use]
     pub fn of(path: &BStr, registry: &Registry) -> Self {
         if is_test(path) {
@@ -74,6 +78,47 @@ impl Group {
             None if is_docs(path) => Self::Docs,
             None => Self::Other,
         }
+    }
+
+    /// Whether the file at `path` is code by its path that its content may
+    /// show to be tests: what [`Group::of_diff`] reads.
+    #[must_use]
+    pub fn may_be_tests(path: &BStr, registry: &Registry) -> bool {
+        let language = registry.detect(path, b"");
+        Self::of(path, registry) == Self::Code
+            && language.is_some_and(|of| of.has_tags() && tested::marks_tests(of.name()))
+    }
+
+    /// [`Outline::group`] of `diff`'s file, without the rest of its
+    /// outline. It parses the sides that may say so, which is work for a
+    /// worker thread.
+    #[must_use]
+    pub fn of_diff(diff: &FileDiff, registry: &Registry) -> Self {
+        let path: &BStr = diff.change.path.as_ref();
+        let group = Self::of(path, registry);
+        let unread = diff.binary
+            || diff.too_large
+            || diff.hunks.is_empty()
+            || diff.change.status == Status::Unmerged;
+        if group != Self::Code || unread {
+            return group;
+        }
+        let tests = |path: &BStr, text: &Text| {
+            let language = (registry.detect(path, text.bytes()))
+                .filter(|of| of.has_tags() && tested::marks_tests(of.name()));
+            let (Some(language), true) =
+                (language, text.bytes().len() <= highlight::MAX_TAGS_BYTES)
+            else {
+                return false;
+            };
+            let tree = highlight::parse_tree(language, text.bytes(), TAGS_PARSE_BUDGET, None);
+            tree.is_some_and(|tree| tested::has_tests(&tree, text.bytes(), language.name()))
+        };
+        let sides = [(diff.change.old_path(), &diff.old), (path, &diff.new)];
+        let marked = sides
+            .iter()
+            .any(|&(path, text)| !text.is_empty() && tests(path, text));
+        if marked { Self::Tests } else { group }
     }
 }
 
@@ -172,6 +217,13 @@ pub struct Item {
     /// Of a new function.
     twin: Option<Twin>,
     facts: Facts,
+    /// Where code may name it from.
+    seen: Seen,
+    /// The language has it given to other files: Rust's `pub`, a script's
+    /// export, Go's capitals.
+    exported: bool,
+    /// The modules and the types it's in, the outermost first, by name.
+    within: Box<[Box<str>]>,
 }
 
 impl Item {
@@ -362,7 +414,9 @@ pub enum Unlisted {
 /// The definitions a file's diff changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outline {
-    /// What the file is for.
+    /// What the file is for: [`Group::of`] its path, but code that a test
+    /// framework marks tests on either side of is [`Group::Tests`]
+    /// ([`highlight::tested`]).
     pub group: Group,
     /// Each with its members right after it, and otherwise in the file's
     /// order, a removed one where it was.
@@ -379,6 +433,10 @@ pub struct Outline {
     pub parse_errors: [bool; 2],
 }
 
+/// A comparison of a file's two sides that takes longer than this is
+/// abandoned.
+const COMPARE_BUDGET: Duration = TAGS_PARSE_BUDGET;
+
 impl Outline {
     /// The outline of `diff`'s file. It parses each side that has text, so
     /// it's work for a worker thread.
@@ -387,7 +445,23 @@ impl Outline {
     ///
     /// When the language's definitions query doesn't compile.
     pub fn of(diff: &FileDiff, registry: &Registry) -> Result<Self, TagsError> {
-        Self::within(diff, registry, TAGS_PARSE_BUDGET, TAGS_PARSE_BUDGET, None)
+        Self::within(diff, registry, TAGS_PARSE_BUDGET, COMPARE_BUDGET)
+    }
+
+    /// [`Outline::of`] with each side's read abandoned after `read` and
+    /// their comparison after `compare`, as [`Unlisted::TimedOut`].
+    /// [`Duration::MAX`] is no deadline.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outline::of`].
+    pub fn within(
+        diff: &FileDiff,
+        registry: &Registry,
+        read: Duration,
+        compare: Duration,
+    ) -> Result<Self, TagsError> {
+        Self::read(diff, registry, read, compare, None)
     }
 
     /// [`Outline::of`], with the declarations it changes and removes, in
@@ -402,15 +476,13 @@ impl Outline {
         registry: &Registry,
     ) -> Result<(Self, Vec<Uncut>), TagsError> {
         let mut declarations = Vec::new();
-        let budget = TAGS_PARSE_BUDGET;
-        let outline = Self::within(diff, registry, budget, budget, Some(&mut declarations))?;
+        let (read, compare) = (TAGS_PARSE_BUDGET, COMPARE_BUDGET);
+        let outline = Self::read(diff, registry, read, compare, Some(&mut declarations))?;
         Ok((outline, declarations))
     }
 
-    /// [`Outline::of`] with each side abandoned after `read` and their
-    /// comparison after `compare`, and the declarations added to
-    /// `declarations`.
-    fn within(
+    /// [`Outline::within`], with the declarations added to `declarations`.
+    fn read(
         diff: &FileDiff,
         registry: &Registry,
         read: Duration,
@@ -440,7 +512,10 @@ impl Outline {
         match Half::both(diff, registry, read)? {
             Ok([old, new]) => {
                 outline.parse_errors = [&old, &new].map(|half| !half.errors.is_empty());
-                let until = Instant::now() + compare;
+                if outline.group == Group::Code && (old.tests || new.tests) {
+                    outline.group = Group::Tests;
+                }
+                let until = Instant::now().checked_add(compare);
                 match Listing::of(&old, &new, &diff.hunks, outline.group, until, declarations) {
                     Some((items, outside)) => {
                         (outline.items, outline.outside) = (items, outside);
@@ -479,6 +554,8 @@ impl Outline {
 /// One side of a file, with its definitions.
 struct Half<'a> {
     side: Side,
+    /// The file's path on this side.
+    path: &'a BStr,
     text: &'a Text,
     language: Box<str>,
     shapes: Vec<Shape>,
@@ -486,6 +563,8 @@ struct Half<'a> {
     errors: Vec<Range<usize>>,
     /// The other side is in another language, which may define otherwise.
     mixed: bool,
+    /// [`Shapes::tests`].
+    tests: bool,
     /// The lines the diff changes, ascending.
     changed: Vec<usize>,
     /// By line, the same one on the other side, for a line the diff keeps.
@@ -499,18 +578,23 @@ impl<'a> Half<'a> {
         registry: &Registry,
         budget: Duration,
     ) -> Result<Result<[Self; 2], Unlisted>, TagsError> {
-        let half = |side, text: &'a Text| Self {
+        let half = |side, path: &'a BStr, text: &'a Text| Self {
             side,
+            path,
             text,
             language: "".into(),
             shapes: Vec::new(),
             errors: Vec::new(),
             mixed: false,
+            tests: false,
             changed: Vec::new(),
             kept: vec![None; text.len()],
         };
-        let mut halves = [half(Side::Old, &diff.old), half(Side::New, &diff.new)];
         let paths = [diff.change.old_path(), diff.change.path.as_ref()];
+        let mut halves = [
+            half(Side::Old, paths[0], &diff.old),
+            half(Side::New, paths[1], &diff.new),
+        ];
         let language = |text: &Text, path: &BStr| {
             (registry.detect(path, text.bytes())).filter(|lang| lang.has_tags())
         };
@@ -537,17 +621,21 @@ impl<'a> Half<'a> {
             let Some(lang) = lang.filter(|_| !half.text.is_empty()) else {
                 continue;
             };
-            half.language = lang.reads_as().into();
+            half.language = lang.name().into();
             // Only what's new is told the copies of.
             let anew = |lines: &Range<usize>| half.side == Side::New && half.has_all(lines);
             let found = shapes(lang, half.text.bytes(), lists(path, lang), &anew, budget)?;
-            let Shapes { shapes, errors } = match found {
+            let Shapes {
+                definitions: shapes,
+                errors,
+                tests,
+            } = match found {
                 Some(Ok(found)) => found,
                 Some(Err(Skipped::TooLarge)) => return Ok(Err(Unlisted::TooLarge)),
                 Some(Err(Skipped::TimedOut)) => return Ok(Err(Unlisted::TimedOut)),
                 None => return Ok(Err(Unlisted::NoLanguage)),
             };
-            (half.shapes, half.errors, half.mixed) = (shapes, errors, mixed);
+            (half.shapes, half.errors, half.mixed, half.tests) = (shapes, errors, mixed, tests);
         }
         let [old, new] = &mut halves;
         let mut keep = |o: usize, n: usize| {
@@ -741,6 +829,34 @@ impl<'a> Half<'a> {
         })
     }
 
+    /// By definition, where code may name it from.
+    fn sights(&self) -> Vec<Seen> {
+        let sides = seen::Sides::of(self);
+        let mut out = Vec::with_capacity(self.shapes.len());
+        for i in 0..self.shapes.len() {
+            let seen = seen::seen(self, &sides, &out, i);
+            out.push(seen);
+        }
+        out
+    }
+
+    /// The names of the modules and the types definition `i` is in, the
+    /// outermost first. Rust's types are no part of a path but for their
+    /// members, which [`Id::container`] names.
+    fn enclosing(&self, i: usize) -> Box<[Box<str>]> {
+        let around = std::iter::successors(self.shapes[i].around, |&a| self.shapes[a].around);
+        let rust = &*self.language == "rust";
+        let mut out: Vec<Box<str>> = around
+            .filter(|&a| {
+                let kind = self.shapes[a].kind;
+                kind == DefinitionKind::Module || (!rust && is_type(kind) && self.shapes[a].holds)
+            })
+            .map(|a| self.shapes[a].name.as_str().into())
+            .collect();
+        out.reverse();
+        out.into()
+    }
+
     /// By definition, a hash of the names of the types it's in, and one of
     /// those of its modules.
     fn within(&self) -> Vec<[u64; 2]> {
@@ -772,8 +888,8 @@ impl<'a> Half<'a> {
 /// grammar misread.
 fn lists(path: &BStr, lang: &Language) -> impl Fn(DefinitionKind, &str, bool) -> bool {
     let (reexports, header) = (reexports(path), is_header(path));
-    let c = matches!(lang.reads_as(), "c" | "cpp");
-    let language = lang.reads_as().to_owned();
+    let c = matches!(lang.name(), "c" | "cpp");
+    let language = lang.name().to_owned();
     move |kind, name, declares| {
         (reexports || kind != DefinitionKind::Reexport)
             && (header || !declares)
@@ -805,7 +921,7 @@ struct Pairs {
 
 impl Pairs {
     /// `None` once `until` comes.
-    fn new(old: &Half, new: &Half, until: Instant) -> Option<Self> {
+    fn new(old: &Half, new: &Half, until: Option<Instant>) -> Option<Self> {
         let mut pairs = Self {
             new: vec![None; old.shapes.len()],
             old: vec![None; new.shapes.len()],
@@ -904,7 +1020,7 @@ impl Pairs {
     fn by<K: Eq + Hash>(
         &mut self,
         (olds, news): (&[usize], &[usize]),
-        until: Instant,
+        until: Option<Instant>,
         old_key: impl Fn(usize) -> K,
         new_key: impl Fn(usize) -> K,
     ) -> Option<()> {
@@ -931,8 +1047,10 @@ impl Pairs {
 }
 
 /// `None` once `until` comes.
-fn in_time(until: Instant) -> Option<()> {
-    (Instant::now() < until).then_some(())
+fn in_time(until: Option<Instant>) -> Option<()> {
+    until
+        .is_none_or(|until| Instant::now() < until)
+        .then_some(())
 }
 
 /// Definitions of one name, kind and container, and the `more` of each:
@@ -965,8 +1083,8 @@ struct Listing<'a> {
     marks: Vec<Option<Mark>>,
     /// By old definition.
     removed: Vec<bool>,
-    /// When it's abandoned: each step says `None` then.
-    until: Instant,
+    /// When it's abandoned: each step says `None` then. `None` for never.
+    until: Option<Instant>,
 }
 
 /// A definition on a side, by index.
@@ -982,7 +1100,7 @@ impl<'a> Listing<'a> {
         new: &'a Half<'a>,
         hunks: &[Hunk],
         group: Group,
-        until: Instant,
+        until: Option<Instant>,
         declarations: Option<&mut Vec<Uncut>>,
     ) -> Option<(Vec<Item>, Vec<Place>)> {
         in_time(until)?;
@@ -1359,6 +1477,7 @@ impl<'a> Listing<'a> {
         for &at in order.iter().rev() {
             members.entry(listed[&at]).or_default().push(at);
         }
+        let sights = [self.old.sights(), self.new.sights()];
         let mut items: Vec<Item> = Vec::with_capacity(order.len());
         // The next ones last, each with its parent's index.
         let mut left: Vec<(At, Option<usize>)> = Vec::new();
@@ -1407,6 +1526,7 @@ impl<'a> Listing<'a> {
                 let new = (at.0 == Side::New).then_some((self.new, s));
                 out.push(Declaration::new(items.len(), old, new));
             }
+            let seen = sights[usize::from(at.0 == Side::New)][at.1];
             items.push(Item {
                 id: Id {
                     container: s.container.as_deref().map(Box::from),
@@ -1434,6 +1554,9 @@ impl<'a> Listing<'a> {
                     }
                     _ => Facts::of(s, half),
                 },
+                seen,
+                exported: seen::exports(half, s, seen),
+                within: half.enclosing(at.1),
             });
         }
         Some(items)

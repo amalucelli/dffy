@@ -16,6 +16,9 @@ pub(crate) struct Used {
     pub sent: Option<u64>,
     pub wrote: Option<u64>,
     pub usd: Option<f64>,
+    /// Whether it ran on an API key, so that `usd` is what that key is
+    /// charged, rather than a login to a plan; `None` when it doesn't say.
+    pub api_key: Option<bool>,
 }
 
 /// What an ask took, whose agent's program may run more than once.
@@ -61,6 +64,14 @@ impl Took {
             ("sent_tokens", json!(all(|used| used.sent))),
             ("wrote_tokens", json!(all(|used| used.wrote))),
             ("usd", json!(usd)),
+            (
+                "api_key",
+                if self.runs.iter().all(|used| used.api_key == Some(true)) {
+                    json!(true)
+                } else {
+                    Value::Null
+                },
+            ),
         ] {
             if !value.is_null() {
                 out[key] = value;

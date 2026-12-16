@@ -45,7 +45,13 @@ pub(crate) fn diff(path: &str, old: &str, new: &str) -> FileDiff {
 }
 
 fn outline(path: &str, old: &str, new: &str) -> Outline {
-    Outline::of(&diff(path, old, new), &GRAMMARS).expect("the query compiles")
+    Outline::within(
+        &diff(path, old, new),
+        &GRAMMARS,
+        Duration::MAX,
+        Duration::MAX,
+    )
+    .expect("the query compiles")
 }
 
 /// Each item as `mark kind name side lines`, `*` before those that show
@@ -93,28 +99,6 @@ fn show(outline: &Outline) -> String {
 
 fn shown(path: &str, old: &str, new: &str) -> String {
     show(&outline(path, old, new))
-}
-
-/// An Astro component lists what its script changes, at its lines in the
-/// file, and a changed line of its template is outside every definition.
-#[test]
-fn an_astro_component_lists_its_script() {
-    let old = "---\nfunction a() {\n  return 1;\n}\n---\n<p>{a()}</p>\n";
-    let new = "---\nfunction a() {\n  return 2;\n}\nconst b = 3;\n---\n<p>{a()} {b}</p>\n";
-    assert_eq!(
-        shown("src/pages/index.astro", old, new),
-        "  body function a +2-4
-  new constant b +5-5
-  outside -6-6 +7-7
-"
-    );
-    // Only the script is code that may not parse.
-    let errors = |new| outline("src/pages/index.astro", old, new).parse_errors;
-    assert_eq!(errors("---\nconst = ;\n---\n<p>{a()}</p>\n"), [false, true]);
-    assert_eq!(
-        errors("---\nconst a = 1;\n---\n<p {{ =</p>\n"),
-        [false, false]
-    );
 }
 
 /// A new enum with methods, its variants left to it, a function whose
@@ -810,7 +794,8 @@ fn edited(text: &str, (edit, a, b): (u8, usize, usize)) -> String {
 /// parent comes before its members, and the names used can be read.
 fn check(path: &str, old: &str, new: &str) {
     let diff = diff(path, old, new);
-    let outline = Outline::of(&diff, &GRAMMARS).expect("the query compiles");
+    let outline = Outline::within(&diff, &GRAMMARS, Duration::MAX, Duration::MAX)
+        .expect("the query compiles");
     drop(Mentions::of(&diff, &outline, &GRAMMARS));
     let what = format!("{path}:\n{old}---\n{new}---\n{}", show(&outline));
     let ids: FxHashSet<&Id> = outline.items.iter().map(|item| &item.id).collect();
@@ -828,7 +813,7 @@ fn check(path: &str, old: &str, new: &str) {
             text.bytes(),
             lists(path.into(), lang),
             &|_| false,
-            TAGS_PARSE_BUDGET,
+            Duration::MAX,
         )
         .expect("compiles")
         .expect("a tags query")
@@ -846,7 +831,7 @@ fn check(path: &str, old: &str, new: &str) {
         // Each with its item: by its place, or on the old side, whose
         // order the ids have, by its id.
         let mut met: FxHashMap<Id, u32> = FxHashMap::default();
-        let mut found: Vec<(Shape, Option<&Item>)> = (found.shapes.into_iter())
+        let mut found: Vec<(Shape, Option<&Item>)> = (found.definitions.into_iter())
             .map(|s| {
                 let mut id = Id {
                     container: s.container.as_deref().map(Box::from),
@@ -989,8 +974,7 @@ fn a_file_says_why_it_has_no_items() {
     assert_eq!(unlisted(&conflicted), Some(Unlisted::Conflicted));
     let slow = "int f(void) { return 1; }\n".repeat(4_000);
     let within = |diff: &FileDiff| {
-        Outline::within(diff, &GRAMMARS, Duration::ZERO, TAGS_PARSE_BUDGET, None)
-            .expect("the query compiles")
+        Outline::within(diff, &GRAMMARS, Duration::ZERO, Duration::MAX).expect("the query compiles")
     };
     let timed_out = within(&diff("a.c", &slow, "\n"));
     assert_eq!(timed_out.unlisted, Some(Unlisted::TimedOut));
@@ -1058,6 +1042,166 @@ fn a_files_group_is_known_from_its_path() {
     ] {
         assert_eq!(of(path), Group::Other, "{path}");
     }
+}
+
+/// Where a language's test tool says which code is a test by what's written
+/// on it, a file with a test is tests whatever its name, on either side. A
+/// mark in a comment or a string is none, and a language whose tests live
+/// in its code's files keeps them in its code.
+#[test]
+fn a_file_whose_code_marks_tests_is_tests() {
+    let tests = [
+        (
+            "App.Tests/FooTests.cs",
+            "public class FooTests {\n    [Fact]\n    public void A() { Assert.True(b); }\n}\n",
+        ),
+        (
+            "App.Tests/BarTests.cs",
+            "public class BarTests {\n    [Xunit.FactAttribute(Skip = \"x\")]\n    public void A() {}\n}\n",
+        ),
+        (
+            "App.Tests/Nunit.cs",
+            "namespace A;\npublic class B {\n    [TestCase(1)]\n    public void A(int a) {}\n}\n",
+        ),
+        (
+            "App.Tests/Issue.cs",
+            "#if !NET20\nusing System;\n#if DNXCORE50\nusing Xunit;\n#else\nusing NUnit.Framework;\n#endif\n\nnamespace A.Tests.Issues\n{\n    [TestFixture]\n    public class Issue : TestFixtureBase\n    {\n        [Test]\n        public void Test()\n        {\n        }\n    }\n}\n#endif\n",
+        ),
+        (
+            "App.Tests/Inner.cs",
+            "namespace A\n{\n    public class Inner : Base\n    {\n#if !NET20\n        public class Model\n        {\n            public int A { get; set; }\n        }\n#endif\n\n#if !PORTABLE\n        [Test]\n        public void Test()\n        {\n        }\n#endif\n    }\n}\n",
+        ),
+        (
+            "App.Tests/MsTest.cs",
+            "[TestClass]\npublic class B {\n    [TestMethod]\n    public void A() {}\n}\n",
+        ),
+        (
+            "AppTests/FooTests.swift",
+            "import XCTest\n\nfinal class FooTests: XCTestCase {\n    func helper() {}\n}\n",
+        ),
+        (
+            "AppTests/Bar.swift",
+            "import Testing\n\n@Test func a() {\n    #expect(b)\n}\n",
+        ),
+        (
+            "AppTests/Suite.swift",
+            "@Suite struct Checks {\n    let a = 1\n}\n",
+        ),
+        (
+            "src/integration/FooIT.java",
+            "class FooIT {\n  @org.junit.jupiter.api.Test\n  void a() {}\n}\n",
+        ),
+        (
+            "src/integration/Foo.kt",
+            "class Foo {\n  @Test\n  fun a() {}\n}\n",
+        ),
+        (
+            "app/Checks.php",
+            "<?php\nclass Checks extends \\PHPUnit\\Framework\\TestCase {\n  public function a() {}\n}\n",
+        ),
+        (
+            "src/Checks.scala",
+            "class Checks extends AnyFunSuite {\n  test(\"a\") {}\n}\n",
+        ),
+        (
+            "lib/checks.ex",
+            "defmodule Checks do\n  use ExUnit.Case, async: true\n\n  def a, do: 1\nend\n",
+        ),
+    ];
+    let code = [
+        (
+            "App/Foo.cs",
+            "public class Foo {\n    // [Fact]\n    [TestInitialize]\n    public void A() { B(\"[Fact]\"); }\n}\n",
+        ),
+        (
+            "App/Foo.swift",
+            "final class Foo: BaseTestCase {\n    func testA() {}\n}\n",
+        ),
+        (
+            "src/main/Foo.java",
+            "class Foo {\n  @Override\n  public String toString() { return \"@Test\"; }\n}\n",
+        ),
+        ("app/Model.php", "<?php\nclass Model extends Base {\n}\n"),
+        ("src/lib.rs", "#[test]\nfn a() {}\n"),
+    ];
+    are_tests(&tests, &code);
+}
+
+/// The group of `path`'s file from `old` to `new`, as its outline says it
+/// and as [`Group::of_diff`] does.
+fn group_of(path: &str, old: &str, new: &str) -> Group {
+    let diff = diff(path, old, new);
+    let outline = Outline::of(&diff, &GRAMMARS).expect("outlines");
+    assert_eq!(Group::of_diff(&diff, &GRAMMARS), outline.group, "{path}");
+    outline.group
+}
+
+/// That `tests` are tests, added or deleted, and `code` is code.
+fn are_tests(tests: &[(&str, &str)], code: &[(&str, &str)]) {
+    for &(path, text) in tests {
+        assert_eq!(group_of(path, "", text), Group::Tests, "{path}");
+        assert_eq!(group_of(path, text, ""), Group::Tests, "{path}, deleted");
+    }
+    for &(path, text) in code {
+        assert_eq!(group_of(path, "", text), Group::Code, "{path}");
+    }
+}
+
+/// Where a test file imports its framework, a file that imports a test
+/// framework's own module is tests: in Python, beside a function the
+/// framework runs. A module of another name, or a framework's own that's
+/// no test's, is none.
+#[test]
+fn a_file_that_imports_a_test_framework_is_tests() {
+    let tests = [
+        (
+            "AppTests/Helper.swift",
+            "import XCTest\n\nfinal class Helper: BaseTestCase {\n    func testA() {}\n}\n",
+        ),
+        (
+            "AppTests/Fixture.swift",
+            "@testable import App\nimport Testing\n\nstruct Fixture {\n    let a = 1\n}\n",
+        ),
+        (
+            "src/integration/Rules.java",
+            "import static org.junit.Assert.assertEquals;\n\nclass Rules {\n  void a() {}\n}\n",
+        ),
+        (
+            "src/integration/Checks.kt",
+            "import kotlin.test.assertEquals\n\nfun a() {}\n",
+        ),
+        (
+            "src/Fixture.scala",
+            "import munit.FunSuite\n\nobject Fixture {\n  def a = 1\n}\n",
+        ),
+        (
+            "lib/checks.py",
+            "import pytest\n\n\ndef test_a():\n    assert b()\n",
+        ),
+        (
+            "lib/cases.py",
+            "from unittest import TestCase\n\n\nclass A(TestCase):\n    def test_a(self):\n        pass\n",
+        ),
+        (
+            "src/sum.check.ts",
+            "import { it, expect } from 'vitest';\n\nit('a', () => {});\n",
+        ),
+        (
+            "lib/checks.rb",
+            "require \"minitest/autorun\"\n\nclass A < Minitest::Test\nend\n",
+        ),
+        ("src/sum.cc", "#include <gtest/gtest.h>\n\nTEST(A, B) {}\n"),
+    ];
+    let code = [
+        ("App/Run.swift", "import Foundation\n\nfunc testA() {}\n"),
+        // A plugin of pytest's, which has no test of its own.
+        ("lib/plugin.py", "import pytest\n\n\ndef run():\n    pass\n"),
+        (
+            "vitest.config.ts",
+            "import { defineConfig } from 'vitest/config';\n\nexport default defineConfig({});\n",
+        ),
+    ];
+    are_tests(&tests, &code);
 }
 
 /// The comments and attributes directly above a definition are its, and
@@ -1590,7 +1734,7 @@ fn many_names_in_one_statement_are_read() {
 #[test]
 fn comparing_the_sides_may_run_out_of_time() {
     let diff = diff("a.rs", "fn a() {}\n", "fn b() {}\n");
-    let outline = Outline::within(&diff, &GRAMMARS, TAGS_PARSE_BUDGET, Duration::ZERO, None)
+    let outline = Outline::within(&diff, &GRAMMARS, Duration::MAX, Duration::ZERO)
         .expect("the query compiles");
     assert_eq!(outline.unlisted, Some(Unlisted::TimedOut));
     assert!(outline.items.is_empty() && outline.outside.is_empty());

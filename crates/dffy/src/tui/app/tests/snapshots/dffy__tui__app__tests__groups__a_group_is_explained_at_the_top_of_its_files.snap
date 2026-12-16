@@ -17,7 +17,7 @@ expression: f.diff()
 1   -│ fn flags() {}                                                                 │
 2   -│ fn gone() {}                                                                  │
   1❯+│ fn flags(x: u8) {}                                                            │
-  2 +│ fn early_flags() {}                                                           │
+  2 +│ pub fn early_flags() {}                                                       │
                                                                                      │
                                                                                      │
                                                                                      │

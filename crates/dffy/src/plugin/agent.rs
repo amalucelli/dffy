@@ -111,6 +111,8 @@ pub(crate) struct Used {
     pub tokens: Option<usize>,
     /// In millionths of a dollar.
     pub cost: Option<usize>,
+    /// It ran on an API key, so `cost` is what that key is charged.
+    pub api_key: bool,
 }
 
 impl Used {
@@ -126,6 +128,7 @@ impl Used {
                 Some(Value::Number(usd)) => Value::Number((usd * 1e6).round()).as_usize(),
                 _ => None,
             },
+            api_key: took.get("api_key") == Some(&Value::Bool(true)),
         }
     }
 }

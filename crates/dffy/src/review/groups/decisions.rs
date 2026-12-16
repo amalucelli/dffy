@@ -23,10 +23,13 @@
 //!    run's steps ([`super`]), with [`super::Grouping::take_asks`] after
 //!    each, as several may read it.
 //! 5. On a decision's key: [`super::Grouping::accept`],
-//!    [`super::Grouping::fix`] or [`super::Grouping::ask_author`]. Each gives
-//!    a [`Deciding`] to do on another thread ([`Deciding::keep`]), unless one
-//!    is being done. What came of it goes to [`super::Grouping::decided`],
-//!    which gives the next one, and the thread to hand to an agent for a fix.
+//!    [`super::Grouping::fix`], [`super::Grouping::ask_author`],
+//!    [`super::Grouping::suggest_fix`], or, which decide nothing,
+//!    [`super::Grouping::note`] and [`super::Grouping::ask_agent`]. Each
+//!    gives a [`Deciding`] to do on another thread ([`Deciding::keep`]),
+//!    unless one is being done. What came of it goes to
+//!    [`super::Grouping::decided`], which gives the next one, and the thread
+//!    for an agent to write a change in or answer a question in.
 //!    Once that thread reached a session or an agent,
 //!    [`super::Grouping::sent`], which is kept the same way.
 //!    For a decision that's [`State::Fixing`] or [`State::Asked`] already,
@@ -96,6 +99,9 @@ pub(crate) struct Decision {
     pub before: Option<String>,
     /// Which of its run's two reads raised it.
     pub reads: Agreement,
+    /// What else was raised in other words that shows as it, by what's at
+    /// stake and what it says.
+    pub merged: Vec<(String, String)>,
     /// Of its code now, and of what it says: what the user decides is of
     /// both.
     digest: u64,
@@ -202,6 +208,9 @@ pub(crate) struct By {
     pub at: String,
     /// What that took.
     pub took: Option<Took>,
+    /// How many of its reads said all they would; `None` when that wasn't
+    /// counted.
+    pub reads: Option<usize>,
 }
 
 /// How many of the files it was to read an agent was sent whole, or dffy saw
@@ -211,55 +220,76 @@ pub(crate) struct Read {
     /// Either.
     pub opened: usize,
     pub of: usize,
-    /// How many it was given whole in a prompt, and how many dffy saw it
-    /// open, whether given or not; `None` of an answer kept before they
-    /// were counted apart.
+    /// How many it had whole in a prompt, and how many more dffy saw it
+    /// open; `None` of an answer kept before they were counted apart.
     pub apart: Option<[usize; 2]>,
 }
 
 impl Read {
-    /// `146 files given · 31 opened`, and how many were neither: what's in
-    /// a prompt is given, which isn't to say it's read.
+    /// `146 files in the prompt · 31 more opened`, and how many were
+    /// neither, `2 not read`: a file in a prompt isn't said to be read.
     pub(crate) fn words(self) -> String {
-        let Some([given, opened]) = self.apart else {
-            let of = thousands(self.of);
-            let s = if self.of == 1 { "" } else { "s" };
-            return format!("{} of {of} file{s} given or opened", thousands(self.opened));
-        };
-        let given = match given {
-            1 => "1 file given".to_owned(),
-            n => format!("{} files given", thousands(n)),
-        };
-        let mut out = format!("{given} · {} opened", thousands(opened));
+        if self.opened == 0 {
+            return format!("{} not read", files(self.of));
+        }
+        let mut out = self.parts(" · ");
         if self.opened < self.of {
-            let _ = write!(out, " · {} unread", thousands(self.of - self.opened));
+            let _ = write!(out, " · {} not read", thousands(self.of - self.opened));
         }
         out
     }
 
-    /// [`Read::so_far`] for a status bar: `12 given, 3 opened of 95`.
+    /// [`Read::so_far`] for a status bar: `12 in the prompt, 3 more opened,
+    /// of 95`.
     pub(crate) fn brief(self) -> String {
-        let of = thousands(self.of);
-        match self.apart {
-            Some([given, opened]) => {
-                let [given, opened] = [given, opened].map(thousands);
-                format!("{given} given, {opened} opened of {of}")
-            }
-            None => format!("{} given or opened of {of}", thousands(self.opened)),
-        }
+        format!("{}, of {}", self.parts(", "), thousands(self.of))
     }
 
-    /// While agents read: `12 given · 3 opened of 95 files`.
+    /// While agents read: `12 files in the prompt · 3 more opened, of 95`.
     pub(crate) fn so_far(self) -> String {
-        let s = if self.of == 1 { "" } else { "s" };
-        let of = format!("of {} file{s}", thousands(self.of));
+        format!("{}, of {}", self.parts(" · "), thousands(self.of))
+    }
+
+    /// How many were in the prompt and how many more opened, `between`
+    /// them.
+    fn parts(self, between: &str) -> String {
         match self.apart {
+            None => format!("{} in the prompt or opened", files(self.opened)),
+            Some([0, opened]) => format!("{} opened", files(opened)),
+            Some([given, 0]) => format!("{} in the prompt", files(given)),
             Some([given, opened]) => {
-                let [given, opened] = [given, opened].map(thousands);
-                format!("{given} given · {opened} opened {of}")
+                let opened = thousands(opened);
+                format!(
+                    "{} in the prompt{between}{opened} more opened",
+                    files(given)
+                )
             }
-            None => format!("{} given or opened {of}", thousands(self.opened)),
         }
+    }
+}
+
+/// `1 file`, `12 files`.
+fn files(n: usize) -> String {
+    format!("{} file{}", thousands(n), if n == 1 { "" } else { "s" })
+}
+
+impl Sheet {
+    /// `2 decisions merged into others`, when any are.
+    pub(crate) fn merged_words(&self) -> Option<String> {
+        let into = if self.merged == 1 {
+            "another"
+        } else {
+            "others"
+        };
+        let words = format!("{} merged into {into}", plural(self.merged, "decision"));
+        (self.merged > 0).then_some(words)
+    }
+
+    /// `1 decision withdrawn by claude`, when its agent took any back.
+    pub(crate) fn withdrawn_words(&self) -> Option<String> {
+        let by = self.by.as_ref()?;
+        let n = self.withdrawn.len();
+        (n > 0).then(|| format!("{} withdrawn by {}", plural(n, "decision"), by.agent))
     }
 }
 
@@ -288,8 +318,15 @@ pub(crate) struct Sheet {
     /// Those left first, then the others; the ones with most at stake first
     /// of each.
     pub decisions: Vec<Decision>,
+    /// Those that no longer apply, as their code is gone from the change,
+    /// as they were raised, the newest first: once each, however many runs
+    /// raised one, by its title or its places. Nothing is decided of them,
+    /// and they hold nothing back.
+    pub gone: Vec<Decision>,
     /// How many are left.
     pub left: usize,
+    /// An agent said what there is to decide, which may be nothing.
+    pub said: bool,
     /// The agent said only some of it: it reads still, or it ended early.
     pub partial: bool,
     /// Who said all this; `None` before an agent did.
@@ -303,9 +340,14 @@ pub(crate) struct Sheet {
     /// How many files changed since the agent answered; `None` until that's
     /// known.
     pub since: Option<usize>,
-    /// A few words each: what of the answer isn't used, and how many
-    /// decisions went with their code.
+    /// A few words each: what of the answer isn't used.
     pub notes: Vec<String>,
+    /// How many were raised again in other words and show with one of
+    /// `decisions`, as each of those lists them.
+    pub merged: usize,
+    /// What the agent raised and took back as it read on, by what's at
+    /// stake and what it said.
+    pub withdrawn: Vec<(String, String)>,
     pub next: Next,
     /// The threads of the fixes not handed over yet, by their first
     /// comments, of those that aren't resolved.
@@ -318,7 +360,7 @@ pub(crate) struct Around<'a> {
     /// What [`Settled::read`] said last, `None` until it did. One of another
     /// answer counts for nothing.
     pub settled: Option<&'a Settled>,
-    /// What every check says, the user's and a code host's.
+    /// What every check of the review's CI says.
     pub checks: &'a [Check],
     /// What else keeps it from being ready, a few words each: what its host
     /// says of it.
@@ -490,7 +532,10 @@ pub(super) fn sheet(
         count(&|state| matches!(state, State::Asked(root) if !is_answered(root, around.comments)));
     let to_send = unsent(&decisions, around.comments);
     let since = raised.and(settled).map(|settled| settled.files);
-    let gone = settled.map_or(0, |settled| settled.gone);
+    let earlier = summary.map_or(&[][..], Summary::gone).iter();
+    let earlier = earlier.map(|raised| settle::as_raised((raised, false)));
+    let gone = settled.map_or(&[][..], |settled| &settled.gone).iter();
+    let gone = once(gone.cloned().chain(earlier));
     let read = summary.and_then(Summary::read_files);
 
     let mut why = doubts(around.checks);
@@ -509,10 +554,9 @@ pub(super) fn sheet(
         let s = if asked == 1 { " isn't" } else { "s aren't" };
         why.push(format!("{asked} question{s} answered yet"));
     }
-    let mut notes: Vec<String> = (summary.iter())
+    let notes: Vec<String> = (summary.iter())
         .flat_map(|summary| summary.gaps().iter().chain(&summary.dropped).cloned())
         .collect();
-    notes.extend(gone_words(gone));
     let (sentence, more) = match summary.filter(|summary| !summary.text.is_empty()) {
         Some(summary) => {
             let (first, rest) = first_sentence(&summary.text);
@@ -526,18 +570,22 @@ pub(super) fn sheet(
         sentence,
         more,
         left,
+        said: raised.is_some(),
         partial: summary.is_some_and(Summary::is_partial),
         by: summary.map(|summary| By {
             agent: summary.agent.clone(),
             mark: summary.mark.clone(),
             at: summary.at.clone(),
             took: summary.took,
+            reads: summary.reads(),
         }),
         read,
         unread: summary.and_then(Summary::unread).unwrap_or_default(),
         left_out: summary.map_or_else(Vec::new, |summary| summary.left_out.clone()),
         since,
         notes,
+        merged: decisions.iter().map(|of| of.merged.len()).sum(),
+        withdrawn: summary.map_or_else(Vec::new, |summary| summary.withdrawn.clone()),
         next: if left > 0 {
             Next::Decide
         } else if !to_send.is_empty() {
@@ -550,15 +598,34 @@ pub(super) fn sheet(
             Next::Nothing
         },
         decisions,
+        gone,
         to_send,
     }
 }
 
-/// What's said of decisions whose code isn't in the change any more.
-pub(super) fn gone_words(gone: usize) -> Option<String> {
-    let its = if gone == 1 { "its" } else { "their" };
-    let words = format!("{} gone with {its} code", plural(gone, "decision"));
-    (gone > 0).then_some(words)
+/// Of `gone`, the newest first, each but those with the title of one kept
+/// before them, whatever its case and spaces, or at all of its places: the
+/// runs that raised it before its code changed would list it as often.
+fn once(gone: impl Iterator<Item = Decision>) -> Vec<Decision> {
+    let (mut titles, mut places) = (HashSet::new(), HashSet::new());
+    gone.filter(|of| {
+        let words = format!("{} {}", of.stake, of.says).to_lowercase();
+        let title = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut at: Vec<_> = (of.proof.iter())
+            .map(|proof| {
+                let lines = (proof.lines.start, proof.lines.end);
+                (proof.path.clone(), proof.side.index(), lines)
+            })
+            .collect();
+        at.sort();
+        let new = !titles.contains(&title) && !places.contains(&at);
+        if new {
+            titles.insert(title);
+            places.insert(at);
+        }
+        new
+    })
+    .collect()
 }
 
 /// Whether somebody answered the question that `root` is on the review's

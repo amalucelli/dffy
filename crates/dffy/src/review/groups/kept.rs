@@ -169,18 +169,52 @@ pub(super) fn dropping(path: &Path, change: &str) -> Result<Vec<Value>, String> 
 }
 
 /// Of each result of the file at `path` that's a piece of `change`'s, the
-/// oldest first, its key and the paths of the files it's of.
+/// oldest first, its key and the paths of the files it's of: those of the
+/// piece it was moved to ([`move_to`]), or else those it lists.
 pub(super) fn pieces_of(path: &Path, change: &str) -> Result<Vec<(String, Vec<String>)>, String> {
     let results = results(path)?;
     let pieces =
         (results.iter()).filter(|r| r.get("change").and_then(Value::as_str) == Some(change));
     let piece = |r: &Value| {
+        let moved = list(r, "piece", |path| path.as_str().map(str::to_owned));
         Some((
             text(r, "key")?,
-            list(r, "files", |file| text(file, "path"))?,
+            moved.or_else(|| list(r, "files", |file| text(file, "path")))?,
         ))
     };
     Ok(pieces.filter_map(piece).collect())
+}
+
+/// Has the result of the diff `from` be the diff `to`'s, a piece whose
+/// files are `piece` when it's one, and gives it as the file had it and as
+/// it has it now. `None` when there's no result of `from`, or there's one
+/// of `to` already.
+pub(super) fn move_to(
+    path: &Path,
+    (from, to): (&str, &str),
+    piece: Option<&[String]>,
+) -> Result<Option<[String; 2]>, String> {
+    let _lock = review::lock(path)?;
+    let mut results = results(path)?;
+    let at = results.iter().position(|r| names(r, from));
+    let Some(at) = at.filter(|_| !results.iter().any(|r| names(r, to))) else {
+        return Ok(None);
+    };
+    let was = text_of(&results[at]);
+    if let Value::Object(fields) = &mut results[at] {
+        fields.retain(|(key, _)| key != "key" && key != "piece");
+        fields.insert(0, ("key".to_owned(), string(to)));
+        if let Some(piece) = piece {
+            let paths = piece.iter().map(|path| string(path)).collect();
+            fields.push(("piece".to_owned(), Value::Array(paths)));
+        }
+    }
+    let now = text_of(&results[at]);
+    let readable = |out: &str| json::parse(out.as_bytes()).map(drop);
+    let out = document(&results, readable)
+        .map_err(|e| format!("they're too many to read back from {}: {e}", path.display()))?;
+    review::replace(path, out.as_bytes())?;
+    Ok(Some([was, now]))
 }
 
 /// The results in the file, the oldest first; none without one.
@@ -264,12 +298,14 @@ impl Kept for Groups {
                 To::LeftOut => string("left_out"),
                 To::NotSent => string("not_sent"),
             };
-            object(vec![
+            let mut fields = vec![
                 ("path", string(&put.path)),
                 ("id", string(&put.id)),
                 ("hash", hash(put.hash)),
-                ("to", to),
-            ])
+            ];
+            fields.extend(put.file.map(|file| ("file", hash(file))));
+            fields.push(("to", to));
+            object(fields)
         });
         let mut fields = answered(&self.agent, self.mark.as_deref(), &self.at, &self.dropped);
         fields.extend([
@@ -299,6 +335,8 @@ impl Kept for Groups {
                     path: text(change, "path")?,
                     id: text(change, "id")?,
                     hash: read_hash(change)?,
+                    file: (change.get("file").and_then(Value::as_str))
+                        .and_then(|file| u64::from_str_radix(file, 16).ok()),
                     to: match (to.as_str(), to.as_usize()) {
                         (Some("not_sent"), _) => To::NotSent,
                         (_, Some(at)) => To::Group(at),

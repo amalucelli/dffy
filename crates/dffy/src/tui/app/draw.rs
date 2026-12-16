@@ -1013,7 +1013,12 @@ fn overview_hints(app: &App, narrow: bool) -> [Option<String>; 3] {
     });
     let on = (app.key_for(true, Act::CycleOverview)).map(|k| format!("{k} outline"));
     let stops = app.summing_up().then(|| app.stops_it()).flatten();
-    let back = Some("esc back".to_owned());
+    let back = if overview.is_some_and(Overview::esc_shows_map) {
+        "esc map"
+    } else {
+        "esc back"
+    };
+    let back = Some(back.to_owned());
     let menu = (app.key_for(true, Act::Leader)).map(|k| commands_hint(k, narrow));
     let join = |parts: &[&Option<String>]| {
         let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_deref()).collect();

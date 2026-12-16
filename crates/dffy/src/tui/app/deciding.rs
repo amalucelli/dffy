@@ -519,6 +519,8 @@ impl App {
             scrolls: (self.page_key(Act::ScrollProofDown))
                 .zip(self.page_key(Act::ScrollProofUp))
                 .map(|(down, up)| format!("{down} and {up}")),
+            // The page's own, which no key table rebinds.
+            back: Some("esc".to_owned()),
         };
         (sheet, said)
     }

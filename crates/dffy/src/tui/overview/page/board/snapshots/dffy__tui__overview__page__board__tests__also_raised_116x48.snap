@@ -1,6 +1,5 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
-assertion_line: 739
 expression: "rows.join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄
@@ -23,13 +22,13 @@ expression: "rows.join(\"\\n\")"
   Cost: Every look at the basket asks the     │   If it goes in as is: customers lose the tracking of orders they
   parcel company for a price, which costs a … │   didn't cancel.
                                               │
-                                              │    a  accept   f  fix it   c  ask the author
-                                              │
-                                              │   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, …
-                                              │    9  9  │         return err
+  SURE                                        │    a  accept   f  fix it   c  ask the author   esc  map
+  1 table changed                             │
+  Dependencies  3 files                       │   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, …
+  Size          +26,217 -2,339 in 144 files   │    9  9  │         return err
                                               │   10 10  │     }
-                                              │   11 11  │     if order.Shipped {
-                                              │   12 12  │         return ErrShipped
+  NOT KNOWN                                   │   11 11  │     if order.Shipped {
+  whether it works, or is what you asked for  │   12 12  │         return ErrShipped
                                               │   13 13  │     }
                                               │ ▌    14 +│     if err := s.parcels.DeleteAll(ctx, order.Customer);
                                               │ ▌        │ err != nil {

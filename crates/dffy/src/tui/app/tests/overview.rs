@@ -410,7 +410,8 @@ fn the_outline_after_the_overview_is_the_outline_alone() {
 }
 
 /// `esc` and `q` in the overview go back to where the user was, and the
-/// files are the files again.
+/// files are the files again. With something of the list selected, `esc`
+/// first selects the change itself.
 #[test]
 fn esc_and_q_go_back_to_where_the_user_was() {
     for key in [Key::Esc, Key::Char('q'), Key::Backspace] {
@@ -422,6 +423,10 @@ fn esc_and_q_go_back_to_where_the_user_was() {
         let (item, at) = (f.app.tree.item(), f.app.doc.document.pos);
         f.keys(":j");
         f.press(key);
+        if key != Key::Char('q') {
+            assert!(f.app.overview_shown(), "{key:?}");
+            f.press(key);
+        }
         assert!(!f.app.overview_shown() && !f.app.tree.outlined());
         assert_eq!(f.app.pane, Pane::Tree, "{key:?}");
         assert_eq!((f.app.tree.item(), f.app.doc.document.pos), (item, at));
@@ -430,6 +435,9 @@ fn esc_and_q_go_back_to_where_the_user_was() {
         let before = f.screen();
         f.keys(":j");
         f.press(key);
+        if key != Key::Char('q') {
+            f.press(key);
+        }
         assert_eq!(f.app.pane, Pane::Diff);
         assert_eq!(f.screen(), before);
     }

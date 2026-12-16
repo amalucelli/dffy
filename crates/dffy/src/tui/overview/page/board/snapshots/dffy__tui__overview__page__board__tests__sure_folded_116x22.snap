@@ -1,0 +1,26 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(&mut short, SHORT).join(\"\\n\")"
+---
+  HOLD    4 decisions before this can go in                                      CI ✓ passed · claude read all of it
+
+▸ Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+  Customer data: Cancelling one order deletes │    j  the 4 things to decide, one key on each
+  all of that customer's parcels              │
+  Existing users: Everyone with a saved       │ MAP                                      + new  ~ changed  - removed
+  address has to enter it again               │   + core/outline  +2,378       new
+  Database: Nobody can order while the        │   ~ tui/tree      +3,154 -68   27 edits · now imports core/outline
+  migration runs                              │   ~ dffy-core     +2,760 -114  35 edits · now imports core/outline
+  Cost: Every look at the basket asks the     │   ~ plugins       +59 -1,869   117 edits · now imports dffy-core
+  parcel company for a price, which costs a … │   too many parts to draw here · m opens the map
+                                              │
+  ▸ what dffy is sure of: 3 facts             │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

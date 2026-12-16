@@ -18,6 +18,13 @@ expression: "shown(page, size).join(\"\\n\")"
   Cost            Every look at the basket asks the parcel company for a price, which costs a
                   cent each time
 
+  SURE
+  1 table changed
+  Dependencies  3 files
+  Size          +26,217 -2,339 in 144 files
+
+  NOT KNOWN
+  whether it works, or is what you asked for
 ────────────────────────────────────────────────────────────────────────────────────────────────
 
    j  the 4 things to decide, one key on each

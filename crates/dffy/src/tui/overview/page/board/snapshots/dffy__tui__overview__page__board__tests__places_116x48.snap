@@ -1,6 +1,5 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
-assertion_line: 513
 expression: "rows.join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄
@@ -13,14 +12,14 @@ expression: "rows.join(\"\\n\")"
 ▸ Security: A file with a password written in │   Security: A file with a password written in its code is left out
   its code is left out of the message, then … │   of the message, then the agent is told to open it
                                               │
-                                              │   raised by one read · can't be undone
-                                              │   Key file listed to open; only the prompt is checked
+  SURE                                        │   raised by one read · can't be undone
+  1 table changed                             │   Key file listed to open; only the prompt is checked
+  Dependencies  3 files                       │
+  Size          +26,217 -2,339 in 144 files   │   If it goes in as is: the key goes to the model provider.
                                               │
-                                              │   If it goes in as is: the key goes to the model provider.
-                                              │
-                                              │   c asks: Is the key file meant to be opened?
-                                              │
-                                              │    a  accept   f  fix it   c  ask the author
+  NOT KNOWN                                   │   c asks: Is the key file meant to be opened?
+  whether it works, or is what you asked for  │
+                                              │    a  accept   f  fix it   c  ask the author   esc  map
                                               │
                                               │   place 1 of 3 · n next · N previous
                                               │   ▾ checkout/address.ts:21

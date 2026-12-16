@@ -20,11 +20,11 @@ expression: text
   Cost            Every look at the basket asks the parcel company   │   ~ Core model crates/dffy-core                       +445 -193  1 edit · Does what its folder, crates/dffy-core, is for.
                   for a price, which costs a cent each time          │   ~ Graph drawing crates/dffy-graph                   +408 -152  2 edits · Does what its folder, crates/dffy-graph, is for.
                                                                      │   ~ Viewer keys crates/dffy/src/keys                  +371 -111  3 edits · Does what its folder, crates/dffy/src/keys, is fo…
-                                                                     │   ~ Secrets and frontends 1 crates/dffy/src/secrets1  +630 -398  4 edits · Does what its folder, crates/dffy/src/secrets1, i…
-                                                                     │   ~ Agent plugin 1 plugins/agent1                     +593 -357  5 edits · Does what its folder, plugins/agent1, is for.
+  SURE                                                               │   ~ Secrets and frontends 1 crates/dffy/src/secrets1  +630 -398  4 edits · Does what its folder, crates/dffy/src/secrets1, i…
+  Size  +26,217 -2,339 in 144 files                                  │   ~ Agent plugin 1 plugins/agent1                     +593 -357  5 edits · Does what its folder, plugins/agent1, is for.
                                                                      │   ~ Review layer 1 crates/dffy/src/review1            +556 -316  1 edit · Does what its folder, crates/dffy/src/review1, is …
-                                                                     │   too many parts to draw here · m opens the map
-                                                                     │
+  NOT KNOWN                                                          │   too many parts to draw here · m opens the map
+  whether it works, or is what you asked for                         │
                                                                      │
                                                                      │
                                                                      │

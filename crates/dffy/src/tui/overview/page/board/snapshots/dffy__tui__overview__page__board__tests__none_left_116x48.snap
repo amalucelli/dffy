@@ -14,13 +14,13 @@ expression: "shown(page, size).join(\"\\n\")"
   Database        ✓ accepted · Nobody can or… │    enter  approve the review
   Cost            ✓ accepted · Every look at… │
                                               │ MAP              A ──▶ B: A imports B    + new  ~ changed  - removed
-                                              │   ┌───────────────────────┐  ┌──────────────────────┐
-                                              │   │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
-                                              │   └─────┬───────────┬─────┘  └───────────┬──────────┘
-                                              │         │           │                    │
+  SURE                                        │   ┌───────────────────────┐  ┌──────────────────────┐
+  1 table changed                             │   │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
+  Dependencies  3 files                       │   └─────┬───────────┬─────┘  └───────────┬──────────┘
+  Size          +26,217 -2,339 in 144 files   │         │           │                    │
                                               │         └──────┐    └────┐           ┌───┘
-                                              │                │         │          new
-                                              │                │         ▼           ▼
+  NOT KNOWN                                   │                │         │          new
+  whether it works, or is what you asked for  │                │         ▼           ▼
                                               │                │  ┌─────────────────────────┐
                                               │                │  │ ~ dffy-core +2,760 -114 │
                                               │                │  └────────────┬────────────┘

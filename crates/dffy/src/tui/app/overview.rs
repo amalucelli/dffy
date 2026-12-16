@@ -396,6 +396,11 @@ impl Overview {
         self.page.goes().is_some() && !self.page.has_deeper()
     }
 
+    /// Whether `esc` selects the change itself, which has the map.
+    pub(super) fn esc_shows_map(&self) -> bool {
+        self.page.esc_shows_map()
+    }
+
     /// Whether the page shows what there's to decide, and not the details.
     pub(super) fn shows_decisions(&self) -> bool {
         self.page.decides()
@@ -1080,12 +1085,13 @@ impl App {
             Act::PageDown | Act::HalfPageDown => page.page(true),
             Act::PageUp | Act::HalfPageUp => page.page(false),
             Act::Open => return self.open_selected(key == Key::Enter),
-            Act::Collapse => drop(page.shallower() || page.close_gone()),
-            // Back out of what's over the decisions or the details, then of
-            // the page.
+            Act::Collapse => drop(page.shallower() || page.close_fold()),
+            // Back out of what's over the decisions or the details, to the
+            // change itself, which has the map, then of the page.
             Act::Cancel | Act::JumpBack if page.shows_map() => drop(page.shallower()),
             Act::Cancel | Act::JumpBack if !page.decides() => page.turn(true),
             Act::Cancel | Act::JumpBack if page.shallower() => {}
+            Act::Cancel | Act::JumpBack if page.select_change() => {}
             Act::Cancel | Act::JumpBack if self.shows_piece() => self.back_to_pieces(),
             Act::Cancel | Act::JumpBack => self.close_overview(),
             Act::Quit if !mods.contains(Mods::CTRL) => self.close_overview(),

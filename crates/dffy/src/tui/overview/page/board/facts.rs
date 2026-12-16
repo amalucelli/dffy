@@ -1,7 +1,7 @@
-//! What there is to say of a change that no agent read, or whose read raised
-//! nothing: what dffy is sure of, a line each with the places it counts, and
-//! what isn't known. To add
-//! one, add a [`Fact`] to [`Page::find_facts`].
+//! What there is to say of a change whoever read it, under the decisions an
+//! agent raised or alone: what dffy is sure of, a line each with the places
+//! it counts, and what isn't known. To add one, add a [`Fact`] to
+//! [`Page::find_facts`].
 
 use std::sync::Arc;
 
@@ -31,6 +31,10 @@ pub(in crate::tui) struct Ran {
 }
 
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is so or not on its own"
+)]
 pub(in crate::tui::overview::page) struct Fact {
     pub what: String,
     says: Vec<Piece>,
@@ -51,6 +55,8 @@ pub(in crate::tui::overview::page) struct Fact {
     pub named: bool,
     /// It's what could break, which the details list apart.
     pub breaks: bool,
+    /// It's what the review's CI says, which the headline may say instead.
+    pub ran: bool,
 }
 
 /// What a fact is listed under.
@@ -86,6 +92,7 @@ impl Page {
         facts.extend(self.board.said.checks.iter().map(|ran| Fact {
             what: ran.what.to_owned(),
             says: vec![piece(&*ran.says, ran.role)],
+            ran: true,
             ..Fact::default()
         }));
         let contracts = sure.map(|sure| {
@@ -121,6 +128,7 @@ impl Page {
             }));
         }
         (self.board.facts, self.board.unread) = (facts, unread);
+        self.board.fact_rows.clear();
     }
 
     fn size_fact(&self) -> Option<Fact> {
@@ -594,8 +602,8 @@ pub(in crate::tui::overview::page) fn lines<'a>(
 /// [`lines`] under what they are, each with which fact it is, and then what
 /// isn't known, what's in the files that are `unread` too. Over them is
 /// what's said of a read that raised nothing.
-pub(super) fn rows(
-    (facts, unread): (&[Fact], usize),
+pub(super) fn rows<'a>(
+    (facts, unread): (impl Iterator<Item = (usize, &'a Fact)> + Clone, usize),
     said: &Said,
     width: usize,
 ) -> Vec<(Option<usize>, Vec<Row>)> {
@@ -606,9 +614,9 @@ pub(super) fn rows(
         out.extend(lines.map(|line| one(vec![piece(line, *role)])));
     }
     out.extend((!said.raised_none.is_empty()).then(|| one(Vec::new())));
-    let lines = lines(facts.iter(), width).enumerate();
+    let lines = lines(facts.clone().map(|(_, fact)| fact), width);
     let mut last = None;
-    for ((i, lines), fact) in lines.zip(facts) {
+    for (lines, (i, fact)) in lines.zip(facts) {
         if last != Some(fact.under) {
             out.extend(last.map(|_| one(Vec::new())));
             out.push(one(vec![strong(fact.under.title(), Role::Dim)]));

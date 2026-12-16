@@ -13,13 +13,13 @@ expression: "rows.join(\"\\n\")"
 
   ▸ 2 no longer apply: their code changed
 
+  SURE
+  1 table changed
+  Dependencies  3 files
+  Size          +26,217 -2,339 in 144 files
 
-
-
-
-
-
-
+  NOT KNOWN
+  whether it works, or is what you asked for
 
 
    j  the 3 things to decide, one key on each

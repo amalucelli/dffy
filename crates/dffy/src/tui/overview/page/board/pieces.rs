@@ -96,7 +96,7 @@ impl Page {
         let end = x + width;
         let bottom = y + height;
         let high = height >= super::HIGH;
-        let mut at = Self::headline(grid, &listed.headline, (x, y, end), high, theme) + 1;
+        let mut at = Self::headline(grid, &listed.headline, (x, y, end), high, theme).0 + 1;
         let number = listed.pieces.len().to_string().len();
         let lines = |of: &Listing| thousands(of.lines);
         let wide = listed

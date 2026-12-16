@@ -20,13 +20,13 @@ expression: "shown(page, size).join(\"\\n\")"
   Cost            Every look at the basket asks the parcel company   │                │         │          new
                   for a price, which costs a cent each time          │                │         ▼           ▼
                                                                      │                │  ┌─────────────────────────┐
-                                                                     │                │  │ ~ dffy-core +2,760 -114 │
-                                                                     │                │  └────────────┬────────────┘
-                                                                     │                │               │
-                                                                     │                └─┐           ┌─┘
+  SURE                                                               │                │  │ ~ dffy-core +2,760 -114 │
+  1 table changed                                                    │                │  └────────────┬────────────┘
+  Dependencies  3 files                                              │                │               │
+  Size          +26,217 -2,339 in 144 files                          │                └─┐           ┌─┘
                                                                      │                  ▼           ▼
-                                                                     │            ┌───────────────────────┐
-                                                                     │            │ + core/outline +2,378 │
+  NOT KNOWN                                                          │            ┌───────────────────────┐
+  whether it works, or is what you asked for                         │            │ + core/outline +2,378 │
                                                                      │            └───────────────────────┘
                                                                      │   Select a part to see what it imports and what imports it.
                                                                      │

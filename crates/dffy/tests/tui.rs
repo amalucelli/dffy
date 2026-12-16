@@ -5541,7 +5541,7 @@ fn a_change_is_decided_on_the_overview() {
         t.contains("● to be fixed") && t.contains("✓ accepted") && t.contains("send the fix to ")
     });
     // Taken back, and accepted as it is.
-    term.send("Gu");
+    term.send("gjju");
     term.wait_for("one of them back", |t| t.contains("1 decision before this"));
     term.send("gja");
     term.wait_for("none left", |t| {

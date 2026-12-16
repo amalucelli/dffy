@@ -40,6 +40,18 @@ impl Fixture {
         page.decision().map_or(String::new(), |of| of.stake.clone())
     }
 
+    /// Selects the last decision, over what dffy is sure of under them.
+    fn last_decision(&mut self) {
+        self.keys("G");
+        for _ in 0..20 {
+            if !self.stake().is_empty() {
+                return;
+            }
+            self.keys("k");
+        }
+        panic!("no decision:\n{}", self.screen());
+    }
+
     /// What's at stake, down the list, with what was decided.
     fn listed(&mut self) -> Vec<String> {
         let page = self.app.overview.as_mut().expect("open").page();
@@ -438,14 +450,15 @@ fn a_decision_is_accepted_and_taken_back() {
         f.listed(),
         ["Existing users", "API", "Customer data ✓ accepted"]
     );
-    f.keys("G");
+    f.last_decision();
     assert_eq!(f.stake(), "Customer data");
     f.has(" u  undo");
     f.keys("a");
     f.has("3 decisions before this can go in");
     assert_eq!(f.stake(), "Customer data");
     f.keys("a");
-    f.keys("Gu");
+    f.last_decision();
+    f.keys("u");
     f.has("3 decisions before this can go in");
 
     f.keys("a");
@@ -475,7 +488,7 @@ fn a_decision_is_to_be_fixed() {
     assert!(f.app.take_handoff().is_none());
     let threads = |f: &Fixture| f.app.comments.as_ref().expect("there").counts().0;
     assert_eq!(threads(&f), 1);
-    f.keys("G");
+    f.last_decision();
     f.has("● to be fixed");
     f.keys("f");
     f.has("3 decisions before this can go in");
@@ -483,7 +496,8 @@ fn a_decision_is_to_be_fixed() {
     assert_eq!(f.stake(), "Customer data");
     f.keys("f");
     f.press(Key::Enter);
-    f.keys("Gu");
+    f.last_decision();
+    f.keys("u");
     f.has("3 decisions before this can go in");
     assert_eq!(threads(&f), 0);
 }
@@ -634,7 +648,7 @@ fn a_fix_says_how_it_reaches_your_agent() {
     f.keys("jf");
     f.press(Key::Enter);
     f.has("1 fix to send · S sends now");
-    f.keys("G");
+    f.last_decision();
     assert_eq!(f.stake(), "Customer data");
     f.has("● to be fixed · S sends it now");
     f.lacks("goes to your agent");
@@ -683,7 +697,7 @@ fn s_sends_the_fixes_now() {
         f.settle();
     }
     f.lacks("to send");
-    f.keys("G");
+    f.last_decision();
     f.sent_to_claude();
     f.keys("u");
     let status = f.status();
@@ -694,7 +708,8 @@ fn s_sends_the_fixes_now() {
     let mut f = Fixture::open(f.dir, &[], (120, 40));
     let comments = review::local_file(&f.repo).expect("a file");
     f.app.set_comments(comments.expect("in a repository"));
-    f.keys(":G");
+    f.keys(":");
+    f.last_decision();
     f.sent_to_claude();
     f.lacks("to send");
 }
@@ -709,16 +724,19 @@ fn a_fix_is_sent_with_the_page_closed() {
     f.keys("S");
     let handoff = f.app.take_handoff().expect("handed over");
     f.press(Key::Esc);
+    f.press(Key::Esc);
     assert!(f.app.overview.is_none(), "closed");
     f.reached(handoff.what.roots());
-    f.keys(":G");
+    f.keys(":");
+    f.last_decision();
     f.sent_to_claude();
     f.lacks("to send");
 
     let mut f = Fixture::open(f.dir, &[], (120, 40));
     let comments = review::local_file(&f.repo).expect("a file");
     f.app.set_comments(comments.expect("in a repository"));
-    f.keys(":G");
+    f.keys(":");
+    f.last_decision();
     f.sent_to_claude();
 }
 
@@ -734,6 +752,7 @@ fn sending_your_open_threads_sends_your_fixes() {
     f.press(Key::Enter);
     let (agents, yours) = (f.root_of("customer data"), f.root_of("existing users"));
     f.press(Key::Esc);
+    f.press(Key::Esc);
     f.keys("h");
     f.press(Key::Enter);
     let handoff = f.app.take_handoff().expect("handed over");
@@ -742,7 +761,7 @@ fn sending_your_open_threads_sends_your_fixes() {
     f.reached(roots);
     f.keys(":");
     f.has("1 fix to send · S sends now");
-    f.keys("G");
+    f.last_decision();
     f.sent_to_claude();
 }
 
@@ -902,9 +921,8 @@ fn a_run_says_how_long_it_has_been() {
     f.has("reading…");
 }
 
-/// What an agent raises shows as it reads, at the foot, with nothing moved
-/// that's selected; what dffy is sure of gives way once none of it is, and
-/// it's all in order at the end.
+/// What an agent raises shows as it reads, over what dffy is sure of, with
+/// nothing moved that's selected, and it's all in order at the end.
 #[test]
 fn decisions_come_as_the_agent_reads() {
     use crate::plugin::agent::Heard;
@@ -933,7 +951,8 @@ fn decisions_come_as_the_agent_reads() {
     assert_eq!(f.listed(), ["API"]);
     f.has(fact);
     f.keys("g");
-    f.lacks("go.mod");
+    f.lacks(fact);
+    f.has("  Dependencies  1 file  go.mod");
     f.keys("ja");
     hear(&mut f, &data);
     assert_eq!(f.listed(), ["API ✓ accepted", "Customer data"]);
@@ -943,6 +962,62 @@ fn decisions_come_as_the_agent_reads() {
     f.has("1 decision before this can go in");
     assert_eq!(f.listed(), ["Customer data", "API ✓ accepted"]);
     assert_eq!(f.stake(), "Customer data");
+}
+
+/// Under the decisions is what dffy is sure of, which `j` goes into from
+/// the last decision. `esc` on either selects the change itself, whose pane
+/// has the map, as `k` from the first decision does, and `esc` again leaves
+/// the page.
+#[test]
+fn esc_goes_back_to_the_map() {
+    let f = Fixture::commented();
+    std::fs::write(f.dir.path().join("go.mod"), "module m\n").expect("write");
+    let mut f = Fixture::open(f.dir, &[], (120, 40));
+    f.keys(":");
+    let id = f.ask();
+    f.answered(id, DECISIONS);
+    let on_change = |f: &mut Fixture| f.app.overview.as_mut().expect("open").page().on_change();
+    f.has("MAP ");
+    f.has("  Dependencies  1 file  go.mod");
+    f.keys("j");
+    assert_eq!(f.stake(), "Customer data");
+    f.lacks("MAP ");
+    f.has(" esc  map");
+    assert!(f.status().contains("esc map"), "{}", f.status());
+    f.press(Key::Esc);
+    assert!(on_change(&mut f));
+    f.has("MAP ");
+    assert!(f.status().contains("esc back"), "{}", f.status());
+    f.keys("jk");
+    assert!(on_change(&mut f));
+    f.keys("jjj");
+    assert_eq!(f.stake(), "API");
+    f.keys("j");
+    assert!(f.stake().is_empty() && !on_change(&mut f));
+    f.has("▸ Dependencies  1 file  go.mod");
+    assert!(f.status().contains("esc map"), "{}", f.status());
+    f.press(Key::Esc);
+    assert!(on_change(&mut f));
+    f.lacks("▸ Dependencies");
+    f.has("MAP ");
+    f.press(Key::Esc);
+    assert!(!f.app.overview_shown());
+}
+
+/// What the review's CI says is a fact before an agent reads the change,
+/// and once the headline says it, it's there alone.
+#[test]
+fn the_ci_is_said_once() {
+    let mut f = Fixture::with_ci();
+    f.keys(":");
+    let ci = |f: &mut Fixture| f.screen().matches("✓ passed").count();
+    assert_eq!(ci(&mut f), 1, "{}", f.screen());
+    f.has("  CI  ");
+    let id = f.ask();
+    f.answered(id, DECISIONS);
+    f.has("SURE");
+    f.has("CI ✓ passed");
+    assert_eq!(ci(&mut f), 1, "{}", f.screen());
 }
 
 /// Answers that there's nothing to decide.
@@ -1099,7 +1174,7 @@ fn a_decision_is_asked_of_the_author() {
     f.press(Key::Enter);
     f.has("2 decisions before this can go in");
     assert_eq!(drafts(&f), 1);
-    f.keys("G");
+    f.last_decision();
     f.has("? asked");
     f.keys("u");
     f.has("3 decisions before this can go in");
@@ -1616,14 +1691,14 @@ fn what_you_say_to_fix_is_your_reply() {
     assert_eq!(purposes(&f), [Some(review::Purpose::Fix)]);
     assert!(f.app.take_handoff().is_none());
     // Taken back whole.
-    f.keys("G");
+    f.last_decision();
     assert_eq!(f.stake(), "Existing users");
     f.keys("f");
     assert_eq!((f.threads(), f.stake()), (0, "Existing users".to_owned()));
     f.keys("fKeep flags under 256");
     f.press(Key::Enter);
     // And by `u`.
-    f.keys("G");
+    f.last_decision();
     assert_eq!(f.stake(), "Existing users");
     f.keys("u");
     assert_eq!((f.threads(), f.stake()), (0, "Existing users".to_owned()));
@@ -1664,7 +1739,7 @@ fn an_answered_fix_isnt_taken_back() {
         .write_comments(vec![answer], "answered")
         .expect("written");
     f.settle();
-    f.keys("G");
+    f.last_decision();
     assert_eq!(f.stake(), "Existing users");
     f.keys("u");
     let status = f.status();
@@ -1974,7 +2049,8 @@ fn what_no_longer_applies_is_a_fold_at_the_foot() {
     f.has("▸ 1 no longer applies: its code changed");
     f.lacks("API");
     assert_eq!(f.listed(), ["Customer data", "Existing users"]);
-    f.keys("G");
+    // Under the decisions.
+    f.keys("jjj");
     assert_eq!(f.stake(), "");
     let open = |f: &mut Fixture, open: bool| {
         let sign = if open { "▾" } else { "▸" };

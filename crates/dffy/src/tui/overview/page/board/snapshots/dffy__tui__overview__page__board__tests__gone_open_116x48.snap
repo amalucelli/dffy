@@ -1,6 +1,5 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
-assertion_line: 594
 expression: "rows.join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄
@@ -25,13 +24,13 @@ expression: "rows.join(\"\\n\")"
   Cost: Every look at the basket asks the     │                │  └────────────┬────────────┘
   parcel company for a price, which costs a … │                │               │
                                               │                └─┐           ┌─┘
-                                              │                  ▼           ▼
-                                              │            ┌───────────────────────┐
-                                              │            │ + core/outline +2,378 │
-                                              │            └───────────────────────┘
+  SURE                                        │                  ▼           ▼
+  1 table changed                             │            ┌───────────────────────┐
+  Dependencies  3 files                       │            │ + core/outline +2,378 │
+  Size          +26,217 -2,339 in 144 files   │            └───────────────────────┘
                                               │   Select a part to see what it imports and what imports it.
-                                              │
-                                              │
+  NOT KNOWN                                   │
+  whether it works, or is what you asked for  │
                                               │
                                               │
                                               │

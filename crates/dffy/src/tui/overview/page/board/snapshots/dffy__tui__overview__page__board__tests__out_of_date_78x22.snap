@@ -12,7 +12,7 @@ expression: "shown(page, size).join(\"\\n\")"
   Database        ✓ accepted · Nobody can order while the migration runs
   Cost            ✓ accepted · Every look at the basket asks the parcel compa…
 
-
+  ▸ what dffy is sure of: 3 facts
 
 
 

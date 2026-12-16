@@ -22,13 +22,13 @@ expression: "rows.join(\"\\n\")"
   Cost: Every look at the basket asks the     │     price, which costs a cent each time
   parcel company for a price, which costs a … │
                                               │
+  SURE                                        │
+  1 table changed                             │
+  Dependencies  3 files                       │
+  Size          +26,217 -2,339 in 144 files   │
                                               │
-                                              │
-                                              │
-                                              │
-                                              │
-                                              │
-                                              │
+  NOT KNOWN                                   │
+  whether it works, or is what you asked for  │
                                               │
                                               │
                                               │

@@ -15,6 +15,8 @@ const NARROW: (usize, usize) = (78, 22);
 const HIGH_ONE: (usize, usize) = (96, 58);
 const WIDE: (usize, usize) = (116, 48);
 const LARGE: (usize, usize) = (196, 58);
+/// A 120x24 terminal's, too short for the facts under four decisions.
+const SHORT: (usize, usize) = (116, 22);
 
 const CANCEL: &str = "package orders
 
@@ -219,6 +221,7 @@ fn said(decisions: Vec<Decision>) -> Said {
         whole: Some("m".to_owned()),
         moves: (Some("n".to_owned()), Some("N".to_owned())),
         scrolls: Some("J and K".to_owned()),
+        back: Some("esc".to_owned()),
         ..Said::default()
     }
 }
@@ -445,6 +448,64 @@ fn the_page_at_its_sizes() {
     }
 }
 
+/// Under the decisions is what dffy is sure of, as before an agent read the
+/// change, which the keys go into from the last decision. Where the list has
+/// no room for all of it, it's a line that opens and closes.
+#[test]
+fn what_dffy_is_sure_of_is_under_the_decisions() {
+    let mut large = page(said(decisions()));
+    large.step(5);
+    insta::assert_snapshot!("sure_fact_196x58", shown(&mut large, LARGE).join("\n"));
+    // The first of them, under the last decision.
+    assert!(
+        matches!(large.goes(), Some(Goes::Line { path, .. }) if path == "migrations/0042_parcels.sql")
+    );
+    let mut short = page(said(decisions()));
+    insta::assert_snapshot!("sure_folded_116x22", shown(&mut short, SHORT).join("\n"));
+    short.step(5);
+    assert!(!has(&mut short, SHORT, "Size"));
+    assert!(short.deeper(), "it opens");
+    assert!(has(&mut short, SHORT, "▾ what dffy is sure of"));
+    short.step(1);
+    assert!(has(&mut short, SHORT, "CREATE INDEX orders_parcel"));
+    assert!(short.close_fold());
+    assert!(has(&mut short, SHORT, "▸ what dffy is sure of"));
+}
+
+/// A frame like the last makes none of the facts' rows again, whatever is
+/// selected; what's said that's other does.
+#[test]
+fn the_facts_rows_are_made_once() {
+    let mut page = page(said(decisions()));
+    shown(&mut page, LARGE);
+    let made = page.board.made_facts;
+    for step in [0, 1, 4] {
+        page.step(step);
+        shown(&mut page, LARGE);
+        assert_eq!(page.board.made_facts, made, "after {step}");
+    }
+    page.say(none_left());
+    shown(&mut page, LARGE);
+    assert!(page.board.made_facts > made);
+}
+
+/// What the review's CI says is in the headline where that has room for
+/// it, and else among the facts.
+#[test]
+fn the_ci_is_said_once() {
+    let mut page = page(Said {
+        headline: out_of_date().headline,
+        ..not_read()
+    });
+    let ci = |page: &mut Page, size| {
+        let rows = shown(page, size);
+        let rows = rows.iter().filter(|row| row.contains("✓ passed"));
+        rows.map(|row| row.contains("  CI  ")).collect::<Vec<_>>()
+    };
+    assert_eq!(ci(&mut page, WIDE), [false], "in the headline");
+    assert_eq!(ci(&mut page, (60, 40)), [true], "among the facts");
+}
+
 /// A read that raised nothing says so where the decisions would be, with
 /// what dffy is sure of under it, as before any agent read the change.
 #[test]
@@ -597,7 +658,7 @@ fn blank_rows_go_before_words() {
     of.reads = vec![note("raised by one read", Role::Warn)];
     of.asks = Some("c asks: Is the key file meant to be opened?".to_owned());
     let text = |fits| -> Vec<String> {
-        let rows = words(&of, (60, fits)).into_iter();
+        let rows = words(&of, &of.keys, (60, fits)).into_iter();
         rows.map(|row| row.iter().map(|(_, piece)| piece.text.as_str()).collect())
             .collect()
     };
@@ -898,7 +959,8 @@ fn a_fact_has_its_places() {
 }
 
 /// What's plain from the change is a line by what it's of. Once an agent
-/// read it that's in the details, but what's bad news.
+/// read it that's under the decisions, said once, and what's bad news of it
+/// is said by the line it's folded into where there's no room.
 #[test]
 fn bad_news_stays() {
     let plain = |kind, n| Plain {
@@ -931,10 +993,22 @@ fn bad_news_stays() {
     page.step(1);
     assert!(has(&mut page, LARGE, "▸ tests/cancel.go:1"));
     page.say(said(decisions()));
-    page.step(-1);
-    page.say(said(decisions()));
-    assert!(has(&mut page, LARGE, "2 tests removed"));
-    assert!(!has(&mut page, LARGE, "another answer"));
+    let rows = shown(&mut page, LARGE);
+    let removed = rows.iter().filter(|row| row.contains("2 tests removed"));
+    assert_eq!(removed.count(), 1, "{rows:#?}");
+    assert!(has(&mut page, LARGE, tests));
+    // The fact selected stays so, in the fold opened.
+    assert!(has(&mut page, SHORT, "▾ what dffy is sure of"));
+    assert!(page.close_fold());
+    let rows = shown(&mut page, SHORT);
+    let folded = rows
+        .iter()
+        .position(|row| row.contains("▸ what dffy is sure of: 4 facts"));
+    let under = folded.and_then(|at| rows.get(at + 1));
+    assert!(
+        under.is_some_and(|row| row.starts_with("    2 tests removed  ")),
+        "{rows:#?}"
+    );
     page.turn(false);
     assert!(has(&mut page, LARGE, tests));
     assert!(has(&mut page, LARGE, "4 tests replaced"));
@@ -947,8 +1021,7 @@ fn bad_news_stays() {
 }
 
 /// What the code can do now is a list of its own, what nothing else in the
-/// repository does first. Once an agent read the change it's in the details,
-/// but for a key that's written out.
+/// repository does first, under the decisions too, and in the details.
 #[test]
 fn new_powers_have_a_list_of_their_own() {
     let does = |kind, abouts: &[&str]| Plain {
@@ -1006,7 +1079,7 @@ fn new_powers_have_a_list_of_their_own() {
     assert_eq!(unsafes.count(), 2, "{:#?}", shown(&mut page, LARGE));
     page.say(said(decisions()));
     assert!(has(&mut page, LARGE, "a key or password is written out"));
-    assert!(!has(&mut page, LARGE, "talks to"));
+    assert!(has(&mut page, LARGE, "talks to api.example.com, a first"));
     page.turn(false);
     assert!(has(&mut page, LARGE, "NEW POWERS"));
     assert!(has(&mut page, LARGE, "talks to api.example.com, a first"));

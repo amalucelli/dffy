@@ -1,6 +1,5 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
-assertion_line: 425
 expression: "shown(page, size).join(\"\\n\")"
 ---
   HOLD    4 decisions before this can go in                        CI ✓ passed
@@ -14,7 +13,7 @@ expression: "shown(page, size).join(\"\\n\")"
   Cost            Every look at the basket asks the parcel company for a
                   price, which costs a cent each time
 
-
+  ▸ what dffy is sure of: 3 facts
 
 
 

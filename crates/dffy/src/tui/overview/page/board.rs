@@ -1,17 +1,19 @@
 //! What the page opens on: what there's to decide before the change can go
 //! in, as a list, and beside it the proof of the one selected, its code and
-//! what goes wrong if it's wrong. Before an agent read the change, and once
-//! one read it and raised nothing, the list has what dffy is sure of instead
-//! ([`facts`]). With no decision selected
-//! the map is where the proof would be. The page's other sections are the
-//! details, which this turns to and back.
+//! what goes wrong if it's wrong. Under the decisions, or alone before an
+//! agent read the change, is what dffy is sure of ([`facts`]), folded into a
+//! line where the list has no room for it. With no decision selected the map
+//! is where the proof would be. The page's other sections are the details,
+//! which this turns to and back.
 
 pub(super) mod facts;
 mod pieces;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use dffy_core::bstr::ByteSlice as _;
@@ -117,6 +119,8 @@ pub(in crate::tui) struct Said {
     pub moves: (Option<String>, Option<String>),
     /// The keys that scroll its code, in words: `J and K`.
     pub scrolls: Option<String>,
+    /// The key that selects the change itself again, which has the map.
+    pub back: Option<String>,
 }
 
 /// Whether the change can go in, in a word.
@@ -217,6 +221,8 @@ enum Item {
     /// open.
     Fold,
     Gone(usize),
+    /// The line the facts under the decisions are folded into.
+    Sure,
 }
 
 #[derive(Debug, Default)]
@@ -229,8 +235,13 @@ pub(super) struct Board {
     facts: Vec<Fact>,
     /// How many files couldn't be read for them.
     unread: usize,
-    /// The list has the facts.
-    sure: bool,
+    /// The facts under the decisions are folded into a line, as the list
+    /// hasn't room for them all, and that fold is open.
+    folds: bool,
+    sure_open: bool,
+    /// The headline drawn says what the review's CI says, which the facts
+    /// then leave out.
+    ran_above: bool,
     /// It's what the page shows, and not the details.
     shown: bool,
     /// What's selected of the list, by [`Board::id`], and where it was in
@@ -261,14 +272,18 @@ pub(super) struct Board {
     /// The line of the decision's code last clicked, by path, side and
     /// number from 1, which `enter` opens.
     line: Option<(String, Side, usize)>,
-    /// What's said of the decision selected above its code, in so many
-    /// columns and at most so many rows, as it was when that was made.
-    words: Option<(Decision, (usize, usize), Vec<Row>)>,
+    words: Option<Worded>,
     /// The code that was read, by [`Board::code`].
     proofs: HashMap<String, Proved>,
     map: Option<MapPane>,
     /// Whether the map can be drawn in so many columns and rows.
     draws: HashMap<(usize, usize), bool>,
+    /// The list's rows of the facts, by [`Board::fact_rows`], made again
+    /// only once what's said or the facts are other.
+    fact_rows: HashMap<FactsOf, Rc<FactRows>>,
+    /// How many times they were made.
+    #[cfg(test)]
+    made_facts: usize,
     /// How the viewer's diff is drawn.
     layout: Option<Layout>,
     at: Areas,
@@ -278,6 +293,30 @@ pub(super) struct Board {
     pieces: Option<Listed>,
     piece: usize,
 }
+
+/// What the list's rows of the facts are made for: so many columns, the
+/// headline saying what the review's CI says, the fold over the facts open,
+/// and that over those that no longer apply.
+type FactsOf = (usize, bool, bool, bool);
+
+/// The list's rows of the facts, and how many the decisions over them take.
+#[derive(Debug)]
+struct FactRows {
+    /// With every decision open and a row after each, so that deciding one
+    /// moves nothing under it.
+    decisions: usize,
+    /// Each with which fact it is.
+    facts: Vec<(Option<usize>, Vec<Row>)>,
+    /// All the rows of [`FactRows::facts`].
+    rows: usize,
+    /// The line they fold into, and what's bad news under it.
+    fold: Vec<Row>,
+}
+
+/// What's said of the decision selected above its code, in so many columns
+/// and at most so many rows, with the key back to the map or not, as it was
+/// when that was made.
+type Worded = (Decision, (usize, usize, bool), Vec<Row>);
 
 #[derive(Debug)]
 struct Proved {
@@ -560,23 +599,54 @@ impl Page {
             }
             (None, Way::Left) => {
                 if !self.shallower() {
-                    self.close_gone();
+                    self.close_fold();
                 }
             }
         }
     }
 
-    /// Closes the fold over those that no longer apply, from it or from one
-    /// of them, which selects it. False when it isn't open, or neither is
-    /// selected.
-    pub(in crate::tui) fn close_gone(&mut self) -> bool {
+    /// Closes the fold over those that no longer apply, or over the facts,
+    /// from it or from what's in it, which selects it. False when neither is
+    /// open with that selected.
+    pub(in crate::tui) fn close_fold(&mut self) -> bool {
         let board = &mut self.board;
-        let on = matches!(board.item(), Some(Item::Fold | Item::Gone(_)));
-        if !(board.shown && board.pieces.is_none() && board.unfolded && on) {
+        if !(board.shown && board.pieces.is_none()) {
             return false;
         }
-        board.unfolded = false;
-        board.select(Some(Item::Fold));
+        let fold = match board.item() {
+            Some(Item::Fold | Item::Gone(_)) if board.unfolded => {
+                board.unfolded = false;
+                Item::Fold
+            }
+            Some(Item::Sure | Item::Fact(_)) if board.folds && board.sure_open => {
+                board.sure_open = false;
+                Item::Sure
+            }
+            _ => return false,
+        };
+        board.select(Some(fold));
+        true
+    }
+
+    /// Whether `esc` has the map beside the list in place of what's there:
+    /// it selects the change itself, as nothing's open that it closes
+    /// first, and the change has a map.
+    pub(in crate::tui) fn esc_shows_map(&self) -> bool {
+        let board = &self.board;
+        let open = board.whole || board.boxed.is_some() || board.over || board.inside;
+        let listed = board.shown && board.pieces.is_none() && board.selected.is_some();
+        listed && !open && board.at.both && !board.maps() && self.maps()
+    }
+
+    /// Selects the change itself, whose pane has the map, from what's
+    /// selected of the list. False when that's selected already.
+    pub(in crate::tui) fn select_change(&mut self) -> bool {
+        let board = &mut self.board;
+        let listed = board.shown && board.pieces.is_none() && !board.whole;
+        if !listed || board.selected.is_none() {
+            return false;
+        }
+        board.select(None);
         true
     }
 
@@ -599,8 +669,7 @@ impl Page {
     /// it, its places, or the map; the fold over those that no longer apply
     /// it opens, or closes. False when there's nothing more in it here.
     pub(in crate::tui) fn deeper(&mut self) -> bool {
-        if self.board.pieces.is_none() && self.board.item() == Some(Item::Fold) {
-            self.board.unfolded = !self.board.unfolded;
+        if self.board.pieces.is_none() && self.board.toggle() {
             return true;
         }
         let (covers, enters) = self.board.deeper();
@@ -687,7 +756,7 @@ impl Page {
                 decision.places.first()?
             }
             (Item::Gone(at), _) => board.said.gone[at].places.get(board.open)?,
-            (Item::Fold | Item::Merged, _) => return None,
+            (Item::Fold | Item::Sure | Item::Merged, _) => return None,
         };
         let path = place.path.clone();
         Some(match &place.lines {
@@ -727,8 +796,7 @@ impl Page {
             }
             let again = self.board.item() == Some(item);
             self.board.select(Some(item));
-            if item == Item::Fold {
-                self.board.unfolded = !self.board.unfolded;
+            if self.board.toggle() {
                 return false;
             }
             return again;
@@ -886,14 +954,18 @@ impl Page {
         let line = theme.style(Role::Dim);
         let beside = self.list_beside(width, bottom - at);
         let both = beside.is_some() || high;
+        self.board.at.both = both;
         if let Some(wide) = beside {
             list.columns.end = x + wide;
             pane.columns.start = list.columns.end + BETWEEN;
             for y in at..bottom {
                 grid.put_str(list.columns.end + 1, y, end, "│", line);
             }
+            self.fold_facts(wide, bottom - at);
         } else if both {
-            list.rows.end = at + self.list_rows(width).min((bottom - at) / 2);
+            let half = (bottom - at) / 2;
+            self.fold_facts(width, half);
+            list.rows.end = at + self.list_rows(width).min(half);
             pane.rows.start = (list.rows.end + 2).min(bottom);
             grid.put_str(x, list.rows.end, end, &"─".repeat(width), line);
         } else if self.board.over || self.board.writing.is_some() {
@@ -908,6 +980,7 @@ impl Page {
                 }
                 self.board.at.foot = Some((x + MARKED, list.rows.end + 1, width));
             }
+            self.fold_facts(width, list.rows.len());
         }
         if !list.columns.is_empty() {
             let at = (list.columns.start, list.rows.start, list.columns.end);
@@ -922,7 +995,9 @@ impl Page {
                 Some(Item::Fact(i)) => self.draw_places(grid, at, pane.rows.end, i, theme),
                 Some(Item::Gone(i)) => self.draw_gone(grid, at, pane.rows.end, i, theme),
                 Some(Item::Merged) => self.draw_merged(grid, at, pane.rows.end, theme),
-                Some(Item::Fold) | None => self.draw_whole(grid, at, pane.rows.end, theme),
+                Some(Item::Fold | Item::Sure) | None => {
+                    self.draw_whole(grid, at, pane.rows.end, theme);
+                }
             }
         }
         let on_page = |area: Area| Area {
@@ -1012,7 +1087,8 @@ impl Page {
         let more = match (self.board.item(), self.board.places()) {
             (Some(Item::Gone(_)), _) => more("what it said"),
             (Some(Item::Fold), _) if self.board.unfolded => more("closes them"),
-            (Some(Item::Fold), _) => more("opens them"),
+            (Some(Item::Sure), _) if self.board.sure_open => more("closes them"),
+            (Some(Item::Fold | Item::Sure), _) => more("opens them"),
             (Some(Item::Merged), _) => more("lists them"),
             (Some(_), Some(_)) => more("its code"),
             (Some(_), None) => more("opens it"),
@@ -1046,7 +1122,8 @@ impl Page {
         rows
     }
 
-    /// Draws the headline. Returns the row after it.
+    /// Draws the headline, and has the facts leave out what the review's CI
+    /// says where it does. Returns the row after it.
     fn draw_headline(
         &mut self,
         grid: &mut Grid,
@@ -1054,17 +1131,29 @@ impl Page {
         high: bool,
         theme: &Theme,
     ) -> usize {
-        Self::headline(grid, &self.board.said.headline, at, high, theme)
+        let said = &self.board.said;
+        let (after, drawn) = Self::headline(grid, &said.headline, at, high, theme);
+        let notes = &said.headline.notes[..drawn];
+        let says = |ran: &Ran, note: &str| {
+            let rest = note
+                .strip_prefix(ran.what)
+                .and_then(|rest| rest.strip_prefix(' '));
+            rest == Some(ran.says.as_str())
+        };
+        let above = |ran: &Ran| notes.iter().any(|(note, _)| says(ran, note));
+        self.board.ran_above = said.checks.iter().any(above);
+        after
     }
 
-    /// Draws `headline`. Returns the row after it.
+    /// Draws `headline`. Returns the row after it, and how many of its
+    /// notes there was room for.
     fn headline(
         grid: &mut Grid,
         headline: &Headline,
         (x, y, end): (usize, usize, usize),
         high: bool,
         theme: &Theme,
-    ) -> usize {
+    ) -> (usize, usize) {
         let mut at = x;
         // As high whatever it says, so what's under it stays put.
         let line = if high { y + 1 } else { y };
@@ -1103,7 +1192,8 @@ impl Page {
         if let Some((notes, wide)) = notes {
             dotted(grid, (end - wide, line, end), notes, theme);
         }
-        line + if high { 2 } else { 1 }
+        let drawn = notes.map_or(0, |(notes, _)| notes.len());
+        (line + if high { 2 } else { 1 }, drawn)
     }
 
     /// What the change is, in a line.
@@ -1146,21 +1236,9 @@ impl Page {
         // What an agent says it is may take another row.
         y = y.max(top + if high { SAYS } else { 1 });
         let board = &self.board;
-        let mut notes = board.said.failed.clone();
-        // It's in the list as long as that has the facts.
-        let bad = board
-            .facts
-            .iter()
-            .filter(|_| board.said.read && !board.sure);
-        notes.extend(bad.filter_map(|fact| {
-            let lead = match fact.under {
-                facts::Under::Look => "worth a look: ",
-                facts::Under::Sure | facts::Under::Powers => "",
-            };
-            Some((format!("{lead}{}", fact.bad.as_ref()?), Role::Warn))
-        }));
+        let notes = &board.said.failed;
         if !notes.is_empty() && y < bottom {
-            dotted(grid, (x + MARKED, y, end), &notes, theme);
+            dotted(grid, (x + MARKED, y, end), notes, theme);
             if board.item() == Some(Item::Merged) {
                 mark(grid, (x, y, end), y + 1, theme);
             }
@@ -1177,28 +1255,39 @@ impl Page {
     }
 
     /// The rows of a list `width` columns wide with every decision open, so
-    /// that deciding one moves nothing under it.
-    fn list_rows(&self, width: usize) -> usize {
-        let board = &self.board;
-        let said = &board.said;
-        let shape = Shape::of(said.decisions.iter().chain(&said.gone), width);
-        let gone = said.gone.iter().filter(|_| board.unfolded);
-        let decisions: usize = (said.decisions.iter().chain(gone))
-            .map(|of| shape.lines(of).len().clamp(1, SAYS) + 1)
-            .sum();
-        // The fold's own line.
-        let decisions = decisions + usize::from(!said.gone.is_empty());
-        let facts = if board.sure {
-            let rows = facts::rows((&board.facts, board.unread), &board.said, width);
-            rows.iter().map(|(_, rows)| rows.len()).sum()
-        } else {
-            0
+    /// that deciding one moves nothing under it, and the facts as they're
+    /// folded.
+    fn list_rows(&mut self, width: usize) -> usize {
+        let made = self.board.fact_rows(width);
+        let facts = match (self.board.folds, self.board.sure_open) {
+            (false, _) => made.rows,
+            (true, false) => made.fold.len(),
+            (true, true) => made.rows + made.fold.len(),
         };
-        (facts + decisions).max(1)
+        (made.decisions + facts).max(1)
     }
 
-    /// Draws the facts and the decisions, scrolled to what's selected where
-    /// they don't all fit.
+    /// Folds the facts under the decisions into a line where a list `width`
+    /// columns wide and `height` high hasn't room for all of them. A fact
+    /// selected stays so, in the fold opened.
+    fn fold_facts(&mut self, width: usize, height: usize) {
+        let said = &self.board.said;
+        let under = !(said.decisions.is_empty() && said.gone.is_empty());
+        let made = self.board.fact_rows(width);
+        let folds = under && made.decisions + made.rows > height;
+        let board = &mut self.board;
+        if folds == board.folds {
+            return;
+        }
+        if matches!(board.item(), Some(Item::Fact(_))) {
+            board.sure_open = true;
+        }
+        board.folds = folds;
+        board.keep();
+    }
+
+    /// Draws the decisions and the facts under them, scrolled to what's
+    /// selected where they don't all fit.
     fn draw_list(
         &mut self,
         grid: &mut Grid,
@@ -1207,46 +1296,45 @@ impl Page {
         high: bool,
         theme: &Theme,
     ) {
+        let made = self.board.fact_rows(end - x);
         let board = &self.board;
         let (decisions, gone) = (&board.said.decisions, &board.said.gone);
         // While an agent reads, one that's decided stays where it is.
         let open = decisions.iter().rposition(|of| of.made.is_none());
         let open = open.map_or(0, |at| at + 1);
         let shape = Shape::of(decisions.iter().chain(gone), end - x);
-        let facts = if board.sure {
-            facts::rows((&board.facts, board.unread), &board.said, end - x)
-        } else {
-            Vec::new()
-        };
-        let sure = facts.len();
-        let mut blocks: Vec<(Option<Item>, Vec<Row>)> = facts
-            .into_iter()
-            .map(|(fact, rows)| (fact.map(Item::Fact), rows))
+        let mut blocks: Vec<(Option<Item>, Cow<[Row]>)> = (decisions.iter().enumerate())
+            .map(|(i, of)| (Some(Item::Decision(i)), shape.entry(of, false).into()))
             .collect();
-        blocks.extend(
-            (decisions.iter().enumerate())
-                .map(|(i, of)| (Some(Item::Decision(i)), shape.entry(of, false))),
-        );
         if !gone.is_empty() {
             let fold = fold(gone.len(), board.unfolded, end - x);
-            blocks.push((Some(Item::Fold), vec![fold]));
+            blocks.push((Some(Item::Fold), vec![fold].into()));
         }
         blocks.extend(
             (gone.iter().enumerate())
                 .filter(|_| board.unfolded)
-                .map(|(i, of)| (Some(Item::Gone(i)), shape.entry(of, true))),
+                .map(|(i, of)| (Some(Item::Gone(i)), shape.entry(of, true).into())),
         );
+        let above = blocks.len();
+        if board.folds {
+            blocks.push((Some(Item::Sure), Cow::Borrowed(&made.fold)));
+        }
+        if !board.folds || board.sure_open {
+            let facts = made.facts.iter();
+            blocks
+                .extend(facts.map(|(fact, rows)| (fact.map(Item::Fact), Cow::Borrowed(&rows[..]))));
+        }
         let total: usize = blocks.iter().map(|(_, rows)| rows.len()).sum();
         // Apart where there's room, and those decided from the open always.
         let height = bottom.saturating_sub(y);
-        let apart = high && total + blocks.len() <= height;
-        let gap = |at: usize| match at.checked_sub(sure) {
-            None => at + 1 == sure && !(decisions.is_empty() && gone.is_empty()),
-            Some(i) if i < decisions.len() => {
-                let last = i + 1 == decisions.len();
-                (!last && (i + 1 == open || apart && i < open)) || (last && !gone.is_empty())
+        let apart = high && total + above <= height;
+        let gap = |at: usize| {
+            if at + 1 == above {
+                return above < blocks.len();
             }
-            Some(_) => false,
+            let last = at + 1 == decisions.len();
+            at < decisions.len()
+                && ((!last && (at + 1 == open || apart && at < open)) || (last && !gone.is_empty()))
         };
         let mut top = 0;
         let spans: Vec<Range<usize>> = (blocks.iter().enumerate())
@@ -1279,7 +1367,7 @@ impl Page {
             let Some(item) = *item else { continue };
             match selected {
                 // Its own sign is beside it, which the mark would stack on.
-                Some(Item::Fold) if item == Item::Fold => {
+                Some(Item::Fold | Item::Sure) if Some(item) == selected => {
                     light(grid, (x, rows.start, end), rows.end, theme);
                 }
                 Some(of) if of == item => mark(grid, (x, rows.start, end), rows.end, theme),
@@ -1300,6 +1388,7 @@ impl Page {
         i: usize,
         theme: &Theme,
     ) {
+        let maps = self.esc_shows_map();
         let board = &mut self.board;
         let decision = &board.said.decisions[i];
         // In line with the code, which has a column of marks left of it.
@@ -1309,10 +1398,17 @@ impl Page {
         let writes = writing.map(|writing| writes(writing, room));
         // The box takes its rows first, and the words what's left of them.
         let fits = (bottom - y).saturating_sub(writes.as_ref().map_or(0, Vec::len));
-        let of = (room, fits);
+        let of = (room, fits, maps);
         let made = (board.words.as_ref()).filter(|(was, at, _)| was == decision && *at == of);
         if made.is_none() {
-            board.words = Some((decision.clone(), of, words(decision, of)));
+            let back = (board.said.back.clone()).filter(|_| maps).map(|key| Chip {
+                key,
+                does: "map".to_owned(),
+                short: "map".to_owned(),
+            });
+            let keys: Vec<Chip> = decision.keys.iter().cloned().chain(back).collect();
+            let rows = words(decision, &keys, (room, fits));
+            board.words = Some((decision.clone(), of, rows));
         }
         let words = board.words.as_ref().map_or(&[][..], |(.., rows)| rows);
         board.at.words = (inside, y);
@@ -1665,7 +1761,8 @@ impl Board {
     /// whether the keys go through its places then.
     fn deeper(&self) -> (bool, bool) {
         let places = self.inner();
-        if places.is_none() && matches!(self.item(), Some(Item::Fact(_) | Item::Fold)) {
+        let folds = matches!(self.item(), Some(Item::Fact(_) | Item::Fold | Item::Sure));
+        if places.is_none() && folds {
             return (false, false);
         }
         let covers = !self.at.both && !self.over;
@@ -1716,8 +1813,9 @@ impl Board {
 
     /// What can be selected, down the list.
     fn items(&self) -> impl Iterator<Item = Item> {
+        let listed = !self.folds || self.sure_open;
         let facts = (self.facts.iter().enumerate())
-            .filter(|(_, fact)| self.sure && (fact.goes.is_some() || !fact.places.is_empty()))
+            .filter(move |(_, fact)| listed && (fact.goes.is_some() || !fact.places.is_empty()))
             .map(|(i, _)| Item::Fact(i));
         let decisions = (0..self.said.decisions.len()).map(Item::Decision);
         let fold = (!self.said.gone.is_empty()).then_some(Item::Fold);
@@ -1727,10 +1825,84 @@ impl Board {
             && ((self.said.decisions.iter()).any(|of| !of.merged.is_empty())
                 || !self.said.withdrawn.is_empty());
         (merged.then_some(Item::Merged).into_iter())
-            .chain(facts)
             .chain(decisions)
             .chain(fold)
             .chain(gone.map(Item::Gone))
+            .chain(self.folds.then_some(Item::Sure))
+            .chain(facts)
+    }
+
+    /// Opens or closes the fold selected. False when no fold is.
+    fn toggle(&mut self) -> bool {
+        match self.item() {
+            Some(Item::Fold) => self.unfolded = !self.unfolded,
+            Some(Item::Sure) => self.sure_open = !self.sure_open,
+            _ => return false,
+        }
+        true
+    }
+
+    /// The list's rows of the facts in `width` columns, made once for what's
+    /// said and how it's folded.
+    fn fact_rows(&mut self, width: usize) -> Rc<FactRows> {
+        let of = (width, self.ran_above, self.sure_open, self.unfolded);
+        if let Some(made) = self.fact_rows.get(&of) {
+            return Rc::clone(made);
+        }
+        let said = &self.said;
+        let shape = Shape::of(said.decisions.iter().chain(&said.gone), width);
+        let gone = said.gone.iter().filter(|_| self.unfolded);
+        let decisions: usize = (said.decisions.iter().chain(gone))
+            .map(|of| shape.lines(of).len().clamp(1, SAYS) + 1)
+            .sum();
+        let facts = facts::rows(self.listed_facts(), said, width);
+        let made = Rc::new(FactRows {
+            // The fold's own line.
+            decisions: decisions + usize::from(!said.gone.is_empty()),
+            rows: facts.iter().map(|(_, rows)| rows.len()).sum(),
+            facts,
+            fold: self.sure_fold(width),
+        });
+        #[cfg(test)]
+        {
+            self.made_facts += 1;
+        }
+        self.fact_rows.insert(of, Rc::clone(&made));
+        made
+    }
+
+    /// The facts as the list has them, by where each is among all of them,
+    /// with what the review's CI says left out where the headline says it,
+    /// and how many files couldn't be read for them.
+    fn listed_facts(&self) -> (impl Iterator<Item = (usize, &Fact)> + Clone, usize) {
+        let facts = self.facts.iter().enumerate();
+        let listed = facts.filter(|(_, fact)| !(fact.ran && self.ran_above));
+        (listed, self.unread)
+    }
+
+    /// The line the facts are folded into, in `width` columns, with how
+    /// many there are, and under it, of a closed fold, what of them is bad
+    /// news.
+    fn sure_fold(&self, width: usize) -> Vec<Row> {
+        let sign = if self.sure_open { "▾ " } else { "▸ " };
+        let (facts, _) = self.listed_facts();
+        let says = format!("what dffy is sure of: {}", plural(facts.count(), "fact"));
+        let says = fit_right(&says, width.saturating_sub(MARKED + sign.width()));
+        let pieces = vec![piece(sign, Role::Hint), piece(says, Role::Plain)];
+        let mut rows = vec![row(MARKED, pieces)];
+        let bad = (self.facts.iter().filter(|_| !self.sure_open)).filter_map(|fact| {
+            let lead = match fact.under {
+                facts::Under::Look => "worth a look: ",
+                facts::Under::Sure | facts::Under::Powers => "",
+            };
+            Some(format!("{lead}{}", fact.bad.as_ref()?))
+        });
+        let bad = bad.collect::<Vec<_>>().join(" · ");
+        // Under what the fold says, past its sign.
+        let at = MARKED + sign.width();
+        let lines = cut(&bad, width.saturating_sub(at), 2 * SAYS).into_iter();
+        rows.extend(lines.map(|line| row(at, vec![piece(line, Role::Warn)])));
+        rows
     }
 
     /// The code there is to show of `item`, its place at this index for a
@@ -1743,7 +1915,7 @@ impl Board {
                 let place = self.facts[at].places.get(place..=place)?;
                 (format!("{id} {:?}", place[0]), place)
             }
-            Item::Merged | Item::Fold | Item::Gone(_) => return None,
+            Item::Merged | Item::Fold | Item::Gone(_) | Item::Sure => return None,
         })
     }
 
@@ -1751,7 +1923,7 @@ impl Board {
     fn places(&self) -> Option<&[Place]> {
         match self.item()? {
             Item::Fact(at) => Some(&*self.facts[at].places).filter(|of| !of.is_empty()),
-            Item::Merged | Item::Decision(_) | Item::Fold | Item::Gone(_) => None,
+            Item::Merged | Item::Decision(_) | Item::Fold | Item::Gone(_) | Item::Sure => None,
         }
     }
 
@@ -1853,6 +2025,7 @@ impl Board {
             Item::Fold => "gone".to_owned(),
             Item::Gone(at) => format!("gone {}", self.said.gone[at].id),
             Item::Merged => "merged".to_owned(),
+            Item::Sure => "sure".to_owned(),
         }
     }
 
@@ -1866,7 +2039,7 @@ impl Board {
     fn decision(&self) -> Option<usize> {
         match self.item()? {
             Item::Decision(at) => Some(at),
-            Item::Merged | Item::Fact(_) | Item::Fold | Item::Gone(_) => None,
+            Item::Merged | Item::Fact(_) | Item::Fold | Item::Gone(_) | Item::Sure => None,
         }
     }
 
@@ -1906,12 +2079,10 @@ impl Board {
     }
 
     /// What's in the list is something else: what's selected stays so, and
-    /// for what's gone, what's where it was is. The facts give way to the
-    /// decisions, but not while one of them is selected.
+    /// for what's gone, what's where it was is.
     fn keep(&mut self) {
         self.unfolded &= !self.said.gone.is_empty();
-        let on_fact = matches!(self.item(), Some(Item::Fact(_)));
-        self.sure = self.said.decisions.is_empty() || self.sure && on_fact;
+        self.folds &= !(self.said.decisions.is_empty() && self.said.gone.is_empty());
         let places = self.inner().unwrap_or(0);
         self.place = self.place.min(places.saturating_sub(1));
         let Some((_, at)) = self.selected else { return };
@@ -2043,14 +2214,14 @@ fn claim(of: &Decision) -> String {
 /// of `fits` rows as it takes: the whole of what it says, then which reads
 /// raised it and what else it was raised as, with what it means, what goes
 /// wrong if it's wrong, what its
-/// author would be asked and its keys, a blank row between each two.
+/// author would be asked and `keys`, a blank row between each two.
 ///
 /// Where they don't all fit, the blank rows go before any words do: first
 /// the one before the question, then the one before what goes wrong, the
 /// one under what it says, and last the one before the keys. Then what goes
 /// wrong keeps its rows before the question does, and that before what it
 /// means.
-fn words(of: &Decision, (room, fits): (usize, usize)) -> Vec<Row> {
+fn words(of: &Decision, keys: &[Chip], (room, fits): (usize, usize)) -> Vec<Row> {
     let lines = |text: &str, most, role| {
         let lines = cut(text, room, most).into_iter();
         lines
@@ -2074,7 +2245,7 @@ fn words(of: &Decision, (room, fits): (usize, usize)) -> Vec<Row> {
             reads.extend(lines(title, usize::MAX, Role::Dim));
         }
     }
-    let keys = keys(of, &of.keys, room);
+    let keys = self::keys(of, keys, room);
     let lead = "If it goes in as is: ";
     let wrong = (of.wrong.as_ref()).map(|wrong| format!("{lead}{wrong}"));
     let wanted = |text: Option<&String>, most| text.map_or(0, |text| cut(text, room, most).len());

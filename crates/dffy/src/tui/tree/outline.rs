@@ -803,6 +803,19 @@ impl Outlines {
         true
     }
 
+    /// The row of the open "more" or tests' row whose fold row `line` under
+    /// `file` is in. `None` for a row in no fold.
+    pub(super) fn fold_of(&self, file: usize, line: usize) -> Option<usize> {
+        let lines = &self.files.get(&file)?.lines;
+        if !matches!(lines.get(line)?, Line::Item { .. } | Line::Outside) {
+            return None;
+        }
+        // The folds are last, the tests' after the rest, each over its own.
+        lines[..line]
+            .iter()
+            .rposition(|l| matches!(l, Line::More(_) | Line::Tests { .. }))
+    }
+
     /// Opens or closes what's under the tests' row of `file`.
     pub(super) fn toggle_tests(&mut self, file: usize) {
         if let Some(listed) = self.files.get_mut(&file) {

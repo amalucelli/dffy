@@ -1,0 +1,52 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "rows.join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄
+  HOLD    3 decisions before this can go in                                      CI ✓ passed · claude read all of it
+▀▀▀▀▀▀▀▀
+
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+  Customer data: Cancelling one order deletes │   Security: A file with a password written in its code is left out
+  all of that customer's parcels              │   of the message, then the agent is told to open it
+                                              │
+  Existing users: Everyone with a saved       │   Key file listed to open; only the prompt is checked
+  address has to enter it again               │
+                                              │   It no longer applies: its code changed since it was raised.
+  Database: Nobody can order while the        │
+  migration runs                              │   ▸ checkout/address.ts:21
+                                              │   ▸ checkout/address.ts:61
+  ▾ 2 no longer apply: their code changed     │
+▸ Security: A file with a password written in │
+  its code is left out of the message, then … │
+  Cost: Every look at the basket asks the     │
+  parcel company for a price, which costs a … │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

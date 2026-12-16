@@ -18,7 +18,7 @@ Answer with one JSON object and nothing else:
 
 {\"order\":[[3,1],[2]],\"leave\":[4]}
 
-- `order`: what to keep, by its number, 7 at most: first what can't be undone once it's out, then what does the most harm. What's the same, so that one answer settles it, is in one list, the one said best first.
+- `order`: what to keep, by its number, 7 at most: first what can't be undone once it's out, then what does the most harm. What's the same, so that one answer settles it, is in one list, the one said best first. Two are the same when they're one risk to the same thing, even shown by other code: one that says where something is kept and one that says it's kept by default are one.
 - `leave`: all the others.
 
 The change was read twice, by agents that knew nothing of each other. Where both reads raised one thing, it says so, and what each read says of it when that's in other words. Add `\"opposite\":[[2,5],[3]]` for what they say the opposite of: two numbers when those two are of the same code and one says what the other denies, or one when the two reads of it do so. Say nothing there of what's only said in other words.
@@ -179,14 +179,11 @@ fn oppose(all: &mut [Option<Raised>], order: &Order) {
 
 /// Puts those `raised` as `order` has them, or without one by how much is at
 /// stake. Gives how many are left out, as they're past [`MOST`] or it leaves
-/// them, and how many more show as one with another: what it says is the
-/// same has to look it ([`Raised::is_like`]). What the two reads disagree
-/// on is never left out, as only the person deciding can settle that.
-pub(in crate::review::groups) fn put(
-    raised: &mut Vec<Raised>,
-    order: Option<&Order>,
-) -> (usize, usize) {
-    let (mut lost, mut merged) = (0, 0);
+/// them. What it says is the same shows as one, and has to look it
+/// ([`Raised::may_be`]). What the two reads disagree on is never left out,
+/// as only the person deciding can settle that.
+pub(in crate::review::groups) fn put(raised: &mut Vec<Raised>, order: Option<&Order>) -> usize {
+    let mut lost = 0;
     let disagreed = |of: &Raised| of.agreed.against.is_some();
     if let Some(order) = order {
         let mut all: Vec<Option<Raised>> = raised.drain(..).map(Some).collect();
@@ -195,10 +192,10 @@ pub(in crate::review::groups) fn put(
         for same in &order.keep {
             let start = raised.len();
             for of in same.iter().filter_map(|&at| take(at)) {
-                if !disagreed(&of) && raised[start..].iter().any(|kept| kept.is_like(&of)) {
-                    merged += 1;
-                } else {
-                    raised.push(of);
+                let mut kept = raised[start..].iter_mut();
+                match kept.find(|kept| !disagreed(&of) && kept.may_be(&of)) {
+                    Some(kept) => kept.take_in(of),
+                    None => raised.push(of),
                 }
             }
         }
@@ -229,6 +226,5 @@ pub(in crate::review::groups) fn put(
         room -= usize::from(!disagreed(of) && kept);
         kept
     });
-    lost += before - raised.len();
-    (lost, merged)
+    lost + before - raised.len()
 }

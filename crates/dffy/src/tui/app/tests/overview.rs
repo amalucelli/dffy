@@ -844,7 +844,8 @@ fn a_reviews_overview_starts_with_its_title_and_description() {
     assert!(rows[1].contains("THE AUTHORS SAY  review 7"), "{shown}");
     assert!(rows[2].contains("Spell out five"), "{shown}");
     assert!(rows[3].contains("Spells out five."), "{shown}");
-    assert!(rows[4].contains("The count was off by one."), "{shown}");
+    assert!(rows[4].trim_matches(['│', ' ']).is_empty(), "{shown}");
+    assert!(rows[5].contains("The count was off by one."), "{shown}");
     // The page of comments isn't one of the files.
     esc(&mut app);
     esc(&mut app);
@@ -968,7 +969,7 @@ fn other_keys_work_over_the_overview() {
     f.keys("B");
     assert!(f.app.overview_shown());
     let before = f.app.doc.document.pos;
-    for key in ['U', 'D', 'Y', 'x'] {
+    for key in ['U', 'D', 'Y', 'z'] {
         f.keys(&key.to_string());
         assert!(f.app.overview_shown(), "{key}");
         let said = f.status();

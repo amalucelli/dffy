@@ -22,7 +22,7 @@ keybind = conflict:O=keep_current
 # Only while a go-to-definition peek has the keys
 keybind = peek:o=open
 # Only on the overview's page
-keybind = overview:R=run_checks
+keybind = overview:r=read_change
 # A key in the command panel
 keybind = leader:z=toggle_wrap
 ```
@@ -75,7 +75,7 @@ keybind = leader:z=toggle_wrap
 
 | Action | Keys | Command panel | Description |
 |---|---|---|---|
-| `read_change` | `R` on the overview |  | On the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. esc stops it (experimental, see agent) |
+| `read_change` | `R` on the overview |  | On the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. stop_agent stops it (experimental, see agent) |
 | `accept_decision` | `a` on the overview |  | On the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back |
 | `comment_decision` | `c` on the overview |  | On the overview: comment on the decision selected, in a box: enter makes it, esc doesn't. On a review it asks the author, in a draft on its code that posts with your review, the box holding the question for you to change; again deletes the draft. On your own work it's a note of yours on its code, kept local, under what the agent said, and the decision stays open |
 | `ask_about_decision` | `A` on the overview |  | On the overview: ask your coding agent, through the agent plugin dffy-agent, about the decision selected: write the question in a box, and enter asks it in a thread on its code, under what the agent that read the change said. It answers there, read-only: why it's a risk, what it would do, a simpler way. Nothing is edited, and the decision stays open (experimental, see agent) |
@@ -85,7 +85,8 @@ keybind = leader:z=toggle_wrap
 | `show_details` | `tab` on the overview |  | On the overview: its details, such as the places to look at, what could break and what its authors say, or what's to decide again |
 | `scroll_proof_down` | `J` on the overview |  | On the overview: scroll the code of the decision selected down |
 | `scroll_proof_up` | `K` on the overview |  | On the overview: scroll the code of the decision selected up |
-| `next_proof` | `n` on the overview |  | On the overview: open the next place of the code of the decision selected, the others a line each, after the last the first again |
+| `next_proof` | `n` `}` on the overview |  | On the overview: open the next place of the code of the decision selected, the others a line each, after the last the first again |
+| `prev_proof` | `N` `{` on the overview |  | On the overview: open the place of the code of the decision selected before the one open, the others a line each, before the first the last again |
 | `copy_map` | `y` on the overview |  | On the overview: copy the map, the change's parts and which import which, as Markdown with a Mermaid flowchart that code hosts such as GitHub draw, for a pull request's description |
 | `show_map` | `m` on the overview |  | On the overview: draw the map across the whole page, over the rest, its boxes selected as in its pane; esc goes back. Where even that has no room for it, it lists the parts and says so |
 
@@ -207,11 +208,12 @@ keybind = leader:z=toggle_wrap
 | Action | Keys | Command panel | Description |
 |---|---|---|---|
 | `open_terminal` |  | `.` | Open a new tab in your terminal, or a window where that's all it offers, at the working tree's root; where dffy can't, it copies a cd there instead |
-| `ask_agent` | `a`; `a` on a thread | `a` | Ask a coding agent, through the agent plugin dffy-agent, about the focused thread: write your question in a reply box, which enter sends with the thread to the agent that answered last, else the default one; enter on the empty box asks about the thread as it is, and esc keeps the question without asking. Elsewhere, write the question on the selected lines, or the line v would start on, in a text box, and enter asks. The answer comes as the agent's reply, with a suggestion when it proposes a change; esc on the thread stops it. A comment you write starting @ and an agent's name, as @name, asks that agent too (experimental, see agent) |
+| `ask_agent` | `a`; `a` on a thread | `a` | Ask a coding agent, through the agent plugin dffy-agent, about the focused thread: write your question in a reply box, which enter sends with the thread to the agent that answered last, else the default one; enter on the empty box asks about the thread as it is, and esc keeps the question without asking. Elsewhere, write the question on the selected lines, or the line v would start on, in a text box, and enter asks. The answer comes as the agent's reply, with a suggestion when it proposes a change; stop_agent on the thread stops it. A comment you write starting @ and an agent's name, as @name, asks that agent too (experimental, see agent) |
 | `fix_with_agent` | `f` on a thread; `f` on the overview | `&` | On a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it. On the overview, a box opens for what to change of the decision selected: enter makes it a thread with what the agent said, to hand over once nothing is left to decide or with send_fixes before, and esc doesn't |
 | `send_open_threads` |  | `^` | Take a checkpoint, then hand over as fix with agent does, to a listening session or your coding agent, every open thread of yours in view (those you started or replied in) to change what each asks and reply in each; since checkpoint then shows its turn |
 | `confirm_send_open_threads` | `h` |  | Send open threads, asking first and naming the session or the new agent they go to: enter sends, any other key keeps them. With several sessions and none of them clear, the list to pick from opens instead |
-| `sort_outline` | `` ` `` | `` ` `` | Have a coding agent, through the agent plugin dffy-agent, sort the outline's changes into groups by risk, explain each and leave the problems it finds as threads kept private. It sends the agent their code, so it asks first: enter sends, any other key keeps it. With the changes sorted, the outline shows the groups or its files again; enter on the groups' first row sorts them again, asking too. On the overview it does what read_change does. esc stops a run (experimental, see agent) |
+| `sort_outline` | `` ` `` | `` ` `` | Have a coding agent, through the agent plugin dffy-agent, sort the outline's changes into groups by risk, explain each and leave the problems it finds as threads kept private. It sends the agent their code, so it asks first: enter sends, any other key keeps it. With the changes sorted, the outline shows the groups or its files again; enter on the groups' first row sorts them again, asking too. On the overview it does what read_change does. stop_agent stops a run (experimental, see agent) |
+| `stop_agent` | `ctrl+x`; `x` on the overview |  | Stop the agent at work: on a thread whose ask runs, that ask; else the run that reads the change, which keeps the decisions it raised so far, or sorts the outline; else every ask running (experimental, see agent) |
 
 ### Review
 
@@ -255,7 +257,7 @@ While a comment thread is focused in the diff, or selected in the comments panel
 | Keys | Action | Description |
 |---|---|---|
 | `y` | `copy_prompt` | Copy the focused thread, else the selected lines, as a prompt for a coding agent: the comments, the lines with those around them and the file's changes near them |
-| `a` | `ask_agent` | Ask a coding agent, through the agent plugin dffy-agent, about the focused thread: write your question in a reply box, which enter sends with the thread to the agent that answered last, else the default one; enter on the empty box asks about the thread as it is, and esc keeps the question without asking. Elsewhere, write the question on the selected lines, or the line v would start on, in a text box, and enter asks. The answer comes as the agent's reply, with a suggestion when it proposes a change; esc on the thread stops it. A comment you write starting @ and an agent's name, as @name, asks that agent too (experimental, see agent) |
+| `a` | `ask_agent` | Ask a coding agent, through the agent plugin dffy-agent, about the focused thread: write your question in a reply box, which enter sends with the thread to the agent that answered last, else the default one; enter on the empty box asks about the thread as it is, and esc keeps the question without asking. Elsewhere, write the question on the selected lines, or the line v would start on, in a text box, and enter asks. The answer comes as the agent's reply, with a suggestion when it proposes a change; stop_agent on the thread stops it. A comment you write starting @ and an agent's name, as @name, asks that agent too (experimental, see agent) |
 | `r` | `reply` | On a thread: reply in a text box under it; enter sends it |
 | `e` | `edit_draft` | On a thread: edit your last draft in it, in a text box; enter sends it |
 | `d` | `delete_draft` | On a thread: delete your last draft in it, the whole thread when that's its first comment or the thread is resolved with nothing on the host, once the key comes again |
@@ -306,7 +308,8 @@ On the [overview](viewer.md#overview)'s page these keys come first. `f` on anyth
 | `h` | `collapse` | Collapse a folder in the tree |
 | `v` | `mark_viewed` | Mark a file in the tree viewed, or on the overview a place looked at, until its code changes; again takes the mark back |
 | `f` | `fix_with_agent` | On a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it. On the overview, a box opens for what to change of the decision selected: enter makes it a thread with what the agent said, to hand over once nothing is left to decide or with send_fixes before, and esc doesn't |
-| `R` | `read_change` | On the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. esc stops it (experimental, see agent) |
+| `x` | `stop_agent` | Stop the agent at work: on a thread whose ask runs, that ask; else the run that reads the change, which keeps the decisions it raised so far, or sorts the outline; else every ask running (experimental, see agent) |
+| `R` | `read_change` | On the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. stop_agent stops it (experimental, see agent) |
 | `a` | `accept_decision` | On the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back |
 | `c` | `comment_decision` | On the overview: comment on the decision selected, in a box: enter makes it, esc doesn't. On a review it asks the author, in a draft on its code that posts with your review, the box holding the question for you to change; again deletes the draft. On your own work it's a note of yours on its code, kept local, under what the agent said, and the decision stays open |
 | `A` | `ask_about_decision` | On the overview: ask your coding agent, through the agent plugin dffy-agent, about the decision selected: write the question in a box, and enter asks it in a thread on its code, under what the agent that read the change said. It answers there, read-only: why it's a risk, what it would do, a simpler way. Nothing is edited, and the decision stays open (experimental, see agent) |
@@ -316,7 +319,8 @@ On the [overview](viewer.md#overview)'s page these keys come first. `f` on anyth
 | `tab` | `show_details` | On the overview: its details, such as the places to look at, what could break and what its authors say, or what's to decide again |
 | `J` | `scroll_proof_down` | On the overview: scroll the code of the decision selected down |
 | `K` | `scroll_proof_up` | On the overview: scroll the code of the decision selected up |
-| `n` | `next_proof` | On the overview: open the next place of the code of the decision selected, the others a line each, after the last the first again |
+| `n` `}` | `next_proof` | On the overview: open the next place of the code of the decision selected, the others a line each, after the last the first again |
+| `N` `{` | `prev_proof` | On the overview: open the place of the code of the decision selected before the one open, the others a line each, before the first the last again |
 | `y` | `copy_map` | On the overview: copy the map, the change's parts and which import which, as Markdown with a Mermaid flowchart that code hosts such as GitHub draw, for a pull request's description |
 | `m` | `show_map` | On the overview: draw the map across the whole page, over the rest, its boxes selected as in its pane; esc goes back. Where even that has no room for it, it lists the parts and says so |
 

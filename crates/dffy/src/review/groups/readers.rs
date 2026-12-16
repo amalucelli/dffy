@@ -302,7 +302,8 @@ impl Asks {
 
 /// How far several readers are, `going` and `done` of `of`, with what they
 /// `opened` and how many decisions they `raised`: `1 reader, 17/18 done ·
-/// 69 given, 27 opened of 70 · 8 decisions so far`. Short, as a status bar
+/// 69 files in the prompt, 1 more opened, of 70 · 8 decisions so far`.
+/// Short, as a status bar
 /// cuts the end, which is the decisions.
 pub(super) fn progress(
     (going, done, of): (usize, usize, usize),

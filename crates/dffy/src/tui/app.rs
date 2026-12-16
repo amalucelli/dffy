@@ -2607,6 +2607,7 @@ impl App {
             | Act::OpenTerminal
             | Act::Help
             | Act::Leader
+            | Act::StopAgent
             | Act::Quit => return Ok(self.act(action)),
             _ => return Err(()),
         }
@@ -2642,6 +2643,7 @@ impl App {
             | Act::ScrollProofDown
             | Act::ScrollProofUp
             | Act::NextProof
+            | Act::PrevProof
             | Act::SendFixes => self.overview_shown(),
             Act::ToggleAllFiles => self.snapshot(Side::New).is_ok(),
             Act::SendOpenThreads | Act::ConfirmSendOpenThreads => {
@@ -2669,13 +2671,7 @@ impl App {
         let half = (height / 2).max(1);
         let tree = self.pane == Pane::Tree;
         match action {
-            // Nothing else to back out of: the asks running stop, the one
-            // that sorts the outline or sums it up too.
-            Act::Cancel if !tree && (self.asking.busy() || self.grouping.busy()) => {
-                let mut effects = self.asking.stop(None);
-                effects.extend(self.stop_run());
-                return self.review_effects(effects);
-            }
+            Act::StopAgent => return self.stop_agent(),
             Act::AskAgent => return self.ask_agent(),
             Act::FixWithAgent => return self.fix_with_agent(),
             Act::SendOpenThreads => self.send_open_threads(),
@@ -2714,7 +2710,8 @@ impl App {
             | Act::ShowDetails
             | Act::ScrollProofDown
             | Act::ScrollProofUp
-            | Act::NextProof => self.decide(action),
+            | Act::NextProof
+            | Act::PrevProof => self.decide(action),
             Act::SendFixes => self.send_fixes_now(),
             // The all-files tree's version, from the tree.
             Act::CycleLayout if tree && self.all_files.is_some() && self.panel.is_none() => {
@@ -3769,7 +3766,6 @@ impl App {
                 self.message("tree filter cleared");
                 None
             }
-            Act::Cancel if self.stop_sorting() => None,
             Act::Cancel if !self.side_tree() => {
                 self.show_tree(false);
                 None

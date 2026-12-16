@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 513
 expression: "rows.join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄
@@ -19,8 +20,9 @@ expression: "rows.join(\"\\n\")"
                                               │
                                               │   c asks: Is the key file meant to be opened?
                                               │
-                                              │    a  accept     f  fix it     c  ask the author
+                                              │    a  accept   f  fix it   c  ask the author
                                               │
+                                              │   place 1 of 3 · n next · N previous
                                               │   ▾ checkout/address.ts:21
                                               │    18 +│ line 18
                                               │    19 +│ line 19
@@ -32,7 +34,6 @@ expression: "rows.join(\"\\n\")"
                                               │    25 +│ line 25
                                               │   ▸ checkout/address.ts:61
                                               │   ▸ checkout/address.ts:101
-                                              │
                                               │
                                               │
                                               │

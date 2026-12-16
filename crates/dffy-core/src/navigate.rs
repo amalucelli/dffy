@@ -355,6 +355,15 @@ pub struct Candidate {
     pub in_hunk: Option<bool>,
 }
 
+impl Candidate {
+    /// Whether it's a module that's its file as a whole, as Rust's `mod
+    /// name;` declares: its lines then say nothing of it.
+    #[must_use]
+    pub fn is_file(&self) -> bool {
+        self.kind == Some(DefinitionKind::Module) && (self.start, self.end) == (0, 0)
+    }
+}
+
 /// How far the index is built, in files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Progress {
@@ -1456,6 +1465,7 @@ impl Navigator {
             }
         }
         for l in self.module_files(name, language) {
+            // At no lines of its own, which `Candidate::is_file` tells.
             candidates.push(candidate(l, DefinitionKind::Module, 0, 0, None));
         }
         if !unread.is_empty() {

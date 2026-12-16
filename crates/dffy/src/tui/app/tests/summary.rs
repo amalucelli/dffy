@@ -112,7 +112,7 @@ fn the_key_has_an_agent_read_the_change() {
     assert!(says.contains("READING  "), "{says}");
     assert!(says.contains("asking claude… thinking…"), "{says}");
     let status = f.status();
-    assert!(status.contains("esc stops it"), "{status}");
+    assert!(status.contains("x stops it"), "{status}");
     f.keys("R");
     let status = f.status();
     assert!(status.contains("still reading: asking claude…"), "{status}");
@@ -655,17 +655,20 @@ fn the_command_panel_has_the_change_read_on_the_page() {
     assert!(status.contains(QUESTION), "{status}");
 }
 
-/// `esc` on the page stops its run and stays there, what it still says
-/// ignored; again, it goes back.
+/// `esc` on the page goes back while its run goes on; `x` there stops it
+/// and stays, what it still says ignored.
 #[test]
-fn esc_on_the_page_stops_the_run() {
+fn x_on_the_page_stops_the_run_and_esc_goes_back() {
     let mut f = Fixture::new();
     f.keys(":");
     let id = f.ask();
     f.said(id, Said::Asking(claude()));
     let status = f.status();
-    assert!(status.contains("· esc stops it ·"), "{status}");
+    assert!(status.contains("· x stops it · esc back"), "{status}");
     f.press(Key::Esc);
+    assert!(!f.app.overview_shown() && f.app.grouping.busy());
+    f.keys(":");
+    f.keys("x");
     assert!(f.status().contains("stopped asking claude"));
     assert_eq!(f.app.take_agent_work(), (vec![], vec![id, twin(id)]));
     assert!(f.app.overview_shown());
@@ -673,6 +676,33 @@ fn esc_on_the_page_stops_the_run() {
     assert!(f.says().contains("NOT READ YET"), "{}", f.says());
     f.press(Key::Esc);
     assert!(!f.app.overview_shown());
+}
+
+/// Off the page, `esc` backs out in the left panel and the diff as it
+/// does with no run, and the run goes on; `ctrl+x` stops it there.
+#[test]
+fn off_the_page_esc_leaves_the_run_and_ctrl_x_stops_it() {
+    for pane in [Pane::Tree, Pane::Diff] {
+        let mut f = Fixture::new();
+        f.keys(":");
+        let id = f.ask();
+        f.said(id, Said::Asking(claude()));
+        f.press(Key::Esc);
+        if f.app.pane != pane {
+            f.press(Key::Tab);
+        }
+        assert_eq!(f.app.pane, pane);
+        (f.app.message, f.app.dirty) = (None, true);
+        let status = f.status();
+        assert!(status.contains("ctrl+x stops it"), "{status}");
+        f.press(Key::Esc);
+        assert!(f.app.grouping.busy(), "{pane:?}");
+        assert_eq!(f.app.pane, Pane::Diff, "out of the tree, as with no run");
+        ctrl(&mut f.app, 'x');
+        f.settle();
+        assert!(f.status().contains("stopped asking claude"), "{pane:?}");
+        assert_eq!(f.app.take_agent_work(), (vec![], vec![id, twin(id)]));
+    }
 }
 
 /// A run goes on with the page closed, and the status bar has where it is.
@@ -685,7 +715,7 @@ fn a_run_goes_on_past_the_page() {
     f.keys("q");
     let status = f.status();
     assert!(
-        status.contains("reading: asking claude… · esc stops it"),
+        status.contains("reading: asking claude… · ctrl+x stops it"),
         "{status}"
     );
     f.answered(id, ANSWER);
@@ -893,8 +923,8 @@ fn the_outline_alone_reads_no_summary() {
     assert!(!f.status().contains("summaries.json"), "{}", f.status());
 }
 
-/// The groups' run goes on under the page, whose key says so, and `esc`
-/// there goes back.
+/// The groups' run goes on under the page, whose key says so and that `x`
+/// stops it, and `esc` there goes back.
 #[test]
 fn a_run_of_the_groups_is_not_the_pages() {
     let mut f = Fixture::new();
@@ -906,8 +936,10 @@ fn a_run_of_the_groups_is_not_the_pages() {
     assert!(f.app.overview_shown());
     f.keys("R");
     let status = f.status();
-    assert!(status.contains("still sorting: asking claude…"), "{status}");
-    assert!(!status.contains("stops it"), "{status}");
+    assert!(
+        status.contains("still sorting: asking claude… · x stops it"),
+        "{status}"
+    );
     f.press(Key::Esc);
     assert!(!f.app.overview_shown() && f.app.grouping.busy());
 }

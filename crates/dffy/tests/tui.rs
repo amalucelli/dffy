@@ -5342,17 +5342,17 @@ fn a_asks_claude_and_its_answer_is_its_reply() {
     assert!(term.wait_exit().success());
 }
 
-/// `esc` on the thread stops its ask: Claude and what it started are
+/// `ctrl+x` on the thread stops its ask: Claude and what it started are
 /// killed, and the status bar says so.
 #[test]
-fn esc_stops_claude() {
+fn ctrl_x_stops_claude() {
     let repo = repo();
     let agents = Agents::new();
     agents.touch("sleep", "");
     let mut term = agents.ask(repo.path());
     let pids = agents.running(&mut term);
     term.wait_for("the ask", |t| t.status().contains("asking claude…"));
-    term.send("\x1b");
+    term.send("\x18");
     term.wait_for("the stop", |t| t.status().contains("stopped asking claude"));
     gone(&pids);
     term.send("q");
@@ -5758,10 +5758,10 @@ fn a_prs_readers_are_held_to_their_turns() {
     assert!(term.wait_exit().success());
 }
 
-/// `esc` on the overview stops Claude judging it, and what it started,
+/// `x` on the overview stops Claude judging it, and what it started,
 /// and leaves the page there.
 #[test]
-fn esc_on_the_overview_stops_claude() {
+fn x_on_the_overview_stops_claude() {
     let repo = repo_to_sort();
     let agents = Agents::new();
     agents.touch("sleep", "");
@@ -5777,7 +5777,7 @@ fn esc_on_the_overview_stops_claude() {
     term.wait_for("time going by", |t| {
         (1..9).any(|s| t.contains(&format!(" reading the change · {s}s")))
     });
-    term.send("\x1b");
+    term.send("x");
     term.wait_for("the stop", |t| t.status().contains("stopped asking claude"));
     gone(&pids);
     assert!(term.row(0).starts_with("┌─ Overview ─"), "{}", term.row(0));
@@ -5786,9 +5786,9 @@ fn esc_on_the_overview_stops_claude() {
     assert!(term.wait_exit().success());
 }
 
-/// `esc` in the outline stops Claude sorting it, and what it started.
+/// `ctrl+x` in the outline stops Claude sorting it, and what it started.
 #[test]
-fn esc_in_the_outline_stops_claude_sorting() {
+fn ctrl_x_in_the_outline_stops_claude_sorting() {
     let repo = repo_to_sort();
     let agents = Agents::new();
     agents.touch("sleep", "");
@@ -5799,7 +5799,7 @@ fn esc_in_the_outline_stops_claude_sorting() {
     term.wait_for("the run", |t| {
         t.status().contains("sorting: asking claude…")
     });
-    term.send("\x1b");
+    term.send("\x18");
     term.wait_for("the stop", |t| t.status().contains("stopped asking claude"));
     gone(&pids);
     assert!(term.row(0).starts_with("┌ Outline · 2"), "{}", term.row(0));

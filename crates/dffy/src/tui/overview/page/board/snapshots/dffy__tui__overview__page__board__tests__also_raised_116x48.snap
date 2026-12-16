@@ -1,0 +1,53 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 739
+expression: "rows.join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄
+  HOLD    4 decisions before this can go in                                      CI ✓ passed · claude read all of it
+▀▀▀▀▀▀▀▀
+
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+  2 decisions merged into others
+
+▸ Customer data: Cancelling one order deletes │   Customer data: Cancelling one order deletes all of that customer's
+  all of that customer's parcels              │   parcels
+                                              │
+  Existing users: Everyone with a saved       │   raised by both reads
+  address has to enter it again               │   also raised as:
+                                              │   Privacy: Prompts you give your coding agent are saved on disk
+  Database: Nobody can order while the        │   It deletes by customer, and only the order that's cancelled should
+  migration runs                              │   lose its parcel.
+                                              │
+  Cost: Every look at the basket asks the     │   If it goes in as is: customers lose the tracking of orders they
+  parcel company for a price, which costs a … │   didn't cancel.
+                                              │
+                                              │    a  accept   f  fix it   c  ask the author
+                                              │
+                                              │   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, …
+                                              │    9  9  │         return err
+                                              │   10 10  │     }
+                                              │   11 11  │     if order.Shipped {
+                                              │   12 12  │         return ErrShipped
+                                              │   13 13  │     }
+                                              │ ▌    14 +│     if err := s.parcels.DeleteAll(ctx, order.Customer);
+                                              │ ▌        │ err != nil {
+                                              │ ▌    15 +│         return err
+                                              │ ▌    16 +│     }
+                                              │   14 17  │     return s.db.Update(ctx, order.ID, Cancelled)
+                                              │   15 18  │ }
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

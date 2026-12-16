@@ -347,7 +347,6 @@ impl Raising {
             branch: self.comment.branch.clone(),
             local_only: self.comment.local_only,
             problem: self.comment.problem.clone(),
-            verdict: self.comment.verdict,
             purpose: self.comment.purpose,
             ..at
         };
@@ -478,7 +477,7 @@ impl Grouping {
 
     /// The first comment of a thread on `decision` the user starts for
     /// `purpose`: what the agent that raised it said, under its name, kept
-    /// local. One for a fix is a `verdict`.
+    /// local.
     fn agents_comment(
         &self,
         decision: &Decision,
@@ -492,7 +491,6 @@ impl Grouping {
             branch: comments.others_branch().map(str::to_owned),
             local_only: true,
             problem: self.shown().map(|subject| subject.key.clone()),
-            verdict: purpose == Purpose::Fix,
             purpose: Some(purpose),
             ..Comment::default()
         }

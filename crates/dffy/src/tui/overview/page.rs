@@ -20,14 +20,14 @@ use std::sync::Arc;
 use dffy_core::bstr::BString;
 use dffy_core::outline::{Id, Place};
 use dffy_core::overview;
-use dffy_core::view::{Attributes, Side};
+use dffy_core::view::{Attributes, Side, Syntax};
 use dffy_graph::Drawing;
 
 use super::{Asked, Model, Purpose, Summed};
 use crate::columns::Columns as _;
 use crate::review::groups::looked::Looked;
 use crate::term::Grid;
-use crate::theme::{Role, Style, Theme};
+use crate::theme::{Ink, Role, Style, Theme};
 
 /// The most columns a line of prose takes.
 pub(super) const PROSE: usize = 100;
@@ -216,6 +216,26 @@ struct Piece {
     text: String,
     role: Role,
     bold: bool,
+    /// Inline code, colored as a comment's is.
+    code: bool,
+}
+
+impl Piece {
+    fn style(&self, theme: &Theme) -> Style {
+        let mut style = if self.code {
+            theme.ink_style(Ink {
+                role: self.role,
+                syntax: Some(Syntax::String),
+                attributes: Attributes::NONE,
+            })
+        } else {
+            theme.style(self.role)
+        };
+        if self.bold {
+            style.attributes |= Attributes::BOLD;
+        }
+        style
+    }
 }
 
 /// Something to select.
@@ -235,6 +255,7 @@ fn piece(text: impl Into<String>, role: Role) -> Piece {
         text: text.into(),
         role,
         bold: false,
+        code: false,
     }
 }
 
@@ -613,10 +634,7 @@ impl Page {
         });
         let mut put = |pieces: &mut dyn Iterator<Item = &(usize, Piece)>, left, line| {
             for (column, piece) in pieces {
-                let mut style = theme.style(piece.role);
-                if piece.bold {
-                    style.attributes |= Attributes::BOLD;
-                }
+                let style = piece.style(theme);
                 grid.put_str(left + column, y + line, x + width, &piece.text, style);
             }
         };

@@ -121,8 +121,16 @@ fn layout() -> Layout {
 }
 
 fn decision(stake: &str, says: &str, wrong: &str, (path, lines): (&str, Range<usize>)) -> Decision {
-    let keys = [("a", "accept"), ("f", "fix it"), ("c", "ask the author")];
-    let own = |(key, does): (&str, &str)| (key.to_owned(), does.to_owned());
+    let keys = [
+        ("a", "accept", "accept"),
+        ("f", "fix it", "fix"),
+        ("c", "ask the author", "author"),
+    ];
+    let own = |(key, does, short): (&str, &str, &str)| Chip {
+        key: key.to_owned(),
+        does: does.to_owned(),
+        short: short.to_owned(),
+    };
     Decision {
         id: stake.to_lowercase(),
         stake: stake.to_owned(),
@@ -140,6 +148,7 @@ fn decision(stake: &str, says: &str, wrong: &str, (path, lines): (&str, Range<us
             side: Side::New,
             lines: Some(lines),
         }],
+        merged: Vec::new(),
     }
 }
 
@@ -208,8 +217,50 @@ fn said(decisions: Vec<Decision>) -> Said {
         }],
         deeper: Some("l".to_owned()),
         whole: Some("m".to_owned()),
+        moves: (Some("n".to_owned()), Some("N".to_owned())),
+        scrolls: Some("J and K".to_owned()),
         ..Said::default()
     }
+}
+
+/// A decision's keys keep to one row: what each does in full where all
+/// fit, else all of them in short, and on more rows only where even that
+/// doesn't fit.
+#[test]
+fn a_decisions_keys_keep_to_one_row() {
+    let chip = |key: &str, does: &str, short: &str| Chip {
+        key: key.to_owned(),
+        does: does.to_owned(),
+        short: short.to_owned(),
+    };
+    let chips = [
+        chip("a", "accept", "accept"),
+        chip("f", "say what to change", "change"),
+        chip("c", "comment", "comment"),
+        chip("A", "ask your agent", "ask"),
+    ];
+    let of = &decisions()[0];
+    let drawn = |width: usize| {
+        let rows = keys(of, &chips, width);
+        let mut grid = Grid::new(width, rows.len());
+        for (y, row) in rows.iter().enumerate() {
+            put(&mut grid, (0, y, width), row, &Theme::default_theme());
+        }
+        let rows = (0..rows.len()).map(|y| grid.row_text(y).trim_end().to_owned());
+        rows.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        drawn(80),
+        [" a  accept   f  say what to change   c  comment   A  ask your agent"]
+    );
+    let short = drawn(62);
+    assert_eq!(
+        short,
+        [" a  accept   f  change   c  comment   A  ask"],
+        "where the pane wrapped them"
+    );
+    insta::assert_snapshot!("keys_62", short.join("\n"));
+    assert!(drawn(30).len() > 1, "{:?}", drawn(30));
 }
 
 /// Nothing left to decide.
@@ -249,7 +300,10 @@ fn nothing_raised() -> Said {
                 "claude read it twice · nothing raised".to_owned(),
                 Role::Plain,
             ),
-            ("146 files given · 31 opened".to_owned(), Role::Dim),
+            (
+                "146 files in the prompt · 31 more opened".to_owned(),
+                Role::Dim,
+            ),
         ],
         checks: not_read().checks,
         works: None,
@@ -310,7 +364,7 @@ fn reading() -> Said {
             says: "claude is reading the change · 3m 12s".to_owned(),
             notes: vec![
                 note("nothing heard for 2m", Role::Warn),
-                note("esc stops it", Role::Hint),
+                note("x stops it", Role::Hint),
             ],
         },
         ..not_read()
@@ -402,7 +456,7 @@ fn a_read_that_raised_nothing_says_so() {
         let read = at("claude read it twice · nothing raised");
         assert!(read.is_some(), "{rows:#?}");
         for text in [
-            "146 files given · 31 opened",
+            "146 files in the prompt · 31 more opened",
             "SURE",
             "1 table changed",
             "NOT KNOWN",
@@ -468,21 +522,34 @@ fn a_decision_says_all_of_itself_before_its_code() {
         );
         assert!(keys < at("▾ checkout").unwrap_or(0));
         insta::assert_snapshot!(format!("places_{}x{}", size.0, size.1), rows.join("\n"));
-        assert!(page.next_proof());
+        assert_eq!(page.step_proof(1), Some(false));
         let rows = shown(&mut page, size);
         let at = |text: &str| rows.iter().position(|row| row.contains(text));
+        // Where there's room for it with the code.
+        assert_eq!(
+            at("place 2 of 3 · n next · N previous").is_some(),
+            size == WIDE
+        );
         for text in [
             "▸ checkout/address.ts:21",
             "▾ checkout/address.ts:61",
             "line 61",
+            "▸ checkout/address.ts:101",
         ] {
             assert!(at(text).is_some(), "{text}: {rows:#?}");
         }
         assert!(at("line 21").is_none(), "{rows:#?}");
+        // Where they're listed, whichever is open.
+        let order = [":21", ":61", ":101"].map(|place| at(&format!("checkout/address.ts{place}")));
+        assert!(order[0] < order[1] && order[1] < order[2], "{rows:#?}");
+        assert_eq!(page.step_proof(-1), Some(false));
+        assert_eq!(page.step_proof(-1), Some(true), "round to the last");
+        assert!(has(&mut page, size, "▾ checkout/address.ts:101"));
+        assert_eq!(page.step_proof(1), Some(true), "round to the first");
     }
     let mut one = page(said(decisions()));
     one.step(1);
-    assert!(!one.next_proof(), "one place");
+    assert_eq!(one.step_proof(1), None, "one place");
 
     // What it means and what's asked, long, give way to the keys, and to
     // the box under them.
@@ -560,44 +627,134 @@ fn blank_rows_go_before_words() {
     assert!(rows[rows.len() - 1].starts_with(" a  accept"), "{rows:#?}");
 }
 
-/// What no longer applies is at the foot of the list, under what says so;
-/// selected, it shows what it said and where its code was, with no keys and
-/// no code, and `enter` opens nothing.
+/// What no longer applies is a fold at the foot of the list, closed, that
+/// says how many there are; `l` opens it to rows like the decisions', and
+/// `h` closes it again from any of them. One selected shows all it said and
+/// its places, with no keys and no code, and `enter` opens its first place.
 #[test]
-fn what_no_longer_applies_is_at_the_foot() {
+fn what_no_longer_applies_is_a_fold_at_the_foot() {
     let mut all = decisions();
-    let gone = all.pop().expect("four");
+    let cost = all.pop().expect("four");
+    let mut key = decision(
+        "Security",
+        "A file with a password written in its code is left out of the message, then the agent is told to open it",
+        "the key goes to the model provider.",
+        ("checkout/address.ts", 20..22),
+    );
+    key.note = Some("Key file listed to open; only the prompt is checked".to_owned());
+    key.places.push(Place {
+        lines: Some(60..62),
+        ..key.places[0].clone()
+    });
+    let gone = [key, cost].map(|of| Decision {
+        keys: Vec::new(),
+        ..of
+    });
     let said = Said {
-        gone: vec![Decision {
-            keys: Vec::new(),
-            ..gone
-        }],
+        gone: gone.to_vec(),
         ..said(all)
     };
     for size in [NARROW, WIDE] {
+        let snap = |of: &str, rows: &[String]| {
+            let name = format!("gone_{of}_{}x{}", size.0, size.1);
+            insta::assert_snapshot!(name, rows.join("\n"));
+        };
         let mut page = page(said.clone());
         let rows = shown(&mut page, size);
         let at = |text: &str| rows.iter().position(|row| row.contains(text));
-        let heading = at("No longer apply: their code changed");
-        assert!(
-            at("Database") < heading && heading < at("Cost"),
-            "{rows:#?}"
-        );
+        let heading = at("▸ 2 no longer apply: their code changed");
+        assert!(heading.is_some() && at("Database") < heading, "{rows:#?}");
+        assert!(at("Cost").is_none(), "closed: {rows:#?}");
+        snap("closed", &rows);
         page.step(4);
-        assert!(page.decision().is_none());
+        // Selected, its sign shows alone, with no mark of the selection.
+        assert!(page.on_gone() && marked(&mut page, size).is_empty());
+        assert!(has(&mut page, size, "  ▸ 2 no longer apply"));
         assert!(page.goes().is_none());
+        assert!(page.deeper(), "opens it");
+        let rows = shown(&mut page, size);
+        let at = |text: &str| rows.iter().position(|row| row.contains(text));
+        let heading = at("▾ 2 no longer apply: their code changed");
+        assert!(heading.is_some() && heading < at("Cost"), "{rows:#?}");
+        snap("open", &rows);
+        page.step(1);
+        assert!(page.decision().is_none());
         if size == NARROW {
             assert!(page.deeper(), "over the list");
         }
         let rows = shown(&mut page, size);
         let at = |text: &str| rows.iter().position(|row| row.contains(text));
-        for text in ["Cost: Every look at the basket", "checkout/price.ts:9"] {
+        for text in [
+            "Security: A file with a password",
+            "then the agent is told to open it",
+            "Key file listed to open; only the prompt is checked",
+            "It no longer applies: its code changed since it was raised.",
+            "▸ checkout/address.ts:21",
+            "▸ checkout/address.ts:61",
+        ] {
             assert!(at(text).is_some(), "{text}: {rows:#?}");
         }
         for text in [" a  accept", "reading its code", "▾ checkout"] {
             assert!(at(text).is_none(), "{text}: {rows:#?}");
         }
+        snap("pane", &rows);
+        assert!(
+            matches!(page.goes(), Some(Goes::Line { path, line: 21, .. }) if path == "checkout/address.ts")
+        );
+        if size == NARROW {
+            page.go(Way::Left);
+        }
+        page.go(Way::Left);
+        assert!(has(&mut page, size, "▸ 2 no longer apply"));
+        assert!(!has(&mut page, size, "Cost"));
+        assert!(page.on_gone() && marked(&mut page, size).is_empty());
+        assert!(page.deeper(), "opens it");
+        assert!(has(&mut page, size, "  ▾ 2 no longer apply"));
+        assert_eq!(marked(&mut page, size), Vec::<String>::new());
+        assert!(page.deeper(), "and closes it");
+        assert!(!has(&mut page, size, "Cost"));
     }
+}
+
+/// One that shows what was raised again in other words says so after its
+/// reads; the line under what the change is that says how many were is
+/// selected first, and lists each with the one it shows as, which `enter`
+/// or a click selects.
+#[test]
+fn what_was_merged_is_listed_with_what_it_went_into() {
+    let mut all = decisions();
+    all[0].reads = vec![note("raised by both reads", Role::Dim)];
+    all[0].merged =
+        vec!["Privacy: Prompts you give your coding agent are saved on disk".to_owned()];
+    all[3].merged = vec!["Performance gate: The speed check passes a higher count".to_owned()];
+    let said = Said {
+        failed: vec![note("2 decisions merged into others", Role::Warn)],
+        ..said(all)
+    };
+    let mut page = page(said);
+    page.step(1);
+    let rows = shown(&mut page, WIDE);
+    assert!(marked(&mut page, WIDE)[0].contains("2 decisions merged into others"));
+    insta::assert_snapshot!("merged_116x48", rows.join("\n"));
+    assert!(page.deeper(), "into the list");
+    page.step(1);
+    assert!(page.deeper(), "selects the one it went into");
+    assert_eq!(page.decision().map(|of| of.stake.as_str()), Some("Cost"));
+    page.step(isize::MIN);
+    page.step(2);
+    let rows = shown(&mut page, WIDE);
+    let at = |text: &str| rows.iter().position(|row| row.contains(text));
+    let raised = at("also raised as:");
+    assert!(
+        raised.is_some() && at("raised by both reads") < raised,
+        "{rows:#?}"
+    );
+    assert!(raised < at("Privacy: Prompts you give"), "{rows:#?}");
+    insta::assert_snapshot!("also_raised_116x48", rows.join("\n"));
+    page.step(-1);
+    let (x, y) = find(&mut page, WIDE, "→ Cost: Every look");
+    assert!(!page.click(x, y));
+    assert_eq!(page.decision().map(|of| of.stake.as_str()), Some("Cost"));
 }
 
 /// The first columns of the rows the selection marks.
@@ -855,10 +1012,10 @@ fn new_powers_have_a_list_of_their_own() {
     assert!(has(&mut page, LARGE, "talks to api.example.com, a first"));
 }
 
-/// Beside the list, where the legend has no room for all of it, what an
-/// arrow is goes first, and what a dotted one is stays.
+/// Beside the list, where the legend has no room for all of it, what a
+/// dotted arrow is goes first, and what an arrow is stays.
 #[test]
-fn a_narrow_legend_keeps_what_a_dotted_arrow_is() {
+fn a_narrow_legend_keeps_what_an_arrow_is() {
     let mut removed = model();
     let told = removed.told.as_mut().expect("told");
     told.arrows.push(dffy_core::overview::Arrow {
@@ -871,8 +1028,8 @@ fn a_narrow_legend_keeps_what_a_dotted_arrow_is() {
     page.set_model(removed, true);
     page.say(said(decisions()));
     let rows = shown(&mut page, WIDE).join("\n");
-    assert!(rows.contains("┄ import removed    + new"), "{rows}");
-    assert!(!rows.contains("A imports B"), "{rows}");
+    assert!(rows.contains("A ──▶ B: A imports B    + new"), "{rows}");
+    assert!(!rows.contains("import removed"), "{rows}");
 }
 
 /// What could break is listed once in the details, apart from what's worth

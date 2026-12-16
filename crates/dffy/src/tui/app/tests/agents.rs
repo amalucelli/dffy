@@ -64,12 +64,12 @@ fn a_on_a_thread_asks_and_the_answer_is_the_agents_reply() {
     press(&mut app, Key::Enter);
     assert_eq!(read_comments(&path).comments.len(), 7, "nothing saved");
     assert_eq!(asked(&mut app, "Why two?"), (vec![(1, None, true)], vec![]));
-    assert!(status(&mut app).contains("asking… · esc stops it"));
+    assert!(status(&mut app).contains("asking… · ctrl+x stops it"));
     agent_said(&mut app, 1, Said::Asking(claude()));
     agent_said(&mut app, 1, Said::Progress("thinking…".to_owned()));
     let shown = status(&mut app);
     assert!(
-        shown.contains("asking claude… thinking… · esc stops it"),
+        shown.contains("asking claude… thinking… · ctrl+x stops it"),
         "{shown}"
     );
     assert_eq!(
@@ -337,24 +337,31 @@ fn a_mention_in_a_follow_up_switches_the_agent() {
     assert_eq!(asked, [Some("codex".to_owned())]);
 }
 
-/// `esc` on the thread asked about stops the ask, and its answer, should
-/// it come, writes nothing; with nothing else to back out of, `esc` stops
-/// every ask.
+/// `esc` on the thread asked about leaves the thread, as with no ask, and
+/// the ask goes on; `ctrl+x` there stops it, and its answer, should it
+/// come, writes nothing. With nothing else to back out of, `ctrl+x` stops
+/// every ask, and `esc` still none.
 #[test]
-fn esc_stops_an_ask() {
+fn ctrl_x_stops_an_ask() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut app, path) = commented(&dir);
     app.follow_thread("d1");
     ask(&mut app);
     asked(&mut app, "");
     agent_said(&mut app, 1, Said::Asking(claude()));
+    let shown = status(&mut app);
+    assert!(
+        shown.contains("asking claude… · ctrl+x stops it"),
+        "{shown}"
+    );
     esc(&mut app);
+    assert!(app.doc.focused().is_none(), "out of the thread");
+    assert_eq!(asked(&mut app, ""), (vec![], vec![]));
+    app.follow_thread("d1");
+    ctrl(&mut app, 'x');
     assert_eq!(asked(&mut app, ""), (vec![], vec![1]));
     assert!(status(&mut app).contains("stopped asking claude"));
-    assert!(
-        app.doc.focused().is_some(),
-        "the next esc leaves the thread"
-    );
+    assert!(app.doc.focused().is_some(), "on the thread still");
     let late = Answer {
         text: "Too late.".to_owned(),
         suggestion: None,
@@ -364,7 +371,7 @@ fn esc_stops_an_ask() {
 
     // Stopped before it went, it's never asked.
     ask(&mut app);
-    esc(&mut app);
+    ctrl(&mut app, 'x');
     assert_eq!(asked(&mut app, ""), (vec![], vec![2]));
 
     ask(&mut app);
@@ -372,10 +379,25 @@ fn esc_stops_an_ask() {
     app.doc.set_focus(None);
     app.message = None;
     let shown = status(&mut app);
-    assert!(shown.contains("esc stops all asks"), "{shown}");
+    assert!(shown.contains("ctrl+x stops all asks"), "{shown}");
     esc(&mut app);
+    assert_eq!(asked(&mut app, ""), (vec![], vec![]), "esc stops none");
+    ctrl(&mut app, 'x');
     assert_eq!(asked(&mut app, ""), (vec![], vec![3]));
     assert!(status(&mut app).contains("stopped asking the agent"));
+
+    // The thread selected in the comments panel takes it too.
+    app.follow_thread("d1");
+    ask(&mut app);
+    asked(&mut app, "");
+    key(&mut app, 'i');
+    assert!(app.panel.is_some() && app.pane == Pane::Tree);
+    app.message = None;
+    let shown = status(&mut app);
+    assert!(shown.contains("asking… · ctrl+x stops it"), "{shown}");
+    ctrl(&mut app, 'x');
+    assert_eq!(asked(&mut app, ""), (vec![], vec![4]));
+    assert!(app.panel.is_some(), "the panel stays");
 }
 
 /// While an ask runs, the control API and MCP can't apply a suggestion:
@@ -420,7 +442,7 @@ fn a_suggestion_applies_only_from_the_viewer_while_an_ask_runs() {
     // Not applied after all, so it's still to apply.
     app.event(Event::Applied(Err("its lines changed".to_owned())));
 
-    esc(&mut app);
+    ctrl(&mut app, 'x');
     let (action, _) = control_apply(&mut app);
     assert!(matches!(action, Some(Action::ApplySuggestion(_))));
 }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::review::groups::decisions::Facts;
 use crate::review::groups::summary::Words;
-use crate::tui::overview::{Broken, Marked, Part, Place as Look, Text, Told, compared};
+use crate::tui::overview::{Broken, Marked, Paragraph, Part, Place as Look, Text, Told, compared};
 use dffy_core::document::Side;
 use dffy_core::highlight::DefinitionKind;
 use dffy_core::overview::{Arrow, At, Because, Lines, Link, Size, State};
@@ -92,12 +92,12 @@ const PLACES: [(&str, &str, &str); 8] = [
     (
         "tui/app.rs",
         "+412 -38 lines",
-        "what changed in it is used by 21 functions · no test reaches that",
+        "used by 21 functions · no test reaches that",
     ),
     (
         "tui/tree.rs",
         "+3,020 -60 lines",
-        "3 other files use what changed in it",
+        "used by 23 functions and in 3 files",
     ),
     (
         "core/outline",
@@ -107,13 +107,9 @@ const PLACES: [(&str, &str, &str); 8] = [
     (
         "src/config.rs",
         "+40 -2 lines",
-        "what changed in it is used by 4 functions · no test reaches that",
+        "used by 4 functions · no test reaches that",
     ),
-    (
-        "groups/request.rs",
-        "+210 -30 lines",
-        "what changed in it is used by 5 functions",
-    ),
+    ("groups/request.rs", "+210 -30 lines", "used by 5 functions"),
     (
         "src/mcp.rs",
         "+300 -120 lines",
@@ -521,13 +517,13 @@ fn no_screen_is_too_small() {
     let mut said = page(with_places(3));
     said.set_purpose(Purpose::Said {
         title: "fix: sums".to_owned(),
-        body: vec!["They wrapped past the end. ".repeat(20)],
+        body: vec![Paragraph::plain("They wrapped past the end. ".repeat(20))],
     });
     let mut commits = page(model());
     commits.set_purpose(Purpose::Commits(vec!["feat: a commit".to_owned(); 19]));
     let mut unread = Page::default();
     unread.set_reading(Some("reading 24 of 117 files".to_owned()));
-    for (i, mut page) in [full(), first, said, commits, unread]
+    for (i, mut page) in vec![full(), first, said, commits, unread]
         .into_iter()
         .enumerate()
     {
@@ -558,7 +554,7 @@ fn what_the_authors_say_is_said_to_be_theirs() {
     let mut page = page(with_places(1));
     page.set_purpose(Purpose::Said {
         title: "READY".to_owned(),
-        body: vec!["All of it was checked.".to_owned()],
+        body: vec![Paragraph::plain("All of it was checked.")],
     });
     let rows = shown(&mut page, SIZES[0]);
     assert_eq!(rows[..2], ["THE AUTHORS SAY", "READY"]);
@@ -1063,7 +1059,7 @@ fn the_purpose_is_cut_to_its_rows() {
     page.set_summed(Summed::default());
     page.set_purpose(Purpose::Said {
         title: "fix: sums".to_owned(),
-        body: vec!["They wrapped past the end. ".repeat(20)],
+        body: vec![Paragraph::plain("They wrapped past the end. ".repeat(20))],
     });
     let long = text(&mut page, 40);
     assert_eq!(long.len(), 12);
@@ -1098,6 +1094,42 @@ fn the_purpose_is_cut_to_its_rows() {
     assert_eq!(text(&mut page, 6), few);
 }
 
+/// A review's description keeps its paragraphs a blank row apart, its
+/// inline code in a comment's color, its lists' items under their markers
+/// and its code blocks as they are; cut short, what's left counts the rows
+/// drawn.
+#[test]
+fn a_description_is_drawn_as_written() {
+    const BODY: &str = "Adds the change outline. `:` turns the file tree\ninto it, and `y` copies a link to a row.\n\n`R` has your agent read the change again.\n\n- one key on each row\n- `enter` goes to the change, which is long enough to wrap onto a second row\n\n```mermaid\ngraph TD\n  tree --> outline\n```\n\nThe end.";
+    let mut page = page(Model::default());
+    page.set_summed(Summed::default());
+    page.set_purpose(Purpose::review("feat: the outline", BODY));
+    let theme = Theme::default_theme();
+    let mut grid = Grid::new(60, 30);
+    page.draw(&mut grid, (0, 0), (60, 30), &theme);
+    let rows: Vec<String> = (0..30)
+        .map(|y| grid.row_text(y).trim_end().to_owned())
+        .collect();
+    let end = rows
+        .iter()
+        .rposition(|row| !row.is_empty())
+        .map_or(0, |at| at + 1);
+    insta::assert_snapshot!("description_60x30", rows[..end].join("\n"));
+    let code = theme.ink_style(Ink {
+        role: Role::Plain,
+        syntax: Some(Syntax::String),
+        attributes: Attributes::NONE,
+    });
+    let coded: String = (0..30)
+        .flat_map(|y| grid.row(y))
+        .filter(|cell| cell.style() == code)
+        .map(|cell| cell.text().to_owned())
+        .collect();
+    assert_eq!(coded, ":yRenter");
+    let short = shown(&mut page, (60, 8));
+    insta::assert_snapshot!("description_60x8", short.join("\n"));
+}
+
 /// Prose is cut inside a sentence only where not even the first one fits.
 #[test]
 fn a_long_sentence_is_cut_at_a_word() {
@@ -1105,7 +1137,10 @@ fn a_long_sentence_is_cut_at_a_word() {
     page.set_summed(Summed::default());
     page.set_purpose(Purpose::Said {
         title: "fix: sums".to_owned(),
-        body: vec![format!("{}end. Then e.g. this.", "word ".repeat(40))],
+        body: vec![Paragraph::plain(format!(
+            "{}end. Then e.g. this.",
+            "word ".repeat(40)
+        ))],
     });
     let rows = shown(&mut page, (60, 6));
     assert!(rows[2].ends_with("word…"), "{rows:#?}");
@@ -1221,6 +1256,19 @@ fn an_import_removed_is_in_the_legend() {
     assert!(!rows.contains("gone"), "{rows}");
     let rows = shown(&mut page(model()), (211, 93)).join("\n");
     assert!(!rows.contains("import removed"), "{rows}");
+}
+
+/// Where the map beside the rest has no room for all of the legend, what
+/// an arrow is stays and what a dotted one is goes.
+#[test]
+fn a_narrow_map_keeps_what_an_arrow_is() {
+    let mut removed = model();
+    let told = removed.told.as_mut().expect("told");
+    told.arrows.push(arrow(3, 0, Link::Removed));
+    let rows = shown(&mut page(removed), (170, 60));
+    let legend = rows.iter().find(|row| row.contains("MAP")).expect("a map");
+    assert!(legend.contains("A ──▶ B: A imports B"), "{rows:#?}");
+    insta::assert_snapshot!("narrow_map_170x60", rows.join("\n"));
 }
 
 /// Without color the selection shows, as its arrow or the box's outline,

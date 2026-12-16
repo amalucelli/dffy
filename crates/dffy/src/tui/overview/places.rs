@@ -110,20 +110,37 @@ fn why(spot: &Spot, overview: &Overview, summary: Option<&Summary>) -> String {
     let unreached = reasons
         .iter()
         .any(|why| matches!(why, Because::Unreached(_)));
-    let used = |files: usize| match files {
-        1 => "1 other file uses what changed in it".to_owned(),
-        n => format!("{} other files use what changed in it", thousands(n)),
+    // As what could break words them.
+    let in_files = |files: usize| match files {
+        1 => "in another file".to_owned(),
+        n => format!("in {} files", thousands(n)),
     };
+    // Which functions use what changed silently and which files use what
+    // it declares are two measures of the place, said as one reason.
+    let used_by = |why: &Because| match *why {
+        Because::Silent(risk) => risk.what != Silently::Gone,
+        _ => false,
+    };
+    let paired = (reasons.iter())
+        .find_map(|why| match *why {
+            Because::BuiltWith(files) => Some(files),
+            _ => None,
+        })
+        .filter(|_| reasons.iter().any(used_by));
     let mut out: Vec<String> = Vec::new();
     for reason in reasons {
         out.push(match *reason {
             Because::StillUsed => "changed code still uses what's gone from it".to_owned(),
             Because::Format => "what it accepts changed".to_owned(),
             Because::Looser => "its type got looser".to_owned(),
-            Because::UsedIn(files) => format!("{}, and no build checks them", used(files)),
-            Because::BuiltWith(files) => used(files),
+            Because::UsedIn(files) => format!("used {}, and no build checks them", in_files(files)),
+            Because::BuiltWith(_) if paired.is_some() => continue,
+            Because::BuiltWith(files) => format!("used {}", in_files(files)),
             Because::Exposed => "other programs may use it".to_owned(),
-            Because::Silent(risk) => silent(risk),
+            Because::Silent(risk) => match paired.filter(|_| used_by(reason)) {
+                Some(files) => format!("{} and {}", silent(risk), in_files(files)),
+                None => silent(risk),
+            },
             Because::Imports(part) => {
                 format!("now imports {}", part_name(part, overview, summary))
             }
@@ -162,11 +179,6 @@ fn silent(risk: Risk) -> String {
             let files = plural(risk.files, "file");
             format!("the code of {files} still names something gone from it")
         }
-        Silently::Body | Silently::Value => {
-            format!(
-                "what changed in it is used by {}",
-                plural(risk.users, "function")
-            )
-        }
+        Silently::Body | Silently::Value => format!("used by {}", plural(risk.users, "function")),
     }
 }

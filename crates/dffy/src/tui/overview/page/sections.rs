@@ -493,15 +493,11 @@ impl Page {
             let arrows = arrows.join("  ");
             format!("{arrows}    + new  ~ changed  - removed{pieces}")
         };
-        // Where there's no room for all of it, what an arrow is goes first,
-        // and what a dotted one is last, as nothing else on the map says.
+        // Where there's no room for all of it, what a dotted arrow is goes
+        // first: what an arrow is, the map can't be read without.
         let fits = |note: &String| "MAP".width() + 2 + note.width() <= width;
-        let notes = [
-            legend(imports, removed),
-            legend("", removed),
-            legend(imports, false),
-        ];
-        let note = notes.iter().find(|note| fits(note)).unwrap_or(&notes[2]);
+        let notes = [legend(imports, removed), legend(imports, false)];
+        let note = notes.iter().find(|note| fits(note)).unwrap_or(&notes[1]);
         let mut out = Block::default();
         out.rows.push(heading("MAP", note, width));
         out.rows.extend(self.lines(drawing));
@@ -547,7 +543,10 @@ impl Page {
                                 (Of::Edge | Of::EdgeLabel, LIT) => (Role::Plain, true),
                                 _ => (Role::Dim, false),
                             };
-                            Piece { text, role, bold }
+                            Piece {
+                                bold,
+                                ..piece(text, role)
+                            }
                         })
                         .collect(),
                 );
@@ -927,9 +926,8 @@ fn broken_rows(broken: &Broken, left: usize, width: usize) -> Vec<Row> {
 fn signed(sign: &str, x: usize, text: Spans, role: Role) -> Row {
     let mut pieces = vec![piece(sign, role)];
     pieces.extend((text.into_iter()).map(|(text, emphasized)| Piece {
-        text,
-        role: if emphasized { role } else { Role::Plain },
         bold: emphasized,
+        ..piece(text, if emphasized { role } else { Role::Plain })
     }));
     row(x, pieces)
 }

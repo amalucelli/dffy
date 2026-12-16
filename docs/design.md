@@ -71,6 +71,13 @@ Speed comes first. [architecture.md](architecture.md) has the priorities and bud
 - Every action has one plain key: a letter or another key that every terminal, multiplexer and phone keyboard sends. No chords that need an extended keyboard protocol. A key that such a protocol enables is only an extra. In the text box `enter` sends, and `alt+enter` and `ctrl+j` start a new line everywhere. `shift+enter`, which needs the kitty keyboard protocol, is an addition to them. Actions have names, and the keys in the key tables can be rebound ([keys.md](keys.md) is generated from them).
 - The right-click menu is a shortcut that teaches the keys. Each entry is something a key does in that spot, shown with its key, and choosing it does what the key does. Nothing lives only in the menu or only on the mouse.
 - Nothing fails silently. Every outcome is stated: a result in the status bar, a failure until it's seen, a fallback with its reason (lines instead of the rendered view, the line diff instead of the syntax diff).
+- Nothing changes silently either. What dffy merges, drops, hides, re-splits or draws another way (decisions shown as one, a map listed instead of drawn, a review behind its host) says so where it happened, and the user can open what's behind it.
+- What can be selected looks it. A row that takes `enter` or a click looks like the selectable rows of its kind (a fold has `▸`/`▾`, a place that opens looks like a place), never like prose. The selection mark and a fold's sign never stack. Dimmed means done or gone, not that it can't be selected.
+- `esc` goes back, everywhere, and never stops or throws away work. Stopping an agent, dropping a draft or anything else that loses work has its own key, named where it applies.
+- A page never shows a blank area where a state has nothing to list: it says what happened (read, nothing raised) and shows what's known instead.
+- One measure, one wording, on every page: a count of files that use something reads the same in each list. A heading's count counts the rows under it.
+- A thing is listed once per page. Two lists that would show the same items become one.
+- Text from outside (a description, an agent's note) keeps its paragraphs, lists, code and blocks as Markdown has them.
 
 ## Testing
 

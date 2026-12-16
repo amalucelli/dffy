@@ -8,7 +8,7 @@ use super::support::*;
 use crate::control::viewer::{Command, Inbound, Reply};
 use crate::plugin::agent::{Agent, Ready, Said as AgentSaid};
 use crate::plugin::review::CheckState;
-use crate::tui::overview::Purpose;
+use crate::tui::overview::{Paragraph, Purpose};
 
 /// Answers with three things to decide.
 const DECISIONS: &str = r#"{"summary":"Flags take a number now. It may wrap.","decisions":[
@@ -410,12 +410,12 @@ fn a_decision_has_its_proof_beside_it() {
         "src/flags.rs:2",
         "  2 +│ fn alpha(x: u8) {}",
         "If it goes in as is: someone turns on what they didn't ask for.",
-        " a  accept",
-        " f  say what to change",
+        // In short, as all in full don't fit on a row.
+        " a  accept   f  change   c  comment   A  ask",
     ] {
         f.has(text);
     }
-    f.lacks("ask the author");
+    f.lacks(" c  author");
     f.press(Key::Enter);
     assert!(!f.app.overview_shown());
     assert_eq!(f.app.doc.landed(), Some((document::Side::New, 1)));
@@ -489,8 +489,11 @@ fn a_decision_is_to_be_fixed() {
 }
 
 /// In a decision's pane a click on a key, or on what it does, is the key,
-/// and one on a place of its code that's a line opens that place. One on
-/// the place that's open leaves it so.
+/// and one on a place of its code that's a line opens that place where it
+/// is among them. One on the place that's open leaves it so, and one on a
+/// line of its code opens that line in the diff. `n` and `N`, the diff's
+/// keys for the next change and the one before, go through the places,
+/// round from either end.
 #[test]
 fn a_click_in_a_decisions_pane() {
     const TWO: &str = r#"{"summary":"Flags take a number now.","decisions":[
@@ -501,19 +504,52 @@ fn a_click_in_a_decisions_pane() {
     let id = f.ask();
     f.answered(id, TWO);
     f.keys("j");
+    let in_order = |f: &mut Fixture| {
+        let shown = f.screen();
+        let at = |place: &str| shown.find(&format!(" src/{place}"));
+        assert!(at("flags.rs:2") < at("main.rs:5"), "{shown}");
+    };
     f.has("▾ src/flags.rs:2");
+    f.has("place 1 of 2 · n next · N previous");
     f.click_on("▸ src/main.rs:5");
     f.has("▾ src/main.rs:5");
     f.has("▸ src/flags.rs:2");
+    f.has("place 2 of 2");
+    in_order(&mut f);
     f.click_on("▾ src/main.rs:5");
     f.has("▾ src/main.rs:5");
     f.click_on("▸ src/flags.rs:2");
     f.has("▾ src/flags.rs:2");
-    f.click_on("next place");
+    in_order(&mut f);
+    f.keys("n");
     f.has("▾ src/main.rs:5");
+    in_order(&mut f);
+    f.keys("n");
+    f.has("▾ src/flags.rs:2");
+    assert!(
+        f.status().contains("back to its first place"),
+        "{}",
+        f.status()
+    );
+    f.keys("N");
+    f.has("▾ src/main.rs:5");
+    assert!(
+        f.status().contains("on to its last place"),
+        "{}",
+        f.status()
+    );
+    f.keys("N");
+    f.has("▾ src/flags.rs:2");
     f.click_on("fix it");
     f.has("what should change?");
     f.press(Key::Esc);
+    // A line of its code, in the diff.
+    f.click_on("alpha(x: u8)");
+    assert!(!f.app.overview_shown(), "in the diff");
+    let doc = &f.app.doc.document;
+    assert_eq!(doc.files()[doc.pos.file].change().path, "src/flags.rs");
+    f.press(Key::Backspace);
+    f.has("▾ src/flags.rs:2");
     f.click_on(" a  accept");
     assert_eq!(f.listed(), ["API", "Existing users ✓ accepted"]);
     // Under a list that has the page.
@@ -540,7 +576,7 @@ fn a_key_that_cant_says_why() {
     let status = f.status();
     assert!(status.contains("no agent can answer"), "{status}");
     assert_eq!(f.writing(), None);
-    f.lacks("ask your agent");
+    f.lacks(" A  ask");
     f.keys("u");
     assert!(f.status().contains("it isn't decided yet"));
     f.keys("ga");
@@ -766,7 +802,7 @@ fn a_run_that_was_stopped_leaves_what_it_said() {
     f.app.event(Event::AgentHeard { id, heard });
     f.settle();
     f.has(" READING    1 decision so far · ");
-    f.press(Key::Esc);
+    f.keys("x");
     f.settle();
     assert_eq!(f.listed(), ["API"]);
     f.has("1 decision before this can go in");
@@ -860,7 +896,7 @@ fn a_run_says_how_long_it_has_been() {
     clock.heard -= Duration::from_secs(125);
     f.app.event(Event::Tick);
     f.has("an agent is reading the change · 3m 12s");
-    f.has("nothing heard for 2m · esc stops it");
+    f.has("nothing heard for 2m · x stops it");
     f.said(id, AgentSaid::Progress("reading…".to_owned()));
     f.lacks("nothing heard");
     f.has("reading…");
@@ -1021,21 +1057,24 @@ fn it_is_ready_once_all_of_it_was_read() {
         }
         f.answered(id, READY);
         f.has("Nothing left to decide");
+        f.has("read it twice · nothing raised");
+        let shown = f.screen();
+        assert_eq!(shown.matches("4 files in the prompt").count(), 1, "{shown}");
         if all {
             f.has(" READY ");
-            f.has("4 files given · 1 opened");
+            f.has("4 files in the prompt · 1 more opened");
             f.lacks("not read");
             f.app.resize(160, 40);
-            f.has("4 files given · 1 opened · 1 doc left out");
+            f.has("4 files in the prompt · 1 more opened · 1 doc left out");
         } else {
             f.has(" YOUR CALL ");
             f.has("didn't see the agent open 1");
-            f.lacks("not read");
+            f.lacks("1 file not read");
             f.keys("l");
             f.press(Key::Right);
             f.has("new · 1 file not read");
             f.app.resize(160, 40);
-            f.has("4 files given · 0 opened · 1 unread · 1 doc left out");
+            f.has("4 files in the prompt · 1 not read · 1 doc left out");
         }
     }
 }
@@ -1054,7 +1093,7 @@ fn a_decision_is_asked_of_the_author() {
     let id = f.ask();
     f.answered(id, DECISIONS);
     f.keys("jj");
-    f.has(" c  ask the author");
+    f.has(" c  author");
     let drafts = |f: &Fixture| f.app.comments.as_ref().expect("there").counts().0;
     f.keys("c");
     f.press(Key::Enter);
@@ -1292,7 +1331,7 @@ fn what_isnt_checked_out_isnt_fixed() {
         f.answered(id, DECISIONS);
         f.keys("jj");
         assert_eq!(f.stake(), "Existing users", "{}", f.screen());
-        let says = f.screen().contains(" f  say what to change");
+        let says = f.screen().contains(" f  change");
         assert_eq!(says, fixes, "{range}");
         f.keys("kf");
         assert_eq!(f.writing().is_some(), fixes, "{range}: {}", f.status());
@@ -1316,7 +1355,7 @@ fn a_fix_is_suggested_on_a_review() {
         let mut f = Fixture::reviewed();
         f.keys("jj");
         assert_eq!(f.stake(), "Existing users");
-        f.has(" F  suggest a fix");
+        f.has(" F  suggest");
         f.keys("F");
         f.has("what should change?");
         f.press(Key::Enter);
@@ -1367,7 +1406,7 @@ fn a_fix_is_suggested_on_a_review() {
     // Where an agent can fix it in the working tree, that's the key.
     let mut f = Fixture::judged();
     f.keys("jj");
-    f.lacks("suggest a fix");
+    f.lacks(" F  suggest");
     f.keys("F");
     assert!(f.status().contains("there's no author"), "{}", f.status());
 }
@@ -1408,7 +1447,7 @@ fn a_review_at_the_checkout_is_fixed_there() {
         f.answered(id, DECISIONS);
         f.keys("jj");
         assert_eq!(f.stake(), "Existing users", "{}", f.screen());
-        let fixes = f.screen().contains(" f  say what to change");
+        let fixes = f.screen().contains(" f  change");
         assert_eq!(fixes, says.is_none(), "{says:?}: {}", f.screen());
         f.keys("f");
         assert_eq!(f.writing().is_some(), says.is_none(), "{}", f.status());
@@ -1807,7 +1846,7 @@ fn your_agent_is_asked_about_a_decision() {
             Fixture::judged()
         };
         f.keys("jj");
-        f.click_on("ask your agent");
+        f.click_on(" A  ask");
         f.has("what to ask your agent?");
         f.press(Key::Enter);
         assert!(f.status().contains("nothing to ask"), "{}", f.status());
@@ -1863,10 +1902,14 @@ fn the_map_is_drawn_across_the_page() {
     for details in [false, true] {
         if details {
             f.press(Key::Tab);
+            f.app.resize(100, 20);
+            f.has("Overview · details · more below");
         }
         f.keys("ma");
         f.lacks("decisions before this can go in");
         f.has("┏");
+        // Nothing of the page is under the map, below or not.
+        f.lacks("more below");
         f.press(Key::Esc);
         assert_eq!(decides(&mut f), !details);
         assert!(f.app.overview.is_some(), "still open");
@@ -1914,22 +1957,47 @@ fn your_agent_reads_the_code_it_is_asked_about() {
     }
 }
 
-/// A decision whose code is gone from the change no longer applies: it's at
-/// the foot of the list, dimmed, under what says so, holds nothing back,
-/// and its keys do nothing. Selected, it says what it said and where its
-/// code was.
+/// A decision whose code is gone from the change no longer applies: it's in
+/// a fold at the foot of the list, closed, holds nothing back, and its keys
+/// do nothing. `enter`, `l` or a click on the fold opens it, and `enter`, a
+/// click or `h` closes it. Selected, one says what it said, and `enter` or
+/// a click on its place opens that in the diff.
 #[test]
-fn what_no_longer_applies_is_at_the_foot() {
+fn what_no_longer_applies_is_a_fold_at_the_foot() {
     let mut f = Fixture::judged();
-    f.edit("src/main.rs", FILES[4].1);
+    // What was on line 5 is gone, and the file is still in the change.
+    f.edit(
+        "src/main.rs",
+        "mod flags;\nmod fresh;\n\nfn main() {}\n\nfn other() {}\n",
+    );
     f.has("2 decisions before this can go in");
-    f.has("No longer apply: their code changed");
-    f.lacks("gone with");
+    f.has("▸ 1 no longer applies: its code changed");
+    f.lacks("API");
     assert_eq!(f.listed(), ["Customer data", "Existing users"]);
     f.keys("G");
     assert_eq!(f.stake(), "");
+    let open = |f: &mut Fixture, open: bool| {
+        let sign = if open { "▾" } else { "▸" };
+        f.has(&format!("{sign} 1 no longer applies"));
+        assert_eq!(f.screen().contains("API"), open);
+    };
+    f.press(Key::Enter);
+    open(&mut f, true);
+    f.press(Key::Enter);
+    open(&mut f, false);
+    f.keys("l");
+    open(&mut f, true);
+    f.keys("h");
+    open(&mut f, false);
+    f.click_on("1 no longer applies");
+    open(&mut f, true);
+    f.click_on("1 no longer applies");
+    open(&mut f, false);
+    f.keys("lj");
+    assert_eq!(f.stake(), "");
     f.has("API: Every caller has to pass a number now");
-    f.has("src/main.rs:5");
+    f.has("It no longer applies: its code changed since it was raised.");
+    f.has("▸ src/main.rs:5");
     f.lacks(" a  accept");
     for key in ["a", "f", "c", "A", "F", "u"] {
         f.keys(key);
@@ -1938,12 +2006,78 @@ fn what_no_longer_applies_is_at_the_foot() {
         assert_eq!(f.writing(), None, "{key}");
     }
     assert_eq!(f.threads(), 0);
-    // Where its code was is other code now.
-    f.press(Key::Enter);
+    f.click_on("▸ src/main.rs:5");
+    assert!(!f.app.overview_shown());
+    assert_eq!(f.app.doc.landed(), Some((document::Side::New, 4)));
+    f.press(Key::Backspace);
     assert!(f.app.overview_shown());
+    f.has("▸ src/main.rs:5");
+    f.press(Key::Enter);
+    assert!(!f.app.overview_shown());
+    assert_eq!(f.app.doc.landed(), Some((document::Side::New, 4)));
+    f.press(Key::Backspace);
     f.keys("ggjaa");
     f.has("Nothing left to decide");
-    f.has("No longer apply: their code changed");
+    f.has("1 no longer applies: its code changed");
+}
+
+/// What a read said again in other words shows as one: that one says what
+/// else it was raised as, and a click on the line that says how many were
+/// lists them, where a click on one selects the decision it went into.
+#[test]
+fn a_click_lists_what_was_merged() {
+    const AGAIN: &str = r#"{"summary":"Flags take a number now.","decisions":[
+{"stake":"customer data","says":"Starting anew forgets what was there","proof":[{"path":"src/fresh/mod.rs","lines":"3-5"}]},
+{"stake":"API","says":"Every caller has to pass a number now","proof":[{"path":"src/main.rs","lines":"5"}]},
+{"stake":"customer data","says":"What people wrote is thrown away","proof":[{"path":"src/fresh/mod.rs","lines":"3-5"}]}]}"#;
+    let mut f = Fixture::commented();
+    f.keys(":");
+    let id = f.ask();
+    f.answered(id, AGAIN);
+    f.has("1 decision merged into another");
+    assert_eq!(f.listed(), ["Customer data", "API"]);
+    // The line is first.
+    f.keys("jj");
+    assert_eq!(f.stake(), "Customer data");
+    f.has("also raised as:");
+    f.has("Customer data: Starting anew forgets what was there");
+    f.click_on("1 decision merged into another");
+    assert_eq!(f.stake(), "");
+    f.has("→ Customer data: What people wrote is thrown away");
+    f.click_on("→ Customer data");
+    assert_eq!(f.stake(), "Customer data");
+}
+
+/// What the agent took back as it read on isn't listed, and the line that
+/// says so, with the agent's name, lists it on a click.
+#[test]
+fn a_click_lists_what_was_withdrawn() {
+    use crate::plugin::agent::Heard;
+    let mut f = Fixture::commented();
+    f.keys(":");
+    let id = f.ask();
+    let said = r#"{"decision":{"stake":"API","says":"Every caller breaks","proof":[{"path":"src/main.rs","lines":"5"}]}}
+{"drop":"API"}"#;
+    for id in [id, super::summary::twin(id)] {
+        let heard = Heard::Said(format!("{said}\n"));
+        f.app.event(Event::AgentHeard { id, heard });
+    }
+    f.answered(
+        id,
+        DECISIONS
+            .replace(r#"{"stake":"API""#, r#"{"stake":"cost""#)
+            .as_str(),
+    );
+    let line = "1 decision withdrawn by the agent";
+    f.has(line);
+    f.lacks("it took back");
+    f.click_on(line);
+    assert_eq!(f.stake(), "");
+    f.has("Raised, then withdrawn as its agent read on, so not listed:");
+    f.has("API: Every caller breaks");
+    // It goes into nothing.
+    f.press(Key::Enter);
+    f.has("API: Every caller breaks");
 }
 
 /// Quitting while an agent reads is asked about, and what it said until then
@@ -2241,7 +2375,11 @@ fn what_the_change_is_opens_whole() {
     let page = f.app.overview.as_mut().expect("open").page();
     page.set_purpose(Purpose::Said {
         title: "fix: sums".to_owned(),
-        body: vec!["They wrapped. ".repeat(40), "The end.".to_owned()],
+        body: vec![
+            Paragraph::plain("They wrapped. ".repeat(40)),
+            Paragraph::Gap,
+            Paragraph::plain("The end."),
+        ],
     });
     f.app.overview_stale();
     f.settle();

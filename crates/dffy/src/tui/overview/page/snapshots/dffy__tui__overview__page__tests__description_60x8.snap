@@ -1,0 +1,10 @@
+---
+source: crates/dffy/src/tui/overview/page/tests.rs
+expression: "short.join(\"\\n\")"
+---
+THE AUTHORS SAY
+feat: the outline
+Adds the change outline. : turns the file tree into it, and
+y copies a link to a row.❯ 11 more lines · enter opens them
+
+No changes.

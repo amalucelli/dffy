@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/tui/app/tests/command_panel.rs
+assertion_line: 391
 expression: panel(&mut app)
 ---
 ┌─ commands ────────────────────────────────────────────────────────────────── esc close ─┐
@@ -13,6 +14,8 @@ expression: panel(&mut app)
 │ ^    Send open threads to agent                                                         │
 │                                                                                         │
 │ ?    All keys                                                                           │
+│                                                                                         │
+│                                                                                         │
 │                                                                                         │
 │                                                                                         │
 │                                                                                         │

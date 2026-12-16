@@ -843,8 +843,9 @@ impl Peek {
                     }
                 };
                 cells.put(ink(Role::LineNumber), &format!("{:>5}  ", cand.start + 1));
-                let text = self.line(i).cloned();
+                let text = self.line(i).cloned().filter(|_| !cand.is_file());
                 let shown = match (&text, cand.kind) {
+                    _ if cand.is_file() => "the whole file".to_owned(),
                     (Some(text), _) => text.clone(),
                     (None, Some(kind)) => format!("{kind:?}").to_lowercase(),
                     (None, None) => "text match".to_owned(),
@@ -859,7 +860,7 @@ impl Peek {
                     matches!(
                         k,
                         DefinitionKind::Local | DefinitionKind::Parameter | DefinitionKind::Import
-                    )
+                    ) || cand.is_file()
                 });
                 if let Some(kind) = local {
                     cells.put(ink(Role::Dim), &format!("  {}", kind.name()));

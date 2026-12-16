@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 513
 expression: "rows.join(\"\\n\")"
 ---
   HOLD    1 decision before this can go in                         CI ✓ passed
@@ -17,7 +18,7 @@ expression: "rows.join(\"\\n\")"
 
   c asks: Is the key file meant to be opened?
 
-   a  accept     f  fix it     c  ask the author
+   a  accept   f  fix it   c  ask the author
 
   ▾ checkout/address.ts:21
 ▌  21 +│ line 21

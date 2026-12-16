@@ -1,0 +1,43 @@
+---
+source: crates/dffy/src/tui/overview/page/tests.rs
+expression: "rows.join(\"\\n\")"
+---
+LOOK AT  8 of 8 left                                                 v marks one as looked at    MAP                   A ──▶ B: A imports B    + new  ~ changed  - removed
+❯ ○ tui/app.rs         +412 -38 lines                                                                      ┌──────────────────────┐
+    used by 21 functions · no test reaches that                                                            │ ~ plugins +59 -1,869 │
+  ○ tui/tree.rs        +3,020 -60 lines                                                                    └─────┬──────────┬─────┘
+    used by 23 functions and in 3 files                                                                          ┆          │
+  ○ core/outline       new, +2,378 lines                                                                       ┌┄┘          └─┐
+    new, and 2 other parts use it                                                                              ┆             new
+  ○ src/config.rs      +40 -2 lines                                                                            ▼              │
+    used by 4 functions · no test reaches that                                                     ┌───────────────────────┐  │
+  ○ groups/request.rs  +210 -30 lines                                                              │ ~ tui/tree +3,154 -68 │  │
+    used by 5 functions                                                                            └─────┬───────────┬─────┘  │
+  ○ src/mcp.rs         +300 -120 lines                                                                   │           │        │
+    1 new power in it · among the files changed most                                                     └┐         ┌┘        └─┐
+  ○ tui/mod.rs         +180 -40 lines                                                                     │         ▼           ▼
+    no test reaches 2 functions in it · among the files changed most                                      │  ┌─────────────────────────┐
+  ○ src/state.rs       +160 -20 lines                                                                     │  │ ~ dffy-core +2,760 -114 │
+    among the files changed most                                                                          │  └────────────┬────────────┘
+                                                                                                          │               │
+Code +16,545 -2,277 in 73 files, 74% of it new · Tests +8,844 -19 · Docs and other +828 -43               └─┐           ┌─┘
+                                                                                                            ▼           ▼
+                                                                                                      ┌───────────────────────┐
+                                                                                                      │ + core/outline +2,378 │
+                                                                                                      └───────────────────────┘
+                                                                                                   Select a part to see what it imports and what imports it.
+
+
+
+                                                                                                 COULD BREAK               5 of 99 changed definitions used in other files
+                                                                                                   Tree::follow          - (&mut self, file: usize)
+                                                                                                   used in 3 files       + (&mut self, file: usize, keys: bool)
+                                                                                                   write                 - …etail: Detail, ctx: &Ctx, out:…
+                                                                                                   used in 2 files       + …etail: Detail, outline: bool, ctx: &Ctx, out:…
+                                                                                                   App::input              same signature, new body
+                                                                                                   used in 2 files
+                                                                                                   Layout                  3 fields changed: tree, width, height
+                                                                                                   used in another file
+                                                                                                   Handoff::session      - pub session: bool
+                                                                                                   tui/app.rs              removed
+                                                                                                   91 more, less likely

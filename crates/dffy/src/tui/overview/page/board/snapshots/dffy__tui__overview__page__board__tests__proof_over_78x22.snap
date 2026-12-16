@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 425
 expression: "shown(page, size).join(\"\\n\")"
 ---
   HOLD    4 decisions before this can go in                        CI ✓ passed
@@ -15,7 +16,7 @@ expression: "shown(page, size).join(\"\\n\")"
   If it goes in as is: customers lose the tracking of orders they didn't
   cancel.
 
-   a  accept     f  fix it     c  ask the author
+   a  accept   f  fix it   c  ask the author
 
   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, id string)…
   13 13  │     }

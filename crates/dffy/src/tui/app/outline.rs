@@ -48,7 +48,11 @@ impl App {
         }
         // A run goes on: what it was sent is paid for.
         let note = match self.sorting_status() {
-            Some(sorting) => format!("the files · still {sorting} · esc stops it"),
+            Some(sorting) => {
+                let stops =
+                    (self.stops_it()).map_or_else(String::new, |stops| format!(" · {stops}"));
+                format!("the files · still {sorting}{stops}")
+            }
             None => "the files".to_owned(),
         };
         self.message(note);

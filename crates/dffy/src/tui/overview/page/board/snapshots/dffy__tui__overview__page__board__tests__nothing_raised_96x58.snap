@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 431
 expression: "shown(page, size).join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄▄▄▄▄▄
@@ -10,7 +11,7 @@ expression: "shown(page, size).join(\"\\n\")"
   message when the parcel is near.
 
   claude read it twice · nothing raised
-  146 files given · 31 opened
+  146 files in the prompt · 31 more opened
 
   SURE
   1 table changed

@@ -145,6 +145,10 @@ pub(super) fn esc(app: &mut App) {
     app.event(Event::Input(Input::Key(Key::Esc, Mods::NONE)));
 }
 
+pub(super) fn ctrl(app: &mut App, c: char) {
+    app.event(Event::Input(Input::Key(Key::Char(c), Mods::CTRL)));
+}
+
 /// The status bar: the bottom row.
 pub(super) fn status(app: &mut App) -> String {
     screen(app).lines().last().unwrap_or_default().to_owned()

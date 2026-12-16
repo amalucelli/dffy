@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 425
 expression: "shown(page, size).join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄
@@ -18,7 +19,7 @@ expression: "shown(page, size).join(\"\\n\")"
   Database: Nobody can order while the        │   If it goes in as is: customers lose the tracking of orders they
   migration runs                              │   didn't cancel.
                                               │
-  Cost: Every look at the basket asks the     │    a  accept     f  fix it     c  ask the author
+  Cost: Every look at the basket asks the     │    a  accept   f  fix it   c  ask the author
   parcel company for a price, which costs a … │
                                               │   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, …
                                               │    9  9  │         return err

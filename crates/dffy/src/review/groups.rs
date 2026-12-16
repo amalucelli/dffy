@@ -1428,7 +1428,7 @@ impl Found<'_> {
         let untouched = (earlier.into_iter()).filter(|c| {
             !c.author.is_empty()
                 && c.reference.is_none()
-                && !c.verdict
+                && c.purpose != Some(super::Purpose::Fix)
                 && sent(c)
                 && !(review.comments.iter()).any(|r| r.in_reply_to.as_ref() == Some(&c.id))
         });

@@ -771,17 +771,28 @@ impl Uses {
     }
 
     /// Whether item `item` of `path`, in a file of code, is there for its
-    /// tests: a test, or what only tests use, as [`Uses::used_by`] tells.
+    /// tests: a test, or what only tests use, as [`Uses::used_by`] tells. A
+    /// type listed for its members, as it didn't change itself, is when
+    /// they all are.
     #[must_use]
     pub fn is_for_tests(&self, path: &BStr, item: usize) -> bool {
         let Some((at, def)) = self.def(path, item) else {
             return false;
         };
-        if self.file(at.0).is_none_or(|file| file.tests) {
+        let Some(file) = self.file(at.0).filter(|file| !file.tests) else {
             return false;
+        };
+        if def.test {
+            return true;
+        }
+        if def.mark.is_none() {
+            let mut members = (file.items.iter().enumerate())
+                .filter(|(_, member)| member.parent == Some(at.1))
+                .peekable();
+            return members.peek().is_some() && members.all(|(i, _)| self.is_for_tests(path, i));
         }
         let mut users = self.users(at, def).peekable();
-        def.test || (users.peek().is_some() && users.all(|(file, by)| self.is_tests(file, by)))
+        users.peek().is_some() && users.all(|(file, by)| self.is_tests(file, by))
     }
 
     /// Whether the diff adds the file at `path`, whose [`Uses::shown_first`]

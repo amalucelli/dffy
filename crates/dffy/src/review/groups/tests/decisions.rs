@@ -189,11 +189,8 @@ fn a_decision_is_read() {
         (by.agent.as_str(), by.mark.as_deref()),
         ("claude", Some("read-only"))
     );
-    // In its prompt, and opened too.
-    assert_eq!(
-        sheet.read.expect("known").words(),
-        "1 file given · 1 opened"
-    );
+    // In its prompt, and opened too: none more.
+    assert_eq!(sheet.read.expect("known").words(), "1 file in the prompt");
 }
 
 /// Each thing shows as it's said, while the agent reads: never as ready,
@@ -386,10 +383,7 @@ fn whats_said_comes_through_the_plugin() {
     grouping.taken(1, taking.expect("an answer").take(), None);
     let sheet = f.sheet(&grouping);
     assert_eq!(stakes(&sheet), ["API"]);
-    assert_eq!(
-        sheet.read.expect("known").words(),
-        "1 file given · 1 opened"
-    );
+    assert_eq!(sheet.read.expect("known").words(), "1 file in the prompt");
     assert!(!sheet.partial && sheet.notes.is_empty(), "{sheet:?}");
 }
 
@@ -885,6 +879,63 @@ fn a_decision_goes_with_its_code() {
     assert_eq!(stakes(&f.sheet(&grouping)), [""; 0], "no change at all");
 }
 
+/// Of those that no longer apply, one with the title of one listed before
+/// it, whatever its case and spaces, or at all the places of one, isn't
+/// listed again; the newest is listed.
+#[test]
+fn what_no_longer_applies_is_listed_once() {
+    let f = Fixture::new();
+    let mut grouping = Grouping::default();
+    let decision = |stake: &str, says: &str, lines: &str| {
+        let proof = format!(r#"{{"path":"src/sum.rs","side":"new","lines":"{lines}"}}"#);
+        format!(
+            r#"{{"decision":{{"stake":"{stake}","says":"{says}","wrong":"It wraps.","needs":"fix","proof":[{proof}]}}}}"#
+        )
+    };
+    let lines = [
+        decision("API", "Sums wrap past the largest.", "5"),
+        decision("api", "Sums  wrap past\tthe LARGEST.", "4"),
+        decision("Cost", "Every sum is checked.", "5"),
+        decision("Speed", "Every sum is checked twice.", "4-5"),
+    ];
+    let lines: Vec<&str> = std::iter::once(SAYS)
+        .chain(lines.iter().map(String::as_str))
+        .chain([DONE])
+        .collect();
+    f.reads(&mut grouping, 1, &lines);
+    assert_eq!(stakes(&f.sheet(&grouping)), ["API", "api", "Cost", "Speed"]);
+    f.write("pub fn twice(x: u32) -> u32 {\n    x * 2\n}\n");
+    let sheet = f.sheet(&grouping);
+    assert_eq!(stakes(&sheet), [""; 0]);
+    let gone: Vec<(&str, &str)> = (sheet.gone.iter())
+        .map(|of| (of.stake.as_str(), of.says.as_str()))
+        .collect();
+    assert_eq!(
+        gone,
+        [
+            ("API", "Sums wrap past the largest."),
+            ("Speed", "Every sum is checked twice.")
+        ]
+    );
+
+    // Raised again by a later run, on other code that's gone too: the
+    // later one is what's listed.
+    let (f, mut grouping) = (Fixture::new(), Grouping::default());
+    f.reads(&mut grouping, 2, &[SAYS, &raises("Cost", "5"), DONE]);
+    f.write("pub fn checked_twice(x: u32) -> Option<u32> {\n    x.checked_mul(2)\n}\n");
+    f.reads(&mut grouping, 3, &[SAYS, &raises("Cost", "2"), DONE]);
+    let starts = |of: &Vec<Decision>| -> Vec<usize> {
+        of.iter().map(|of| of.proof[0].lines.start).collect()
+    };
+    let sheet = f.sheet(&grouping);
+    assert_eq!(
+        (starts(&sheet.decisions), starts(&sheet.gone)),
+        (vec![1], vec![4])
+    );
+    f.write("pub fn twice(x: u32) -> u32 {\n    x * 2\n}\n");
+    assert_eq!(starts(&f.sheet(&grouping).gone), [1]);
+}
+
 /// A decision to fix becomes a thread of the agent's at its code, kept
 /// local, to hand over: one, whatever runs after.
 #[test]
@@ -921,7 +972,7 @@ fn a_decision_to_fix_becomes_a_thread() {
             thread.local_only,
             thread.branch.as_deref(),
             thread.problem.as_deref(),
-            thread.verdict,
+            thread.purpose,
             thread.range(),
         ),
         (
@@ -930,7 +981,7 @@ fn a_decision_to_fix_becomes_a_thread() {
             true,
             Some("main"),
             Some("branch main"),
-            true,
+            Some(super::super::super::Purpose::Fix),
             Some((super::super::super::Side::New, 4..5)),
         )
     );

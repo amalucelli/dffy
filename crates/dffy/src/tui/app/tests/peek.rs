@@ -324,6 +324,43 @@ fn a_partial_answer_is_asked_again_once_indexed_with_the_cursor_kept() {
     assert_eq!(current, "mm/x.c", "the cursor stayed on its definition");
 }
 
+/// A module that's a file, as Rust's `mod name;` declares, is listed as the
+/// file and what it is, not as its first line: a definition there of the
+/// same name would show the same line, and read as listed twice.
+#[test]
+fn a_module_that_is_a_file_is_listed_as_the_file() {
+    let mut f = Fixture::new(160, false);
+    f.peek();
+    f.run_jobs(|j| matches!(j, Job::Navigator(_)), true);
+    f.app.draw();
+    let lookup = (f.app.jobs().into_iter())
+        .find(|j| matches!(j, Job::Lookup(_)))
+        .expect("a lookup asked for");
+    let Done::Looked {
+        id,
+        result: Ok(mut looked),
+    } = worker::run(lookup, Some(&f.repo), &f.settings)
+    else {
+        panic!("the lookup answers");
+    };
+    let first = looked.candidates[0].clone();
+    let module = navigate::Candidate {
+        kind: Some(dffy_core::highlight::DefinitionKind::Module),
+        start: 0,
+        end: 0,
+        container: None,
+        ..first
+    };
+    looked.candidates.insert(0, module);
+    looked.total += 1;
+    f.app.event(Event::Diffed(Done::Looked {
+        id,
+        result: Ok(looked),
+    }));
+    let shown = screen(&mut f.app);
+    assert!(shown.contains("1  the whole file  module"), "{shown}");
+}
+
 /// An answer from a partial index that comes after the push saying the
 /// index is complete is asked again all the same.
 #[test]

@@ -4,15 +4,15 @@ expression: "rows.join(\"\\n\")"
 ---
 LOOK AT  8 of 8 left                                                                        v marks one as looked at    MAP                                     A ──▶ B: A imports B    + new  ~ changed  - removed
 ❯ ○ tui/app.rs         +412 -38 lines                                                                                     ┌───────────────────────┐  ┌──────────────────────┐
-    what changed in it is used by 21 functions · no test reaches that                                                     │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
+    used by 21 functions · no test reaches that                                                                           │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
   ○ tui/tree.rs        +3,020 -60 lines                                                                                   └─────┬───────────┬─────┘  └───────────┬──────────┘
-    3 other files use what changed in it                                                                                        │           │                    │
+    used by 23 functions and in 3 files                                                                                         │           │                    │
   ○ core/outline       new, +2,378 lines                                                                                        └──────┐    └────┐           ┌───┘
     new, and 2 other parts use it                                                                                                      │         │          new
   ○ src/config.rs      +40 -2 lines                                                                                                    │         ▼           ▼
-    what changed in it is used by 4 functions · no test reaches that                                                                   │  ┌─────────────────────────┐
+    used by 4 functions · no test reaches that                                                                                         │  ┌─────────────────────────┐
   ○ groups/request.rs  +210 -30 lines                                                                                                  │  │ ~ dffy-core +2,760 -114 │
-    what changed in it is used by 5 functions                                                                                          │  └────────────┬────────────┘
+    used by 5 functions                                                                                                                │  └────────────┬────────────┘
   ○ src/mcp.rs         +300 -120 lines                                                                                                 │               │
     1 new power in it · among the files changed most                                                                                   └─┐           ┌─┘
   ○ tui/mod.rs         +180 -40 lines                                                                                                    ▼           ▼

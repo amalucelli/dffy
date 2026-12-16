@@ -1255,16 +1255,21 @@ impl Tree {
         true
     }
 
-    /// Closes what's under the selected row when that's an open "more" or
-    /// tests' row. False on any other row.
+    /// Closes the open "more" or tests' row selected, or the one whose
+    /// fold the row selected is in, its own row taking the selection.
+    /// False on any other row.
     pub(super) fn close_fold(&mut self) -> bool {
         if self.grouped() {
             return false;
         }
-        let Some((_, file, line)) = self.selected_under() else {
+        let Some((outline, file, line)) = self.selected_under() else {
             return false;
         };
-        let closed = (self.outline.as_mut()).is_some_and(|o| o.close_fold(file, line));
+        let fold = outline.fold_of(file, line).unwrap_or(line);
+        if fold < line {
+            self.select(self.selected - (line - fold));
+        }
+        let closed = (self.outline.as_mut()).is_some_and(|o| o.close_fold(file, fold));
         if closed {
             self.stale = true;
             self.refresh();

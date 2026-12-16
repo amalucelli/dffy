@@ -109,7 +109,44 @@ fn the_list_tells_the_size_and_the_parts() {
         said.collect::<Vec<_>>(),
         [
             "new/b: new, 1 line: much of what's new",
-            "src/a.rs: +1 line: 1 other file uses what changed in it · among the files changed most",
+            "src/a.rs: +1 line: used in another file · among the files changed most",
+        ]
+    );
+}
+
+/// A place whose code changed silently, and whose declarations other files
+/// use, says both measures in one reason, each as what could break says it.
+#[test]
+fn a_place_used_two_ways_says_both_at_once() {
+    use dffy_core::outline::{Reach, Risk, Silently};
+    use dffy_core::overview::{At, Because, Spot};
+    let risk = |users| Risk {
+        what: Silently::Body,
+        slight: false,
+        files: 3,
+        users,
+        reach: Reach::Directly,
+    };
+    let spot = |reasons| Spot {
+        at: At::File("src/a.rs".into()),
+        reasons,
+        digest: None,
+    };
+    let spots = [
+        spot(vec![Because::Silent(risk(23)), Because::BuiltWith(3)]),
+        spot(vec![Because::Silent(risk(1)), Because::Edited]),
+        spot(vec![Because::Edited, Because::BuiltWith(1)]),
+    ];
+    let said: Vec<String> = places::places(&spots, &Overview::default(), None)
+        .into_iter()
+        .map(|place| place.why)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "used by 23 functions and in 3 files",
+            "used by 1 function · among the files changed most",
+            "among the files changed most · used in another file",
         ]
     );
 }

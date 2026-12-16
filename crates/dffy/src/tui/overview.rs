@@ -30,7 +30,7 @@ use dffy_core::overview::{
 use dffy_core::view::Side;
 
 pub(crate) use places::Place;
-pub(crate) use purpose::{Purpose, Summed};
+pub(crate) use purpose::{Paragraph, Purpose, Summed};
 
 use super::uses::Links;
 use super::worker::Changed;

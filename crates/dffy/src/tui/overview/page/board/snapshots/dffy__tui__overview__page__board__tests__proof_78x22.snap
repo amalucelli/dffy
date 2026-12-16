@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 425
 expression: "shown(page, size).join(\"\\n\")"
 ---
   HOLD    4 decisions before this can go in                        CI ✓ passed
@@ -23,4 +24,4 @@ expression: "shown(page, size).join(\"\\n\")"
 
 
 
-   a  accept     f  fix it     c  ask the author     l  its code
+   a  accept   f  fix it   c  ask the author   l  its code

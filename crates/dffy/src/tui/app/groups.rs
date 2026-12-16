@@ -16,7 +16,7 @@ use dffy_core::git::{Repo, Revisions, Snapshot};
 
 use super::deciding::{Errand, last_time};
 use super::listeners::NOTHING_SENT;
-use super::{App, Confirmed, Pane};
+use super::{Action, App, Confirmed, Pane};
 use crate::columns::Columns as _;
 use crate::keys::Action as Act;
 use crate::plugin::agent::{Heard, Place, Said};
@@ -326,12 +326,7 @@ impl App {
 
     fn still_running(&mut self) {
         if let Some((job, words)) = self.running() {
-            // On the page `esc` goes back, unless it's the page's own.
-            let stops = if self.overview_shown() && job == Job::Groups {
-                ""
-            } else {
-                " · esc stops it"
-            };
+            let stops = (self.stops_it()).map_or_else(String::new, |stops| format!(" · {stops}"));
             self.message(format!("still {}: {words}{stops}", doing(job)));
         }
     }
@@ -341,15 +336,39 @@ impl App {
         self.grouping.job() == Some(Job::Summary)
     }
 
-    /// `esc` in the tree, or on the overview's page, while a run goes:
-    /// stops it. False when none does.
-    pub(super) fn stop_sorting(&mut self) -> bool {
-        if !self.grouping.busy() {
-            return false;
-        }
-        let effects = self.stop_run();
-        self.review_effects(effects);
-        true
+    /// The key that stops the agent at work where the keys are, in words:
+    /// `x stops it`. `None` where no key is bound to it.
+    pub(super) fn stops_it(&self) -> Option<String> {
+        let key = if self.overview_shown() {
+            let own = self.keys.overview_chords(Act::StopAgent).next();
+            // The page takes a key of its own before the diff's.
+            let main = || {
+                (self.keys.chords(false, Act::StopAgent))
+                    .find(|c| self.keys.overview_action(c.key, c.mods).is_none())
+            };
+            own.or_else(main).map(crate::keys::Chord::name)
+        } else {
+            self.key_for(self.pane == Pane::Tree, Act::StopAgent)
+        };
+        key.map(|key| format!("{key} stops it"))
+    }
+
+    /// Stops the agent at work: the ask of the thread the keys act on,
+    /// else the run, else every ask. The page's key is for its run.
+    pub(super) fn stop_agent(&mut self) -> Option<Action> {
+        let thread = self.target_thread().filter(|_| !self.overview_shown());
+        let effects = match thread {
+            Some(thread) if self.asking.asking(&thread.root) => {
+                self.asking.stop(Some(&thread.root))
+            }
+            _ if self.grouping.busy() => self.stop_run(),
+            _ if self.asking.busy() => self.asking.stop(None),
+            _ => {
+                self.message("no agent at work");
+                return None;
+            }
+        };
+        self.review_effects(effects)
     }
 
     /// Stops the run. What its agent said of a change until then is kept.

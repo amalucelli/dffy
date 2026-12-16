@@ -15,9 +15,6 @@ struct Counted {
     dropped: Dropped,
     /// Parts not in the change, and with words missing.
     unfit: [usize; 2],
-    /// Decisions said again in other words, and taken back.
-    merged: usize,
-    back: usize,
 }
 
 impl Reader {
@@ -52,8 +49,6 @@ impl Summary {
             counted.dropped += telling.dropped;
             counted.unfit[0] += telling.unfit[0];
             counted.unfit[1] += telling.unfit[1];
-            counted.merged += telling.merged;
-            counted.back += telling.back.len();
             for (&part, words) in &telling.parts {
                 let part = described.parts[part].clone();
                 parts.entry(part).or_insert_with(|| words.clone());
@@ -69,13 +64,8 @@ impl Summary {
         let unfit = unfit.into_iter().filter(|(n, _)| *n > 0);
         let unfit = unfit.map(|(n, why)| format!("{} {why}", plural(n, "part")));
 
-        let (decisions, merged) = raised(readers, (agent, mark));
-        let merged = merged + most(|of| of.merged);
-        let others = [back_words(most(|of| of.back)), merged_words(merged)];
-        let dropped_words = dropped
-            .words()
-            .into_iter()
-            .chain(others.into_iter().flatten());
+        let decisions = raised(readers, (agent, mark));
+        let withdrawn = withdrawn(readers, &decisions);
         // One that raised none yet may still.
         let going = readers.iter().any(|reader| reader.end.is_none());
         let decided = !going && tellings().any(Telling::is_decided);
@@ -88,7 +78,8 @@ impl Summary {
             agent: agent.to_owned(),
             mark: mark.map(str::to_owned),
             at,
-            dropped: unfit.chain(dropped_words).collect(),
+            dropped: unfit.chain(dropped.words()).collect(),
+            withdrawn,
             took: None,
             ours: true,
             partial: !readers.iter().all(Reader::is_whole),
@@ -166,22 +157,19 @@ impl Summary {
             self.dropped.push("no word on what to decide".to_owned());
             return;
         };
-        let (lost, merged) = order::put(decisions, order);
+        let lost = order::put(decisions, order);
         if lost > 0 {
             let words = format!("{} left out", plural(lost, "decision"));
             self.dropped.push(words);
         }
-        self.dropped.extend(merged_words(merged));
         self.lost += lost;
     }
 }
 
 /// What `readers` raised, as one list, `by` being whose it is: each with
-/// which of two reads raised it. With how many one read said again in other
-/// words.
-fn raised(readers: &[Reader], (agent, mark): (&str, Option<&str>)) -> (Vec<Raised>, usize) {
+/// which of two reads raised it.
+fn raised(readers: &[Reader], (agent, mark): (&str, Option<&str>)) -> Vec<Raised> {
     let mut decisions: Vec<Raised> = Vec::new();
-    let mut merged = 0;
     // Of one read only, it says nothing which raised it.
     let two = readers.iter().any(|reader| reader.read > 0);
     let all = readers.iter().flat_map(|reader| {
@@ -203,7 +191,8 @@ fn raised(readers: &[Reader], (agent, mark): (&str, Option<&str>)) -> (Vec<Raise
                     of.agreed.twin = Some(raised.says.clone());
                 }
             }
-            Some((of, _)) => merged += usize::from(of.words() != raised.words()),
+            Some((of, _)) if of.words() != raised.words() => of.take_in(raised.clone()),
+            Some(_) => {}
             None => {
                 shares.push(share);
                 decisions.push(Raised {
@@ -229,19 +218,21 @@ fn raised(readers: &[Reader], (agent, mark): (&str, Option<&str>)) -> (Vec<Raise
             raised.agreed = Agreed::default();
         }
     }
-    (decisions, merged)
+    decisions
 }
 
-/// What's said of decisions that show as one with another.
-fn merged_words(merged: usize) -> Option<String> {
-    let words = format!("{} shown as one with another", plural(merged, "decision"));
-    (merged > 0).then_some(words)
-}
-
-/// What's said of those their agent took back.
-fn back_words(back: usize) -> Option<String> {
-    let words = format!("{} it took back", plural(back, "decision"));
-    (back > 0).then_some(words)
+/// What `readers` took back, by what's at stake and what it says, each
+/// once: but what one of `raised` is, as another read raised it still.
+fn withdrawn(readers: &[Reader], raised: &[Raised]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let back = readers.iter().flat_map(|reader| &reader.telling.back);
+    for of in back.filter(|of| !raised.iter().any(|kept| kept.repeats(of))) {
+        let title = (of.stake.clone(), of.says.clone());
+        if !out.contains(&title) {
+            out.push(title);
+        }
+    }
+    out
 }
 
 /// What of the change nobody read, and why, `left` files being too many for

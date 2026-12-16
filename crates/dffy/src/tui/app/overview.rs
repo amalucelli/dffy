@@ -189,6 +189,7 @@ fn on_page(action: Act) -> On {
         | Act::ShowOverview
         | Act::ShowOutline
         | Act::SortOutline
+        | Act::StopAgent
         | Act::ReadChange
         | Act::AcceptDecision
         | Act::CommentDecision
@@ -200,6 +201,7 @@ fn on_page(action: Act) -> On {
         | Act::ScrollProofDown
         | Act::ScrollProofUp
         | Act::NextProof
+        | Act::PrevProof
         | Act::CopyMap
         | Act::ShowMap
         | Act::OpenPicker
@@ -352,7 +354,10 @@ impl Overview {
         match self.page.reading() {
             Some(reading) => Some(escape(reading.as_bytes())),
             None if !details => None,
-            None if self.page.below() > 0 => Some("details · more below".to_owned()),
+            // The map across the page covers what's below.
+            None if self.page.below() > 0 && !self.page.shows_map() => {
+                Some("details · more below".to_owned())
+            }
             None => Some("details".to_owned()),
         }
     }
@@ -1075,15 +1080,12 @@ impl App {
             Act::PageDown | Act::HalfPageDown => page.page(true),
             Act::PageUp | Act::HalfPageUp => page.page(false),
             Act::Open => return self.open_selected(key == Key::Enter),
-            Act::Collapse => drop(page.shallower()),
+            Act::Collapse => drop(page.shallower() || page.close_gone()),
             // Back out of what's over the decisions or the details, then of
             // the page.
             Act::Cancel | Act::JumpBack if page.shows_map() => drop(page.shallower()),
             Act::Cancel | Act::JumpBack if !page.decides() => page.turn(true),
             Act::Cancel | Act::JumpBack if page.shallower() => {}
-            Act::Cancel if self.summing_up() => {
-                self.stop_sorting();
-            }
             Act::Cancel | Act::JumpBack if self.shows_piece() => self.back_to_pieces(),
             Act::Cancel | Act::JumpBack => self.close_overview(),
             Act::Quit if !mods.contains(Mods::CTRL) => self.close_overview(),

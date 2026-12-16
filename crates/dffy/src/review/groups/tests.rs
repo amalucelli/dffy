@@ -1706,27 +1706,29 @@ fn a_rerun_leaves_what_it_doesnt_know_of() {
 }
 
 /// The threads of one diff's runs aren't another's to resolve, nor is
-/// another branch's.
+/// another branch's, nor the thread of a decision the user has fixed.
 #[test]
 fn a_run_leaves_other_diffs_threads_alone() {
     let f = Fixture::new();
     let mut comments = f.comments();
-    let theirs = |key: &str, branch: &str| Op::Add {
+    let theirs = |key: &str, branch: &str, purpose| Op::Add {
         comment: Box::new(Comment {
             path: "src/sum.rs".to_owned(),
             text: "A problem.".to_owned(),
             author: "claude".to_owned(),
             branch: Some(branch.to_owned()),
             problem: Some(key.to_owned()),
+            purpose,
             ..Comment::default()
         }),
         reply_to: None,
     };
     comments
         .apply(vec![
-            theirs("range a..b", "main"),
-            theirs("branch main", "other"),
-            theirs("branch main", "main"),
+            theirs("range a..b", "main", None),
+            theirs("branch main", "other", None),
+            theirs("branch main", "main", Some(super::super::Purpose::Fix)),
+            theirs("branch main", "main", None),
         ])
         .expect("applies");
     let mut grouping = Grouping::default();
@@ -1734,7 +1736,7 @@ fn a_run_leaves_other_diffs_threads_alone() {
     let text = answer(&[group("All", "low", "[1]")], "");
     taken(&mut grouping, 1, &text, Some(&mut comments));
     let resolved: Vec<bool> = threads(&comments).into_iter().map(|(.., r)| r).collect();
-    assert_eq!(resolved, [false, false, true]);
+    assert_eq!(resolved, [false, false, false, true]);
 }
 
 /// On a review, a problem's thread goes in the review's file, on no

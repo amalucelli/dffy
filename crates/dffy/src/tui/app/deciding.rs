@@ -32,7 +32,9 @@ use crate::review::{Op, Purpose, Target};
 use crate::state;
 use crate::term::{Input, Key, Mods};
 use crate::theme::Role;
-use crate::tui::overview::page::board::{self as said, Listed, Made, Ran, Said, Step, Writing};
+use crate::tui::overview::page::board::{
+    self as said, Chip, Listed, Made, Ran, Said, Step, Writing,
+};
 use crate::tui::overview::proof::Place;
 use crate::tui::overview::{self, Summed};
 
@@ -470,6 +472,9 @@ impl App {
                 escape(self.description.as_bytes())
             },
             failed: self.run_failed(&sheet),
+            withdrawn: (sheet.withdrawn.iter())
+                .map(|(stake, says)| title(stake, says))
+                .collect(),
             read: is_read(&sheet) && !self.summing_up(),
             reading: self.several_read(),
             // As they read, what's from before says nothing of it.
@@ -477,11 +482,7 @@ impl App {
                 .read
                 .filter(|_| !self.summing_up() || self.several_read() && sheet.partial)
                 .map(|_| Arc::clone(&sheet.unread)),
-            raised_none: if sheet.said
-                && !self.summing_up()
-                && sheet.decisions.is_empty()
-                && sheet.gone.is_empty()
-            {
+            raised_none: if self.raised_nothing(&sheet) {
                 raised_none(&sheet)
             } else {
                 Vec::new()
@@ -513,13 +514,18 @@ impl App {
             deeper: (self.keys.overview_chords(Act::Open))
                 .min_by_key(|chord| (chord.key == Key::Enter) == next)
                 .map(Chord::name),
-            whole: self
-                .keys
-                .overview_chords(Act::ShowMap)
-                .next()
-                .map(Chord::name),
+            whole: self.page_key(Act::ShowMap),
+            moves: (self.page_key(Act::NextProof), self.page_key(Act::PrevProof)),
+            scrolls: (self.page_key(Act::ScrollProofDown))
+                .zip(self.page_key(Act::ScrollProofUp))
+                .map(|(down, up)| format!("{down} and {up}")),
         };
         (sheet, said)
+    }
+
+    /// The page's first key for `action`, by name.
+    fn page_key(&self, action: Act) -> Option<String> {
+        self.keys.overview_chords(action).next().map(Chord::name)
     }
 
     /// Has [`Overview::pieces_said`] be what the pieces are now, made again
@@ -711,7 +717,9 @@ impl App {
         let outdated = self.asking.outdated();
         out.extend(outdated.map(|words| (escape(words.as_bytes()), Role::Warn)));
         if !self.summing_up() {
-            let notes = sheet.notes.iter();
+            let notes = (sheet.merged_words().into_iter())
+                .chain(sheet.withdrawn_words())
+                .chain(sheet.notes.iter().cloned());
             out.extend(notes.map(|note| (escape(note.as_bytes()), Role::Warn)));
         }
         out
@@ -801,7 +809,8 @@ impl App {
             let words = words.split(" · ").next().unwrap_or(words);
             return vec![(escape(words.as_bytes()), Role::Hint)];
         };
-        vec![(quiet, Role::Warn), ("esc stops it".to_owned(), Role::Hint)]
+        let stops = self.stops_it().map(|stops| (stops, Role::Hint));
+        std::iter::once((quiet, Role::Warn)).chain(stops).collect()
     }
 
     /// That the agent of the run that goes hasn't been heard of for long,
@@ -866,21 +875,16 @@ impl App {
             let words = format!("{} changed since", plural(files, "file"));
             out.push((words, Role::Warn));
         }
-        // What it was given is counted apart from what it opened: neither
-        // says that it read it.
-        if let Some(read) = sheet.read.filter(|_| sheet.by.is_some()) {
-            let role = if read.opened < read.of {
-                Role::Warn
-            } else {
-                Role::Dim
-            };
-            out.push((read.words(), role));
-            if !sheet.left_out.is_empty() {
-                let left = format!("{} left out", sheet.left_out.join(", "));
-                out.push((left, Role::Dim));
-            }
+        // Of a read that raised nothing, the list says that, under it.
+        if !self.raised_nothing(sheet) {
+            out.extend(read_notes(sheet));
         }
         out
+    }
+
+    /// Whether an agent read the change, to the end, and raised nothing.
+    fn raised_nothing(&self, sheet: &Sheet) -> bool {
+        sheet.said && !self.summing_up() && sheet.decisions.is_empty() && sheet.gone.is_empty()
     }
 
     /// What the review's CI says, when its host says anything.
@@ -944,14 +948,7 @@ impl App {
 
     /// `decision` as the page has it.
     fn decision(&self, decision: &Decision) -> said::Decision {
-        let text = |text: &str| {
-            let words: Vec<&str> = text.split_whitespace().collect();
-            escape(words.join(" ").as_bytes())
-        };
-        let mut stake = text(&decision.stake);
-        if let Some(first) = stake.get_mut(..1) {
-            first.make_ascii_uppercase();
-        }
+        let stake = stake_of(&decision.stake);
         let made = match &decision.state {
             Decided::Open => None,
             Decided::Accepted => Some(("✓", Role::Ok, "accepted".to_owned())),
@@ -1018,42 +1015,54 @@ impl App {
                     lines: Some(proof.lines.clone()),
                 })
                 .collect(),
+            merged: (decision.merged.iter())
+                .map(|(stake, says)| title(stake, says))
+                .collect(),
         }
     }
 
     /// The keys for `decision`, what it needs most first, and what each
     /// does.
-    fn decision_keys(&self, decision: &Decision) -> Vec<(String, String)> {
-        let key = |action: Act, does: &str| {
+    fn decision_keys(&self, decision: &Decision) -> Vec<Chip> {
+        let key = |action: Act, (does, short): (&str, &str)| {
             let key = self.keys.overview_chords(action).next()?.name();
-            Some((key, does.to_owned()))
+            let (does, short) = (does.to_owned(), short.to_owned());
+            Some(Chip { key, does, short })
         };
         match decision.state {
             Decided::Open => {}
             // Whoever has it may be fixing it.
             Decided::Fixing(_, Some(_)) => return Vec::new(),
-            _ => return key(Act::UndoDecision, "undo").into_iter().collect(),
+            _ => {
+                return key(Act::UndoDecision, ("undo", "undo"))
+                    .into_iter()
+                    .collect();
+            }
         }
         let fix = |does| key(Act::FixWithAgent, does).filter(|_| self.cant_fix().is_none());
-        let accept = key(Act::AcceptDecision, "accept");
+        let accept = key(Act::AcceptDecision, ("accept", "accept"));
         let comment = match self.ask_key() {
-            Some(key) => Some((key, "ask the author".to_owned())),
-            None => key(Act::CommentDecision, "comment").filter(|_| self.cant_note().is_none()),
+            Some(key) => Some(Chip {
+                key,
+                does: "ask the author".to_owned(),
+                short: "author".to_owned(),
+            }),
+            None => key(Act::CommentDecision, ("comment", "comment"))
+                .filter(|_| self.cant_note().is_none()),
         };
         let keys = match decision.needs {
-            Needs::Fix => [fix("fix it"), accept, comment],
-            Needs::You => [accept, fix("say what to change"), comment],
+            Needs::Fix => [fix(("fix it", "fix")), accept, comment],
+            Needs::You => [accept, fix(("say what to change", "change")), comment],
         };
-        let question =
-            key(Act::AskAboutDecision, "ask your agent").filter(|_| self.cant_question().is_none());
-        let suggest =
-            key(Act::SuggestFix, "suggest a fix").filter(|_| self.cant_suggest().is_none());
-        let next = key(Act::NextProof, "next place").filter(|_| decision.proof.len() > 1);
+        let question = key(Act::AskAboutDecision, ("ask your agent", "ask"))
+            .filter(|_| self.cant_question().is_none());
+        let suggest = key(Act::SuggestFix, ("suggest a fix", "suggest"))
+            .filter(|_| self.cant_suggest().is_none());
+        // The keys through its places are over them.
         keys.into_iter()
             .flatten()
             .chain(question)
             .chain(suggest)
-            .chain(next)
             .collect()
     }
 
@@ -1396,6 +1405,17 @@ impl App {
         }
     }
 
+    /// Says where the decision's code went to the `next` place or the one
+    /// before, `went` round its ends or not, or `None` that it's in one.
+    fn say_stepped(&mut self, went: Option<bool>, next: bool) {
+        match went {
+            None => self.message("its code is in one place"),
+            Some(true) if next => self.message("back to its first place"),
+            Some(true) => self.message("on to its last place"),
+            Some(false) => {}
+        }
+    }
+
     /// A key that's the page's own.
     pub(super) fn decide(&mut self, action: Act) {
         self.dirty = true;
@@ -1409,11 +1429,10 @@ impl App {
             Act::ShowDetails => return page.turn(!page.decides()),
             Act::ScrollProofDown => return page.scroll_proof(SCROLL),
             Act::ScrollProofUp => return page.scroll_proof(-SCROLL),
-            Act::NextProof => {
-                if !(page.decides() && page.next_proof()) {
-                    self.message("its code is in one place");
-                }
-                return;
+            Act::NextProof | Act::PrevProof => {
+                let next = action == Act::NextProof;
+                let went = (page.decides()).then(|| page.step_proof(if next { 1 } else { -1 }));
+                return self.say_stepped(went.flatten(), next);
             }
             _ => {}
         }
@@ -1766,9 +1785,50 @@ fn is_read(sheet: &Sheet) -> bool {
     sheet.headline != Headline::NotRead && sheet.by.is_some()
 }
 
+/// `text` escaped, its runs of spaces and line breaks each one space.
+fn text(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    escape(words.join(" ").as_bytes())
+}
+
+/// What's at `stake` as the page says it: `Customer data`.
+fn stake_of(stake: &str) -> String {
+    let mut stake = text(stake);
+    if let Some(first) = stake.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    stake
+}
+
+/// A decision by its title: `Customer data: what it says`.
+fn title(stake: &str, says: &str) -> String {
+    format!("{}: {}", stake_of(stake), text(says))
+}
+
+/// How much of the change the agent of `sheet` had in its prompt or opened,
+/// and what it wasn't to read: `146 files in the prompt · 31 more opened`,
+/// `2 docs left out`. Neither says that it read it.
+fn read_notes(sheet: &Sheet) -> Vec<(String, Role)> {
+    let Some(read) = sheet.read.filter(|_| sheet.by.is_some()) else {
+        return Vec::new();
+    };
+    let role = if read.opened < read.of {
+        Role::Warn
+    } else {
+        Role::Dim
+    };
+    let mut out = vec![(read.words(), role)];
+    if !sheet.left_out.is_empty() {
+        let left = format!("{} left out", sheet.left_out.join(", "));
+        out.push((left, Role::Dim));
+    }
+    out
+}
+
 /// That the agent of `sheet`, which raised nothing, read the change, how
-/// many times, and what it was given and opened: `claude read it twice ·
-/// nothing raised`, then `146 files given · 31 opened`.
+/// many times, and how much of it it had or opened: `claude read it twice ·
+/// nothing raised`, then `146 files in the prompt · 31 more opened · 2 docs
+/// left out`, which the headline doesn't say then.
 fn raised_none(sheet: &Sheet) -> Vec<(String, Role)> {
     let Some(by) = &sheet.by else {
         return Vec::new();
@@ -1785,14 +1845,11 @@ fn raised_none(sheet: &Sheet) -> Vec<(String, Role)> {
         format!("{agent} read it{times} · nothing raised"),
         Role::Plain,
     )];
-    out.extend(sheet.read.map(|read| {
-        let role = if read.opened < read.of {
-            Role::Warn
-        } else {
-            Role::Dim
-        };
-        (read.words(), role)
-    }));
+    let read = read_notes(sheet);
+    if let Some(&(_, role)) = read.first() {
+        let words: Vec<&str> = read.iter().map(|(words, _)| words.as_str()).collect();
+        out.push((words.join(" · "), role));
+    }
     out
 }
 

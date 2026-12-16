@@ -159,7 +159,7 @@ fn add_takes_the_branch_given_for_threads_without_one() {
 fn a_note_or_a_question_on_a_decision_is_no_open_thread_of_yours() {
     let file = br#"{"version":1,"comments":[
 {"id":"mine","path":"a.rs","text":"Rename it","author":"","created":"2026-11-17T10:00:00Z"},
-{"id":"fix","path":"a.rs","text":"It wraps","author":"claude","created":"2026-11-17T10:01:00Z","local_only":true,"problem":"d","verdict":true,"purpose":"fix"},
+{"id":"fix","path":"a.rs","text":"It wraps","author":"claude","created":"2026-11-17T10:01:00Z","local_only":true,"problem":"d","purpose":"fix"},
 {"id":"fix-you","path":"a.rs","text":"Use u16","author":"","created":"2026-11-17T10:01:00Z","in_reply_to":"fix","local_only":true},
 {"id":"note","path":"a.rs","text":"It wraps","author":"claude","created":"2026-11-17T10:02:00Z","local_only":true,"problem":"d","purpose":"note"},
 {"id":"note-you","path":"a.rs","text":"Check the old data","author":"","created":"2026-11-17T10:02:30Z","in_reply_to":"note","local_only":true},
@@ -185,7 +185,7 @@ const LINE_COMMENT: &str = r#"{"op":"add","comment":{"path":"src/lib.rs","side":
 
 const EVERY_FIELD: &str = r#"{"version":1,"notice":"as of 10:42","summary":"Two nits.","tool":{"pr":7},"comments":[
 {"id":"a1","path":"new.rs","old_path":"old.rs","side":"new","start_side":"old","start":{"old":3,"new":null},"end":{"old":null,"new":5},"text":"Use \"checked_add\".\nIt\twraps.","suggestion":"x.checked_add(y)","author":"octocat","created":"2026-11-17T10:42:00Z","resolved":true,"ref":"github:PRRC_1","anchor":{"before":["fn f() {"],"lines":["    x + y","é \r"],"after":[]},"distance":2,"url":"https://github.com/o/r/pull/7#discussion_r1","outdated":true,"branch":"feature/x","pending":true,"post_error":"line 5 isn't in the diff","host_resolved":false,"github_thread":"PRRT_1","github_draft":[1,{"a":null}]},
-{"id":"a2","path":"new.rs","text":"Agreed.","author":"","created":"2026-11-17T11:00:00Z","in_reply_to":"a1","resolved":false,"moved_from":"l9","applied":"2026-11-18T09:00:00Z","problem":"branch main","verdict":true,"purpose":"fix"}
+{"id":"a2","path":"new.rs","text":"Agreed.","author":"","created":"2026-11-17T11:00:00Z","in_reply_to":"a1","resolved":false,"moved_from":"l9","applied":"2026-11-18T09:00:00Z","problem":"branch main","purpose":"fix"}
 ]}
 "#;
 

@@ -530,8 +530,9 @@ fn tap_row(app: &mut App, text: &str) {
 
 /// An open file's row closes as an open folder's does: `enter`, `l` or a
 /// tap there, the keys staying in the tree on the file the diff shows. `h`
-/// on an open fold closes only that, and from any other row under the file
-/// closes the file and goes to it.
+/// on an open fold, or on a row in it, closes only that fold and goes to
+/// it, and from any other row under the file closes the file and goes to
+/// it.
 #[test]
 fn a_files_rows_close_as_a_folders_do() {
     let files = using();
@@ -573,6 +574,10 @@ fn a_files_rows_close_as_a_folders_do() {
     });
     assert_eq!(app.tree.item(), more);
     typed(&mut app, "lj");
+    key(&mut app, 'h');
+    assert_eq!(panel(&mut app)[6], "▶ 2 more", "{:?}", panel(&mut app));
+    assert_eq!(app.tree.item(), more);
+    key(&mut app, 'k');
     key(&mut app, 'h');
     assert!(!open(&mut app));
     assert_eq!(app.tree.item(), Some(Item::File(0)));

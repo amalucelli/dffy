@@ -3,12 +3,12 @@
 
 use super::sections::flow;
 use super::{
-    Block, Entry, Goes, INDENT, Kind, PROSE, Page, Row, Section, Spot, at, bold, piece, row,
+    Block, Entry, Goes, INDENT, Kind, PROSE, Page, Piece, Row, Section, Spot, at, bold, piece, row,
 };
 use crate::columns::Columns as _;
 use crate::render::thousands;
 use crate::theme::Role;
-use crate::tui::overview::{Asked, Place, Purpose};
+use crate::tui::overview::{Asked, Paragraph, Place, Purpose};
 use crate::tui::tree::{fit_left, fit_right};
 
 /// Where the words start of a row that says left of them what it's of.
@@ -52,7 +52,7 @@ impl Page {
     fn what(&self, width: usize) -> Option<Section<'_>> {
         let prose = width.min(PROSE);
         if let Some(text) = &self.summed.text {
-            let words = Words::new(None, std::slice::from_ref(text), prose);
+            let words = Words::new(None, vec![Paragraph::plain(text.as_str())], prose);
             let notes = flow(
                 (self.summed.notes.iter()).map(|(text, role)| vec![piece(text.as_str(), *role)]),
                 prose,
@@ -81,7 +81,7 @@ impl Page {
                 }));
             }
             Purpose::Said { title, body } => {
-                let words = Words::new(Some(title), body, prose);
+                let words = Words::new(Some(title), body.clone(), prose);
                 Section::of(words.rows(), move |rows| words.show(rows))
             }
             Purpose::Commits(subjects) => Section::of(subjects.len().min(COMMITS), move |rows| {
@@ -108,13 +108,30 @@ impl Page {
 
     /// What the change is, whole: what says so, and the lines of that.
     pub(in crate::tui) fn words(&self) -> (&str, Vec<String>) {
-        let apart = |lines: &[String]| -> Vec<String> {
-            let lines = lines.iter().flat_map(|line| [line.clone(), String::new()]);
-            lines.collect()
+        // A line each, with no styles: inline code keeps its backticks.
+        let lines = |of: &Paragraph| -> Vec<String> {
+            match of {
+                Paragraph::Prose { lead, words } => {
+                    let words = (words.iter()).map(|(text, code)| {
+                        if *code {
+                            format!("`{text}`")
+                        } else {
+                            text.clone()
+                        }
+                    });
+                    vec![format!("{lead}{}", words.collect::<String>())]
+                }
+                Paragraph::Code(lines) => lines.iter().map(|line| format!("    {line}")).collect(),
+                Paragraph::Gap => vec![String::new()],
+            }
         };
         let theirs = match &self.purpose {
             Purpose::Said { title, body } => {
-                [apart(std::slice::from_ref(title)), apart(body)].concat()
+                let body = body.iter().flat_map(lines);
+                [title.clone(), String::new()]
+                    .into_iter()
+                    .chain(body)
+                    .collect()
             }
             Purpose::Commits(subjects) => subjects.clone(),
             Purpose::Unread | Purpose::Nothing => Vec::new(),
@@ -254,32 +271,49 @@ fn labeled(label: &str, words: &str, role: Role, width: usize) -> Row {
 
 /// The first `rows` of `lines`, the last of them cut where there are more
 /// with something on them.
-fn cut_lines(lines: &[String], rows: usize, width: usize) -> Vec<String> {
-    let mut out: Vec<String> = lines.iter().take(rows).cloned().collect();
+fn cut_lines(lines: &[Row], rows: usize, width: usize) -> Vec<Row> {
+    let mut out: Vec<Row> = lines.iter().take(rows).cloned().collect();
     let more = lines.iter().skip(rows).any(|line| !line.is_empty());
     if let Some(last) = out.last_mut().filter(|_| more) {
-        *last = fit_right(&format!("{last} …"), width);
+        let text: String = last.iter().map(|(_, piece)| piece.text.as_str()).collect();
+        let x = last.first().map_or(0, |(x, _)| *x);
+        *last = row(
+            x,
+            vec![piece(
+                fit_right(&format!("{text} …"), width - x),
+                Role::Plain,
+            )],
+        );
     }
     out
+}
+
+/// Where the last of the words of `row` ends.
+fn end_of(row: &Row) -> usize {
+    row.iter()
+        .map(|(x, piece)| x + piece.text.width())
+        .max()
+        .unwrap_or(0)
 }
 
 /// What says what the change is, broken into lines.
 struct Words<'a> {
     title: Option<&'a str>,
-    body: &'a [String],
-    lines: Vec<String>,
+    body: Vec<Paragraph>,
+    lines: Vec<Row>,
     width: usize,
 }
 
 impl<'a> Words<'a> {
     /// The paragraphs of `body` under `title`, in `width` columns.
-    fn new(title: Option<&'a String>, body: &'a [String], width: usize) -> Self {
+    fn new(title: Option<&'a String>, body: Vec<Paragraph>, width: usize) -> Self {
+        let lines = (body.iter())
+            .flat_map(|of| paragraph_rows(of, usize::MAX, width))
+            .collect();
         Self {
             title: title.map(String::as_str),
             body,
-            lines: (body.iter())
-                .flat_map(|text| dffy_graph::wrap(text, width))
-                .collect(),
+            lines,
             width,
         }
     }
@@ -296,13 +330,8 @@ impl<'a> Words<'a> {
         out.rows
             .extend(title.map(|title| row(0, vec![bold(title)])));
         let room = rows.saturating_sub(out.rows.len());
-        let add = |out: &mut Block, lines: Vec<String>| {
-            let lines = lines.into_iter();
-            out.rows
-                .extend(lines.map(|line| row(0, vec![piece(line, Role::Plain)])));
-        };
         if room >= self.lines.len() {
-            add(&mut out, self.lines.clone());
+            out.rows.extend(self.lines.iter().cloned());
             return out;
         }
         let more = |shown: usize| match self.lines.len() - shown.min(self.lines.len() - 1) {
@@ -310,7 +339,7 @@ impl<'a> Words<'a> {
             n => format!("{} more lines · enter opens them", thousands(n)),
         };
         let mut kept = self.sentences(room);
-        let fits = |line: &String| tail_fits(line.width(), &more(kept.len()), self.width);
+        let fits = |line: &Row| tail_fits(end_of(line), &more(kept.len()), self.width);
         if !kept.last().is_some_and(fits) {
             let room = room.saturating_sub(1);
             kept = self.sentences(room);
@@ -319,26 +348,101 @@ impl<'a> Words<'a> {
             }
         }
         let words = more(kept.len());
-        add(&mut out, kept);
+        out.rows.extend(kept);
         out.opens(&words, self.width);
         out
     }
 
-    /// The most whole sentences that `most` lines hold.
-    fn sentences(&self, most: usize) -> Vec<String> {
-        let mut kept: Vec<String> = Vec::new();
-        for text in self.body {
-            let before = kept.clone();
-            for end in sentence_ends(text) {
-                let lines = dffy_graph::wrap(&text[..end], self.width);
-                if before.len() + lines.len() > most {
-                    return kept;
+    /// The most whole sentences that `most` lines hold, and no gap after
+    /// the last of them.
+    fn sentences(&self, most: usize) -> Vec<Row> {
+        let mut kept: Vec<Row> = Vec::new();
+        'all: for of in &self.body {
+            let before = kept.len();
+            let ends: Vec<usize> = match of {
+                Paragraph::Prose { words, .. } => {
+                    let text: String = words.iter().map(|(text, _)| text.as_str()).collect();
+                    sentence_ends(&text).collect()
                 }
-                kept.truncate(before.len());
+                Paragraph::Code(_) | Paragraph::Gap => vec![usize::MAX],
+            };
+            for end in ends {
+                let lines = paragraph_rows(of, end, self.width);
+                if before + lines.len() > most {
+                    break 'all;
+                }
+                kept.truncate(before);
                 kept.extend(lines);
             }
         }
+        while kept.last().is_some_and(Vec::is_empty) {
+            kept.pop();
+        }
         kept
+    }
+}
+
+/// The rows of `of` in `width` columns, as far as its words go up to byte
+/// `end` of them: prose wrapped, the rows of a list item as far in as its
+/// words, code a line a row, a gap an empty one.
+fn paragraph_rows(of: &Paragraph, end: usize, width: usize) -> Vec<Row> {
+    match of {
+        Paragraph::Gap => vec![Row::new()],
+        Paragraph::Code(lines) => (lines.iter())
+            .map(|line| {
+                row(
+                    INDENT,
+                    vec![piece(
+                        fit_right(line, width - INDENT.min(width)),
+                        Role::Plain,
+                    )],
+                )
+            })
+            .collect(),
+        Paragraph::Prose { lead, words } => {
+            // Of the words up to `end`, each character's that isn't a space,
+            // with whether it's inline code.
+            let mut text = String::new();
+            let mut code = Vec::new();
+            for (piece, is) in words {
+                let left = end.saturating_sub(text.len()).min(piece.len());
+                let piece = piece.get(..left).unwrap_or(piece);
+                code.extend(piece.chars().filter(|c| !c.is_whitespace()).map(|_| *is));
+                text.push_str(piece);
+            }
+            let x = lead.width();
+            let mut code = code.into_iter();
+            let lines = dffy_graph::wrap(&text, width.saturating_sub(x));
+            let rows = lines.into_iter().enumerate().map(|(i, line)| {
+                let mut out = Row::new();
+                if i == 0 && !lead.is_empty() {
+                    out.push((0, piece(lead.as_str(), Role::Plain)));
+                }
+                let mut at = x;
+                // Runs of the line that are code or aren't, spaces not.
+                let mut runs: Vec<(String, bool)> = Vec::new();
+                for c in line.chars() {
+                    let is = !c.is_whitespace() && code.next().unwrap_or(false);
+                    match runs.last_mut() {
+                        Some((run, was)) if *was == is => run.push(c),
+                        _ => runs.push((c.to_string(), is)),
+                    }
+                }
+                for (text, is) in runs {
+                    let wide = text.width();
+                    out.push((
+                        at,
+                        Piece {
+                            code: is,
+                            ..piece(text, Role::Plain)
+                        },
+                    ));
+                    at += wide;
+                }
+                out
+            });
+            rows.collect()
+        }
     }
 }
 

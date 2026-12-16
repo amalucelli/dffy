@@ -157,9 +157,6 @@ pub(crate) struct Comment {
     /// names one. Kept here only, and by a thread made yours too, so the
     /// problem isn't added beside it.
     pub problem: Option<String>,
-    /// Beside `problem`: the thread is for a decision on the diff that the
-    /// user has fixed ([`groups::decisions`]).
-    pub verdict: bool,
     /// On the first comment of a thread the user started on a decision
     /// ([`groups::decisions`]): what they started it for.
     pub purpose: Option<Purpose>,
@@ -1421,7 +1418,7 @@ impl Comment {
                         _ => return Err("`host_resolved` must be true or false".to_owned()),
                     };
                 }
-                "outdated" | "pending" | "local_only" | "verdict" => {
+                "outdated" | "pending" | "local_only" => {
                     let flag = match value {
                         Value::Null => false,
                         Value::Bool(b) => b,
@@ -1430,7 +1427,6 @@ impl Comment {
                     match key.as_str() {
                         "outdated" => c.outdated = flag,
                         "pending" => c.pending = flag,
-                        "verdict" => c.verdict = flag,
                         _ => c.local_only = flag,
                     }
                 }
@@ -1516,7 +1512,6 @@ impl Comment {
         put(&mut f, "applied", self.applied.as_deref().map(text));
         put(&mut f, "replaced", self.replaced.as_deref().map(text));
         put(&mut f, "problem", self.problem.as_deref().map(text));
-        put(&mut f, "verdict", self.verdict.then_some(Value::Bool(true)));
         put(&mut f, "purpose", self.purpose.map(|p| text(p.name())));
         f.extend(self.extra.iter().cloned());
         f

@@ -730,8 +730,8 @@ fn file_title(app: &App, entry: &view::Entry, dir: String, name: String) -> Titl
 /// the keys of the text box or of the thread focused or selected in the
 /// comments panel, or what its ask is doing, or while lines are selected,
 /// how many, or what's known of the uses of the definition selected in the
-/// outline, or while asks run with nothing else to back out of, that
-/// `esc` stops them all.
+/// outline, or while asks run away from their threads, the key that stops
+/// them all.
 pub(super) fn note(app: &mut App) -> Option<String> {
     // Looked for only while the focused thread has an ask, not every frame.
     let asked = (app.doc.focused()).is_some_and(|t| app.asking.asking(&t.root));
@@ -765,15 +765,14 @@ pub(super) fn note(app: &mut App) -> Option<String> {
                 Some(panel) => panel.thread().filter(|_| !panel.editing)?,
                 None => app.doc.focused().filter(|_| app.doc.selection.is_none())?,
             };
-            // What its ask is doing, in place of its keys.
-            // `esc` stops only this ask where the thread takes the keys: in
-            // the diff, on screen. Elsewhere it backs out of something else.
+            // What its ask is doing, in place of its keys. A focused thread
+            // off screen loses the focus at the next key, which then stops
+            // something else.
             if let Some(asking) = app.asking.status_of(&thread.root) {
-                let takes_esc = panel.is_none() && app.pane == Pane::Diff && focus_shown;
-                return Some(if takes_esc {
-                    format!("{asking} · esc stops it")
-                } else {
-                    asking
+                let stops = app.stops_it().filter(|_| panel.is_some() || focus_shown);
+                return Some(match stops {
+                    Some(stops) => format!("{asking} · {stops}"),
+                    None => asking,
                 });
             }
             let drafts = thread.comments.iter().any(|n| !n.posted());
@@ -824,57 +823,51 @@ pub(super) fn note(app: &mut App) -> Option<String> {
         .or_else(|| {
             let uses = app.uses_note().filter(|_| app.pane == Pane::Tree)?;
             // First, as a narrow status bar cuts the end.
-            Some(match app.sorting_brief() {
-                Some(doing) => format!("{doing} · {STOPS} · {uses}"),
+            Some(match app.sorting_brief().zip(app.stops_it()) {
+                Some((doing, stops)) => format!("{doing} · {stops} · {uses}"),
                 None => uses,
             })
         })
-        .or_else(|| esc_stops(app))
+        .or_else(|| stops(app))
         .filter(|note| !note.is_empty())
 }
 
-/// What's said of a run sorting the outline: its key.
-const STOPS: &str = "esc stops it";
-
-/// That `esc` stops the asks running, with nothing else to back out of:
-/// every one, not only the one the status bar names.
-fn esc_stops(app: &App) -> Option<String> {
-    let diff = app.pane == Pane::Diff && app.search.is_none();
-    let diff = diff && app.doc.focused().is_none() && esc_cancels(app);
-    if diff && app.asking.busy() {
-        return Some("esc stops all asks".to_owned());
+/// That the key that stops an agent stops the asks running, away from their
+/// threads: every one, not only the one the status bar names. Else what a
+/// run does, and its key.
+fn stops(app: &App) -> Option<String> {
+    let diff = app.pane == Pane::Diff && app.search.is_none() && app.doc.focused().is_none();
+    if diff && app.asking.busy() && !app.grouping.busy() {
+        let key = app.key_for(false, Act::StopAgent)?;
+        return Some(format!("{key} stops all asks"));
     }
-    let sorting = app.sorting_status()?;
+    let (sorting, stops) = app.sorting_status().zip(app.stops_it())?;
     let tree = app.pane == Pane::Tree && app.panel.is_none();
     (diff || tree).then(|| {
         // A narrow status bar cuts the end.
         if app.side_tree() {
-            format!("{sorting} · {STOPS}")
+            format!("{sorting} · {stops}")
         } else {
-            format!("{STOPS} · {sorting}")
+            format!("{stops} · {sorting}")
         }
     })
 }
 
-/// Whether `esc` in the diff backs out.
-fn esc_cancels(app: &App) -> bool {
-    app.keys.action(false, term::Key::Esc, term::Mods::NONE) == Some(Act::Cancel)
-}
-
 /// What the status bar says of an agent sorting the outline, unless the
-/// `note` does: how far it is, and that `esc` stops it, once it's out of
-/// what else is open. A question or a text box takes `esc` for its own.
+/// `note` does: how far it is, and the key that stops it. A question or a
+/// text box takes the keys for its own.
 fn sorting_status(app: &App, note: Option<&str>) -> Option<String> {
     let note = note.unwrap_or_default();
     let sorting = app
         .sorting_status()
         .filter(|words| !note.contains(words.as_str()))?;
-    let taken = app.confirm.is_some() || app.doc.writing().is_some() || app.overview_shown();
-    let stops = !taken && (app.pane == Pane::Tree || esc_cancels(app));
-    Some(if stops && !note.contains(STOPS) {
-        format!("{sorting} · {STOPS}")
-    } else {
-        sorting
+    let taken = app.confirm.is_some() || app.doc.writing().is_some();
+    let stops = app
+        .stops_it()
+        .filter(|stops| !taken && !note.contains(stops.as_str()));
+    Some(match stops {
+        Some(stops) => format!("{sorting} · {stops}"),
+        None => sorting,
     })
 }
 
@@ -1019,19 +1012,16 @@ fn overview_hints(app: &App, narrow: bool) -> [Option<String>; 3] {
         format!("{k} {other}")
     });
     let on = (app.key_for(true, Act::CycleOverview)).map(|k| format!("{k} outline"));
-    let back = Some(if app.summing_up() && decisions {
-        STOPS.to_owned()
-    } else {
-        "esc back".to_owned()
-    });
+    let stops = app.summing_up().then(|| app.stops_it()).flatten();
+    let back = Some("esc back".to_owned());
     let menu = (app.key_for(true, Act::Leader)).map(|k| commands_hint(k, narrow));
     let join = |parts: &[&Option<String>]| {
         let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_deref()).collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
     };
     [
-        join(&[&opens, &other, &on, &back, &menu]),
-        join(&[&opens, &back]),
-        back,
+        join(&[&opens, &other, &on, &stops, &back, &menu]),
+        join(&[&opens, &stops, &back]),
+        join(&[&stops, &back]),
     ]
 }

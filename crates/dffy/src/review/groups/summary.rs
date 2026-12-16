@@ -62,6 +62,8 @@ pub(crate) struct Summary {
     pub at: String,
     /// What of its answer wasn't used, a few words each.
     pub dropped: Vec<String>,
+    /// What it raised and took back, by what's at stake and what it said.
+    pub withdrawn: Vec<(String, String)>,
     /// What its run took, once that's over.
     pub took: Option<Took>,
     /// This user's dffy got it: one that's kept may have come with the
@@ -108,6 +110,27 @@ pub(crate) struct Summary {
     /// The files, by path, given to someone who said all there is to say of
     /// them.
     covered: Vec<String>,
+}
+
+/// Whether `said`, of what wasn't used of a kept answer, counts decisions
+/// that it doesn't keep, so that the page couldn't list them: what an
+/// answer kept by an earlier dffy says of what it took back or shows as
+/// one with another. The page counts those from what's kept of them.
+fn is_uncounted(said: &str) -> bool {
+    let Some((n, words)) = said.split_once(' ') else {
+        return false;
+    };
+    let is = |one: &str, many: &str| words == if n == "1" { one } else { many };
+    n.bytes().all(|b| b.is_ascii_digit() || b == b',')
+        && (is("decision it took back", "decisions it took back")
+            || is(
+                "decision merged into another",
+                "decisions merged into others",
+            )
+            || is(
+                "decision shown as one with another",
+                "decisions shown as one with another",
+            ))
 }
 
 /// What an agent says of a part, each on one line.
@@ -446,10 +469,17 @@ impl Summary {
     pub(super) fn read_files(&self) -> Option<Read> {
         let unread = self.unread.as_ref()?;
         let apart = (self.given.as_ref()).zip(self.seen.as_ref());
+        let apart = apart.map(|(given, seen)| {
+            let given: HashSet<&String> = given.iter().collect();
+            [
+                given.len(),
+                seen.iter().filter(|f| !given.contains(f)).count(),
+            ]
+        });
         Some(Read {
             opened: self.to_read.len() - unread.len(),
             of: self.to_read.len(),
-            apart: apart.map(|(given, seen)| [given.len(), seen.len()]),
+            apart,
         })
     }
 
@@ -627,6 +657,15 @@ impl Kept for Summary {
         if let Some(decisions) = &self.decisions {
             fields.push(("decisions", raised(decisions)));
         }
+        if !self.withdrawn.is_empty() {
+            let withdrawn = self.withdrawn.iter().map(|(stake, says)| {
+                kept::object(vec![
+                    ("stake", kept::string(stake)),
+                    ("says", kept::string(says)),
+                ])
+            });
+            fields.push(("withdrawn", Value::Array(withdrawn.collect())));
+        }
         fields.push(("unsaid", raised(&self.unsaid)));
         fields.push(("gone", raised(&self.gone)));
         fields.push(("gaps", list(&self.gaps)));
@@ -668,7 +707,13 @@ impl Kept for Summary {
             agent: kept::text(value, "agent")?,
             mark: kept::text(value, "mark"),
             at: kept::text(value, "at")?,
-            dropped: kept::dropped(value)?,
+            dropped: (kept::dropped(value)?.into_iter())
+                .filter(|said| !is_uncounted(said))
+                .collect(),
+            withdrawn: kept::list(value, "withdrawn", |of| {
+                Some((kept::text(of, "stake")?, kept::text(of, "says")?))
+            })
+            .unwrap_or_default(),
             took: value.get("took").and_then(Took::decode),
             ours: false,
             partial: value.get("partial") == Some(&Value::Bool(true)),

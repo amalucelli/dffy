@@ -3,7 +3,7 @@ source: crates/dffy/src/tui/overview/page/board/tests.rs
 expression: "shown(page, size).join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄▄▄▄
-  READING    claude is reading the change · 3m 12s                                                                                                               nothing heard for 2m · esc stops it
+  READING    claude is reading the change · 3m 12s                                                                                                                 nothing heard for 2m · x stops it
 ▀▀▀▀▀▀▀▀▀▀▀
 
 ▸ Uncommitted changes

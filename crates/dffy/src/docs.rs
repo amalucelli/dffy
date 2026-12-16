@@ -156,7 +156,7 @@ keybind = conflict:O=keep_current
 # Only while a go-to-definition peek has the keys
 keybind = peek:o=open
 # Only on the overview's page
-keybind = overview:R=run_checks
+keybind = overview:r=read_change
 # A key in the command panel
 keybind = leader:z=toggle_wrap
 ```
@@ -296,6 +296,22 @@ fn capitalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rebinding examples are lines a config file takes.
+    #[test]
+    fn every_keybind_example_binds() {
+        let lines = KEYS_INTRO
+            .lines()
+            .filter_map(|l| l.strip_prefix("keybind = "));
+        let mut keys = Keys::default();
+        let mut examples = 0;
+        for value in lines {
+            examples += 1;
+            keys.bind(value)
+                .unwrap_or_else(|e| panic!("{value}: {e:?}"));
+        }
+        assert!(examples > 0);
+    }
 
     #[test]
     fn every_config_key_lists_values_it_accepts() {

@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 425
 expression: "shown(page, size).join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄
@@ -15,7 +16,7 @@ expression: "shown(page, size).join(\"\\n\")"
   Existing users  Everyone with a saved address has to enter it      │
                   again                                              │   If it goes in as is: customers lose the tracking of orders they didn't cancel.
                                                                      │
-  Database        Nobody can order while the migration runs          │    a  accept     f  fix it     c  ask the author
+  Database        Nobody can order while the migration runs          │    a  accept   f  fix it   c  ask the author
                                                                      │
   Cost            Every look at the basket asks the parcel company   │   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, id string) error {
                   for a price, which costs a cent each time          │    9  9  │         return err

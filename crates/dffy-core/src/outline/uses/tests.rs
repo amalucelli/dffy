@@ -580,6 +580,51 @@ fn a_code_files_tests_are_told_apart() {
     assert!(!for_tests("src/a.ts", "shown"));
 }
 
+/// A type listed for its members, which didn't change itself, is for the
+/// tests only when they are: not one that only tests name while other code
+/// uses its changed field, in any language.
+#[test]
+fn a_type_listed_for_its_members_goes_with_them() {
+    let files = Files::of(&[
+        (
+            "src/lib.rs",
+            "pub struct Said {\n    pub gone: u8,\n}\n\npub struct Kept {\n    pub n: u8,\n}\n",
+            "pub struct Said {\n    pub gone: u16,\n}\n\npub struct Kept {\n    pub n: u16,\n}\n",
+        ),
+        (
+            "src/b.rs",
+            "fn b() {}\n",
+            "fn b() -> u16 {\n    load().gone\n}\n",
+        ),
+        (
+            "tests/api.rs",
+            "",
+            "use demo::{Kept, Said};\n\nfn said() -> Said {\n    Said::default()\n}\n\nfn kept() -> u16 {\n    Kept::default().n\n}\n",
+        ),
+        (
+            "web/said.ts",
+            "export class Said {\n  gone = 1;\n}\n",
+            "export class Said {\n  gone = 2;\n}\n",
+        ),
+        (
+            "web/b.ts",
+            "",
+            "export function b() {\n  return load().gone;\n}\n",
+        ),
+        (
+            "web/said.test.ts",
+            "",
+            "import { Said } from './said';\nit('says', () => {\n  new Said();\n});\n",
+        ),
+    ]);
+    let for_tests = |path: &str, name| files.uses.is_for_tests(path.into(), files.item(path, name));
+    assert!(!for_tests("src/lib.rs", "Said"));
+    assert!(!for_tests("src/lib.rs", "gone"));
+    assert!(for_tests("src/lib.rs", "Kept"));
+    assert!(for_tests("src/lib.rs", "n"));
+    assert!(!for_tests("web/said.ts", "Said"));
+}
+
 /// A comment or a string may name anything, and one may start lines before
 /// the diff does.
 #[test]

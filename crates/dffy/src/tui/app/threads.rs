@@ -410,7 +410,7 @@ impl App {
         let answered = (after == OnSave::Ask)
             .then(|| root.as_deref().and_then(|r| self.answered_by(r)))
             .flatten();
-        // An ask keeps its thread focused, where `esc` stops it.
+        // An ask keeps its thread focused, where `stop_agent` stops it.
         let asks = match (&mention, after) {
             (_, OnSave::Keep) | (None, OnSave::Nothing | OnSave::Fix) => false,
             (Some(_), _) | (None, OnSave::Ask) => true,
@@ -793,13 +793,9 @@ impl App {
         deleting: bool,
     ) -> Result<Option<Action>, ()> {
         if (key, mods) == (Key::Esc, Mods::NONE) {
-            let thread = self.target_thread().ok_or(())?;
-            // An ask on it stops first, the selection ends alone, and the
-            // focus stays for the next `esc`.
-            if self.asking.asking(&thread.root) {
-                let effects = self.asking.stop(Some(&thread.root));
-                return Ok(self.review_effects(effects));
-            }
+            self.target_thread().ok_or(())?;
+            // The selection ends alone, and the focus stays for the next
+            // `esc`. An ask on it goes on: stopping it has a key of its own.
             if self.doc.comment_selection.take().is_none() {
                 self.doc.set_focus(None);
             }

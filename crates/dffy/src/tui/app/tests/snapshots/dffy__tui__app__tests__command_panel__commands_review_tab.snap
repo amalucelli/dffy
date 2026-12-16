@@ -1,5 +1,6 @@
 ---
 source: crates/dffy/src/tui/app/tests/command_panel.rs
+assertion_line: 334
 expression: panel(&mut app)
 ---
 ┌─ commands ────────────────────────────────────────────────────────────────── esc close ─┐
@@ -16,6 +17,8 @@ expression: panel(&mut app)
 │ &    Fix with agent                                                                     │
 │ `    Sort outline with AI                                                               │
 │ .    Open terminal here                                                                 │
+│                                                                                         │
+│                                                                                         │
 │                                                                                         │
 │                                                                                         │
 │                                                                                         │

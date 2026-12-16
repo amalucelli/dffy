@@ -47,7 +47,8 @@ impl Output {
         }
     }
 
-    /// Of `lines` of prose, escaped, that opens at its start.
+    /// Of `lines` of prose, escaped, that opens at its start: those indented
+    /// by four spaces are code, broken only where they don't fit.
     pub(in crate::tui) fn of(title: String, lines: Vec<String>) -> Self {
         Self {
             lines,
@@ -76,7 +77,8 @@ impl Output {
     ) {
         if self.rows.0 != width {
             let rows = self.lines.iter().flat_map(|line| {
-                if self.prose {
+                // Prose's code is indented, and kept as it's written.
+                if self.prose && !line.starts_with("    ") {
                     dffy_graph::wrap(line, width.min(PROSE))
                 } else {
                     broken(line, width)
@@ -145,6 +147,17 @@ mod tests {
         );
         output.scroll(1);
         assert_eq!(shown(&mut output, (40, 2)), ["line 1", "line 2"]);
+    }
+
+    /// Prose wraps at words, and its code, indented, stays as it's written.
+    #[test]
+    fn prose_wraps_and_its_code_does_not() {
+        let lines = ["one two three four", "    a  -->  b"].map(str::to_owned);
+        let mut output = Output::of("test".to_owned(), lines.to_vec());
+        assert_eq!(
+            shown(&mut output, (14, 3)),
+            ["one two three", "four", "    a  -->  b"]
+        );
     }
 
     /// What it printed is text, however it colors or redraws it, and none of

@@ -1,0 +1,52 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "rows.join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄
+  HOLD    3 decisions before this can go in                                      CI ✓ passed · claude read all of it
+▀▀▀▀▀▀▀▀
+
+▸ Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+  Customer data: Cancelling one order deletes │    j  the 3 things to decide, one key on each
+  all of that customer's parcels              │
+                                              │ MAP              A ──▶ B: A imports B    + new  ~ changed  - removed
+  Existing users: Everyone with a saved       │   ┌───────────────────────┐  ┌──────────────────────┐
+  address has to enter it again               │   │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
+                                              │   └─────┬───────────┬─────┘  └───────────┬──────────┘
+  Database: Nobody can order while the        │         │           │                    │
+  migration runs                              │         └──────┐    └────┐           ┌───┘
+                                              │                │         │          new
+  ▸ 2 no longer apply: their code changed     │                │         ▼           ▼
+                                              │                │  ┌─────────────────────────┐
+                                              │                │  │ ~ dffy-core +2,760 -114 │
+                                              │                │  └────────────┬────────────┘
+                                              │                │               │
+                                              │                └─┐           ┌─┘
+                                              │                  ▼           ▼
+                                              │            ┌───────────────────────┐
+                                              │            │ + core/outline +2,378 │
+                                              │            └───────────────────────┘
+                                              │   Select a part to see what it imports and what imports it.
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

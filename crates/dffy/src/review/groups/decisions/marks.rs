@@ -15,7 +15,7 @@ use dffy_core::git::{FileChange, Repo};
 use super::super::kept::{self, Kept};
 use super::super::request::Diff;
 use super::super::{Grouping, Subject};
-use super::{Decision, Proof, Sent, State};
+use super::{Decision, Proof, Sent, State, Yours};
 use crate::copy::{ChangeCopy, Unmade};
 use crate::plugin::json::Value;
 use crate::review::model::{Comments, compose};
@@ -39,6 +39,8 @@ struct Mark {
     thread: Option<(Raise, String)>,
     /// That thread, of a fix, was handed over.
     sent: Option<Sent>,
+    /// The user's latest note on it, by its thread's first comment.
+    note: Option<String>,
 }
 
 /// What a decision says: [`Decision::words`], and the line that tells what
@@ -115,6 +117,28 @@ impl Marks {
         }
     }
 
+    /// The user's note on `decision`, among `comments`, while it's an open
+    /// thread that's a note, with words of theirs in it.
+    pub(super) fn note(&self, decision: &Decision, comments: Option<&Comments>) -> Option<Yours> {
+        let mut marks = self.0.iter();
+        let mark = marks.find(|mark| mark.id == decision.id && mark.digest == decision.digest)?;
+        mark.said
+            .as_ref()
+            .filter(|said| said.digest == decision.words)?;
+        let comments = comments?;
+        let root = comments.now_at(mark.note.as_deref()?)?;
+        let thread = comments.thread(root);
+        let (first, replies) = thread.split_first()?;
+        if first.purpose != Some(Purpose::Note) || first.resolved {
+            return None;
+        }
+        let words = replies.iter().find(|reply| reply.author.is_empty())?;
+        Some(Yours {
+            root: root.to_owned(),
+            text: words.text.clone(),
+        })
+    }
+
     /// Whether the user accepted `decision`.
     pub(in crate::review::groups) fn accepts(&self, decision: &Decision) -> bool {
         self.state(decision, None).0 == State::Accepted
@@ -135,12 +159,13 @@ impl Marks {
                 accepted: false,
                 thread: None,
                 sent: None,
+                note: None,
             });
             self.0.len() - 1
         });
         let mark = &mut self.0[at];
         if mark.said.as_ref().map(|said| said.digest) != Some(said.digest) {
-            (mark.accepted, mark.thread, mark.sent) = (false, None, None);
+            (mark.accepted, mark.thread, mark.sent, mark.note) = (false, None, None, None);
         }
         mark.said = Some(said.clone());
         mark
@@ -148,7 +173,17 @@ impl Marks {
 
     fn accept(&mut self, id: &str, digest: u64, said: &Words, accepted: bool) {
         self.of(id, digest, said).accepted = accepted;
-        (self.0).retain(|mark| mark.accepted || mark.thread.is_some());
+        (self.0).retain(|mark| mark.accepted || mark.thread.is_some() || mark.note.is_some());
+    }
+
+    /// The decision of `of` became a thread for `how`, with first comment
+    /// `root`: no note of the user's is apart from it.
+    fn raised(&mut self, of: &Deciding, how: Raise, root: &str) {
+        let mark = self.of(&of.id, of.digest, &of.said);
+        mark.accepted = false;
+        mark.thread = Some((how, root.to_owned()));
+        mark.sent = None;
+        mark.note = None;
     }
 
     /// The thread of the fix of decision `id`, whose code has `digest`, was
@@ -191,6 +226,12 @@ pub(crate) struct Deciding {
 enum Act {
     Accept(bool),
     Raise(Box<Raising>),
+    /// The user's note, the thread with first comment `root` in `file`,
+    /// becomes the fix.
+    FixNote {
+        root: String,
+        file: PathBuf,
+    },
     Send(Sent),
 }
 
@@ -254,6 +295,10 @@ impl Deciding {
         let (thread, replaces, unkept) = match &self.act {
             Act::Accept(_) => (None, None, "it isn't kept"),
             Act::Send(_) => (None, None, "that it's sent isn't kept"),
+            Act::FixNote { root, file } => {
+                review::update(file, |review| review.note_to_fix(root))?;
+                (Some(root.clone()), None, "that it's to be fixed isn't kept")
+            }
             Act::Raise(raising) => {
                 let (root, lines) = raising.start(repo, diff)?;
                 let suggests = raising.how == Thread::Decides(Raise::Suggest);
@@ -267,7 +312,8 @@ impl Deciding {
                 )
             }
         };
-        let marked = if matches!(&self.act, Act::Raise(raising) if !raising.decides()) {
+        let marked = if matches!(&self.act, Act::Raise(raising) if raising.how == Thread::Question)
+        {
             Ok(None)
         } else {
             (self.subject).decide(|marks| self.mark(marks, thread.as_deref()))
@@ -291,27 +337,21 @@ impl Deciding {
             (Act::Accept(accepted), _) => {
                 marks.accept(&self.id, self.digest, &self.said, *accepted);
             }
-            (Act::Raise(raising), Some(root)) => {
-                let Thread::Decides(how) = raising.how else {
-                    return;
-                };
-                let mark = marks.of(&self.id, self.digest, &self.said);
-                mark.accepted = false;
-                mark.thread = Some((how, root.to_owned()));
-                mark.sent = None;
-            }
-            (Act::Raise(_), None) => {}
+            (Act::Raise(raising), Some(root)) => match raising.how {
+                Thread::Decides(how) => marks.raised(self, how, root),
+                Thread::Note => {
+                    marks.of(&self.id, self.digest, &self.said).note = Some(root.to_owned());
+                }
+                Thread::Question => {}
+            },
+            (Act::FixNote { .. }, Some(root)) => marks.raised(self, Raise::Fix, root),
+            (Act::Raise(_) | Act::FixNote { .. }, None) => {}
             (Act::Send(sent), _) => marks.send(&self.id, self.digest, sent),
         }
     }
 }
 
 impl Raising {
-    /// Whether the thread is what the user decided.
-    fn decides(&self) -> bool {
-        matches!(self.how, Thread::Decides(_))
-    }
-
     /// Starts the thread, at the first of its code that's in `diff`, and
     /// gives its first comment and the lines it's on.
     fn start(&self, repo: &Repo, diff: &Diff) -> Result<(String, Vec<String>), String> {
@@ -436,6 +476,24 @@ impl Grouping {
         );
         let how = (Thread::Decides(Raise::Fix), false);
         self.raise(decision, how, thread, comments.file())
+    }
+
+    /// Has `decision` of the diff shown fixed as the user's note on it says,
+    /// its thread made the fix's as [`Grouping::fix`] would start it. `Err`
+    /// with why not.
+    pub(crate) fn fix_note(
+        &mut self,
+        decision: &Decision,
+        comments: Option<&Comments>,
+    ) -> Result<Option<Deciding>, String> {
+        let comments = comments.ok_or("there's no comments file to say what to fix in")?;
+        let root = (decision.yours.as_ref())
+            .ok_or("there's no note of yours on it")?
+            .root
+            .clone();
+        self.waits_for(decision)?;
+        let file = comments.file_with(&root).to_owned();
+        self.keep(decision, Act::FixNote { root, file })
     }
 
     /// Leaves a note of the user's, `words`, on the code of `decision` of
@@ -573,10 +631,7 @@ impl Grouping {
         (comment, reply): (Comment, Option<Comment>),
         file: &Path,
     ) -> Result<Option<Deciding>, String> {
-        let waits = |of: &Deciding| of.id == decision.id && matches!(of.act, Act::Raise(_));
-        if self.deciding.iter().any(waits) {
-            return Err("its thread is being started".to_owned());
-        }
+        self.waits_for(decision)?;
         let act = Act::Raise(Box::new(Raising {
             how,
             comment,
@@ -586,6 +641,17 @@ impl Grouping {
             copy,
         }));
         self.keep(decision, act)
+    }
+
+    /// `Err` while a thread of `decision` is being started or made.
+    fn waits_for(&self, decision: &Decision) -> Result<(), String> {
+        let waits = |of: &Deciding| {
+            of.id == decision.id && matches!(of.act, Act::Raise(_) | Act::FixNote { .. })
+        };
+        if self.deciding.iter().any(waits) {
+            return Err("its thread is being started".to_owned());
+        }
+        Ok(())
     }
 
     fn keep(&mut self, decision: &Decision, act: Act) -> Result<Option<Deciding>, String> {
@@ -639,11 +705,17 @@ impl Grouping {
                         self.marks = kept;
                     }
                 }
+                let file = match &was.act {
+                    Act::Raise(raising) => Some(&raising.file),
+                    Act::FixNote { file, .. } => Some(file),
+                    Act::Accept(_) | Act::Send(_) => None,
+                };
+                let wrote = file.filter(|_| done.thread.is_some());
+                let comments = comments.filter(|c| wrote.is_some_and(|f| c.sources().contains(f)));
+                if let Some(comments) = comments {
+                    then.effects.extend(read_back(comments.reread()));
+                }
                 if let (Some(root), Act::Raise(raising)) = (done.thread, &was.act) {
-                    let comments = comments.filter(|c| c.sources().contains(&raising.file));
-                    if let Some(comments) = comments {
-                        then.effects.extend(read_back(comments.reread()));
-                    }
                     if raising.how == Thread::Question {
                         match done.copy.transpose() {
                             Ok(copy) => then.ask = Some((root.clone(), copy)),
@@ -823,6 +895,9 @@ impl Kept for Marks {
                 ];
                 fields.push(("sent", kept::object(of)));
             }
+            if let Some(root) = &mark.note {
+                fields.push(("note", kept::string(root)));
+            }
             kept::object(fields)
         });
         vec![("decisions", Value::Array(marks.collect()))]
@@ -852,6 +927,7 @@ impl Kept for Marks {
                     .or_else(|| thread(Raise::Ask, "ask"))
                     .or_else(|| thread(Raise::Suggest, "suggest")),
                 sent,
+                note: kept::text(mark, "note"),
             })
         })?;
         Some(Self(marks))

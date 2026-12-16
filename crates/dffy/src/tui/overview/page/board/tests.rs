@@ -137,6 +137,7 @@ fn decision(stake: &str, says: &str, wrong: &str, (path, lines): (&str, Range<us
         id: stake.to_lowercase(),
         stake: stake.to_owned(),
         says: says.to_owned(),
+        yours: None,
         note: None,
         wrong: Some(wrong.to_owned()),
         asks: None,
@@ -629,7 +630,7 @@ fn a_decision_says_all_of_itself_before_its_code() {
         assert!(at(&rows, text).is_some(), "{text}: {rows:#?}");
     }
     insta::assert_snapshot!("long_78x22", rows.join("\n"));
-    page.write(Made::Fix, "");
+    page.write(Made::Fix, "", "enter makes the thread".to_owned());
     let rows = shown(&mut page, NARROW);
     for text in [
         " a  accept",

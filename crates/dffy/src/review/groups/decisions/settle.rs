@@ -117,6 +117,7 @@ fn decision(raised: &Raised, proof: Vec<Proof>, digest: u64) -> Decision {
         changed: digest != raised.digest(),
         state: State::Open,
         before: None,
+        yours: None,
         reads: Agreement::of(&raised.agreed),
         merged: raised.merged.clone(),
         unsaid: false,

@@ -97,6 +97,8 @@ pub(crate) struct Decision {
     /// What it said when the user decided it, if that was something else:
     /// it's open again.
     pub before: Option<String>,
+    /// The user's note on it, while it's an open note that isn't its fix.
+    pub yours: Option<Yours>,
     /// Which of its run's two reads raised it.
     pub reads: Agreement,
     /// What else was raised in other words that shows as it, by what's at
@@ -168,6 +170,15 @@ pub(crate) enum State {
     Fixing(String, Option<Sent>),
     /// Its author is asked, by the comment with this id.
     Asked(String),
+}
+
+/// A note of the user's on a decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Yours {
+    /// Its thread's first comment, which is the agent's words.
+    pub root: String,
+    /// The user's words, their reply in it.
+    pub text: String,
 }
 
 /// Whom the thread of a fix was handed to, and when.
@@ -518,6 +529,7 @@ pub(super) fn sheet(
     };
     for decision in &mut decisions {
         (decision.state, decision.before) = marks.state(decision, around.comments);
+        decision.yours = marks.note(decision, around.comments);
     }
     // What was accepted, and isn't raised any more, is done with.
     decisions.retain(|of| !(of.unsaid && of.state == State::Accepted));

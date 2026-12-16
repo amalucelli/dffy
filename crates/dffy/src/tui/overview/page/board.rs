@@ -59,6 +59,9 @@ const SAYS: usize = 2;
 /// page that isn't narrow.
 const ASKS: usize = 8;
 
+/// The most rows of the user's note on it.
+const YOURS: usize = 3;
+
 /// The most rows of the box the user writes in that show, and how far its
 /// text is in from what it asks.
 const WRITES: usize = ASKS;
@@ -146,6 +149,8 @@ pub(in crate::tui) struct Decision {
     /// `Customer data`.
     pub stake: String,
     pub says: String,
+    /// The user's note on it, under what it says.
+    pub yours: Option<String>,
     /// More on it, under its code.
     pub note: Option<String>,
     pub wrong: Option<String>,
@@ -200,6 +205,8 @@ pub(in crate::tui) struct Writing {
     pub id: String,
     pub made: Made,
     pub text: TextBox,
+    /// What `enter` does with it, and what else there is to know of that.
+    pub does: String,
 }
 
 /// A thing to do next.
@@ -465,13 +472,14 @@ impl Page {
     }
 
     /// Opens a box under the decision selected, holding `text`, for what
-    /// it's `made` a thread for.
-    pub(in crate::tui) fn write(&mut self, made: Made, text: &str) {
+    /// it's `made` a thread for, saying what `enter` `does`.
+    pub(in crate::tui) fn write(&mut self, made: Made, text: &str, does: String) {
         let id = self.decision().map(|of| of.id.clone());
         self.board.writing = id.map(|id| Writing {
             id,
             made,
             text: TextBox::new(text),
+            does,
         });
     }
 
@@ -2228,10 +2236,19 @@ fn words(of: &Decision, keys: &[Chip], (room, fits): (usize, usize)) -> Vec<Row>
             .map(move |line| row(0, vec![piece(line, role)]))
             .collect::<Vec<Row>>()
     };
-    let says: Vec<Row> = dffy_graph::wrap(&claim(of), room.max(1))
+    let mut says: Vec<Row> = dffy_graph::wrap(&claim(of), room.max(1))
         .into_iter()
         .map(|line| row(0, vec![bold(line)]))
         .collect();
+    if let Some(yours) = &of.yours {
+        let label = "your note: ";
+        let lines = cut(&format!("{label}{yours}"), room, YOURS).into_iter();
+        says.extend(lines.enumerate().map(|(i, line)| {
+            let label = if i == 0 { label.len() } else { 0 };
+            let (label, rest) = line.split_at_checked(label).unwrap_or((&line, ""));
+            row(0, vec![piece(label, Role::Dim), piece(rest, Role::Plain)])
+        }));
+    }
     let mut reads: Vec<Row> = Vec::new();
     for (text, role) in &of.reads {
         reads.extend(lines(text, SAYS, *role));
@@ -2306,21 +2323,11 @@ fn words(of: &Decision, keys: &[Chip], (room, fits): (usize, usize)) -> Vec<Row>
 /// to the cursor's, as many as [`WRITES`] with how many more there are
 /// above and below, and what the keys do.
 fn writes(writing: &mut Writing, room: usize) -> Vec<Row> {
-    let (asks, does) = match writing.made {
-        Made::Fix => ("what should change?", "enter makes the thread"),
-        Made::Ask => ("what to ask the author?", "enter drafts it"),
-        Made::Suggest => (
-            "what should change?",
-            "enter drafts it, and your agent writes the change",
-        ),
-        Made::Note => (
-            "what's your note?",
-            "enter leaves it on its code, kept local",
-        ),
-        Made::Question => (
-            "what to ask your agent?",
-            "enter asks it, and it edits nothing",
-        ),
+    let asks = match writing.made {
+        Made::Fix | Made::Suggest => "what should change?",
+        Made::Ask => "what to ask the author?",
+        Made::Note => "what's your note?",
+        Made::Question => "what to ask your agent?",
     };
     let mut out = vec![row(0, vec![strong(asks, Role::Hint)])];
     // A column for the cursor.
@@ -2352,7 +2359,7 @@ fn writes(writing: &mut Writing, room: usize) -> Vec<Row> {
     out.extend((below > 0).then(|| more(below, "↓")));
     out.push(row(
         0,
-        vec![piece(format!("{does} · esc cancels"), Role::Dim)],
+        vec![piece(format!("{} · esc cancels", writing.does), Role::Dim)],
     ));
     out
 }

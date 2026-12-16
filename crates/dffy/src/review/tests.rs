@@ -177,6 +177,52 @@ fn a_note_or_a_question_on_a_decision_is_no_open_thread_of_yours() {
     assert_eq!(roots, ["fix", "found", "mine"]);
 }
 
+/// A note of yours on a decision made its fix is that decision's fix
+/// thread: all that's in it is as it was, under the same names, it's
+/// written and read back the same, and it's among your open threads. Only a
+/// note turns into a fix, and a refusal leaves the file as it was.
+#[test]
+fn a_note_made_a_fix_roundtrips_through_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = file_in(&dir);
+    fs::create_dir_all(path.parent().expect("has a parent")).expect("mkdir");
+    fs::write(
+        &path,
+        r#"{"version":1,"comments":[
+{"id":"note","path":"a.rs","side":"new","start":{"old":null,"new":2},"end":{"old":null,"new":3},"text":"It wraps","author":"claude","created":"2026-11-17T10:02:00Z","local_only":true,"label":"read-only","problem":"d","purpose":"note"},
+{"id":"note-you","path":"a.rs","text":"Check the old data","author":"","created":"2026-11-17T10:02:30Z","in_reply_to":"note","local_only":true},
+{"id":"found","path":"a.rs","text":"A leak","author":"claude","created":"2026-11-17T10:06:00Z","local_only":true,"problem":"d"}
+]}"#,
+    )
+    .expect("write");
+    let before = read(&path).expect("reads");
+    assert_eq!(
+        before.open_threads_of_yours(Branches::All),
+        Vec::<Vec<&Comment>>::new()
+    );
+    update(&path, |review| review.note_to_fix("note")).expect("made a fix");
+    let after = read(&path).expect("reads");
+    assert_eq!(after.comments[0].purpose, Some(Purpose::Fix));
+    let but_purpose = |review: &Review| -> Vec<Comment> {
+        let all = review.comments.iter();
+        all.map(|c| Comment {
+            purpose: None,
+            ..c.clone()
+        })
+        .collect()
+    };
+    assert_eq!(but_purpose(&after), but_purpose(&before));
+    assert_eq!(Review::parse(after.encode().as_bytes()), Ok(after.clone()));
+    let open = after.open_threads_of_yours(Branches::All);
+    let roots: Vec<&str> = open.iter().map(|thread| thread[0].id.as_str()).collect();
+    assert_eq!(roots, ["note"]);
+    for id in ["note", "note-you", "found", "gone"] {
+        let turned = update(&path, |review| review.note_to_fix(id));
+        assert!(turned.is_err(), "{id}");
+    }
+    assert_eq!(read(&path), Ok(after));
+}
+
 fn added(c: &mut Review, input: &str) -> String {
     ops(c, input).expect("applies")[0].clone().expect("an id")
 }

@@ -1296,6 +1296,7 @@ fn what_the_author_is_asked_is_yours_to_edit() {
     let question = format!("{asks} If it isn't: someone turns on what they didn't ask for.");
     assert_eq!(f.writing(), Some(question));
     f.has("what to ask the author?");
+    f.has("enter drafts it to the author");
     f.has(asks);
     f.press(Key::Esc);
     assert_eq!((f.threads(), f.writing()), (0, None));
@@ -1875,7 +1876,9 @@ fn purposes(f: &Fixture) -> Vec<Option<review::Purpose>> {
 
 /// On your own work `c` opens a box for a note of yours on the decision's
 /// code, kept local, under what the agent said: nothing is fixed, and the
-/// decision is left as it was.
+/// decision is left as it was. The box and then the status bar say that
+/// it's yours alone, and which key sends it to your agent, and the pane
+/// shows it with that key.
 #[test]
 fn a_note_on_your_own_work() {
     let mut f = Fixture::judged();
@@ -1883,13 +1886,22 @@ fn a_note_on_your_own_work() {
     f.has(" c  comment");
     f.keys("c");
     f.has("what's your note?");
+    f.has("enter keeps it as a note · f makes it the fix · esc cancels");
     f.press(Key::Enter);
     assert!(f.status().contains("nothing to note"), "{}", f.status());
     f.keys("Check the old data");
     f.press(Key::Enter);
     assert_eq!(f.writing(), None);
+    let status = f.status();
+    let says = "kept as a note for you · f makes it the fix, S sends";
+    assert!(status.contains(says), "{status}");
     f.has("3 decisions before this can go in");
     assert_eq!(f.stake(), "Customer data");
+    f.has("your note: Check the old data");
+    f.has(" f  note as fix ");
+    f.app.resize(200, 40);
+    f.has(" f  make your note the fix ");
+    f.lacks(" f  fix it");
     let [thread] = &all_threads(&f)[..] else {
         panic!("{:?}", all_threads(&f));
     };
@@ -1905,6 +1917,59 @@ fn a_note_on_your_own_work() {
     assert_eq!(purposes(&f), [Some(review::Purpose::Note)]);
     f.did_nothing();
     assert_eq!(f.app.open_threads(), 0, "nothing to hand over");
+}
+
+/// `f` on a decision with a note of yours makes the note its fix, in the
+/// next viewer too: no box opens, the thread is the same with what it's for
+/// now a fix, your words as your reply, and it waits to be sent as any fix
+/// does, which `S` sends with your words as yours.
+#[test]
+fn f_makes_your_note_the_fix() {
+    let mut f = Fixture::judged();
+    f.keys("jcCheck the old data");
+    f.press(Key::Enter);
+    let mut f = Fixture::open(f.dir, &[], (120, 40));
+    let comments = review::local_file(&f.repo).expect("a file");
+    f.app.set_comments(comments.expect("in a repository"));
+    f.keys(":j");
+    assert_eq!(f.stake(), "Customer data");
+    f.has("your note: Check the old data");
+    f.keys("f");
+    assert_eq!(f.writing(), None, "no box");
+    let status = f.status();
+    let says = "your note goes to your agent as the fix · S sends it now";
+    assert!(status.contains(says), "{status}");
+    assert_eq!(purposes(&f), [Some(review::Purpose::Fix)]);
+    let [thread] = &all_threads(&f)[..] else {
+        panic!("{:?}", all_threads(&f));
+    };
+    let [(agent, said, true), (you, note, true)] = &thread[..] else {
+        panic!("{thread:?}");
+    };
+    assert_ne!(agent, "you");
+    assert!(said.starts_with("Starting anew forgets"), "{said}");
+    assert_eq!((you.as_str(), note.as_str()), ("you", "Check the old data"));
+    f.has("2 decisions before this can go in");
+    f.has("1 fix to send · S sends now");
+    assert_eq!(f.app.open_threads(), 1);
+    let root = f.root_of("customer data");
+    let prompt = match f.app.root_prompt(&root, None, false) {
+        Some(Ok(made)) => made.text,
+        other => panic!("{:?}", other.map(|made| made.map(|of| of.text))),
+    };
+    assert!(prompt.contains("you:\n  Check the old data\n"), "{prompt}");
+    f.last_decision();
+    assert_eq!(f.stake(), "Customer data");
+    f.lacks("your note:");
+    f.has("● to be fixed");
+    f.keys("S");
+    let handoff = f.app.take_handoff().expect("handed over");
+    assert_eq!(handoff.what.roots(), [root]);
+    // Until it's reached, `u` takes the fix back as any other, and the
+    // note it was goes with it.
+    f.keys("u");
+    assert_eq!(f.threads(), 0);
+    f.lacks("your note:");
 }
 
 /// `A` opens a box for a question to your agent, which answers in a thread

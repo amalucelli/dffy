@@ -1002,6 +1002,7 @@ impl App {
             id: decision.id.clone(),
             stake,
             says: text(&decision.says),
+            yours: (decision.yours.as_ref()).map(|yours| text(&yours.text)),
             note: note.map(text),
             wrong: decision.wrong.as_deref().map(text),
             doubt: (!doubts.is_empty()).then(|| doubts.join(" ")),
@@ -1053,6 +1054,11 @@ impl App {
                 .filter(|_| self.cant_note().is_none()),
         };
         let keys = match decision.needs {
+            _ if decision.yours.is_some() => [
+                fix(("make your note the fix", "note as fix")),
+                accept,
+                comment,
+            ],
             Needs::Fix => [fix(("fix it", "fix")), accept, comment],
             Needs::You => [accept, fix(("say what to change", "change")), comment],
         };
@@ -1498,6 +1504,7 @@ impl App {
             }
             (Act::FixWithAgent, _) => match self.cant_fix() {
                 Some(why) => self.message(why),
+                None if decision.yours.is_some() => self.fix_note(&decision),
                 // The agent says no more of what to do than the decision does.
                 None => self.write_decision(Made::Fix, ""),
             },
@@ -1524,10 +1531,48 @@ impl App {
 
     /// Opens the box under the decision selected, holding `text`.
     fn write_decision(&mut self, made: Made, text: &str) {
+        let does = match made {
+            Made::Fix => "enter makes the thread".to_owned(),
+            Made::Ask => "enter drafts it to the author".to_owned(),
+            Made::Suggest => "enter drafts it, and your agent writes the change".to_owned(),
+            Made::Note => match self.fixes_note() {
+                Some(fixes) => format!("enter keeps it as a note · {fixes}"),
+                None => "enter keeps it as a note".to_owned(),
+            },
+            Made::Question => "enter asks it, and it edits nothing".to_owned(),
+        };
         if let Some(overview) = &mut self.overview {
-            overview.page().write(made, text);
+            overview.page().write(made, text, does);
         }
         self.message = None;
+    }
+
+    /// The key that makes the user's note on a decision its fix, `f makes it
+    /// the fix`; `None` where nothing can be fixed.
+    fn fixes_note(&self) -> Option<String> {
+        self.cant_fix().is_none().then_some(())?;
+        let key = self.keys.overview_chords(Act::FixWithAgent).next()?;
+        Some(format!("{} makes it the fix", key.name()))
+    }
+
+    /// `f` on a decision with a note of the user's: the note becomes its fix,
+    /// which waits to be sent as one written in the box does.
+    fn fix_note(&mut self, decision: &Decision) {
+        let keep = match self.grouping.fix_note(decision, self.comments.as_ref()) {
+            Ok(keep) => keep,
+            Err(why) => return self.message(why),
+        };
+        if let Some(overview) = &mut self.overview {
+            overview.deciding.push((decision.id.clone(), Made::Fix));
+        }
+        self.next_open();
+        let key = self.keys.overview_chords(Act::SendFixes).next();
+        let sends = key.map_or(String::new(), |key| {
+            format!(" · {} sends it now", key.name())
+        });
+        let whom = self.whom();
+        self.message(format!("your note goes to {whom} as the fix{sends}"));
+        self.keep_decision(keep);
     }
 
     /// Whether the box of a decision has the keys.
@@ -1591,7 +1636,13 @@ impl App {
             self.message("that changed just now: look at it again");
             return;
         }
-        let Some(Writing { id, made, text }) = overview.page().stop_writing() else {
+        let Some(Writing {
+            id,
+            made,
+            text,
+            does,
+        }) = overview.page().stop_writing()
+        else {
             return;
         };
         let sheet = overview.sheet.as_ref();
@@ -1613,7 +1664,7 @@ impl App {
             Made::Note => Some("nothing to note: write it, or esc to leave it"),
         };
         if let Some(why) = empty {
-            overview.page().write(made, text.text());
+            overview.page().write(made, text.text(), does);
             self.message(why);
             return;
         }
@@ -1659,7 +1710,15 @@ impl App {
             Err(why) => return self.message(why),
         };
         match made {
-            Made::Note => self.message("noted on its code, kept local: it's still to decide"),
+            Made::Note => {
+                let then = self.fixes_note().map_or(String::new(), |fixes| {
+                    let sends = self.keys.overview_chords(Act::SendFixes).next();
+                    let sends =
+                        sends.map_or(String::new(), |key| format!(", {} sends", key.name()));
+                    format!(" · {fixes}{sends}")
+                });
+                self.message(format!("kept as a note for you{then}"));
+            }
             Made::Question => {}
             Made::Fix | Made::Ask | Made::Suggest => {
                 if let Some(overview) = &mut self.overview {

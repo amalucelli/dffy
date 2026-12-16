@@ -1265,6 +1265,17 @@ impl Review {
         out
     }
 
+    /// Makes the thread with first comment `root`, a note of yours on a
+    /// decision, that decision's fix, all that's in it kept: a note's thread
+    /// is made as a fix's is. `Err` when `root` is no note's.
+    pub(crate) fn note_to_fix(&mut self, root: &str) -> Result<(), String> {
+        let mut roots = self.comments.iter_mut();
+        let note = roots
+            .find(|c| c.id == root && c.in_reply_to.is_none() && c.purpose == Some(Purpose::Note));
+        note.ok_or("your note isn't there any more")?.purpose = Some(Purpose::Fix);
+        Ok(())
+    }
+
     /// The thread comment `id` is in: its first comment, then its replies
     /// in file order. `None` when no comment has that id.
     pub(crate) fn thread(&self, id: &str) -> Option<Vec<&Comment>> {

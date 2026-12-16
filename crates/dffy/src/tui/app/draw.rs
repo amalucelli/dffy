@@ -841,7 +841,9 @@ fn stops(app: &App) -> Option<String> {
         let key = app.key_for(false, Act::StopAgent)?;
         return Some(format!("{key} stops all asks"));
     }
-    let (sorting, stops) = app.sorting_status().zip(app.stops_it())?;
+    // The status first: this runs every frame, and the key's name allocates.
+    let sorting = app.sorting_status()?;
+    let stops = app.stops_it()?;
     let tree = app.pane == Pane::Tree && app.panel.is_none();
     (diff || tree).then(|| {
         // A narrow status bar cuts the end.

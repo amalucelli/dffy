@@ -7,6 +7,8 @@ fn claude() -> Agent {
         name: "claude".to_owned(),
         default: true,
         mark: None,
+        still: None,
+        with: None,
     }
 }
 
@@ -19,8 +21,8 @@ type Asked = (Vec<(u64, Option<String>, bool)>, Vec<u64>);
 fn asked(app: &mut App, holds: &str) -> Asked {
     let (asks, stops) = app.take_agent_work();
     let asks = (asks.into_iter())
-        .map(|(id, request)| match request {
-            Request::Ask { agent, prompt } => (id, agent, prompt.contains(holds)),
+        .map(|(id, request, _)| match request {
+            Request::Ask { agent, prompt, .. } => (id, agent, prompt.contains(holds)),
             Request::Doctor => panic!("a doctor"),
         })
         .collect();
@@ -62,12 +64,12 @@ fn a_on_a_thread_asks_and_the_answer_is_the_agents_reply() {
     press(&mut app, Key::Enter);
     assert_eq!(read_comments(&path).comments.len(), 7, "nothing saved");
     assert_eq!(asked(&mut app, "Why two?"), (vec![(1, None, true)], vec![]));
-    assert!(status(&mut app).contains("asking… · esc stops it"));
+    assert!(status(&mut app).contains("asking… · ctrl+x stops it"));
     agent_said(&mut app, 1, Said::Asking(claude()));
     agent_said(&mut app, 1, Said::Progress("thinking…".to_owned()));
     let shown = status(&mut app);
     assert!(
-        shown.contains("asking claude… thinking… · esc stops it"),
+        shown.contains("asking claude… thinking… · ctrl+x stops it"),
         "{shown}"
     );
     assert_eq!(
@@ -175,8 +177,8 @@ fn a_on_a_thread_off_the_diff_asks_from_the_editor() {
 fn prompts(app: &mut App) -> Vec<(Option<String>, String)> {
     let (asks, _) = app.take_agent_work();
     (asks.into_iter())
-        .map(|(_, request)| match request {
-            Request::Ask { agent, prompt } => (agent, prompt),
+        .map(|(_, request, _)| match request {
+            Request::Ask { agent, prompt, .. } => (agent, prompt),
             Request::Doctor => panic!("a doctor"),
         })
         .collect()
@@ -192,7 +194,7 @@ fn answer(text: &str) -> Said {
 /// The plugin initialized, listing claude, as it says before its first
 /// ask's answer.
 fn listed(app: &mut App) {
-    app.event(Event::Agents(Ok(vec![claude()])));
+    app.event(Event::Agents(Ok(vec![claude()].into())));
 }
 
 /// A reply that isn't an agent's answer, as an MCP client's, ends a thread
@@ -321,8 +323,10 @@ fn a_mention_in_a_follow_up_switches_the_agent() {
         name: "codex".to_owned(),
         default: false,
         mark: Some("read-only sandbox".to_owned()),
+        still: None,
+        with: None,
     };
-    app.event(Event::Agents(Ok(vec![claude(), codex])));
+    app.event(Event::Agents(Ok(vec![claude(), codex].into())));
     agent_said(&mut app, 1, Said::Asking(claude()));
     agent_said(&mut app, 1, answer("Two lines need it."));
     app.follow_thread("d1");
@@ -333,24 +337,31 @@ fn a_mention_in_a_follow_up_switches_the_agent() {
     assert_eq!(asked, [Some("codex".to_owned())]);
 }
 
-/// `esc` on the thread asked about stops the ask, and its answer, should
-/// it come, writes nothing; with nothing else to back out of, `esc` stops
-/// every ask.
+/// `esc` on the thread asked about leaves the thread, as with no ask, and
+/// the ask goes on; `ctrl+x` there stops it, and its answer, should it
+/// come, writes nothing. With nothing else to back out of, `ctrl+x` stops
+/// every ask, and `esc` still none.
 #[test]
-fn esc_stops_an_ask() {
+fn ctrl_x_stops_an_ask() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut app, path) = commented(&dir);
     app.follow_thread("d1");
     ask(&mut app);
     asked(&mut app, "");
     agent_said(&mut app, 1, Said::Asking(claude()));
+    let shown = status(&mut app);
+    assert!(
+        shown.contains("asking claude… · ctrl+x stops it"),
+        "{shown}"
+    );
     esc(&mut app);
+    assert!(app.doc.focused().is_none(), "out of the thread");
+    assert_eq!(asked(&mut app, ""), (vec![], vec![]));
+    app.follow_thread("d1");
+    ctrl(&mut app, 'x');
     assert_eq!(asked(&mut app, ""), (vec![], vec![1]));
     assert!(status(&mut app).contains("stopped asking claude"));
-    assert!(
-        app.doc.focused().is_some(),
-        "the next esc leaves the thread"
-    );
+    assert!(app.doc.focused().is_some(), "on the thread still");
     let late = Answer {
         text: "Too late.".to_owned(),
         suggestion: None,
@@ -360,7 +371,7 @@ fn esc_stops_an_ask() {
 
     // Stopped before it went, it's never asked.
     ask(&mut app);
-    esc(&mut app);
+    ctrl(&mut app, 'x');
     assert_eq!(asked(&mut app, ""), (vec![], vec![2]));
 
     ask(&mut app);
@@ -368,10 +379,25 @@ fn esc_stops_an_ask() {
     app.doc.set_focus(None);
     app.message = None;
     let shown = status(&mut app);
-    assert!(shown.contains("esc stops all asks"), "{shown}");
+    assert!(shown.contains("ctrl+x stops all asks"), "{shown}");
     esc(&mut app);
+    assert_eq!(asked(&mut app, ""), (vec![], vec![]), "esc stops none");
+    ctrl(&mut app, 'x');
     assert_eq!(asked(&mut app, ""), (vec![], vec![3]));
     assert!(status(&mut app).contains("stopped asking the agent"));
+
+    // The thread selected in the comments panel takes it too.
+    app.follow_thread("d1");
+    ask(&mut app);
+    asked(&mut app, "");
+    key(&mut app, 'i');
+    assert!(app.panel.is_some() && app.pane == Pane::Tree);
+    app.message = None;
+    let shown = status(&mut app);
+    assert!(shown.contains("asking… · ctrl+x stops it"), "{shown}");
+    ctrl(&mut app, 'x');
+    assert_eq!(asked(&mut app, ""), (vec![], vec![4]));
+    assert!(app.panel.is_some(), "the panel stays");
 }
 
 /// While an ask runs, the control API and MCP can't apply a suggestion:
@@ -416,7 +442,7 @@ fn a_suggestion_applies_only_from_the_viewer_while_an_ask_runs() {
     // Not applied after all, so it's still to apply.
     app.event(Event::Applied(Err("its lines changed".to_owned())));
 
-    esc(&mut app);
+    ctrl(&mut app, 'x');
     let (action, _) = control_apply(&mut app);
     assert!(matches!(action, Some(Action::ApplySuggestion(_))));
 }
@@ -542,7 +568,7 @@ fn a_mention_you_write_asks_that_agent() {
     assert!(!status(&mut app).contains("PATH"), "a mention says nothing");
     assert!(mention().is_some_and(|c| !c.local_only), "no agent took it");
 
-    app.event(Event::Agents(Ok(vec![claude()])));
+    app.event(Event::Agents(Ok(vec![claude()].into())));
     key(&mut app, 'r');
     typed(&mut app, "@octocat what do you think?");
     press(&mut app, Key::Esc);
@@ -917,14 +943,19 @@ fn send_open_threads_hands_every_open_thread_of_yours_over() {
     let handoff = app.take_handoff().expect("handed");
     // d1 and its reply, the whole-file f1, g1 and m1: not octocat's p1 or
     // the resolved r1.
+    let Handed::Open { mut roots, left: 0 } = handoff.what else {
+        panic!("{:?}", handoff.what);
+    };
+    roots.sort();
     assert_eq!(
-        (handoff.what, handoff.file),
-        (Handed::Open { count: 4, left: 0 }, path)
+        (roots, handoff.file),
+        (["d1", "f1", "g1", "m1"].map(str::to_owned).to_vec(), path)
     );
     app.event(Event::HandedOff {
         started: Ok("sent 4 threads to claude".to_owned()),
         left: Some(0),
         unmarked: None,
+        reached: None,
     });
     assert!(
         status(&mut app).contains("sent 4 threads to claude · ' shows its turn"),

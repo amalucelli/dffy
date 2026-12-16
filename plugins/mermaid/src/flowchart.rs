@@ -1,16 +1,16 @@
 //! Flowcharts (`graph` / `flowchart`): nodes with their shapes, edges with
 //! their strokes, heads and labels, and subgraphs, parsed from Mermaid's
-//! syntax and handed to the layered layout in [`layout`].
+//! syntax and handed to `dffy_graph`'s layered layout.
 //!
 //! Styling statements (`classDef`, `class`, `style`, `linkStyle`, `click`)
 //! are skipped. An edge to a subgraph's id is drawn to a node of that name.
 
-mod layout;
-
 use std::collections::HashMap;
 
-use crate::canvas::Stroke;
-use crate::{Line, MAX_CELLS, clean};
+use dffy_graph::canvas::Stroke;
+use dffy_graph::{Direction, Edge, Graph, Group, Head, Node, Part, Role, Shape};
+
+use crate::{BORDER, EDGE, EDGE_LABEL, Line, PLAIN, Span, TITLE, clean};
 
 /// Past these sizes the source shows instead: a drawing that large isn't
 /// readable as text, and the layout's cost grows with edges times layers
@@ -19,136 +19,26 @@ const MAX_NODES: usize = 300;
 const MAX_EDGES: usize = 600;
 const MAX_GROUPS: usize = 100;
 
-/// Node label wrap widths and gaps between nodes to try, widest first,
-/// until the drawing fits the width it's given.
-const ATTEMPTS: [(usize, i64); 4] = [(usize::MAX, 2), (24, 2), (16, 1), (10, 1)];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Direction {
-    Down,
-    Up,
-    Right,
-    Left,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
-    Rect,
-    Round,
-    Stadium,
-    Circle,
-    Subroutine,
-    Cylinder,
-    Diamond,
-    Hexagon,
-    Flag,
-    Lean,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Head {
-    None,
-    Arrow,
-    Circle,
-    Cross,
-}
-
-#[derive(Debug)]
-struct Node {
-    label: String,
-    shape: Shape,
-    /// The innermost subgraph it's in.
-    group: Option<usize>,
-}
-
-#[derive(Debug)]
-struct Edge {
-    from: usize,
-    to: usize,
-    /// `None` for an invisible link (`~~~`), which only spaces nodes.
-    stroke: Option<Stroke>,
-    /// At `from` and at `to`.
-    heads: [Head; 2],
-    label: Option<String>,
-}
-
-#[derive(Debug)]
-struct Group {
-    title: String,
-    parent: Option<usize>,
-}
-
-#[derive(Debug)]
-struct Graph {
-    direction: Direction,
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    groups: Vec<Group>,
-}
-
-impl Graph {
-    /// The subgraphs `group` is in, outermost first, ending with it.
-    fn ancestry(&self, group: Option<usize>) -> Vec<usize> {
-        let mut chain = Vec::new();
-        let mut at = group;
-        while let Some(g) = at {
-            chain.push(g);
-            at = self.groups[g].parent;
-        }
-        chain.reverse();
-        chain
-    }
-
-    fn depth(&self, group: Option<usize>) -> usize {
-        self.ancestry(group).len()
-    }
-
-    /// The innermost subgraph holding both `a` and `b`.
-    fn common(&self, a: Option<usize>, b: Option<usize>) -> Option<usize> {
-        let (a, b) = (self.ancestry(a), self.ancestry(b));
-        a.iter()
-            .zip(&b)
-            .take_while(|(x, y)| x == y)
-            .last()
-            .map(|(x, _)| *x)
-    }
-
-    /// Whether `inner` is `group` or inside it.
-    fn contains(&self, group: usize, inner: Option<usize>) -> bool {
-        let mut at = inner;
-        while let Some(g) = at {
-            if g == group {
-                return true;
-            }
-            at = self.groups[g].parent;
-        }
-        false
-    }
-}
-
 /// The flowchart `statements` describe (the first is its `graph` line),
-/// drawn to fit `width` when one of the attempts does, else the narrowest.
+/// drawn to fit `width` when it can.
 pub(crate) fn render(statements: &[(usize, &str)], width: usize) -> Option<Vec<Line>> {
-    let graph = parse(statements)?;
-    if graph.nodes.is_empty() {
-        return None;
-    }
-    let mut chosen: Option<(layout::Layout<'_>, usize, usize)> = None;
-    for (wrap_at, gap) in ATTEMPTS {
-        let layout = layout::Layout::new(&graph, wrap_at, gap)?;
-        let (w, h) = layout.size();
-        if chosen
-            .as_ref()
-            .is_none_or(|(_, narrowest, _)| w < *narrowest)
-        {
-            chosen = Some((layout, w, h));
-        }
-        if w <= width {
-            break;
-        }
-    }
-    let (layout, w, h) = chosen?;
-    (w.saturating_mul(h) <= MAX_CELLS).then(|| layout.draw())
+    let drawing = parse(statements)?.draw(width)?;
+    let span = |span: dffy_graph::canvas::Span<dffy_graph::Style>| Span {
+        text: span.text,
+        style: match span.style.part {
+            Part::Text => PLAIN,
+            Part::Border => BORDER,
+            Part::Edge => EDGE,
+            Part::EdgeLabel => EDGE_LABEL,
+            Part::Title => TITLE,
+        },
+    };
+    let lines = drawing.lines.into_iter();
+    Some(
+        lines
+            .map(|line| line.into_iter().map(span).collect())
+            .collect(),
+    )
 }
 
 fn parse(statements: &[(usize, &str)]) -> Option<Graph> {
@@ -258,6 +148,7 @@ impl Parser {
                 label: id.to_owned(),
                 shape: Shape::Rect,
                 group: None,
+                role: Role::Plain,
             });
             self.ids.insert(id.to_owned(), self.graph.nodes.len() - 1);
             self.graph.nodes.len() - 1
@@ -300,6 +191,7 @@ impl Parser {
                         stroke,
                         heads,
                         label: label.clone(),
+                        role: Role::Plain,
                     });
                 }
             }

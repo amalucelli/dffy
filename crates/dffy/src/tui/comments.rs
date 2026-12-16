@@ -19,6 +19,7 @@ use super::view::paint;
 use crate::columns::Columns as _;
 use crate::keys::{Action as Act, Keys};
 use crate::render::{Canvas, escape, plain};
+use crate::review::groups::{Group, Risk};
 use crate::review::listing::{Absent, List, Listing, Row};
 use crate::review::model::text::{age, epoch};
 use crate::review::model::{
@@ -598,6 +599,63 @@ pub(crate) fn thread_rows(
     }
     frame.bottom();
     false
+}
+
+/// The role a group's risk shows in.
+pub(crate) fn risk_role(risk: Risk) -> Role {
+    match risk {
+        Risk::High => Role::Removed,
+        Risk::Medium => Role::Warn,
+        Risk::Low => Role::Dim,
+    }
+}
+
+/// Writes what an agent, `by` its name and how it ran, says of `group`, in
+/// a box `width` columns wide: its name and the risk in the top border, as
+/// a comment's has its author, then the title, the reason and the
+/// explanation, as Markdown whose fenced code is colored with `highlight`.
+pub(crate) fn group_rows(
+    by: (&str, Option<&str>),
+    group: &Group,
+    (width, highlight): (usize, bool),
+    c: &mut Canvas,
+) {
+    let agent = escape(by.0.as_bytes());
+    let risk = format!("{} risk", group.risk.name());
+    let mark = by.1.map(|mark| format!(" · {}", escape(mark.as_bytes())));
+    let dim: Ink = Role::Dim.into();
+    let mut heading = vec![
+        (AUTHOR, agent.as_str()),
+        (dim, " · "),
+        (risk_role(group.risk).into(), risk.as_str()),
+    ];
+    heading.extend(mark.as_deref().map(|mark| (dim, mark)));
+    let mut frame = Frame {
+        c,
+        border: Border::new(false, false),
+        width,
+    };
+    frame.top(&heading);
+    let parts = [
+        (&group.title, Attributes::BOLD),
+        (&group.reason, Attributes::NONE),
+        (&group.explanation, Attributes::NONE),
+    ];
+    let mut above = false;
+    for (text, attributes) in parts {
+        let body = markdown::render(text, inner(width), highlight);
+        if !body.rows.is_empty() && std::mem::replace(&mut above, true) {
+            frame.body::<Role>(&[]);
+        }
+        for row in body.rows.rows() {
+            let spans = row.map(|(ink, text)| {
+                let attributes = ink.attributes | attributes;
+                (Ink { attributes, ..ink }, text)
+            });
+            frame.body(&spans.collect::<Vec<_>>());
+        }
+    }
+    frame.bottom();
 }
 
 /// Writes the text box for a new thread, `width` columns wide: a draft's

@@ -8,7 +8,7 @@ expression: screen(&mut short)
 │   ▼ some/deeply/nested│ Layout                                       Display                                   ┃│                        ┃
 │     M file.rs         │ s    Layout ‹ auto (split here) ›            *    [x] Syntax highlighting              ┃│                        ┃
 │   M zz.rs             │ W    [ ] Wrap long lines                     ,    Indicators ‹ classic ›               ┃│                        ┃
-│                       │ X    [ ] Whole file                          %    Modified lines ‹ changed ›           ┃│                        ┃
+│                       │ X    [ ] Whole file                          %    Modified lines ‹ changed ›           ││                        ┃
 │                       │ _ l  File view ‹ off ›                       #    [x] Line numbers                     ││                        ┃
 │                       │ x    More context                            @    [x] Hunk headers                     ││                        ┃
 │                       │ B    Status bar ‹ bottom ›                   ~    Theme ‹ default ›                    ││                        ┃

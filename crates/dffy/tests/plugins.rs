@@ -59,6 +59,9 @@ impl Term {
         }
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_dffy"));
         cmd.cwd(repo);
+        common::prepare();
+        cmd.env_clear();
+        cmd.env("HOME", common::HOME);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("XDG_CONFIG_HOME", git.join("cfg"));
@@ -67,17 +70,7 @@ impl Term {
         let runtime = tempfile::tempdir().expect("tempdir");
         cmd.env("XDG_RUNTIME_DIR", runtime.path());
         cmd.env("DFFY_DAEMON_IDLE_SECS", "1");
-        let path = common::path_without_review_plugins();
-        cmd.env("PATH", format!("{}:{path}", bin.display()));
-        for name in [
-            "NO_COLOR",
-            "CLICOLOR_FORCE",
-            "DFFY_PAGER",
-            "COLUMNS",
-            "TMUX",
-        ] {
-            cmd.env_remove(name);
-        }
+        cmd.env("PATH", format!("{}:{}", bin.display(), common::TOOLS));
         let child = pair.slave.spawn_command(cmd).expect("spawn dffy");
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().expect("pty reader");

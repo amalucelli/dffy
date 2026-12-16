@@ -561,6 +561,39 @@ impl Comments {
         }
     }
 
+    /// The branch a thread someone else starts now is on, as it goes to
+    /// [`Comments::file`]: none in a review session's, which keeps no
+    /// branches apart.
+    pub(crate) fn others_branch(&self) -> Option<&str> {
+        self.branch.as_deref().filter(|_| !self.session)
+    }
+
+    /// The file a thread you start now goes in, and the branch it's on.
+    pub(crate) fn for_yours(&self) -> (&Path, Option<&str>) {
+        let file = match &self.local {
+            Some(local) if self.new_local => local,
+            _ => &self.path,
+        };
+        (file, self.branch.as_deref().filter(|_| self.branched()))
+    }
+
+    /// The id that the comment which had `id` has now: another once its
+    /// thread moved to a review's file. `None` when it's gone.
+    pub(crate) fn now_at<'a>(&'a self, id: &'a str) -> Option<&'a str> {
+        let all = || self.review.comments.iter().chain(&self.others);
+        all()
+            .find(|c| c.id == id)
+            .or_else(|| all().find(|c| c.moved_from.as_deref() == Some(id)))
+            .map(|c| c.id.as_str())
+    }
+
+    /// The review's own description, as its host has it.
+    pub(crate) fn description(&self) -> Option<&str> {
+        self.general()
+            .find(|c| c.kind.as_deref() == Some("description"))
+            .map(|c| c.text.as_str())
+    }
+
     /// The comments file.
     pub(crate) fn file(&self) -> &Path {
         &self.path
@@ -580,6 +613,16 @@ impl Comments {
             .filter(|thread| self.from_local.contains(&thread[0].id))
             .count();
         (threads.len() - local, local)
+    }
+
+    /// The first comments of the open threads of yours that
+    /// [`Comments::open_threads_of_yours`] counts in [`Comments::file`], or
+    /// with `local` in [`Comments::local_file`].
+    pub(crate) fn open_roots_of_yours(&self, local: bool) -> Vec<String> {
+        let threads = self.review.open_threads_of_yours(review::Branches::All);
+        let roots = threads.into_iter().map(|thread| &thread[0].id);
+        let of = |root: &&String| self.from_local.contains(*root) == local;
+        roots.filter(of).cloned().collect()
     }
 
     /// Whether `root` starts a thread on another branch.
@@ -1043,6 +1086,12 @@ impl Comments {
     pub(crate) fn counts(&self) -> (usize, usize) {
         let [threads, drafts, _] = self.count();
         (threads, drafts)
+    }
+
+    /// Changes whenever the threads listed or placed may have, so that what's
+    /// made of them is made again only then.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Whether posting has drafts to send.

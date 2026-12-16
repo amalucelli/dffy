@@ -108,8 +108,17 @@ pub struct Reading {
     /// The hunks opened in place, in order.
     pub opened: Vec<usize>,
     /// The syntax diff's hunks, which pair the hidden lines the rows stand
-    /// for otherwise than the line diff's; `None` while the line diff shows.
-    pub structural: Option<Arc<[Hunk]>>,
+    /// for otherwise than the line diff's, with the diff they're of: they
+    /// say nothing of the file's next one. `None` while the line diff shows.
+    pub structural: Option<(Arc<FileDiff>, Arc<[Hunk]>)>,
+}
+
+impl Reading {
+    /// The syntax diff's hunks, when they're `diff`'s.
+    fn hunks_of(&self, diff: &FileDiff) -> Option<&[Hunk]> {
+        let (of, hunks) = self.structural.as_ref()?;
+        std::ptr::eq(&raw const **of, diff).then_some(hunks)
+    }
 }
 
 /// The same syntax diff is the same allocation: hunks aren't compared.
@@ -118,7 +127,7 @@ impl PartialEq for Reading {
         self.side == other.side
             && self.opened == other.opened
             && match (&self.structural, &other.structural) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (Some((_, a)), Some((_, b))) => Arc::ptr_eq(a, b),
                 (None, None) => true,
                 _ => false,
             }
@@ -222,8 +231,9 @@ impl Matches {
 /// in order, unchanged ones with that side's text, but for lines `hidden`
 /// still hides (a piped file's gaps never open). The other side's lines
 /// only count toward [`Matches::other_side`]; blocks on them come where
-/// the row standing for them is, as the reading's hunks pair them. A hunk
-/// opened in place counts as the diff counts it.
+/// the row standing for them is, as the reading's hunks pair them, or the
+/// diff's own when those are another diff's. A hunk opened in place counts
+/// as the diff counts it.
 ///
 /// `None` once `cancelled` says so: it's asked every 4096 lines, so a
 /// search that's been typed past stops.
@@ -287,7 +297,7 @@ pub fn find(
     }
     let gap_side = reading.map_or(Side::New, |r| r.side);
     // The hunks the rows show; both lists cover the same lines.
-    let hunks = (reading.and_then(|r| r.structural.as_deref())).unwrap_or(&diff.hunks);
+    let hunks = (reading.and_then(|r| r.hunks_of(diff))).unwrap_or(&diff.hunks);
     // A hunk's rows read alone, built anew in one buffer for each.
     let mut rows = Vec::new();
     let mut runs = hidden.map(|h| h.iter().peekable());

@@ -1274,8 +1274,8 @@ fn review(name: &str, cache: Option<&dffy_core::cache::Cache>) -> ReviewFacts {
 
 /// The agent plugin, found on PATH, and its own checks, asked now: a
 /// process started for them alone, which probes the agents again.
-/// `config` is the config's `agent`.
-fn agent(config: Option<String>) -> AgentFacts {
+/// `config` is what the config has for it.
+fn agent(config: crate::plugin::agent::Settings) -> AgentFacts {
     let found = crate::plugin::agent::find();
     AgentFacts {
         checks: (found.as_ref()).map(|program| crate::plugin::agent::doctor(program, config)),

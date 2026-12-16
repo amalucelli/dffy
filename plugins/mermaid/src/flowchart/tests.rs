@@ -96,7 +96,7 @@ fn long_labels_wrap_to_fit_the_width() {
         "graph LR\n  A[A label that is rather long] --> B[Another label that is long too]\n";
     let text = drawn(source, 40);
     for line in text.lines().skip(1) {
-        assert!(crate::canvas::width(line) <= 42, "{line}");
+        assert!(crate::columns::width(line) <= 42, "{line}");
     }
     insta::assert_snapshot!(text);
 }

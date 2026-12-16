@@ -38,16 +38,7 @@ impl App {
     /// the diff, the tree shows and takes the keys. Switching to all files
     /// reveals the file shown, once.
     pub(super) fn toggle_all_files(&mut self) {
-        if let Some((_, changed)) = self.all_files.take() {
-            // Its folds and place stay; its list of files goes.
-            let mut parked = std::mem::replace(&mut self.tree, changed);
-            parked.drop_list();
-            self.all_parked = Some(parked);
-            self.tree_score = None;
-            self.tree_last = None;
-            self.live_tree_score.store(u64::MAX, Ordering::Relaxed);
-            self.release_listed();
-            self.reveal = None;
+        if self.leave_all_files().is_some() {
             self.remember("all-files", "false".to_owned());
             self.rebuild_tree();
             self.message("the diff's files");
@@ -57,6 +48,7 @@ impl App {
             self.message(format!("no other files: {why}"));
             return;
         }
+        self.end_outline();
         let shown = self.doc.document.files().get(self.doc.document.pos.file);
         self.reveal = shown
             .filter(|e| !e.is_commit())
@@ -75,6 +67,23 @@ impl App {
             "all files · {}{back}",
             self.version_name(Side::New)
         ));
+    }
+
+    /// Puts the all-files tree aside for the diff's files, which the caller
+    /// lists ([`App::rebuild_tree`]). Returns the side it was at, `None`
+    /// when it isn't shown.
+    pub(super) fn leave_all_files(&mut self) -> Option<Side> {
+        let (side, changed) = self.all_files.take()?;
+        // Its folds and place stay; its list of files goes.
+        let mut parked = std::mem::replace(&mut self.tree, changed);
+        parked.drop_list();
+        self.all_parked = Some(parked);
+        self.tree_score = None;
+        self.tree_last = None;
+        self.live_tree_score.store(u64::MAX, Ordering::Relaxed);
+        self.release_listed();
+        self.reveal = None;
+        Some(side)
     }
 
     /// Starts the tree on every file, as the config or the last run had it,

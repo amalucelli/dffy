@@ -133,11 +133,14 @@ impl Paths {
 
     /// The positions of the files `files` doesn't list, in order.
     fn outside(&self, files: &[Entry]) -> Arc<[usize]> {
-        let listed: HashSet<&[u8]> = files
-            .iter()
-            .filter(|e| !e.is_commit() && !e.is_unchanged())
-            .flat_map(|e| [&e.change().path[..], &**e.change().old_path()])
-            .collect();
+        let mut listed: HashSet<&[u8]> = HashSet::with_capacity(files.len());
+        for e in files.iter().filter(|e| !e.is_commit() && !e.is_unchanged()) {
+            let change = e.change();
+            listed.insert(&change.path);
+            if change.old_path() != change.path {
+                listed.insert(change.old_path());
+            }
+        }
         (0..self.len())
             .filter(|&i| {
                 let path: &[u8] = self.path(i);

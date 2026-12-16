@@ -1,0 +1,52 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "rows.join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄
+  HOLD    1 decision before this can go in                                       CI ✓ passed · claude read all of it
+▀▀▀▀▀▀▀▀
+
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+▸ Security: A file with a password written in │   Security: A file with a password written in its code is left out
+  its code is left out of the message, then … │   of the message, then the agent is told to open it
+                                              │
+  SURE                                        │   raised by one read · can't be undone
+  1 table changed                             │   Key file listed to open; only the prompt is checked
+  Dependencies  3 files                       │
+  Size          +26,217 -2,339 in 144 files   │   If it goes in as is: the key goes to the model provider.
+                                              │
+  NOT KNOWN                                   │   c asks: Is the key file meant to be opened?
+  whether it works, or is what you asked for  │
+                                              │    a  accept   f  fix it   c  ask the author   esc  map
+                                              │
+                                              │   place 1 of 3 · n next · N previous
+                                              │   ▾ checkout/address.ts:21
+                                              │    18 +│ line 18
+                                              │    19 +│ line 19
+                                              │    20 +│ line 20
+                                              │ ▌  21 +│ line 21
+                                              │ ▌  22 +│ line 22
+                                              │    23 +│ line 23
+                                              │    24 +│ line 24
+                                              │    25 +│ line 25
+                                              │   ▸ checkout/address.ts:61
+                                              │   ▸ checkout/address.ts:101
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

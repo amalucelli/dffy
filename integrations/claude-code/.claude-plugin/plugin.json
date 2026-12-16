@@ -1,6 +1,6 @@
 {
   "name": "dffy",
-  "description": "Hands dffy review threads to a running Claude Code session",
+  "description": "Hands dffy review threads to a running Claude Code session, and keeps what you ask it for to show beside its changes",
   "author": {
     "name": "Alexandre Guimarães Malucelli"
   },

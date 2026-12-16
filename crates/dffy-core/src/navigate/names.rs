@@ -999,17 +999,33 @@ pub fn names(line: &[u8], language: &str) -> Vec<String> {
 /// starts at: a name used twice is there twice.
 #[must_use]
 pub fn names_at(line: &[u8], language: &str) -> Vec<(String, usize)> {
-    let keywords = syntax(language).keywords;
     let mut out = Vec::new();
-    scan(line, language, |word, at| {
-        if let Ok(word) = std::str::from_utf8(word)
-            && !keywords.iter().any(|k| k.contains(&word))
-        {
+    each_name(line, language, |word, at| {
+        if let Ok(word) = std::str::from_utf8(word) {
             out.push((word.to_owned(), at));
+        }
+    });
+    out
+}
+
+/// Hands each of [`names_at`] to `each`, found without allocating.
+pub(crate) fn each_name(line: &[u8], language: &str, mut each: impl FnMut(&[u8], usize)) {
+    let keywords = syntax(language).keywords;
+    scan(line, language, |word, at| {
+        if !keywords
+            .iter()
+            .flat_map(|k| *k)
+            .any(|k| k.as_bytes() == word)
+        {
+            each(word, at);
         }
         ControlFlow::Continue(())
     });
-    out
+}
+
+/// Whether `word` is one of `language`'s keywords.
+pub(crate) fn is_keyword(word: &str, language: &str) -> bool {
+    syntax(language).keywords.iter().any(|k| k.contains(&word))
 }
 
 /// Whether `name` is one of [`names`] of `line`, found without
@@ -1052,7 +1068,11 @@ pub(crate) fn uses_at(line: &[u8], language: Option<&str>, name: &str) -> Vec<us
 
 /// Hands each word of `line` that [`names`] would weigh, keywords
 /// included, to `each` with the byte it starts at, until it breaks.
-fn scan(line: &[u8], language: &str, mut each: impl FnMut(&[u8], usize) -> ControlFlow<()>) {
+pub(super) fn scan(
+    line: &[u8],
+    language: &str,
+    mut each: impl FnMut(&[u8], usize) -> ControlFlow<()>,
+) {
     let syntax = syntax(language);
     let rust = language == "rust";
     let mut i = 0;
@@ -1561,7 +1581,8 @@ impl Comments {
             };
             i += next;
             match line[i] {
-                b'\\' if escape == Escape::Backslash => i += 2,
+                // It may end the line.
+                b'\\' if escape == Escape::Backslash => i = (i + 2).min(line.len()),
                 b'$' if template => {
                     if line.get(i + 1) == Some(&b'{') {
                         self.templates.push(0);
@@ -1642,14 +1663,20 @@ fn long_bracket(text: &[u8]) -> Option<(usize, Box<[u8]>)> {
 /// Where the first byte of `text` in `stops` or `more` is, found as
 /// memchr finds a few.
 fn find_any(text: &[u8], stops: &[u8], more: &[u8]) -> Option<usize> {
-    (stops.chunks(3).chain(more.chunks(3)))
-        .filter_map(|set| match *set {
-            [a] => memchr::memchr(a, text),
-            [a, b] => memchr::memchr2(a, b, text),
-            [a, b, c] => memchr::memchr3(a, b, c, text),
-            _ => None,
-        })
-        .min()
+    // A part at a time, as a line may hold many of one byte and none of
+    // another.
+    const PART: usize = 512;
+    text.chunks(PART).enumerate().find_map(|(i, text)| {
+        let first = (stops.chunks(3).chain(more.chunks(3)))
+            .filter_map(|set| match *set {
+                [a] => memchr::memchr(a, text),
+                [a, b] => memchr::memchr2(a, b, text),
+                [a, b, c] => memchr::memchr3(a, b, c, text),
+                _ => None,
+            })
+            .min()?;
+        Some(i * PART + first)
+    })
 }
 
 /// The byte after the string starting with the `"` at `at`.
@@ -1928,6 +1955,7 @@ mod tests {
             "cat <<'EOF'\nfrob \"unclosed\nEOF\nfrob\necho \"a\n# not a comment frob\" ; frob\n",
             &[4, 6],
         ),
+        ("bash", "echo \"a \\\nfrob\"; frob\nfrob\n", &[2, 3]),
         (
             "lua",
             "local s = [==[\n/* frob ]]\n]==]\nfrob()\n--[[ frob\nfrob ]] frob()\n",

@@ -23,13 +23,14 @@ dffy comments [--json | --markdown] [--session] [--open | --resolved] [--path <p
 dffy comments apply [--as <name>] | comments import <file> | comments rm --resolved [--branch <name> | --all-branches]
 dffy comments prompt [<id> | --open [--json]]
 dffy comments listen --as <name> [--key <key>] | comments listening --key <key> [--edited]
+dffy asked | asked rm <id>... | asked rm --all | asked add --as <name>
 dffy <review-command> [<number>]    # e.g. dffy pr, with a review plugin set
 dffy mcp
 dffy ctl views | open <path>[:<line>[:old]] | focus <id> | selection | state | comment <path>:<line> <text> | apply-suggestion <id> | schema
 dffy agents setup [--agent <agent>] [--project] [--dry-run] [--force] | agents status|remove [--agent <agent>] [--project] | agents show
 dffy rex install|status|remove
 dffy checkpoint
-dffy themes | doctor [--json | --verbose] | daemon status|stop | completions <shell>
+dffy themes | doctor [--json | --verbose] | daemon status|stop [--all] | completions <shell>
 ```
 
 Without a subcommand dffy runs `diff`, so `dffy main..HEAD` is `dffy diff main..HEAD`. A revision named like a subcommand needs the explicit form: `dffy diff config`.
@@ -218,6 +219,7 @@ dffy --json --syntax --staged -- src/
 `--json` writes the diff as JSON Lines: a header, an object per file with its hunks and lines, then an end object. It takes the same revisions, paths and diff options as printed output and is never colored or paged.
 
 - `--syntax` adds moved and reformatted marks, and classifies files whose changes are only formatting or moves.
+- `--outline` adds the functions, types and other definitions each file adds, changes or removes. It needs `--json`.
 - `--highlight-spans` adds each line's syntax highlighting.
 - With `--stat`, `--name-only` or `--name-status`, file objects have no hunks: paths, status, counts and flags only.
 
@@ -260,6 +262,7 @@ Colors a diff read from stdin and changes nothing else: one output line per inpu
 | `diff` | Changes between the working tree, the index and revisions. The default. |
 | `show [<rev>]` | A commit against its first parent, with the commit header. `<rev>` defaults to `HEAD`. A root commit is compared with the empty tree. |
 | `comments` | Lists the review comments as threads, prints them as Markdown or JSON, and changes them with `apply`, `import` and `rm --resolved`. `prompt` prints threads as a prompt for a coding agent, and `listen` prints what viewers hand to a running one. See [comments.md](comments.md#reading-dffy-comments). |
+| `asked` | Lists what you asked your coding agent for in this working tree, kept to show beside its changes. `rm` deletes it, and `add` is for an agent's hook. See [asked.md](asked.md). |
 | `<review command> [<id>]` | Experimental. Opens one of a code host's reviews in the viewer, such as `dffy pr 123` with `dffy-review-github`. The plugin names the command, and it exists only while there's a review plugin: the only one on `PATH`, or the one `review` or `--review` names. Without an id it opens the current branch's review, or a list to pick from. Needs a terminal. Without such a plugin, `pr` is a revision like any other. See [viewer.md](viewer.md#code-host-reviews) and [plugins.md](plugins.md#the-review-command). |
 | `config` | The effective settings, each marked with where its value comes from. `--default` prints every key with its documentation and default. See [config.md](config.md). |
 | `themes` | The available themes, with a preview. `--dump <name>` prints a built-in theme as a file to copy and edit. See [themes.md](themes.md). |
@@ -269,7 +272,7 @@ Colors a diff read from stdin and changes nothing else: one output line per inpu
 | `ctl` | Drives a running viewer: `ctl open src/lib.rs:42` shows a line, `ctl focus <id>` shows a thread, `ctl selection` prints what's selected. It talks to the viewer in this working tree, or the one `--view <id>` names. See [control.md](control.md). |
 | `agents` | `setup` installs a skill that teaches Claude Code, Codex, Pi and Amp to use dffy. `status` checks it, `remove` deletes it, and `show` prints the guide it points to. See [agents.md](agents.md). |
 | `rex` | `install` puts dffy's actions in the command palette of the Rex terminal, `status` checks them, and `remove` takes them out. See [viewer.md](viewer.md#rexs-command-palette). |
-| `daemon status`, `daemon stop` | Inspect or stop the watch broker. See [watch.md](watch.md#dffyd). |
+| `daemon status`, `daemon stop` | Inspect or stop the watch broker, and with `--all` the listening sessions too. See [watch.md](watch.md#dffyd). |
 | `completions <shell>` | A completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`. See [install.md](install.md#shell-completions). |
 
 ## Global options

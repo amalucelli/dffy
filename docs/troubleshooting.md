@@ -80,7 +80,7 @@ dffy takes mouse input for clicks, the wheel, and dragging to select and copy co
 
 On Linux the usual cause is the inotify limit. `dffy doctor` shows it, and [watch.md](watch.md#linux-the-inotify-limit) shows how to raise it. When the limit runs out, dffy polls once a second and says so in the status bar.
 
-`dffy daemon stop` stops a broken `dffyd`. Viewers keep watching on their own. While a viewer or a listening session is open it starts again at once, from the `dffy` that process runs, else with the next one. A broker that doesn't answer at all leaves a stale socket in `$XDG_RUNTIME_DIR/dffy`, which you can delete.
+`dffy daemon stop` stops a broken `dffyd`. Viewers keep watching on their own. While a viewer or a listening session is open it starts again at once, from the `dffy` that process runs, else with the next one. `dffy daemon stop` names them, and `--all` stops the listening sessions too. A broker that doesn't answer at all leaves a stale socket in `$XDG_RUNTIME_DIR/dffy`, which you can delete.
 
 ## Git shows `difftastic`'s output, or no diff
 
@@ -102,6 +102,7 @@ dffy restores the terminal when it exits, panics or is interrupted. If it was ki
 | `repository` | The working tree dffy would read here, its branch (`main`, `main (no commits yet)` or `detached at 80f116f`), and the uncommitted files plain `dffy` lists, counted as `git status` does ([Repository counts](#repository-counts)) | Not in one (information only). |
 | `watch` | Linux: the inotify watches this repository takes (one per directory git doesn't ignore, plus `.git` and its refs), against `fs.inotify.max_user_watches` and the watches your processes hold. macOS: a note that FSEvents needs no per-directory watches | The repository needs more watches than are free (watches `dffyd` already holds for it count as free), or the limit can't be read. See [watch.md](watch.md#linux-the-inotify-limit). |
 | `speed` | How long dffy takes here: opening the repository, the first change listed, all of them, the untracked-file walk alone, and the diff of the largest changed text file | Never. See [Speed check limits](#speed-check-limits). |
+| `checks` | The commands that check a change here ([checks.md](checks.md)), listed and not run. No row without any | A command can't be read, or a config file that could name some is left out, as a checkout or another user can change it. |
 | `terminal` | `TERM`, `COLORTERM`, `TERM_PROGRAM`, the width | `TERM=dumb`. |
 | `multiplexer` | tmux, zellij, screen or herdr, from their environment variables | Never. It notes the background-color query (see [Colors](#colors)). |
 | `copy` | tmux's `set-clipboard`, inside tmux only | It isn't `on`, or can't be read. See [Copying](#copying-clipboard-and-osc-52). |
@@ -118,7 +119,7 @@ dffy restores the terminal when it exits, panics or is interrupted. If it was ki
 `dffy doctor --json` prints the same checks as one JSON object, without color, for bug reports and scripts:
 
 - `checks` is a list. Each entry has `name`, `status` (`ok`, `warn`, `fail` or `info`), `detail`, `notes` and `hints`.
-- The data behind the checks is under `git`, `repository`, `watch`, `speed`, `terminal`, `config`, `cache`, `dffyd`, `renderers`, `skills`, `review` and `agent`.
+- The data behind the checks is under `git`, `repository`, `watch`, `speed`, `dffy_check`, `terminal`, `config`, `cache`, `dffyd`, `renderers`, `skills`, `review` and `agent`.
 - Every key is always present, `null` when it doesn't apply. `review.installed` lists the review plugins on `PATH` when `review` is unset and there are several, so none is used.
 - Durations are milliseconds as numbers (`"all_changes_ms": 127.4`).
 
@@ -134,4 +135,4 @@ As in `git status`, a file staged and then changed again counts as staged and un
 
 ### An old broker
 
-An old broker keeps running old code after a rebuild or reinstall. `dffy daemon stop` stops it. Each open viewer and listening session then starts dffyd from the `dffy` it runs, whichever is first, so a program still running from another path starts that one. After an upgrade, stop dffyd and reopen viewers and sessions ([watch.md](watch.md#dffyd)).
+An old broker keeps running old code after a rebuild or reinstall. `dffy daemon stop` stops it. Each open viewer and listening session then starts dffyd from the `dffy` it runs, whichever is first, so a program still running from another path starts that one. `dffy daemon stop` names them, with their process ids. After an upgrade, stop dffyd and reopen viewers and sessions ([watch.md](watch.md#dffyd)).

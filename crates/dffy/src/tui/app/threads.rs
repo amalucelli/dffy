@@ -11,9 +11,10 @@ use std::time::{Instant, SystemTime};
 use dffy_core::annotation::{self, Anchor, AnnotationSet};
 use dffy_core::bstr::BString;
 use dffy_core::document::{Side, Source, State};
+use dffy_core::git::ObjectId;
 
 use super::{
-    Action, App, Applying, Checkout, Confirmed, Handed, Handoff, OnSave, POSTING, Pane,
+    Action, App, Applying, Checkout, Confirmed, Handed, Handoff, OnSave, POSTING, Pane, Reached,
     STILL_EDITING, Seek, Suggestion, To, WHEEL_ROWS, Watch,
 };
 use crate::control::Fault;
@@ -72,6 +73,11 @@ impl App {
     /// Takes HEAD's commit, read after the first frame.
     pub(crate) fn set_head(&mut self, head: Option<String>) {
         self.head = head;
+    }
+
+    /// The tree of HEAD's commit.
+    pub(crate) fn set_head_tree(&mut self, tree: Option<ObjectId>) {
+        self.head_tree = tree;
     }
 
     /// HEAD is on `branch` now: the local review's threads shown are its,
@@ -404,7 +410,7 @@ impl App {
         let answered = (after == OnSave::Ask)
             .then(|| root.as_deref().and_then(|r| self.answered_by(r)))
             .flatten();
-        // An ask keeps its thread focused, where `esc` stops it.
+        // An ask keeps its thread focused, where `stop_agent` stops it.
         let asks = match (&mention, after) {
             (_, OnSave::Keep) | (None, OnSave::Nothing | OnSave::Fix) => false,
             (Some(_), _) | (None, OnSave::Ask) => true,
@@ -787,13 +793,9 @@ impl App {
         deleting: bool,
     ) -> Result<Option<Action>, ()> {
         if (key, mods) == (Key::Esc, Mods::NONE) {
-            let thread = self.target_thread().ok_or(())?;
-            // An ask on it stops first, the selection ends alone, and the
-            // focus stays for the next `esc`.
-            if self.asking.asking(&thread.root) {
-                let effects = self.asking.stop(Some(&thread.root));
-                return Ok(self.review_effects(effects));
-            }
+            self.target_thread().ok_or(())?;
+            // The selection ends alone, and the focus stays for the next
+            // `esc`. An ask on it goes on: stopping it has a key of its own.
             if self.doc.comment_selection.take().is_none() {
                 self.doc.set_focus(None);
             }
@@ -972,8 +974,8 @@ impl App {
     /// Whether the agent plugin is on PATH, looked up until it's found, so
     /// one installed meanwhile counts; says so when it isn't, before a
     /// question is written for nothing to answer.
-    fn agent_on_path(&mut self) -> bool {
-        self.agent_found |= (self.find_agent)();
+    pub(super) fn agent_on_path(&mut self) -> bool {
+        self.agent_found = self.agent_found || (self.find_agent)();
         let found = self.agent_found;
         if !found {
             self.message(format!(
@@ -1012,7 +1014,7 @@ impl App {
 
     /// Hands the thread with first comment `root` to the user's coding
     /// agent, once a frame is out.
-    fn fix(&mut self, root: &str) {
+    pub(super) fn fix(&mut self, root: &str) {
         let Some(comments) = &self.comments else {
             return;
         };
@@ -1051,12 +1053,15 @@ impl App {
         let comments = self.comments.as_ref().filter(|_| self.open_threads() > 0)?;
         let (in_file, in_local) = comments.open_threads_of_yours();
         let local_first = in_local > in_file || (in_local == in_file && comments.branched());
-        let (file, count, left) = match comments.local_file() {
-            Some(local) if local_first => (local, in_local, in_file),
-            _ => (comments.file(), in_file, in_local),
+        let (file, local, left) = match comments.local_file() {
+            Some(local) if local_first => (local, true, in_file),
+            _ => (comments.file(), false, in_local),
         };
         Some(Handoff {
-            what: Handed::Open { count, left },
+            what: Handed::Open {
+                roots: comments.open_roots_of_yours(local),
+                left,
+            },
             file: file.to_owned(),
             checkout: self.checkout(),
             to: To::Anyone,
@@ -1073,14 +1078,19 @@ impl App {
     /// started on them, or why not; `left`, when it was handed your open
     /// threads, is how many of yours in the other comments file it wasn't.
     /// The checkpoint taken before it shows its turn, unless it's `unmarked`,
-    /// which is why.
+    /// which is why. The threads it named that it `reached` count as handed
+    /// over.
     pub(crate) fn handed_off(
         &mut self,
         started: Result<String, String>,
         left: Option<usize>,
         unmarked: Option<&str>,
+        reached: Option<Reached>,
     ) {
         self.listeners_settled();
+        if let Some(reached) = reached.filter(|_| started.is_ok()) {
+            self.fixes_reached(&reached);
+        }
         let started = match (started, unmarked) {
             (Ok(note), Some(why)) => Ok(format!("{note}, but couldn't take a checkpoint: {why}")),
             (started, _) => started,
@@ -1355,7 +1365,7 @@ impl App {
         (root, at): (&str, Option<model::At>),
         (agent, mention): (Option<String>, Option<String>),
     ) {
-        let made = match self.root_prompt(root, at) {
+        let made = match self.root_prompt(root, at, false) {
             Some(Ok(made)) => made,
             Some(Err(why)) => {
                 self.message(why);
@@ -1389,11 +1399,13 @@ impl App {
 
     /// The thread with first comment `root`, shown `at`, as a prompt; without
     /// `at`, where the diff shows it, or for one just written and not placed
-    /// yet, on its own lines.
-    fn root_prompt(
+    /// yet, on its own lines. With `copied`, for an agent that reads a copy
+    /// of the change rather than the working tree.
+    pub(super) fn root_prompt(
         &self,
         root: &str,
         at: Option<model::At>,
+        copied: bool,
     ) -> Option<Result<prompt::Prompt, &'static str>> {
         let placed = (self.doc.threads().iter()).find(|t| t.root == root);
         let at = if let Some(at) = at.or_else(|| placed.map(|t| t.at.clone())) {
@@ -1412,7 +1424,7 @@ impl App {
                 None => model::At::File,
             }
         };
-        Some(self.thread_prompt(root, &at)?.map(|(made, _)| made))
+        Some(self.thread_prompt(root, &at, copied)?.map(|(made, _)| made))
     }
 
     /// `clear_resolved`: asks before deleting the resolved threads shown,

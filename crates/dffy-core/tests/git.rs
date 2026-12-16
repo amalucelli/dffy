@@ -1389,6 +1389,58 @@ fn checkpoints_keep_the_last_five_per_worktree() {
     assert_eq!(repo.checkpoints().expect("listed").len(), 5);
 }
 
+/// The commits a diff's sides are: where they part for the old one, as
+/// `git merge-base` finds it, and none for a new one that isn't committed.
+#[test]
+fn a_diffs_ends_are_commits() {
+    let dir = init();
+    let d = dir.path();
+    let repo = Repo::discover(d).expect("repo");
+    let ends = |revs: &[&str]| {
+        let revisions = Revisions {
+            revs: revs.iter().map(|&rev| rev.to_owned()).collect(),
+            ..Revisions::default()
+        };
+        let ends = repo.ends(&revisions).expect("has ends");
+        [ends.base, ends.head].map(|id| id.map(|id| id.to_string()))
+    };
+    let commit = |name: &str| {
+        write(d, name, "x\n");
+        git(d, &["add", "-A"]);
+        git(d, &["commit", "-q", "-m", name]);
+        Some(git(d, &["rev-parse", "HEAD"]).trim().to_owned())
+    };
+    assert_eq!(ends(&[]), [None, None], "before the first commit");
+    let root = commit("root");
+    let fork = commit("fork");
+    git(d, &["switch", "-q", "-c", "topic"]);
+    let topic = commit("topic");
+    git(d, &["switch", "-q", "main"]);
+    let main = commit("main");
+    assert_eq!(ends(&[]), [main, None]);
+    assert_eq!(ends(&["topic"]), [fork.clone(), None]);
+    for revs in [&["main..topic"][..], &["main...topic"], &["main", "topic"]] {
+        assert_eq!(ends(revs), [fork.clone(), topic.clone()], "{revs:?}");
+    }
+    assert_eq!(ends(&["topic^!"]), [fork, topic]);
+    assert_eq!(ends(&["main~2^!"]), [None, root], "a root commit");
+
+    let taken = repo.take_checkpoint().expect("checkpoint");
+    let since = Revisions {
+        since_checkpoint: Some(WhichCheckpoint::Latest),
+        ..Revisions::default()
+    };
+    let ends = repo.ends(&since).expect("has ends");
+    assert_eq!((ends.base, ends.head), (Some(taken.commit), None));
+    let time = repo.commit_time(taken.commit).expect("its time");
+    assert_eq!(time, taken.time);
+    let tree = Revisions {
+        revs: vec!["main^{tree}".to_owned()],
+        ..Revisions::default()
+    };
+    assert!(repo.ends(&tree).is_err(), "a tree is no commit");
+}
+
 fn listed(repo: &Repo, at: Snapshot, filter: &[&str]) -> Vec<(String, Mode)> {
     let filter: Vec<_> = filter.iter().map(|p| (*p).into()).collect();
     let mut out = Vec::new();

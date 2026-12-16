@@ -1,0 +1,26 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+  NOT READ YET     `  has claude read it
+
+▸ Uncommitted changes
+
+  SURE
+  1 table changed
+  CI            ✓ passed
+  Dependencies  3 files
+  Size          +26,217 -2,339 in 144 files
+
+  NOT KNOWN
+  whether it works, or is what you asked for
+   `  has claude read it
+
+
+
+
+
+
+
+
+   l  the map

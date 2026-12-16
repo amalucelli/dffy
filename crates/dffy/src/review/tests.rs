@@ -150,6 +150,33 @@ fn add_takes_the_branch_given_for_threads_without_one() {
     assert_eq!(c.comments[1].branch, None, "the thread's");
 }
 
+/// Your open threads are those you started or replied in, but a note or a
+/// question of yours on a decision, which asks for no change: a thread whose
+/// first comment's `purpose` says so, whenever your words in it were written.
+/// A fix, and an agent's problem you replied in, are yours to hand over,
+/// even with your reply dated as its first comment.
+#[test]
+fn a_note_or_a_question_on_a_decision_is_no_open_thread_of_yours() {
+    let file = br#"{"version":1,"comments":[
+{"id":"mine","path":"a.rs","text":"Rename it","author":"","created":"2026-11-17T10:00:00Z"},
+{"id":"fix","path":"a.rs","text":"It wraps","author":"claude","created":"2026-11-17T10:01:00Z","local_only":true,"problem":"d","purpose":"fix"},
+{"id":"fix-you","path":"a.rs","text":"Use u16","author":"","created":"2026-11-17T10:01:00Z","in_reply_to":"fix","local_only":true},
+{"id":"note","path":"a.rs","text":"It wraps","author":"claude","created":"2026-11-17T10:02:00Z","local_only":true,"problem":"d","purpose":"note"},
+{"id":"note-you","path":"a.rs","text":"Check the old data","author":"","created":"2026-11-17T10:02:30Z","in_reply_to":"note","local_only":true},
+{"id":"asked","path":"a.rs","text":"It wraps","author":"claude","created":"2026-11-17T10:03:00Z","local_only":true,"problem":"d","purpose":"question"},
+{"id":"asked-you","path":"a.rs","text":"Why?","author":"","created":"2026-11-17T10:03:00Z","in_reply_to":"asked","local_only":true},
+{"id":"asked-agent","path":"a.rs","text":"It wraps silently.","author":"claude","created":"2026-11-17T10:04:00Z","in_reply_to":"asked"},
+{"id":"asked-again","path":"a.rs","text":"And then?","author":"","created":"2026-11-17T10:05:00Z","in_reply_to":"asked","local_only":true},
+{"id":"found","path":"a.rs","text":"A leak","author":"claude","created":"2026-11-17T10:06:00Z","local_only":true,"problem":"d"},
+{"id":"found-you","path":"a.rs","text":"Fix this","author":"","created":"2026-11-17T10:06:00Z","in_reply_to":"found"}
+]}"#;
+    let review = Review::parse(file).expect("parses");
+    let open = review.open_threads_of_yours(Branches::All);
+    let mut roots: Vec<&str> = open.iter().map(|thread| thread[0].id.as_str()).collect();
+    roots.sort_unstable();
+    assert_eq!(roots, ["fix", "found", "mine"]);
+}
+
 fn added(c: &mut Review, input: &str) -> String {
     ops(c, input).expect("applies")[0].clone().expect("an id")
 }
@@ -158,7 +185,7 @@ const LINE_COMMENT: &str = r#"{"op":"add","comment":{"path":"src/lib.rs","side":
 
 const EVERY_FIELD: &str = r#"{"version":1,"notice":"as of 10:42","summary":"Two nits.","tool":{"pr":7},"comments":[
 {"id":"a1","path":"new.rs","old_path":"old.rs","side":"new","start_side":"old","start":{"old":3,"new":null},"end":{"old":null,"new":5},"text":"Use \"checked_add\".\nIt\twraps.","suggestion":"x.checked_add(y)","author":"octocat","created":"2026-11-17T10:42:00Z","resolved":true,"ref":"github:PRRC_1","anchor":{"before":["fn f() {"],"lines":["    x + y","é \r"],"after":[]},"distance":2,"url":"https://github.com/o/r/pull/7#discussion_r1","outdated":true,"branch":"feature/x","pending":true,"post_error":"line 5 isn't in the diff","host_resolved":false,"github_thread":"PRRT_1","github_draft":[1,{"a":null}]},
-{"id":"a2","path":"new.rs","text":"Agreed.","author":"","created":"2026-11-17T11:00:00Z","in_reply_to":"a1","resolved":false,"moved_from":"l9","applied":"2026-11-18T09:00:00Z"}
+{"id":"a2","path":"new.rs","text":"Agreed.","author":"","created":"2026-11-17T11:00:00Z","in_reply_to":"a1","resolved":false,"moved_from":"l9","applied":"2026-11-18T09:00:00Z","problem":"branch main","purpose":"fix"}
 ]}
 "#;
 
@@ -271,6 +298,32 @@ fn the_file_roundtrips_through_the_reader_and_writer_with_unknown_fields() {
     assert_eq!(comments[1].get("outdated"), None, "false is left out");
     assert_eq!(comments[1].get("pending"), None, "false is left out");
     assert_eq!(Review::parse(&bytes), Ok(rewritten));
+}
+
+/// What a thread on a decision is for is read from the file and written
+/// back as it was; a word dffy doesn't know for it is refused.
+#[test]
+fn a_threads_purpose_roundtrips_through_the_file() {
+    let file = |word: &str| {
+        format!(
+            r#"{{"version":1,"comments":[{{"id":"a","path":"a.rs","text":"x","author":"claude","created":"2026-11-17T10:00:00Z","resolved":false,"purpose":"{word}"}}]}}"#
+        )
+    };
+    for (word, purpose) in [
+        ("note", Purpose::Note),
+        ("question", Purpose::Question),
+        ("fix", Purpose::Fix),
+    ] {
+        let read = Review::parse(file(word).as_bytes()).expect("parses");
+        assert_eq!(read.comments[0].purpose, Some(purpose));
+        let written = read.encode();
+        assert!(
+            written.contains(&format!(r#""purpose":"{word}""#)),
+            "{written}"
+        );
+        assert_eq!(Review::parse(written.as_bytes()), Ok(read));
+    }
+    assert!(Review::parse(file("chat").as_bytes()).is_err());
 }
 
 #[test]
@@ -1296,7 +1349,7 @@ fn writers_wait_for_the_lock_and_lose_nothing() {
     let path = file_in(&dir);
     apply(&path, vec![Op::Notice(None)]).expect("creates");
 
-    let held = File::open(lock_path(&path)).expect("lock file");
+    let held = File::open(sibling(&path, ".lock")).expect("lock file");
     held.lock().expect("locks");
     let (tx, rx) = mpsc::channel();
     let waiting = {

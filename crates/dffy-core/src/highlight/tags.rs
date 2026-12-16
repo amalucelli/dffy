@@ -36,7 +36,10 @@
 //!    declarations, overload signatures) but keeping the members of
 //!    interfaces, traits and protocols, which nothing else defines. Every
 //!    pattern starts with a named node, and its predicates apply to the
-//!    whole pattern, alternatives included.
+//!    whole pattern, alternatives included. What's left out because no
+//!    lookup asks for it (constructors, private members, prototypes) goes
+//!    in an `outline.scm` of the same captures, listed in the grammar's
+//!    `outline`, which only [`super::shapes`] reads.
 //! 2. List it in the grammar's `tags` in [`super::lang`].
 //! 3. Add its [`Rules`] in [`rules`]: the subtrees that hold no definition
 //!    worth listing, such as function bodies, its definition macros, the
@@ -52,10 +55,13 @@
 //! 5. Give `navigate::names` its syntax and keywords, and `navigate::imports`
 //!    its way of naming another file.
 
-use std::ops::Range;
-use std::time::Duration;
+use std::ops::{ControlFlow, Range};
+use std::time::{Duration, Instant};
 
-use tree_sitter::{Node, Query, QueryCursor, QueryMatch, StreamingIterator, Tree, TreeCursor};
+use tree_sitter::{
+    Node, Query, QueryCursor, QueryCursorOptions, QueryCursorState, QueryMatch, StreamingIterator,
+    Tree, TreeCursor,
+};
 
 use super::lang::SNIFF_VERSION;
 use super::scope::{kinds_named, roots};
@@ -254,6 +260,8 @@ struct Rules {
     /// past the name of one of [`Rules::return_kinds`].
     returns: &'static [(&'static str, &'static str)],
     return_kinds: &'static [&'static str],
+    /// Of [`Rules::prune`], what an outline's walk goes into all the same.
+    opens: &'static [&'static str],
 }
 
 /// Whether [`Rules::constructors`] are definitions.
@@ -266,7 +274,7 @@ enum Constructors {
 impl Rules {
     /// What the rules are, for the cache key: everything but the
     /// definition macros, whose table is code (a change to it bumps
-    /// [`TAGS_VERSION`]).
+    /// [`TAGS_VERSION`]), and what only an outline goes by.
     fn identity(&self) -> String {
         format!(
             "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
@@ -338,6 +346,7 @@ const fn pruning(prune: &'static [&'static str]) -> Rules {
         attribute_names: &[],
         returns: &[],
         return_kinds: &[],
+        opens: &[],
     }
 }
 
@@ -353,6 +362,8 @@ static JAVASCRIPT: Rules = Rules {
         ("abstract_method_signature", "return_type"),
         ("function_signature", "return_type"),
     ],
+    // `declare …`, which callers see.
+    opens: &["ambient_declaration"],
     ..pruning(&[
         "function_declaration",
         "generator_function_declaration",
@@ -640,6 +651,7 @@ static C: Rules = Rules {
     // A C function's return type is never followed: C has no methods.
     returns: &[],
     return_kinds: &[],
+    opens: &[],
 };
 
 static RUST: Rules = Rules {
@@ -728,9 +740,29 @@ pub(super) struct TagsQuery {
     prune: Vec<bool>,
     identifiers: Vec<bool>,
     rules: Option<&'static Rules>,
+    /// It's an outline's, which names definitions as they're written and
+    /// lists those no lookup by name asks for too: constructors whatever
+    /// [`Rules::constructors`] says, C++'s destructors and operators, and
+    /// what's in [`Rules::opens`].
+    outline: bool,
 }
 
 impl TagsQuery {
+    /// The query of an outline.
+    pub(super) fn outline(
+        grammar: &tree_sitter::Language,
+        language: &str,
+        source: &str,
+    ) -> Result<Self, TagsError> {
+        let mut query = Self::new(grammar, language, source)?;
+        query.outline = true;
+        let opens = kinds_named(grammar, query.rules.map_or(&[], |r| r.opens));
+        for (prune, opens) in query.prune.iter_mut().zip(opens) {
+            *prune &= !opens;
+        }
+        Ok(query)
+    }
+
     pub(super) fn new(
         grammar: &tree_sitter::Language,
         language: &str,
@@ -776,6 +808,7 @@ impl TagsQuery {
             prune: by_kind(|r| r.prune),
             identifiers: by_kind(|r| r.identifiers),
             rules,
+            outline: false,
             query,
         })
     }
@@ -1042,16 +1075,28 @@ pub(crate) fn definitions_within(
     let Some(query) = lang.tags_query().transpose().map_err(Clone::clone)? else {
         return Ok(None);
     };
+    Ok(Some(read(query, lang, source, budget, |tree, source| {
+        extract(query, tree, source)
+    })))
+}
+
+/// What `take` makes of `source`'s tree in `lang`, and of the source it was
+/// parsed from: `query`'s attribute macros are read as spaces there.
+pub(super) fn read<T>(
+    query: &TagsQuery,
+    lang: &Language,
+    source: &[u8],
+    budget: Duration,
+    take: impl FnOnce(&Tree, &[u8]) -> T,
+) -> Result<T, Skipped> {
     if source.len() > MAX_TAGS_BYTES {
-        return Ok(Some(Err(Skipped::TooLarge)));
+        return Err(Skipped::TooLarge);
     }
     let blanked = (query.rules).and_then(|r| blank_attributes(r.attributes, source));
     let source = blanked.as_deref().unwrap_or(source);
-    Ok(Some(
-        parse_tree(lang, source, budget, None)
-            .map(|tree| extract(query, &tree, source))
-            .ok_or(Skipped::TimedOut),
-    ))
+    parse_tree(lang, source, budget, None)
+        .map(|tree| take(&tree, source))
+        .ok_or(Skipped::TimedOut)
 }
 
 /// The longest argument list of an attribute macro that's read as spaces:
@@ -1367,26 +1412,50 @@ impl Pack {
     }
 }
 
-/// A definition as found, before names are shared.
-struct Found {
-    /// The definition's bytes, and the pattern that found it: of two
-    /// finding the same name in the same bytes, the earlier pattern wins.
-    bytes: (u32, u32),
-    pattern: usize,
-    name: String,
-    container: Option<String>,
-    original: Option<String>,
-    returns: Option<String>,
-    kind: DefinitionKind,
-    lines: (u32, u32),
+/// Where a definition's parts are.
+pub(super) struct Parts<'t> {
+    /// Its node, or the macro's name for one a macro makes.
+    pub(super) node: Node<'t>,
+    /// Where its name starts, and the line that's on.
+    pub(super) named_at: usize,
+    pub(super) named: usize,
+    /// A definition macro makes it.
+    pub(super) made: bool,
+    /// Then, the bytes of the body after the macro.
+    pub(super) body: Option<Range<usize>>,
 }
 
-/// The definitions `query` finds in `tree`, parsed from `source`.
+/// A definition as found, before names are shared, with what its finder
+/// keeps of its [`Parts`].
+pub(super) struct Found<P> {
+    pub(super) parts: P,
+    /// The definition's bytes, and the pattern that found it: of two
+    /// finding the same name in the same bytes, the earlier pattern wins.
+    pub(super) bytes: (u32, u32),
+    pattern: usize,
+    pub(super) name: String,
+    pub(super) container: Option<String>,
+    pub(super) original: Option<String>,
+    returns: Option<String>,
+    pub(super) kind: DefinitionKind,
+    pub(super) lines: (u32, u32),
+}
+
+/// The definitions `query` finds in `tree`, parsed from `source`, in the
+/// file's order, each with what `keep` does of its parts; `None` once
+/// `until` comes first.
 ///
 /// The walk skips the language's [`Rules::prune`] subtrees, and runs the
 /// query only on nodes a pattern can start at: most of a C file is
 /// function bodies, which hold no definition another file can name.
-fn extract(query: &TagsQuery, tree: &Tree, source: &[u8]) -> Definitions {
+pub(super) fn find<'t, P>(
+    query: &TagsQuery,
+    tree: &'t Tree,
+    source: &[u8],
+    until: Option<Instant>,
+    keep: impl Fn(Parts<'t>) -> P,
+) -> Option<Vec<Found<P>>> {
+    let late = || until.is_some_and(|until| Instant::now() >= until);
     let mut found = Vec::new();
     let mut braces = Braces::default();
     // Macros nest in each other's arguments, so some are read over again.
@@ -1399,9 +1468,27 @@ fn extract(query: &TagsQuery, tree: &Tree, source: &[u8]) -> Definitions {
         // An error node's kind id is past the grammar's kinds.
         let kind = usize::from(node.kind_id());
         if query.may_start(kind) {
-            let mut matches = cursor.matches(&query.query, node, source);
-            while let Some(m) = matches.next() {
-                found.extend(definition_of(query, m, source));
+            if until.is_some() && node.byte_range().len() > WATCHED {
+                let mut stop = |_: &QueryCursorState| {
+                    if late() {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                };
+                let options = QueryCursorOptions::new().progress_callback(&mut stop);
+                let mut matches = cursor.matches_with_options(&query.query, node, source, options);
+                while let Some(m) = matches.next() {
+                    found.extend(definition_of(query, m, source, &keep));
+                }
+            } else {
+                let mut matches = cursor.matches(&query.query, node, source);
+                while let Some(m) = matches.next() {
+                    found.extend(definition_of(query, m, source, &keep));
+                }
+            }
+            if late() {
+                return None;
             }
         }
         if let Some(rules) = query.rules
@@ -1412,11 +1499,13 @@ fn extract(query: &TagsQuery, tree: &Tree, source: &[u8]) -> Definitions {
                 tree.root_node(),
                 source,
                 (&mut braces, &mut left),
+                &keep,
             )
         {
             found.push(f);
         }
-        if !query.prune.get(kind).copied().unwrap_or(false) && walk.goto_first_child() {
+        let pruned = query.prune.get(kind).copied().unwrap_or(false);
+        if (!pruned || (query.outline && is_type_body(&walk, source))) && walk.goto_first_child() {
             continue;
         }
         while !walk.goto_next_sibling() {
@@ -1430,6 +1519,33 @@ fn extract(query: &TagsQuery, tree: &Tree, source: &[u8]) -> Definitions {
             .cmp(&(b.lines.0, b.bytes.0, &b.name, b.bytes.1, b.pattern))
     });
     found.dedup_by(|b, a| a.bytes == b.bytes && a.name == b.name);
+    Some(found)
+}
+
+/// The size of a node past which a query of it is watched for running out
+/// of time: no smaller one's takes long.
+const WATCHED: usize = 8 << 10;
+
+/// Whether the node `at` is on is the body of a function that
+/// [`makes_type`].
+fn is_type_body(at: &TreeCursor, source: &[u8]) -> bool {
+    at.node().kind() == "block" && at.field_name() == Some("body") && {
+        let mut function = at.clone();
+        function.goto_parent() && makes_type(function.node(), source)
+    }
+}
+
+/// Whether `function` gives a type, as Zig's `fn List(comptime T: type) type`
+/// does: what's in its body is the type's.
+pub(super) fn makes_type(function: Node, source: &[u8]) -> bool {
+    function.kind() == "function_declaration"
+        && (function.child_by_field_name("type"))
+            .is_some_and(|ty| &source[ty.byte_range()] == b"type")
+}
+
+/// [`find`]'s definitions, with their names shared.
+fn extract(query: &TagsQuery, tree: &Tree, source: &[u8]) -> Definitions {
+    let found = find(query, tree, source, None, |_| ()).unwrap_or_default();
     let mut names: Vec<&str> = (found.iter())
         .flat_map(|f| {
             std::iter::once(f.name.as_str())
@@ -1463,7 +1579,12 @@ fn extract(query: &TagsQuery, tree: &Tree, source: &[u8]) -> Definitions {
 
 /// The definition match `m` of `query` captures in `source`, if it names
 /// one.
-fn definition_of(query: &TagsQuery, m: &QueryMatch, source: &[u8]) -> Option<Found> {
+fn definition_of<'t, P>(
+    query: &TagsQuery,
+    m: &QueryMatch<'_, 't>,
+    source: &[u8],
+    keep: &impl Fn(Parts<'t>) -> P,
+) -> Option<Found<P>> {
     let text = |node: Node| String::from_utf8_lossy(&source[node.byte_range()]).into_owned();
     let (mut definition, mut name, mut container, mut scope) = (None, None, None, None);
     let mut original = None;
@@ -1480,7 +1601,14 @@ fn definition_of(query: &TagsQuery, m: &QueryMatch, source: &[u8]) -> Option<Fou
             } else {
                 Chain::Any
             };
-            let declared = (query.rules).and_then(|r| declared_name(c.node, r, chain));
+            let declared =
+                (query.rules).and_then(|r| declared_name(c.node, r, chain, query.outline));
+            let declared = match (declared, query.rules) {
+                (Some((name, None)), Some(rules)) if query.outline && chain == Chain::Function => {
+                    called(c.node, name, rules, source).map(|name| (name, None))
+                }
+                (declared, _) => declared,
+            };
             name = declared.map(|(name, _)| name);
             scope = declared.and_then(|(_, scope)| scope);
         } else if Some(c.index) == query.container {
@@ -1506,14 +1634,21 @@ fn definition_of(query: &TagsQuery, m: &QueryMatch, source: &[u8]) -> Option<Fou
     let container = container.map(|c| named(text(c)));
     let original = original.map(|o| named(text(o))).filter(|o| *o != name);
     if let Some(rules) = query.rules {
-        name.truncate(name.trim_end_matches(rules.name_suffixes).len());
+        let suffixes = match kind {
+            _ if !query.outline => rules.name_suffixes,
+            // An Elixir keyword's, as in `defstruct [a: 1]`.
+            DefinitionKind::Field => &[':', ' '],
+            _ => &[],
+        };
+        name.truncate(name.trim_end_matches(suffixes).len());
         // A function found in a class body is a method its class's pattern
         // finds, a constructor among them, dropped there.
         let in_class =
             || (definition.parent()).is_some_and(|p| p.kind() == "field_declaration_list");
         if (kind != DefinitionKind::Macro && (rules.macros)(&name).is_some())
             || rules.attribute_names.contains(&name.as_str())
-            || (rules.constructors == Constructors::Dropped
+            || (!query.outline
+                && rules.constructors == Constructors::Dropped
                 && ((kind == DefinitionKind::Method
                     && container.as_deref() == Some(name.as_str()))
                     || (kind == DefinitionKind::Function && in_class())))
@@ -1532,6 +1667,13 @@ fn definition_of(query: &TagsQuery, m: &QueryMatch, source: &[u8]) -> Option<Fou
             _ => Some(ty),
         });
     Some(Found {
+        parts: keep(Parts {
+            node: definition,
+            named_at: name_node.start_byte(),
+            named: name_node.start_position().row,
+            made: false,
+            body: None,
+        }),
         bytes: (
             to_u32(definition.start_byte()),
             to_u32(definition.end_byte()),
@@ -1604,11 +1746,13 @@ enum Chain {
 /// The identifier a chain of declarators from `declarator` ends at, if the
 /// chain is what `chain` needs, and for a C++ qualified name
 /// (`geo::Point::area`) the name of the scope it's in (`Point`). A C++
-/// operator or destructor has no name to look up.
+/// operator or destructor has no name to look up, and is named as written
+/// where those `unnamed` count.
 fn declared_name<'t>(
     mut declarator: Node<'t>,
     rules: &Rules,
     chain: Chain,
+    unnamed: bool,
 ) -> Option<(Node<'t>, Option<Node<'t>>)> {
     let mut function = false;
     let mut scope = None;
@@ -1617,7 +1761,9 @@ fn declared_name<'t>(
             "identifier" | "type_identifier" | "field_identifier" => {
                 return (function || chain != Chain::Function).then_some((declarator, scope));
             }
-            "operator_name" | "destructor_name" => return None,
+            "operator_name" | "destructor_name" => {
+                return (unnamed && function).then_some((declarator, scope));
+            }
             "qualified_identifier" => {
                 scope = (declarator.child_by_field_name("scope"))
                     .map(|s| s.child_by_field_name("name").unwrap_or(s));
@@ -1640,9 +1786,68 @@ fn declared_name<'t>(
     }
 }
 
+/// The name of the C function that `declarator` declares by what reads as
+/// `name`; `None` when it declares none. A macro on the lines above a
+/// function (`BTF_SET_END(x)`) reads as its name, the rest of what declares
+/// it as a call, and one that makes a function (`int BPF_PROG(name, int x)`)
+/// names it by its first argument, or a test (`TEST_F(suite, name)`) by its
+/// last.
+fn called<'t>(
+    declarator: Node<'t>,
+    name: Node<'t>,
+    rules: &Rules,
+    source: &[u8],
+) -> Option<Node<'t>> {
+    let is_macro = |node: Node| {
+        let text = &source[node.byte_range()];
+        text.len() > 1
+            && text.iter().any(u8::is_ascii_uppercase)
+            && !text.iter().any(u8::is_ascii_lowercase)
+    };
+    let word = &source[name.byte_range()];
+    let makes = std::str::from_utf8(word).is_ok_and(|word| (rules.macros)(word).is_some());
+    if !is_macro(name) || makes {
+        return Some(name);
+    }
+    let mut function = declarator;
+    while function.kind() != rules.function_declarator {
+        function =
+            (function.child_by_field_name("declarator")).or_else(|| function.named_child(0))?;
+    }
+    let calls = |node: &Node| node.kind() == "call_expression";
+    if let Some(call) = (function.children(&mut function.walk()))
+        .last()
+        .filter(calls)
+    {
+        return (call.child_by_field_name("function"))
+            .filter(|f| f.kind() == "identifier" && !is_macro(*f));
+    }
+    if (function.children(&mut function.walk())).any(|c| calls(&c)) {
+        return None;
+    }
+    // One of no type is a class's constructor, unless it's a test.
+    let test = word.starts_with(b"TEST");
+    if !test && declarator.prev_named_sibling().is_none() {
+        return Some(name);
+    }
+    let argument = function.child_by_field_name("parameters").and_then(|of| {
+        let mut walk = of.walk();
+        let mut arguments = of.named_children(&mut walk);
+        if test {
+            arguments.last()
+        } else {
+            arguments.next()
+        }
+    });
+    let word = argument.and_then(|argument| {
+        (argument.named_child(0)).filter(|ty| ty.byte_range() == argument.byte_range())
+    });
+    Some((word.filter(|ty| ty.kind() == "type_identifier")).unwrap_or(name))
+}
+
 /// The 0-based line `node` ends on. A node ending at a line's start ends on
 /// the line before.
-fn last_line(node: Node) -> u32 {
+pub(super) fn last_line(node: Node) -> u32 {
     let (start, end) = (node.start_position(), node.end_position());
     to_u32(if end.column == 0 && end.row > start.row {
         end.row - 1
@@ -1655,13 +1860,14 @@ fn last_line(node: Node) -> u32 {
 /// macros at file scope and its argument is a plain name. Its lines run from
 /// the macro to its closing parenthesis and `;`, or over the body after it
 /// when one follows.
-fn macro_definition(
+fn macro_definition<'t, P>(
     rules: &Rules,
-    at: &TreeCursor,
+    at: &TreeCursor<'t>,
     root: Node,
     source: &[u8],
     (braces, left): (&mut Braces, &mut usize),
-) -> Option<Found> {
+    keep: &impl Fn(Parts<'t>) -> P,
+) -> Option<Found<P>> {
     let leaf = at.node();
     let word = std::str::from_utf8(&source[leaf.byte_range()]).ok()?;
     let m = (rules.macros)(word)?;
@@ -1708,6 +1914,13 @@ fn macro_definition(
         None => (close + 1, row_at(close)),
     };
     Some(Found {
+        parts: keep(Parts {
+            node: leaf,
+            named_at: leaf.start_byte(),
+            named: row,
+            made: true,
+            body: body.map(|b| b.byte_range()),
+        }),
         bytes: (to_u32(leaf.start_byte()), to_u32(end)),
         pattern: usize::MAX,
         name: format!("{}{arg}{}", m.prefix, m.suffix),

@@ -318,7 +318,7 @@ mod tests {
         for message in &messages {
             assert_eq!(&Message::read(&mut from).expect("decodes"), message);
         }
-        assert_eq!(from, []);
+        assert!(from.is_empty(), "{from:?}");
     }
 
     /// A `Status` answer is byte for byte what the first clients of this

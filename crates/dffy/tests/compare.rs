@@ -15,22 +15,13 @@ use std::process::{Command, Output, Stdio};
 /// Runs dffy in `dir` with every XDG directory inside `dir`, so the user's
 /// config, state, cache and broker are never touched.
 fn dffy_cmd(dir: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dffy"));
+    let mut cmd = common::dffy();
     cmd.current_dir(dir)
         .args(args)
         .env("XDG_CONFIG_HOME", dir.join(".xdg/config"))
         .env("XDG_CACHE_HOME", dir.join(".xdg/cache"))
         .env("XDG_STATE_HOME", dir.join(".xdg/state"))
-        .env("XDG_RUNTIME_DIR", dir.join(".xdg"))
-        .env("PATH", common::path_without_review_plugins())
-        .env_remove("NO_COLOR")
-        .env_remove("CLICOLOR_FORCE")
-        .env_remove("COLORTERM")
-        .env_remove("DFFY_PAGER")
-        .env_remove("COLUMNS")
-        .env_remove("GIT_DIFF_PATH_COUNTER")
-        .env_remove("GIT_DIFF_PATH_TOTAL")
-        .env_remove("GIT_DIFFTOOL_DIRDIFF");
+        .env("XDG_RUNTIME_DIR", dir.join(".xdg"));
     cmd
 }
 
@@ -56,9 +47,14 @@ fn write(dir: &Path, path: &str, content: impl AsRef<[u8]>) {
 }
 
 fn git(dir: &Path, args: &[&str], home: &Path) -> Output {
+    common::prepare();
     let out = Command::new("git")
         .current_dir(dir)
         .args(args)
+        // It runs dffy.
+        .env_clear()
+        .env("PATH", common::TOOLS)
+        .env("HOME", common::HOME)
         .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_AUTHOR_NAME", "Ada Lovelace")
@@ -69,7 +65,6 @@ fn git(dir: &Path, args: &[&str], home: &Path) -> Output {
         .env("XDG_CACHE_HOME", dir.join(".xdg/cache"))
         .env("XDG_STATE_HOME", dir.join(".xdg/state"))
         .env("XDG_RUNTIME_DIR", dir.join(".xdg"))
-        .env_remove("COLORTERM")
         .output()
         .expect("git runs");
     assert!(out.status.success(), "git {args:?}: {}", stderr(&out));

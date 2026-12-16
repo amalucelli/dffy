@@ -11,6 +11,12 @@ fn lang(name: &str) -> &'static Language {
     GRAMMARS.named(name).expect("a bundled language")
 }
 
+/// [`super::parse`] with no deadline, so no result depends on how busy the
+/// machine is.
+fn parse(lang: &Language, source: &[u8]) -> Option<Parsed> {
+    super::parse(lang, source, Duration::MAX)
+}
+
 /// The text with each run wrapped as `<role>text</>`, line by line.
 fn markup(text: &Text, spans: &Spans) -> String {
     let mut out = String::new();
@@ -733,7 +739,7 @@ fn check_reparse(name: &str, old: &str, new: &str, options: &Options) -> Result<
     let hunks = crate::diff::hunks(&old, &new, options);
     let parsed = parse(lang(name), old.bytes()).ok_or("old side doesn't parse")?;
     let fresh = parse(lang(name), new.bytes()).ok_or("new side doesn't parse")?;
-    let reparsed = parsed.reparse(&old, &new, &hunks).ok_or("reparse failed")?;
+    let reparsed = (parsed.reparse(&old, &new, &hunks, Duration::MAX)).ok_or("reparse failed")?;
     if reparsed.spans(&new, 0..new.len()) != fresh.spans(&new, 0..new.len()) {
         return Err("spans differ".to_owned());
     }
@@ -811,7 +817,8 @@ fn a_side_prepared_after_the_old_one_matches_it_prepared_alone() {
         text,
         id: None,
     };
-    let old_h = Highlighter::for_side(&GRAMMARS, side("a.c", &old), None, false).expect("c");
+    let alone = |side| Highlighter::for_side(&GRAMMARS, side, None, false, Duration::MAX);
+    let old_h = alone(side("a.c", &old)).expect("c");
     assert!(old_h.can_seed());
     for path in ["a.c", "a.rs"] {
         let new_side = side(path, &new);
@@ -821,8 +828,9 @@ fn a_side_prepared_after_the_old_one_matches_it_prepared_alone() {
             Some((&old_h, &old, &hunks)),
             None,
             false,
+            Duration::MAX,
         );
-        let alone = Highlighter::for_side(&GRAMMARS, new_side, None, false);
+        let alone = alone(new_side);
         let all = 0..new.len();
         assert_eq!(
             after.map(|h| h.spans(&new, all.clone())),

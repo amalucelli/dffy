@@ -735,7 +735,10 @@ impl Writer<'_> {
         let spans = name.filter(|_| self.highlight).and_then(|name| {
             let lang = language(crate::grammars(), &name)?;
             let text = Text::new(code.as_bytes().to_vec());
-            Some(highlight::parse(lang, text.bytes())?.spans(&text, 0..text.len()))
+            Some(
+                highlight::parse(lang, text.bytes(), highlight::PARSE_BUDGET)?
+                    .spans(&text, 0..text.len()),
+            )
         });
         // The characters of the lines before, to find each line's sources.
         let mut before = 0;

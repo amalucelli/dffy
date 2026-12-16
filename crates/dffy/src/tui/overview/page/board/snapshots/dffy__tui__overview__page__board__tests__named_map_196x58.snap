@@ -1,0 +1,62 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: text
+---
+▄▄▄▄▄▄▄▄
+  HOLD    4 decisions before this can go in                                                                                                                      CI ✓ passed · claude read all of it
+▀▀▀▀▀▀▀▀
+
+▸ Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+  Customer data   Cancelling one order deletes all of that           │    j  the 4 things to decide, one key on each
+                  customer's parcels                                 │
+                                                                     │ MAP                                                                       A ──▶ B: A imports B    + new  ~ changed  - removed
+  Existing users  Everyone with a saved address has to enter it      │        ┌───────────────────────────────────┐
+                  again                                              │        │ ~ Secrets and frontends +630 -398 │
+                                                                     │        └────────┬─────────────────┬────────┘
+  Database        Nobody can order while the migration runs          │                 │                 │
+                                                                     │                 └┐               ┌┘
+  Cost            Every look at the basket asks the parcel company   │                  ▼               │
+                  for a price, which costs a cent each time          │    ┌──────────────────────────┐  │
+                                                                     │    │ ~ Agent plugin +593 -357 │  │
+  SURE                                                               │    └──────┬────────────┬──────┘  │
+  Size  +26,217 -2,339 in 144 files                                  │           │            │         │
+                                                                     │           └─┐         ┌┘         └─┐
+  NOT KNOWN                                                          │             │         ▼            ▼
+  whether it works, or is what you asked for                         │             │  ┌──────────────────────────┐
+                                                                     │             │  │ ~ Review layer +556 -316 │
+                                                                     │             │  └──────┬────────────┬──────┘
+                                                                     │             │         │            │
+                                                                     │          ┌──┘         └┐         ┌─┘
+                                                                     │          ▼             ▼         │
+                                                                     │   ┌───────────────────────────┐  │
+                                                                     │   │ ~ Overview page +519 -275 │  │
+                                                                     │   └──────┬─────────────┬──────┘  │
+                                                                     │          │             │         │
+                                                                     │          └────┐        │         │
+                                                                     │               │        ▼         ▼
+                                                                     │               │  ┌────────────────────┐
+                                                                     │               │  │ + Change copy +482 │
+                                                                     │               │  └──────────┬─────────┘
+                                                                     │               │             │
+                                                                     │               └┐           ┌┘
+                                                                     │                ▼           ▼
+                                                                     │         ┌────────────────────────┐  ┌───────────────────────────┐  ┌─────────────────────────┐
+                                                                     │         │ ~ Core model +445 -193 │  │ ~ Graph drawing +408 -152 │  │ ~ Viewer keys +371 -111 │
+                                                                     │         └────────────────────────┘  └───────────────────────────┘  └─────────────────────────┘
+                                                                     │   Select a part to see what it imports and what imports it.
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │

@@ -9,7 +9,7 @@ How dffy's speed is measured: the gate that checks a change against an earlier c
 
   | Group | Runs |
   |---|---|
-  | `frame` | the divan benchmarks in `crates/dffy/benches/frame.rs`: drawing, scrolling, searching and preparing files in the viewer |
+  | `frame` | the divan benchmarks in `crates/dffy/benches/frame.rs`: drawing, scrolling, searching and preparing files in the viewer, with its tree, overview, outline and groups over the whole range, picker and peek |
   | `engine` | the divan benchmarks in `crates/dffy-core/benches/engine.rs`: line diffs and enumerating changes |
   | `pty` | the `first_frame` example: dffy's first frame in a pseudo-terminal |
   | `count` | the `count_pass` example: the file tree's line counts over the range, checked against each file's diff |
@@ -74,7 +74,7 @@ task perf -- --rev main
   - the candidate was slower in enough rounds that a one-sided sign test gives p < 0.05 (9 of 10 at 10 rounds, 5 of 5 at 5);
   - its median is above the baseline's by more than 1% or the metric's layout band, whichever is larger. The 1% is criterion's default noise threshold.
 - On Linux, the gate counts user-space instructions retired, threads and child processes included. It counts them for `count_pass`, each `first_paint` run and one more run of dffy per print and pager case. After the rounds, it also counts per iteration for every divan benchmark whose timing failed. A count fails when the candidate's median is more than 0.5% above the baseline's. On macOS, or without a hardware counter, these rows have no values and pass.
-- Allocation counts and bytes per iteration, from divan's allocation profiler, fail on any increase of the median.
+- Allocation counts and bytes per iteration, from divan's allocation profiler, fail when the candidate's median is above the baseline's largest value of any round. For most benchmarks every round allocates the same, so any increase fails. A benchmark that allocates on threads moves by a few between rounds of one build, and the candidate passes within that range.
 - `count_pass` fails when it finds files whose count differs from their diff.
 - A metric the baseline has and the candidate lacks fails. One only the candidate has is listed.
 

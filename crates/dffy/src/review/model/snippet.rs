@@ -150,7 +150,7 @@ fn painted(path: &[u8], lines: &[&str]) -> Option<Spans> {
     }
     let lang = crate::grammars().detect(path, &bytes[..bytes.len().min(highlight::SNIFF_BYTES)])?;
     let text = Text::new(bytes);
-    Some(highlight::parse(lang, text.bytes())?.spans(&text, 0..text.len()))
+    Some(highlight::parse(lang, text.bytes(), highlight::PARSE_BUDGET)?.spans(&text, 0..text.len()))
 }
 
 /// `text` split at `runs`' edges, each piece with its syntax; one piece

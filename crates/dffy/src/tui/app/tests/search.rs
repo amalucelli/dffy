@@ -1,4 +1,5 @@
 use super::support::*;
+use crate::tui::worker::Within;
 
 /// A modified file whose new side is `text`.
 fn searchable(path: &str, text: &str) -> FileDiff {
@@ -686,7 +687,7 @@ fn the_search_finds_the_conversations_comments() {
             j,
             Job::Search {
                 file: 0,
-                change: None,
+                within: Within::Nothing,
                 ..
             }
         )

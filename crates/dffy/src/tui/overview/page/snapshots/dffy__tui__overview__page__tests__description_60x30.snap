@@ -1,0 +1,21 @@
+---
+source: crates/dffy/src/tui/overview/page/tests.rs
+expression: "rows[..end].join(\"\\n\")"
+---
+THE AUTHORS SAY
+feat: the outline
+Adds the change outline. : turns the file tree into it, and
+y copies a link to a row.
+
+R has your agent read the change again.
+
+- one key on each row
+- enter goes to the change, which is long enough to wrap
+  onto a second row
+
+  graph TD
+    tree --> outline
+
+The end.
+
+No changes.

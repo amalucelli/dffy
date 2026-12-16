@@ -8,7 +8,8 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead as _, Write as _};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal};
 use serde_json::{Value, json};
@@ -29,10 +30,12 @@ pub(crate) const LOGGED_OUT: i64 = 2;
 /// The agent isn't on PATH.
 pub(crate) const UNAVAILABLE: i64 = 3;
 
-/// Why a request failed: what to say, and the JSON-RPC code.
+/// Why a request failed: what to say, the JSON-RPC code, and its `data`,
+/// null for none.
 pub(crate) struct Failure {
     pub message: String,
     pub code: i64,
+    pub data: Value,
 }
 
 impl Failure {
@@ -40,6 +43,7 @@ impl Failure {
         Self {
             message: message.into(),
             code,
+            data: Value::Null,
         }
     }
 
@@ -59,6 +63,9 @@ struct Run {
 /// The requests running, by id as JSON.
 static RUNS: LazyLock<Mutex<HashMap<String, Run>>> = LazyLock::new(Mutex::default);
 
+/// Some of them were cancelled.
+static CANCELS: Condvar = Condvar::new();
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -76,6 +83,7 @@ fn cancel_all() {
             kill_group(group);
         }
     }
+    CANCELS.notify_all();
 }
 
 /// A request being handled: where its notifications go, and its agent.
@@ -91,6 +99,11 @@ impl Out {
             "progress",
             &json!({"request": self.id, "progress": progress}),
         );
+    }
+
+    /// What the agent said on its way to the answer.
+    pub(crate) fn said(&self, text: &str) {
+        notify("said", &json!({"request": self.id, "text": text}));
     }
 
     /// Records the agent's process group, for a cancel to kill; `false`
@@ -113,7 +126,18 @@ impl Out {
     }
 
     pub(crate) fn cancelled(&self) -> bool {
-        lock(&RUNS).get(&self.key).is_some_and(|r| r.cancelled)
+        self.is_cancelled(&lock(&RUNS))
+    }
+
+    fn is_cancelled(&self, runs: &HashMap<String, Run>) -> bool {
+        runs.get(&self.key).is_some_and(|r| r.cancelled)
+    }
+
+    /// Waits for `time`; `false` once the request is cancelled.
+    pub(crate) fn wait(&self, time: Duration) -> bool {
+        let going = |runs: &mut HashMap<String, Run>| !self.is_cancelled(runs);
+        let waited = CANCELS.wait_timeout_while(lock(&RUNS), time, going);
+        waited.unwrap_or_else(PoisonError::into_inner).1.timed_out()
     }
 }
 
@@ -135,8 +159,16 @@ fn notify(method: &str, params: &Value) {
 fn respond(id: &Value, answer: Result<Value, Failure>) {
     write(&match answer {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err(Failure { message, code }) => {
-            json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+        Err(Failure {
+            message,
+            code,
+            data,
+        }) => {
+            let mut error = json!({"code": code, "message": message});
+            if !data.is_null() {
+                error["data"] = data;
+            }
+            json!({"jsonrpc": "2.0", "id": id, "error": error})
         }
     });
 }
@@ -146,10 +178,9 @@ fn respond(id: &Value, answer: Result<Value, Failure>) {
 pub(crate) type Handler = fn(&str, &Value, &Agents, &Out) -> Option<Result<Value, Failure>>;
 
 /// Serves dffy on stdin and stdout until it says `exit` or closes stdin.
-/// `initialize` probes the agents with `probe`, given the config's `agent`
-/// value; `handle` answers every other request, `None` for a method it
-/// doesn't have.
-pub(crate) fn serve(probe: fn(Option<&str>) -> Agents, handle: Handler) {
+/// `initialize` probes the agents with `probe`, given its params; `handle`
+/// answers every other request, `None` for a method it doesn't have.
+pub(crate) fn serve(probe: fn(&Value) -> Agents, handle: Handler) {
     let mut agents: Option<Arc<Agents>> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -187,7 +218,7 @@ pub(crate) fn serve(probe: fn(Option<&str>) -> Agents, handle: Handler) {
             }
             _ => {}
         }
-        let agents = Arc::clone(agents.get_or_insert_with(|| Arc::new(probe(None))));
+        let agents = Arc::clone(agents.get_or_insert_with(|| Arc::new(probe(&Value::Null))));
         let key = id.to_string();
         lock(&RUNS).insert(key.clone(), Run::default());
         std::thread::spawn(move || {
@@ -217,13 +248,11 @@ fn cancel(id: &Value) {
         if let Some(group) = run.group {
             kill_group(group);
         }
+        CANCELS.notify_all();
     }
 }
 
-fn initialize(
-    params: &Value,
-    probe: fn(Option<&str>) -> Agents,
-) -> Result<(Agents, Value), Failure> {
+fn initialize(params: &Value, probe: fn(&Value) -> Agents) -> Result<(Agents, Value), Failure> {
     match params["protocol"].as_u64() {
         Some(PROTOCOL) => {}
         asked => {
@@ -234,12 +263,13 @@ fn initialize(
             )));
         }
     }
-    let agents = probe(params["agent"].as_str());
+    let agents = probe(params);
     let answer = json!({
         "protocol": PROTOCOL,
+        "version": env!("CARGO_PKG_VERSION"),
         "agents": agents.listed(),
         "handoffs": agents.handoffs(),
-        "capabilities": {},
+        "capabilities": {"beside": true, "untrusted": true, "said": true},
     });
     Ok((agents, answer))
 }

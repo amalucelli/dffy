@@ -119,10 +119,11 @@ pub(crate) fn opener(
     };
     Ok(match program {
         Program::Rex => {
-            let session = need(
-                "REX_SESSION",
-                "Rex's session isn't known: REX_SESSION isn't set",
-            )?;
+            // Rex sets REX_BLOCK in each pane it opens, and takes a pane's ID
+            // wherever it takes a session's, for the session holding it.
+            let session = need("REX_SESSION", "")
+                .or_else(|_| need("REX_BLOCK", ""))
+                .map_err(|_| "Rex's pane isn't known: neither REX_BLOCK nor REX_SESSION is set")?;
             let args = ["--autostart=false", "window", "new", "-s"].map(s);
             let args = [&args[..], &[&*session, s("-c"), dir], &ended].concat();
             run(rex(&env), &args, "a Rex window")
@@ -267,6 +268,7 @@ fn detect(env: impl Fn(&str) -> Option<OsString>) -> Option<Program> {
     .or_else(|| {
         [
             ("REX_SESSION", Program::Rex),
+            ("REX_BLOCK", Program::Rex),
             ("HERDR_ENV", Program::Herdr),
             ("TMUX", Program::Tmux),
             ("WEZTERM_PANE", Program::WezTerm),
@@ -361,6 +363,14 @@ mod tests {
         assert_eq!(
             ok(&[("REX_SESSION", "s1")], true),
             "rex|--autostart=false|window|new|-s|s1|-c|/src/my repo"
+        );
+        assert_eq!(
+            ok(&[("TERM_PROGRAM", "rex"), ("REX_BLOCK", "block:b1")], true),
+            "rex|--autostart=false|window|new|-s|block:b1|-c|/src/my repo"
+        );
+        assert_eq!(
+            ok(&[("REX_BLOCK", "block:b1")], true),
+            "rex|--autostart=false|window|new|-s|block:b1|-c|/src/my repo"
         );
         let herdr = [
             ("TERM_PROGRAM", "herdr"),
@@ -525,7 +535,7 @@ mod tests {
         assert!(why(&kitty_in_ghostty).contains("listen_on"));
         let herdr_in_ghostty = [("TERM_PROGRAM", "herdr"), ("GHOSTTY_RESOURCES_DIR", "/g")];
         assert!(why(&herdr_in_ghostty).contains("HERDR_BIN_PATH"));
-        assert!(why(&[("TERM_PROGRAM", "rex")]).contains("REX_SESSION"));
+        assert!(why(&[("TERM_PROGRAM", "rex")]).contains("REX_BLOCK"));
         assert_eq!(
             why(&[("TERM", "xterm-256color")]),
             "dffy doesn't know how to open a tab in this terminal"

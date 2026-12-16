@@ -1,4 +1,4 @@
-//! The flowchart's layered layout, in the manner of Sugiyama:
+//! The layered layout, in the manner of Sugiyama:
 //!
 //! 1. Cycles are broken by turning the back edges of a depth-first search
 //!    around, then each node's layer is its longest path from a source.
@@ -6,9 +6,9 @@
 //!    layer between, so every edge segment joins adjacent layers.
 //! 3. Nodes are ordered within layers by the mean position of their
 //!    neighbors, sweeping down and up and keeping the order with the
-//!    fewest crossings; a subgraph's nodes stay together.
+//!    fewest crossings; a group's nodes stay together.
 //! 4. Each layer is placed as close to its neighbors as its gaps allow,
-//!    and subgraph frames push other nodes out.
+//!    and groups' frames push other nodes out.
 //! 5. Between two layers, an edge that bends runs across on a track of its
 //!    own, so edges never share a stretch of line.
 //!
@@ -18,13 +18,11 @@
 
 use std::collections::HashMap;
 
-use super::{Direction, Graph, Head, Shape};
-use crate::canvas::{
-    self, BORDER, Canvas, DOWN, EDGE, EDGE_LABEL, LEFT, PLAIN, RIGHT, Stroke, TITLE, UP,
-};
-use crate::{Line, Span, wrap};
+use crate::canvas::{Canvas, DOWN, LEFT, Line, RIGHT, Span, Stroke, UP};
+use crate::columns::width;
+use crate::{Direction, Drawing, Graph, Head, Part, Rect, Role, Shape, Style, wrap};
 
-/// Past this many nodes and placeholders the source shows instead.
+/// Past this many nodes and placeholders nothing is drawn.
 const MAX_ITEMS: usize = 3000;
 /// Ordering sweeps, alternating down and up.
 const SWEEPS: usize = 8;
@@ -77,7 +75,7 @@ struct Frame {
     bottom: i64,
 }
 
-pub(super) struct Layout<'g> {
+pub(crate) struct Layout<'g> {
     graph: &'g Graph,
     vertical: bool,
     flipped: bool,
@@ -122,9 +120,14 @@ fn div_round(a: i64, b: i64) -> i64 {
 
 impl<'g> Layout<'g> {
     /// Lays `graph` out with node labels wrapped at `wrap_at` columns and
-    /// `gap` columns between the nodes of a top-down layer. `None` past
-    /// [`MAX_ITEMS`].
-    pub(super) fn new(graph: &'g Graph, wrap_at: usize, gap: i64) -> Option<Self> {
+    /// `gap` columns between the nodes of a top-down layer, which with a
+    /// `limit` is at most that wide. `None` past [`MAX_ITEMS`].
+    pub(crate) fn new(
+        graph: &'g Graph,
+        wrap_at: usize,
+        gap: i64,
+        limit: Option<usize>,
+    ) -> Option<Self> {
         let vertical = matches!(graph.direction, Direction::Down | Direction::Up);
         let mut labels: Vec<Vec<String>> = graph
             .nodes
@@ -141,7 +144,13 @@ impl<'g> Layout<'g> {
             }
         }
         let reversed = back_edges(graph);
-        let layer = layers(graph, &reversed);
+        let mut layer = layers(graph, &reversed);
+        if let Some(limit) = limit.filter(|_| vertical) {
+            let widths: Vec<usize> = (labels.iter())
+                .map(|lines| box_width(lines) + cell(gap))
+                .collect();
+            layer = folded(graph, &reversed, &layer, &widths, limit + cell(gap));
+        }
         let mut layout = Self {
             graph,
             vertical,
@@ -257,7 +266,7 @@ impl<'g> Layout<'g> {
         for (i, item) in self.items.iter_mut().enumerate() {
             let Some(node) = item.node else { continue };
             let lines = &self.labels[node];
-            let w = int(lines.iter().map(|l| canvas::width(l)).max().unwrap_or(0)) + 4;
+            let w = int(box_width(lines));
             let h = int(lines.len()) + 2;
             let (len_u, len_v) = if self.vertical { (h, w) } else { (w, h) };
             item.len_u = len_u;
@@ -491,7 +500,7 @@ impl<'g> Layout<'g> {
             if let Some(f) = &mut frame
                 && self.vertical
             {
-                f.hi = f.hi.max(f.lo + int(canvas::width(&groups[g].title)) + 5);
+                f.hi = f.hi.max(f.lo + int(width(&groups[g].title)) + 5);
             }
             frames[g] = frame;
         }
@@ -687,7 +696,7 @@ impl<'g> Layout<'g> {
                 channel
                     .iter()
                     .filter_map(|&s| self.label(s))
-                    .map(|l| (int(canvas::width(l)) + 5) / 4 * 4)
+                    .map(|l| (int(width(l)) + 5) / 4 * 4)
                     .max()
                     .unwrap_or(0)
             };
@@ -800,7 +809,7 @@ impl<'g> Layout<'g> {
         let mut rows: Vec<Vec<(i64, i64)>> = Vec::new();
         for &s in channel {
             let Some(text) = self.label(s) else { continue };
-            let w = int(canvas::width(text)) + 2;
+            let w = int(width(text)) + 2;
             let dst = self.segs[s].dst;
             let clear = |start: &i64| {
                 *start >= floor
@@ -855,7 +864,7 @@ impl<'g> Layout<'g> {
             }
             let short = self.frames.iter().enumerate().find_map(|(g, frame)| {
                 let frame = (*frame)?;
-                let need = int(canvas::width(&self.graph.groups[g].title)) + 6;
+                let need = int(width(&self.graph.groups[g].title)) + 6;
                 let have = self.bottom_row(&frame) - self.top_row(&frame) + 1;
                 (have < need).then_some((frame.last, need - have))
             });
@@ -953,12 +962,12 @@ impl<'g> Layout<'g> {
     }
 
     /// The drawing's width and height, without drawing it.
-    pub(super) fn size(&self) -> (usize, usize) {
+    pub(crate) fn size(&self) -> (usize, usize) {
         let items = self.items.iter().map(|item| item.v + item.len_v - 1);
         let frames = self.frames.iter().flatten().map(|f| f.hi);
         let labels = self.segs.iter().enumerate().filter_map(|(s, seg)| {
             let (_, v) = seg.label?;
-            Some(v + int(canvas::width(self.label(s)?)) + 1)
+            Some(v + int(width(self.label(s)?)) + 1)
         });
         let span_v = cell(items.chain(frames).chain(labels).max().unwrap_or(0) - self.min_v + 1);
         let span_u = cell(self.total_u);
@@ -966,7 +975,7 @@ impl<'g> Layout<'g> {
         let legend_width = legend
             .iter()
             .flatten()
-            .map(|s| canvas::width(&s.text))
+            .map(|s| width(&s.text))
             .max()
             .unwrap_or(0);
         let (w, h) = if self.vertical {
@@ -977,30 +986,48 @@ impl<'g> Layout<'g> {
         (w.max(legend_width), h + legend.len())
     }
 
-    pub(super) fn draw(&self) -> Vec<Line> {
+    pub(crate) fn draw(&self) -> Drawing {
         let mut canvas = Canvas::default();
+        let mut boxes = vec![
+            Rect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            };
+            self.graph.nodes.len()
+        ];
         for (g, frame) in self.frames.iter().enumerate() {
             let Some(frame) = frame else { continue };
             let (a, b) = self.corners(
                 (self.top_row(frame), frame.lo),
                 (self.bottom_row(frame), frame.hi),
             );
-            canvas.rect(a, b, BORDER);
+            canvas.rect(a, b, plain(Part::Border));
             let title = &self.graph.groups[g].title;
             if !title.is_empty() {
-                canvas.text((a.0 + 2, a.1), &format!(" {title} "), TITLE);
+                canvas.text((a.0 + 2, a.1), &format!(" {title} "), plain(Part::Title));
             }
         }
         for item in &self.items {
-            if item.node.is_some() {
+            if let Some(node) = item.node {
                 let (a, b) = self.corners(
                     (item.u, item.v),
                     (item.u + item.len_u - 1, item.v + item.len_v - 1),
                 );
-                canvas.rect(a, b, BORDER);
+                canvas.rect(a, b, self.node_style(node, Part::Border));
+                boxes[node] = Rect {
+                    x: a.0,
+                    y: a.1,
+                    width: b.0 - a.0 + 1,
+                    height: b.1 - a.1 + 1,
+                };
             }
         }
-        for e in 0..self.graph.edges.len() {
+        // A cell that two lines share is the last one's.
+        let (kept, changed): (Vec<_>, Vec<_>) =
+            (0..self.graph.edges.len()).partition(|&e| self.graph.edges[e].role == Role::Plain);
+        for e in kept.into_iter().chain(changed) {
             self.edge(&mut canvas, e);
         }
         for item in &self.items {
@@ -1011,7 +1038,21 @@ impl<'g> Layout<'g> {
         self.edge_labels(&mut canvas);
         let mut lines = canvas.lines();
         lines.extend(self.legend());
-        lines
+        Drawing { lines, boxes }
+    }
+
+    fn node_style(&self, node: usize, part: Part) -> Style {
+        Style {
+            part,
+            role: self.graph.nodes[node].role,
+        }
+    }
+
+    fn edge_style(&self, edge: usize, part: Part) -> Style {
+        Style {
+            part,
+            role: self.graph.edges[edge].role,
+        }
     }
 
     /// The least `v` anything is drawn at.
@@ -1022,8 +1063,9 @@ impl<'g> Layout<'g> {
         items.chain(frames).chain(labels).min().unwrap_or(0)
     }
 
-    fn edge(&self, canvas: &mut Canvas, e: usize) {
+    fn edge(&self, canvas: &mut Canvas<Style>, e: usize) {
         let edge = &self.graph.edges[e];
+        let style = self.edge_style(e, Part::Edge);
         let (Some(stroke), Some(&first), Some(&last)) =
             (edge.stroke, self.chains[e].first(), self.chains[e].last())
         else {
@@ -1044,7 +1086,7 @@ impl<'g> Layout<'g> {
         points.push((b.u - 1, self.segs[last].dst));
         let cells: Vec<(usize, usize)> = points.iter().map(|&(u, v)| self.at(u, v)).collect();
         for pair in cells.windows(2) {
-            canvas.line(pair[0], pair[1], stroke, EDGE);
+            canvas.line(pair[0], pair[1], stroke, style);
         }
         let (upper, lower) = if self.reversed[e] {
             (edge.heads[1], edge.heads[0])
@@ -1053,12 +1095,13 @@ impl<'g> Layout<'g> {
         };
         let start = self.at(a.u + a.len_u - 1, self.segs[first].src);
         let end = self.at(b.u, self.segs[last].dst);
-        tip(canvas, start, cells[0], upper, stroke);
-        tip(canvas, end, cells[cells.len() - 1], lower, stroke);
+        tip(canvas, (start, cells[0]), upper, stroke, style);
+        tip(canvas, (end, cells[cells.len() - 1]), lower, stroke, style);
     }
 
     /// A node's shape and its label, centered.
-    fn node(&self, canvas: &mut Canvas, item: &Item, node: usize) {
+    fn node(&self, canvas: &mut Canvas<Style>, item: &Item, node: usize) {
+        let border = self.node_style(node, Part::Border);
         let (a, b) = self.corners(
             (item.u, item.v),
             (item.u + item.len_u - 1, item.v + item.len_v - 1),
@@ -1068,14 +1111,14 @@ impl<'g> Layout<'g> {
         let own = [DOWN | RIGHT, DOWN | LEFT, UP | RIGHT, UP | LEFT];
         for ((spot, dirs), c) in spots.into_iter().zip(own).zip(corners) {
             if canvas.dirs(spot.0, spot.1) == dirs {
-                canvas.put(spot, c, BORDER);
+                canvas.put(spot, c, border);
             }
         }
         if let Some((left, right)) = sides {
             for y in a.1 + 1..b.1 {
                 for (x, c) in [(a.0, left), (b.0, right)] {
                     if canvas.dirs(x, y) == UP | DOWN {
-                        canvas.put((x, y), c, BORDER);
+                        canvas.put((x, y), c, border);
                     }
                 }
             }
@@ -1085,12 +1128,12 @@ impl<'g> Layout<'g> {
         let top = a.1 + 1 + rows.saturating_sub(lines.len()) / 2;
         for (k, line) in lines.iter().enumerate() {
             let room = b.0 - a.0 - 1;
-            let x = a.0 + 1 + room.saturating_sub(canvas::width(line)) / 2;
-            canvas.text((x, top + k), line, PLAIN);
+            let x = a.0 + 1 + room.saturating_sub(width(line)) / 2;
+            canvas.text((x, top + k), line, self.node_style(node, Part::Text));
         }
     }
 
-    fn edge_labels(&self, canvas: &mut Canvas) {
+    fn edge_labels(&self, canvas: &mut Canvas<Style>) {
         for (s, seg) in self.segs.iter().enumerate() {
             let Some(text) = self.label(s) else { continue };
             let text = format!(" {text} ");
@@ -1098,20 +1141,19 @@ impl<'g> Layout<'g> {
             let at = if let Some((row, v)) = seg.label {
                 self.at(self.labels_at(layer) + row, v)
             } else if !self.vertical {
-                let len = int(canvas::width(&text));
+                let len = int(width(&text));
                 let u = self.labels_at(layer) + (self.label_len[layer] - len) / 2;
                 let (first, last) = (self.at(u, seg.dst), self.at(u + len - 1, seg.dst));
                 (first.0.min(last.0), first.1)
             } else {
                 continue;
             };
-            canvas.text(at, &text, EDGE_LABEL);
+            canvas.text(at, &text, self.edge_style(seg.edge, Part::EdgeLabel));
         }
     }
 
-    /// Lines naming the members of subgraphs whose frames couldn't be
-    /// drawn.
-    fn legend(&self) -> Vec<Line> {
+    /// Lines naming the members of groups whose frames couldn't be drawn.
+    fn legend(&self) -> Vec<Line<Style>> {
         let mut lines = Vec::new();
         for (g, group) in self.graph.groups.iter().enumerate() {
             if self.frames[g].is_some() {
@@ -1129,21 +1171,34 @@ impl<'g> Layout<'g> {
             }
             lines.push(vec![Span {
                 text: format!("subgraph {}: {}", group.title, members.join(", ")),
-                style: BORDER,
+                style: plain(Part::Border),
             }]);
         }
         lines
     }
 }
 
+/// The style of `part` of no node or edge.
+fn plain(part: Part) -> Style {
+    Style {
+        part,
+        role: Role::Plain,
+    }
+}
+
+/// The columns a box around `lines` takes: a border and a space each side.
+fn box_width(lines: &[String]) -> usize {
+    lines.iter().map(|l| width(l)).max().unwrap_or(0) + 4
+}
+
 /// An edge's end where it meets a node's border at `border`, from its
 /// last cell `cell`: a head in that cell, or the line joined to the border.
 fn tip(
-    canvas: &mut Canvas,
-    border: (usize, usize),
-    cell: (usize, usize),
+    canvas: &mut Canvas<Style>,
+    (border, cell): ((usize, usize), (usize, usize)),
     head: Head,
     stroke: Stroke,
+    style: Style,
 ) {
     let toward = if border.1 > cell.1 {
         DOWN
@@ -1162,8 +1217,8 @@ fn tip(
                 RIGHT => LEFT,
                 _ => RIGHT,
             };
-            canvas.mark(border, back, stroke, EDGE);
-            canvas.mark(cell, toward, stroke, EDGE);
+            canvas.mark(border, back, stroke, style);
+            canvas.mark(cell, toward, stroke, style);
             return;
         }
         Head::Circle => '○',
@@ -1175,7 +1230,7 @@ fn tip(
             _ => '◀',
         },
     };
-    canvas.put(cell, glyph, EDGE);
+    canvas.put(cell, glyph, style);
 }
 
 /// A shape's corners (top-left, top-right, bottom-left, bottom-right) and
@@ -1354,4 +1409,73 @@ fn layers(graph: &Graph, reversed: &[bool]) -> Vec<usize> {
         }
     }
     layer
+}
+
+/// `layer`, [`layers`] of `graph`, with nodes moved to later layers where
+/// one's `widths` are more than `limit` in all. Nodes without edges come
+/// last, where there's room.
+fn folded(
+    graph: &Graph,
+    reversed: &[bool],
+    layer: &[usize],
+    widths: &[usize],
+    limit: usize,
+) -> Vec<usize> {
+    // What an edge passing a layer takes of it.
+    const PASSING: usize = 3;
+    let n = graph.nodes.len();
+    let mut above = vec![Vec::new(); n];
+    let mut alone = vec![true; n];
+    for (edge, &reversed) in graph.edges.iter().zip(reversed) {
+        if edge.from != edge.to {
+            let (a, b) = if reversed {
+                (edge.to, edge.from)
+            } else {
+                (edge.from, edge.to)
+            };
+            above[b].push(a);
+            (alone[a], alone[b]) = (false, false);
+        }
+    }
+    let mut out = layer.to_vec();
+    let mut used: Vec<usize> = Vec::new();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| (alone[i], layer[i]));
+    for i in order {
+        let mut at = if alone[i] {
+            used.len().saturating_sub(1)
+        } else {
+            let below = above[i].iter().map(|&a| out[a] + 1);
+            below.max().unwrap_or(layer[i])
+        };
+        let full = |at: usize| {
+            used.get(at)
+                .is_some_and(|&u| u > 0 && u + widths[i] > limit)
+        };
+        // What nothing is above may be higher.
+        if above[i].is_empty() && full(at) {
+            at = (0..at).rev().find(|&at| !full(at)).unwrap_or(at);
+        }
+        while used
+            .get(at)
+            .is_some_and(|&u| u > 0 && u + widths[i] > limit)
+        {
+            at += 1;
+        }
+        used.resize(used.len().max(at + 1), 0);
+        used[at] += widths[i];
+        for &a in &above[i] {
+            for passed in &mut used[out[a] + 1..at] {
+                *passed += PASSING;
+            }
+        }
+        out[i] = at;
+    }
+    // Each layer has a node: an edge into a later one is through it.
+    let mut rows: Vec<usize> = out.clone();
+    rows.sort_unstable();
+    rows.dedup();
+    out.iter()
+        .map(|l| rows.binary_search(l).unwrap_or(*l))
+        .collect()
 }

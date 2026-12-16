@@ -2367,6 +2367,15 @@ fn the_text_box_is_boxed_where_the_thread_sits() {
     doc.reveal_block(Block::New, true);
     let shown = screen(&mut doc);
     assert!(shown.contains("New▏"), "{shown}");
+    // From below its first row, in a pane with none, it's at its last.
+    let (first, rows) = doc.block_rows(Block::New).expect("the box");
+    doc.document.pos = Pos {
+        row: first.row + 1,
+        ..first
+    };
+    doc.height = 0;
+    doc.reveal_block(Block::New, true);
+    assert_eq!(doc.document.pos.row, first.row + rows - 1);
 }
 
 /// While the box for a new thread is open, its lines stay marked: a rail

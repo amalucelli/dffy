@@ -144,7 +144,7 @@ impl App {
     /// How many values a multi-value setting goes through.
     fn cycle_len(action: Act) -> usize {
         match action {
-            Act::CycleLayout => 3,
+            Act::CycleLayout | Act::CycleOverview => 3,
             Act::CycleIndicators => 4,
             Act::CycleModifiedLines | Act::ToggleStatusBar => 2,
             _ => 1,
@@ -215,6 +215,8 @@ impl App {
                     action,
                     Act::ToggleTree
                         | Act::ToggleAllFiles
+                        | Act::CycleOverview
+                        | Act::SortOutline
                         | Act::CommentedFiles
                         | Act::SinceLastReview
                         | Act::SinceCheckpoint
@@ -246,7 +248,10 @@ impl App {
     /// quick popup's Here group: `On this thread`, or `Here` with nothing
     /// in particular.
     fn here(&mut self) -> (String, Vec<Offer>) {
-        if self.pane == Pane::Diff
+        // The diff isn't in sight to act on.
+        let diff = !self.overview_shown();
+        if diff
+            && self.pane == Pane::Diff
             && let Some((file, ..)) = self.doc.selected_lines()
         {
             let mut offers = self.line_offers(file, true);
@@ -260,7 +265,7 @@ impl App {
                 Table::Main,
             )
         });
-        if let Some(thread) = self.target_thread() {
+        if let Some(thread) = self.target_thread().filter(|_| diff) {
             let offers = self.thread_offers(&thread, false);
             let offers = (ON_THREAD.iter())
                 .filter_map(|&a| offers.iter().find(|o| o.action == a).cloned())
@@ -271,7 +276,7 @@ impl App {
         // The conflict a choice would act on: the line last tapped's first.
         let tapped = self.tapped_shown().map(|(pos, _)| pos);
         let conflict = self.conflict_offers(tapped);
-        if !conflict.is_empty() {
+        if diff && !conflict.is_empty() {
             return ("In this conflict".to_owned(), conflict);
         }
         let review = self.review_offers();
@@ -314,6 +319,7 @@ impl App {
             Act::ToggleFileView => std::iter::once("off".to_owned())
                 .chain([Side::New, Side::Old].map(|side| self.version_choice(side)))
                 .collect(),
+            Act::CycleOverview => ["files", "overview", "outline"].map(str::to_owned).to_vec(),
             Act::CycleIndicators => every(&self.indicators),
             Act::CycleModifiedLines => every(&self.modified_lines),
             Act::ToggleStatusBar => every(&self.status_bar),
@@ -365,6 +371,21 @@ impl App {
             Act::ToggleWatch => toggle(self.watch != Watch::Off),
             Act::ToggleTree => toggle(self.tree_shown),
             Act::ToggleAllFiles => toggle(self.all_files.is_some()),
+            Act::CycleOverview => value(
+                if self.overview_shown() {
+                    "overview"
+                } else if self.tree.outlined() {
+                    "outline"
+                } else {
+                    "files"
+                }
+                .to_owned(),
+            ),
+            Act::SortOutline if self.overview_shown() => {
+                (None, Act::ReadChange.title().to_owned(), None)
+            }
+            // A toggle once there's something to go back and forth to.
+            Act::SortOutline if self.grouping.groups().is_some() => toggle(self.tree.grouped()),
             Act::CommentedFiles => toggle(self.tree.commented()),
             Act::SinceLastReview => toggle(self.reviewing.since_review()),
             Act::SinceCheckpoint => toggle(self.since_checkpoint.is_some()),

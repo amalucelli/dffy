@@ -1,0 +1,13 @@
+{"data":{"rateLimit":{"limit":5000,"remaining":4900},"repository":{"pullRequest":{
+  "state":"OPEN","isDraft":false,"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","reviewDecision":"REVIEW_REQUIRED","viewerDidAuthor":false,"viewerLatestReview":null,"baseRefName":"main",
+  "commits":{"nodes":[{"commit":{"oid":"@HEAD@","statusCheckRollup":{"contexts":{
+    "pageInfo":{"hasNextPage":false,"endCursor":"Y3Vyc29yOjU="},
+    "nodes":[
+      {"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"SUCCESS","title":null,"detailsUrl":"https://ci.example.com/3","startedAt":"2026-11-17T08:00:00Z","isRequired":true,"checkSuite":{"app":{"name":"GitHub Actions"},"workflowRun":{"event":"pull_request","workflow":{"name":"CI"}}}},
+      {"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"FAILURE","title":"2 tests failed","detailsUrl":"https://ci.example.com/1","startedAt":"2026-11-17T08:00:00Z","isRequired":true,"checkSuite":{"app":{"name":"GitHub Actions"},"workflowRun":{"event":"pull_request","workflow":{"name":"CI"}}}},
+      {"__typename":"CheckRun","name":"docs","status":"COMPLETED","conclusion":"SKIPPED","title":null,"detailsUrl":"https://ci.example.com/2","startedAt":"2026-11-17T08:00:00Z","isRequired":false,"checkSuite":{"app":{"name":"GitHub Actions"},"workflowRun":{"event":"pull_request","workflow":{"name":"CI"}}}},
+      {"__typename":"CheckRun","name":"nightly","status":"COMPLETED","conclusion":"CANCELLED","title":null,"detailsUrl":"https://ci.example.com/4","startedAt":"2026-11-17T08:00:00Z","isRequired":false,"checkSuite":{"app":{"name":"GitHub Actions"},"workflowRun":{"event":"pull_request","workflow":{"name":"CI"}}}},
+      {"__typename":"StatusContext","context":"preview","state":"PENDING","description":"Deploying","targetUrl":null,"createdAt":"2026-11-17T08:00:00Z","isRequired":false}
+    ]
+  }}}}]}
+}}}}

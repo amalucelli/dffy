@@ -1,0 +1,62 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(&mut large, LARGE).join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄
+  HOLD    4 decisions before this can go in                                                                                                                      CI ✓ passed · claude read all of it
+▀▀▀▀▀▀▀▀
+
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+  Customer data   Cancelling one order deletes all of that           │   migrations/0042_parcels.sql:1
+                  customer's parcels                                 │ ▌ 1 +│ ALTER TABLE orders ADD COLUMN parcel_id text NOT NULL DEFAULT '';
+                                                                     │ ▌ 2 +│ UPDATE orders SET parcel_id = legacy_parcel(id);
+  Existing users  Everyone with a saved address has to enter it      │ ▌ 3 +│ CREATE INDEX orders_parcel ON orders (parcel_id);
+                  again                                              │
+                                                                     │
+  Database        Nobody can order while the migration runs          │
+                                                                     │
+  Cost            Every look at the basket asks the parcel company   │
+                  for a price, which costs a cent each time          │
+                                                                     │
+  SURE                                                               │
+▸ 1 table changed                                                    │
+  Dependencies  3 files                                              │
+  Size          +26,217 -2,339 in 144 files                          │
+                                                                     │
+  NOT KNOWN                                                          │
+  whether it works, or is what you asked for                         │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │

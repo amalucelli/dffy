@@ -783,7 +783,7 @@ fn a_resolution_stops_when_told_to() {
 /// the scopes around it once: no slower by the square of their number.
 #[test]
 fn a_reused_name_is_resolved_in_one_sweep() {
-    let took = |functions| {
+    let weighed = |functions| {
         let source = minified(functions);
         let lang = GRAMMARS.named("javascript").expect("bundled");
         let tree = parse_tree(
@@ -794,16 +794,11 @@ fn a_reused_name_is_resolved_in_one_sweep() {
         )
         .expect("parses");
         let e = source.rfind("return e})").expect("the use") + 7;
-        (0..3)
-            .map(|_| {
-                let started = std::time::Instant::now();
-                local_at(lang, &tree, source.as_bytes(), e..e + 1, &|| false).expect("a parameter");
-                started.elapsed()
-            })
-            .min()
-            .expect("runs")
+        let before = super::WEIGHED.get();
+        local_at(lang, &tree, source.as_bytes(), e..e + 1, &|| false).expect("a parameter");
+        super::WEIGHED.get() - before
     };
-    // Eight times the names: 64 times the work, were it quadratic.
-    let (small, large) = (took(500), took(4_000));
-    assert!(large < small * 24, "{small:?}, then {large:?}");
+    // Eight times the names: 64 times the steps, were they quadratic.
+    let (small, large) = (weighed(500), weighed(4_000));
+    assert!(large < small * 12, "weighed {small}, then {large}");
 }

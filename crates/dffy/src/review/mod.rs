@@ -5,10 +5,12 @@
 //! [`dffy_core::annotation::Anchor`], which places it. Its submodules are the review layer frontends share: the threads made
 //! from the file ([`model`]), the comments panel's list ([`listing`]), a
 //! thread or a selection as a prompt for a coding agent ([`prompt`]), a
-//! review session with a plugin ([`session`]) and asking an agent about a
-//! thread ([`ask`]). Nothing here knows about the viewer.
+//! review session with a plugin ([`session`]), asking an agent about a
+//! thread ([`ask`]) and having one sort a diff's changes into groups or
+//! read the whole of it ([`groups`]). Nothing here knows about the viewer.
 
 pub(crate) mod ask;
+pub(crate) mod groups;
 pub(crate) mod listing;
 pub(crate) mod model;
 pub(crate) mod prompt;
@@ -19,9 +21,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::hash::{BuildHasher as _, RandomState};
-use std::io::{self, Write as _};
+use std::io;
 use std::ops::Range;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,6 +32,7 @@ use dffy_core::git::{Head, Repo};
 use unicode_width::UnicodeWidthChar as _;
 
 use self::model::text::{lines, one_line};
+use crate::locked::{failed, lock, replace, sibling, try_lock};
 use crate::plugin::json::{self, Value};
 
 const VERSION: usize = 1;
@@ -131,7 +133,8 @@ pub(crate) struct Comment {
     /// empty author): one that asked a local agent with `@<name>`, which
     /// on the host would mention someone, or set off the host's own bot;
     /// a question or follow-up to an agent, out of context there; and a
-    /// note for Fix with agent.
+    /// note for Fix with agent. Also an agent's, on the first comment of a
+    /// thread for a problem it found, so no reply in it is posted either.
     pub local_only: bool,
     /// Set by an integration on a thread's first comment: whether the host
     /// last said the thread is resolved. A `resolved` that differs is a
@@ -149,9 +152,38 @@ pub(crate) struct Comment {
     /// each, which taking it back puts in place again. Kept here only, and
     /// cleared with `applied`.
     pub replaced: Option<String>,
+    /// On the first comment of a thread [`groups`] started, for something
+    /// an agent found: which diff it found it in, as [`groups::Subject`]
+    /// names one. Kept here only, and by a thread made yours too, so the
+    /// problem isn't added beside it.
+    pub problem: Option<String>,
+    /// On the first comment of a thread the user started on a decision
+    /// ([`groups::decisions`]): what they started it for.
+    pub purpose: Option<Purpose>,
     /// Fields dffy doesn't know, in file order, written back as read: on a
     /// comment from a host, the integration's own.
     pub extra: Fields,
+}
+
+/// What the user started a thread on a decision for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// A note of theirs, which asks for no change.
+    Note,
+    /// A question to their agent, which answers in it and changes nothing.
+    Question,
+    /// The decision fixed: what's said in it is to change.
+    Fix,
+}
+
+impl Purpose {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Question => "question",
+            Self::Fix => "fix",
+        }
+    }
 }
 
 /// The whole comments file.
@@ -616,74 +648,13 @@ pub(crate) fn remove_threads(path: &Path, select: &Select) -> Result<usize, Stri
     })
 }
 
-fn failed(what: &str, at: &Path, e: &io::Error) -> String {
-    format!("can't {what} {}: {e}", at.display())
-}
-
-/// Takes `path`'s lock, waiting while another writer holds it, and creates
-/// `path`'s directory on first use.
-fn lock(path: &Path) -> Result<File, String> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).map_err(|e| failed("create", dir, &e))?;
-    }
-    // Never removed: deleting a lock file lets a waiting writer lock the
-    // old one while a new writer locks a new one.
-    let lock_path = lock_path(path);
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| failed("open", &lock_path, &e))?;
-    lock.lock().map_err(|e| failed("lock", &lock_path, &e))?;
-    Ok(lock)
-}
-
 /// Takes the post lock of the review whose comments file is `path`, which
 /// a post holds from reading its drafts until it ends; `Err` when another
 /// process holds it, never waiting. It isn't the file's own lock, which
 /// each write takes, the post's own included.
 pub(crate) fn lock_post(path: &Path) -> Result<File, String> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).map_err(|e| failed("create", dir, &e))?;
-    }
-    try_lock_post(&sibling(path, ".post"))?
+    try_lock(&sibling(path, ".post"))?
         .ok_or_else(|| "another dffy is posting this review; post again once it's done".to_owned())
-}
-
-/// The post lock at `lock_path`; `None` while another process holds it.
-fn try_lock_post(lock_path: &Path) -> Result<Option<File>, String> {
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock_path)
-        .map_err(|e| failed("open", lock_path, &e))?;
-    match lock.try_lock() {
-        Ok(()) => Ok(Some(lock)),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(e)) => Err(failed("lock", lock_path, &e)),
-    }
-}
-
-/// Writes `bytes` over `path` by a rename, so readers see one version or
-/// the next; the caller holds `path`'s lock.
-fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    // One fixed name is enough: only the lock's holder writes it. One left
-    // by a crash is removed, and `create_new` won't follow a link put in
-    // its place.
-    let tmp = sibling(path, ".tmp");
-    fs::remove_file(&tmp).ok();
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| failed("create", &tmp, &e))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| failed("write", &tmp, &e))?;
-    fs::rename(&tmp, path).map_err(|e| failed("replace", path, &e))
 }
 
 /// Operations as JSON in, the answer's JSON out, as `dffy comments apply`
@@ -724,7 +695,7 @@ pub(crate) fn apply_given(
     });
     let lock_path = sibling(path, ".post");
     let _posting = if rewrites && lock_path.exists() {
-        let held = try_lock_post(&lock_path)?;
+        let held = try_lock(&lock_path)?;
         Some(held.ok_or("the review is being posted; change its drafts once it's done")?)
     } else {
         None
@@ -746,16 +717,6 @@ fn answer(ids: &[Option<String>]) -> String {
     }
     out.push_str("]}\n");
     out
-}
-
-fn lock_path(path: &Path) -> PathBuf {
-    sibling(path, ".lock")
-}
-
-fn sibling(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
 }
 
 /// Where each comment of a file being changed is, by id and by ref, so a
@@ -1282,7 +1243,8 @@ impl Review {
 
     /// The open threads of `branches` that are yours, in [`threads`] order,
     /// each its first comment then its replies: those you started, or
-    /// replied in.
+    /// replied in, but your notes and questions on a decision, which ask
+    /// for no change.
     pub(crate) fn open_threads_of_yours(&self, branches: Branches) -> Vec<Vec<&Comment>> {
         let select = Select {
             resolved: Some(false),
@@ -1296,7 +1258,10 @@ impl Review {
                 _ => out.push(vec![c]),
             }
         }
-        out.retain(|thread| thread.iter().any(|c| c.author.is_empty()));
+        out.retain(|thread| {
+            let aside = matches!(thread[0].purpose, Some(Purpose::Note | Purpose::Question));
+            !aside && thread.iter().any(|c| c.author.is_empty())
+        });
         out
     }
 
@@ -1436,6 +1401,16 @@ impl Comment {
                 "moved_from" => c.moved_from = string(&key, value)?,
                 "applied" => c.applied = string(&key, value)?,
                 "replaced" => c.replaced = string(&key, value)?,
+                "problem" => c.problem = string(&key, value)?,
+                "purpose" => {
+                    c.purpose = match string(&key, value)?.as_deref() {
+                        None => None,
+                        Some("note") => Some(Purpose::Note),
+                        Some("question") => Some(Purpose::Question),
+                        Some("fix") => Some(Purpose::Fix),
+                        Some(_) => return Err("`purpose` must be note, question or fix".to_owned()),
+                    };
+                }
                 "host_resolved" => {
                     c.host_resolved = match value {
                         Value::Null => None,
@@ -1536,6 +1511,8 @@ impl Comment {
         put(&mut f, "moved_from", self.moved_from.as_deref().map(text));
         put(&mut f, "applied", self.applied.as_deref().map(text));
         put(&mut f, "replaced", self.replaced.as_deref().map(text));
+        put(&mut f, "problem", self.problem.as_deref().map(text));
+        put(&mut f, "purpose", self.purpose.map(|p| text(p.name())));
         f.extend(self.extra.iter().cloned());
         f
     }

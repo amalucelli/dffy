@@ -8,8 +8,11 @@
 
 use std::ops::Range;
 
-use crate::canvas::{self, BORDER, Canvas, EDGE, KEYWORD, NUMBER, PLAIN, Stroke, TITLE};
-use crate::{Block, MAX_CELLS, clean, wrap};
+use dffy_graph::canvas::Stroke;
+use dffy_graph::columns::width;
+use dffy_graph::{MAX_CELLS, wrap};
+
+use crate::{BORDER, Block, Canvas, EDGE, KEYWORD, NUMBER, PLAIN, TITLE, clean};
 
 /// Past these sizes the source shows instead; the parser stops as soon as
 /// one is passed.
@@ -375,16 +378,11 @@ impl<'d> Chart<'d> {
             } => int(n.to_string().len()) + 1,
             _ => 0,
         };
-        number
-            + int(self.texts[k]
-                .iter()
-                .map(|l| canvas::width(l))
-                .max()
-                .unwrap_or(0))
+        number + int(self.texts[k].iter().map(|l| width(l)).max().unwrap_or(0))
     }
 
     fn box_width(&self, p: usize) -> i64 {
-        int(canvas::width(&self.diagram.participants[p].label)) + 4
+        int(width(&self.diagram.participants[p].label)) + 4
     }
 
     /// The least distance each pair of lifelines needs, as `(a, b, d)`
@@ -529,7 +527,7 @@ impl<'d> Chart<'d> {
         for (k, (_, item)) in self.diagram.items.iter().enumerate() {
             match item {
                 Item::Open { keyword, label } | Item::Divider { keyword, label } => {
-                    let title = int(canvas::width(keyword) + canvas::width(label)) + 1;
+                    let title = int(width(keyword) + width(label)) + 1;
                     if matches!(item, Item::Open { .. }) {
                         open.push((k, title, None));
                     } else if let Some(top) = open.last_mut() {
@@ -755,7 +753,7 @@ impl<'d> Chart<'d> {
 
 /// A message's text lines from `at` down, the first led by its number.
 fn text(canvas: &mut Canvas, (x, y): (usize, usize), number: Option<&str>, lines: &[String]) {
-    let indent = number.map_or(0, canvas::width);
+    let indent = number.map_or(0, width);
     if let Some(number) = number {
         canvas.text((x, y), number, NUMBER);
     }

@@ -429,6 +429,7 @@ dependencies = [
  "clap_complete",
  "clap_mangen",
  "dffy-core",
+ "dffy-graph",
  "divan",
  "insta",
  "nix",
@@ -502,6 +503,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dffy-graph"
+version = "0.7.0"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
 name = "dffy-render-markdown"
 version = "0.7.0"
 dependencies = [
@@ -514,9 +522,9 @@ dependencies = [
 name = "dffy-render-mermaid"
 version = "0.7.0"
 dependencies = [
+ "dffy-graph",
  "insta",
  "serde_json",
- "unicode-width",
 ]
 
 [[package]]

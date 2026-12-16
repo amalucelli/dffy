@@ -13,7 +13,7 @@ use std::io::{BufReader, Write};
 use std::ops::Range;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -27,6 +27,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(60);
 /// The wait after a failed accept, doubling to the end while they fail.
 const ACCEPT_BACKOFF: Range<Duration> = Duration::from_millis(10)..Duration::from_secs(1);
+/// How long `listeners/stop` waits for the listeners it stopped to hang up:
+/// their answers go out on writer threads, which dffyd stopping right after
+/// would cut short.
+const STOP_WAIT: Duration = Duration::from_secs(1);
 
 /// The requests dffyd hands to the view they name.
 const FORWARDED: [&str; 6] = [
@@ -47,6 +51,8 @@ struct Server {
     /// Told how many views are registered and listeners parked whenever that
     /// changes, under the registry's lock: an older count can't come last.
     on_attached: Attached,
+    /// Signalled when a connection closes.
+    closed: Condvar,
 }
 
 #[derive(Default)]
@@ -101,12 +107,16 @@ struct Waiting {
 struct Listener {
     conn: u64,
     client: Option<String>,
+    /// The listening process, when it said.
+    pid: Option<u64>,
     worktree: String,
     key: Option<String>,
     started: u64,
     edited: Option<u64>,
     prompted: Option<u64>,
     parked: Option<Parked>,
+    /// `listeners/stop` ended it: its next request is answered `stopped`.
+    stopped: bool,
 }
 
 /// A listener's request, until a view answers it.
@@ -117,7 +127,24 @@ struct Parked {
     held: Vec<(u64, u64)>,
 }
 
+fn stopped() -> Fault {
+    Fault::new(
+        "stopped",
+        "dffy daemon stop --all stopped the listening sessions",
+    )
+}
+
 impl Listener {
+    /// As `listeners/list` lists it.
+    fn info(&self) -> Value {
+        let or_null = |v: Option<Value>| v.unwrap_or(Value::Null);
+        object(vec![
+            ("client", or_null(self.client.clone().map(text))),
+            ("pid", or_null(self.pid.map(number))),
+            ("worktree", text(self.worktree.clone())),
+        ])
+    }
+
     /// Seconds since 1970.
     fn facts(&self) -> [(&'static str, Value); 3] {
         let at = |t: Option<u64>| t.map_or(Value::Null, number);
@@ -197,6 +224,7 @@ pub(crate) fn serve(
         owner,
         registry: Mutex::default(),
         on_attached: Box::new(on_attached),
+        closed: Condvar::new(),
     });
     let mut backoff = ACCEPT_BACKOFF.start;
     for stream in listener.incoming() {
@@ -412,6 +440,16 @@ impl Server {
                 Err(e) => Err(e),
             },
             "comments/listening" => self.listening(&param),
+            "listeners/list" => {
+                let listed = self
+                    .registry()
+                    .listeners
+                    .iter()
+                    .map(Listener::info)
+                    .collect();
+                Ok(object(vec![("listeners", Value::Array(listed))]))
+            }
+            "listeners/stop" => Ok(object(vec![("listeners", self.stop_listeners())])),
             "subscribe" => {
                 match view().and_then(|v| self.subscribe(conn, tx, v, param("events"))) {
                     // The answer goes first, then what's there now.
@@ -520,6 +558,7 @@ impl Server {
             Some(Value::String(key)) => Some(key.clone()).filter(|k| !k.is_empty()),
             Some(_) => return Err(Fault::invalid("key must be a string")),
         };
+        let pid = param("pid").and_then(Value::as_usize).map(|p| p as u64);
         let mut registry = self.registry();
         let Registry {
             views,
@@ -528,6 +567,7 @@ impl Server {
             ..
         } = &mut *registry;
         let mut listener = match listeners.iter().position(|l| l.conn == conn) {
+            Some(at) if listeners[at].stopped => return Err(stopped()),
             Some(at) if listeners[at].parked.is_some() => {
                 return Err(Fault::new(
                     "invalid_request",
@@ -538,16 +578,19 @@ impl Server {
             None => Listener {
                 conn,
                 client: client.map(str::to_owned),
+                pid: None,
                 worktree: String::new(),
                 key: None,
                 started: now(),
                 edited: None,
                 prompted: None,
                 parked: None,
+                stopped: false,
             },
         };
         worktree.clone_into(&mut listener.worktree);
         listener.key = key;
+        listener.pid = pid;
         listener.parked = Some(Parked {
             tx: tx.clone(),
             id: id.clone(),
@@ -596,6 +639,40 @@ impl Server {
             }
         }
         Ok(object(vec![("listeners", number(stamped))]))
+    }
+
+    /// Ends every listener, as `listeners/list` lists them: a parked request
+    /// is answered `stopped` now, one between requests gets that answer to
+    /// its next. Returns once they've all hung up, or after [`STOP_WAIT`].
+    fn stop_listeners(&self) -> Value {
+        let mut registry = self.registry();
+        let Registry {
+            views, listeners, ..
+        } = &mut *registry;
+        let mut told = Vec::new();
+        for listener in listeners.iter_mut() {
+            listener.stopped = true;
+            told.push((listener.conn, listener.info()));
+            let Some(parked) = listener.parked.take() else {
+                continue;
+            };
+            for (view, forward) in parked.held {
+                if let Some(view) = views.get(&view) {
+                    view.cancel(forward);
+                }
+            }
+            parked.tx.send(answer(&parked.id, Err(stopped()))).ok();
+        }
+        (self.on_attached)(registry.attached());
+        let open = |r: &mut Registry| {
+            (r.listeners.iter()).any(|l| told.iter().any(|(conn, _)| *conn == l.conn))
+        };
+        drop(
+            self.closed
+                .wait_timeout_while(registry, STOP_WAIT, open)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        Value::Array(told.into_iter().map(|(_, info)| info).collect())
     }
 
     fn subscribe(
@@ -854,6 +931,7 @@ impl Server {
         if registry.attached() != before {
             (self.on_attached)(registry.attached());
         }
+        self.closed.notify_all();
     }
 }
 

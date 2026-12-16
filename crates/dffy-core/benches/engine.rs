@@ -14,6 +14,7 @@ use std::sync::atomic::AtomicBool;
 use dffy_core::diff::{self, Options, Text, Whitespace};
 use dffy_core::git::{DiffSpec, FileChange, FileDiff, Repo, Side, Status};
 use dffy_core::highlight::{self, Registry};
+use dffy_core::outline::{Mentions, Outline};
 use dffy_core::view::{self, LineState};
 
 // Allocation counts are deterministic, so `cargo xtask perf` gates on them
@@ -317,6 +318,26 @@ fn extract_definitions(bencher: divan::Bencher, name: &str) {
         .expect("a tags query")
         .expect("under the size cap and the parse budget");
     bencher.bench_local(|| highlight::definitions(c, &text));
+}
+
+/// The outline of kernel/sched/fair.c over the range: both sides parsed,
+/// their definitions found and told apart.
+#[divan::bench]
+fn file_outline(bencher: divan::Bencher) {
+    let grammars = Registry::builtin();
+    let outline = Outline::of(&FAIR_DIFF, &grammars).expect("the query compiles");
+    assert!(!outline.items.is_empty(), "under the parse budget");
+    bencher.bench_local(|| Outline::of(&FAIR_DIFF, &grammars));
+}
+
+/// The names that kernel/sched/fair.c's changes over the range use, given
+/// its outline.
+#[divan::bench]
+fn file_mentions(bencher: divan::Bencher) {
+    let grammars = Registry::builtin();
+    let outline = Outline::of(&FAIR_DIFF, &grammars).expect("the query compiles");
+    assert!(!outline.items.is_empty(), "under the parse budget");
+    bencher.bench_local(|| Mentions::of(&FAIR_DIFF, &outline, &grammars));
 }
 
 /// Each language's tags fixture but C's and Rust's, by its language. The

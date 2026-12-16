@@ -1,0 +1,27 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 513
+expression: "rows.join(\"\\n\")"
+---
+  HOLD    1 decision before this can go in                         CI ✓ passed
+
+  Sends the shop's parcels with another company: customers pick a delivery
+  day, and get a message when the parcel is near.
+
+  Security: A file with a password written in its code is left out of the
+  message, then the agent is told to open it
+
+  raised by one read · can't be undone
+  Key file listed to open; only the prompt is checked
+
+  If it goes in as is: the key goes to the model provider.
+
+  c asks: Is the key file meant to be opened?
+
+   a  accept   f  fix it   c  ask the author
+
+  ▾ checkout/address.ts:21
+▌  21 +│ line 21
+  ↓ 4 more rows · J and K scroll
+  ▸ checkout/address.ts:61
+  ▸ checkout/address.ts:101

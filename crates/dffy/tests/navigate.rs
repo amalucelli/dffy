@@ -8,6 +8,8 @@
     reason = "fixture helpers fail the test at the step that broke"
 )]
 
+mod common;
+
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -73,7 +75,7 @@ struct Helper {
 
 impl Helper {
     fn start(dir: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_dffy"))
+        let mut child = common::dffy()
             .arg("__navigate")
             .current_dir(dir)
             .stdin(Stdio::piped())

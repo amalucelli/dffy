@@ -400,6 +400,7 @@ fn hands_over(app: &mut App) -> Option<String> {
                 started: Ok(format!("sent the thread to {name}{told_apart}")),
                 left: None,
                 unmarked: None,
+                reached: None,
             });
             Some(name)
         }
@@ -857,7 +858,10 @@ fn the_panels_first_row_sends_the_open_threads() {
     key(&mut app, 'j');
     press(&mut app, Key::Enter);
     let handed = app.take_handoff().map(|h| h.what);
-    assert_eq!(handed, Some(Handed::Open { count: 4, left: 0 }));
+    assert!(
+        matches!(&handed, Some(Handed::Open { roots, left: 0 }) if roots.len() == 4),
+        "{handed:?}"
+    );
 }
 
 /// The command panel, as it's open, and the menu say where both actions

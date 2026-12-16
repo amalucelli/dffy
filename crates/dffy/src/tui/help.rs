@@ -67,10 +67,17 @@ enum Section {
     Thread,
     Conflict,
     Peek,
+    Overview,
 }
 
 impl Section {
-    const TITLED: [Self; 4] = [Self::Tree, Self::Thread, Self::Conflict, Self::Peek];
+    const TITLED: [Self; 5] = [
+        Self::Tree,
+        Self::Thread,
+        Self::Conflict,
+        Self::Peek,
+        Self::Overview,
+    ];
 
     fn title(self) -> &'static str {
         match self {
@@ -79,13 +86,15 @@ impl Section {
             Self::Thread => "on a thread",
             Self::Conflict => "in a conflict",
             Self::Peek => "in a peek",
+            Self::Overview => "on the overview",
         }
     }
 }
 
 /// An action's row: in its group's tab, or for keys from the tree's own
 /// table, in the Files tab's tree group; a thread's keys in a group of
-/// their own in the Review tab, and a conflict's in the Git tab.
+/// their own in the Review tab, a conflict's in the Git tab and the
+/// overview's in the General tab.
 struct Row {
     action: Action,
     tab: usize,
@@ -123,6 +132,7 @@ fn rows(keys: &Keys) -> Vec<Row> {
         Section::Thread,
         Section::Conflict,
         Section::Peek,
+        Section::Overview,
     ];
     let mut rows: Vec<Row> = Action::ALL
         .iter()
@@ -134,6 +144,7 @@ fn rows(keys: &Keys) -> Vec<Row> {
                     Section::Thread => Box::new(keys.thread_chords(action)),
                     Section::Conflict => Box::new(keys.conflict_chords(action)),
                     Section::Peek => Box::new(keys.peek_chords(action)),
+                    Section::Overview => Box::new(keys.overview_chords(action)),
                 };
                 let first = chords.next()?;
                 Some(Row {
@@ -142,6 +153,7 @@ fn rows(keys: &Keys) -> Vec<Row> {
                         Section::Main => action.group().tab(),
                         Section::Tree => Tab::Files,
                         Section::Thread => Tab::Review,
+                        Section::Overview => Tab::General,
                         Section::Conflict => Tab::Git,
                         Section::Peek => Tab::Move,
                     }),

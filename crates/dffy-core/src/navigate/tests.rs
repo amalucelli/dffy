@@ -738,7 +738,7 @@ fn a_call_is_the_name_before_its_arguments() {
     let call = |line: &str, name: &str| {
         let at = line.find(name).expect("the name");
         let bytes = line.as_bytes();
-        references::calls(&bytes[..at], &bytes[at + name.len()..])
+        calls(&bytes[..at], &bytes[at + name.len()..])
     };
     assert!(call("x = frob(1);", "frob"));
     assert!(call("\treturn frob (1);", "frob"));

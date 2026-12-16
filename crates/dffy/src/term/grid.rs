@@ -145,11 +145,12 @@ impl Grid {
         end: usize,
         f: impl Fn(Style) -> Style,
     ) {
-        if y >= self.height {
+        let end = end.min(self.width);
+        if y >= self.height || x >= end {
             return;
         }
         let row = y * self.width;
-        for cell in &mut self.cells[row + x.min(self.width)..row + end.min(self.width)] {
+        for cell in &mut self.cells[row + x..row + end] {
             cell.style = f(cell.style);
         }
     }

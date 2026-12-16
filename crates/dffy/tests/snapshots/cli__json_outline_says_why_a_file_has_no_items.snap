@@ -1,0 +1,10 @@
+---
+source: crates/dffy/tests/cli.rs
+expression: outlines
+---
+{"type":"file","path":"big.rs" "outline":{"group":"code","unlisted":"too_large","parse_errors":[],"items":[],"outside":[]},"hunks":null}
+{"type":"file","path":"broken.rs" "outline":{"group":"code","unlisted":null,"parse_errors":["new"],"items":[],"outside":[{"side":"new","start":2,"end":2}]},"hunks":null}
+{"type":"file","path":"logo.bin" "outline":{"group":"other","unlisted":"binary","parse_errors":[],"items":[],"outside":[]},"hunks":null}
+{"type":"file","path":"mode.rs" "outline":{"group":"code","unlisted":null,"parse_errors":[],"items":[],"outside":[]},"hunks":null}
+{"type":"file","path":"notes.txt" "outline":{"group":"other","unlisted":"unsupported_language","parse_errors":[],"items":[],"outside":[]},"hunks":null}
+{"type":"file","path":"secret.rs" "outline":{"group":"code","unlisted":"unreadable","parse_errors":[],"items":[],"outside":[]},"hunks":null}

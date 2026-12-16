@@ -41,10 +41,11 @@ $ dffy daemon status
 dffyd running  pid 2048555, up 12s, protocol v1
 build 0.1.0+c2500b15
 socket /run/user/1000/dffy/broker-v1.sock
+1 viewer and 1 listening session: viewer (pid 2048311), claude (pid 2047990)
 1 root
   /home/me/src/linux  1 subscriber  6341 watches  inotify
 $ dffy daemon stop
-stopped dffyd (pid 2048555)
+stopped dffyd (pid 2048555); 1 viewer and 1 listening session will start it again: viewer (pid 2048311), claude (pid 2047990)
 ```
 
 The first viewer or `dffy comments listen` starts dffyd, with nothing to set up. It stays while a viewer watches or is registered with the control API, or a session listens there for threads. It exits a minute after the last one leaves.
@@ -57,7 +58,16 @@ The socket is `$XDG_RUNTIME_DIR/dffy/broker-v<N>.sock`, or under `$TMPDIR/dffy-<
 
 `<N>` is the protocol version, so dffy only talks to a broker that speaks its protocol. After an upgrade, old and new brokers run side by side until the old one goes idle. If the broker can't be started or reached, or goes away, each viewer watches by itself and the status bar notes it. A viewer the broker can't keep up with is dropped and watches by itself too.
 
-`dffy daemon stop` is for debugging, or for replacing a broker left over from an older build. Viewers watching through it carry on by themselves. While a viewer is open in a working tree or a session listens, dffyd starts again within moments, because each registers or listens again and starts the `dffy` it runs. That's the program at its own path, which an upgrade in place replaced.
+`dffy daemon stop` is for debugging, or for replacing a broker left over from an older build. Viewers watching through it carry on by themselves. While a viewer is open in a working tree or a session listens, dffyd starts again within moments, because each registers or listens again and starts the `dffy` it runs. That's the program at its own path, which an upgrade in place replaced. `dffy daemon status` and `dffy daemon stop` name them: each viewer by its process id, each listening session by its agent's name and process id. A session from a dffy older than this shows without its process id.
+
+`dffy daemon stop --all` also ends the listening sessions, which exit with status 0 and don't start dffyd again ([comments.md](comments.md#listening-dffy-comments-listen)). Viewers stay open, so they still start it again:
+
+```
+$ dffy daemon stop --all
+stopped dffyd (pid 2048555) and 1 listening session: claude (pid 2047990); 1 viewer will start it again: viewer (pid 2048311)
+```
+
+A stopped session takes no more hand-overs until its agent runs `dffy comments listen` again. A session from an older dffy, which shows without its process id, doesn't know to stop: it listens again at once, and shows among those that start dffyd again. A dffyd from before `--all` can't stop sessions, and `dffy daemon stop --all` says so.
 
 So after an upgrade, stop dffyd and reopen viewers and sessions. A viewer from a dffy that doesn't register again can't be driven until it's reopened.
 

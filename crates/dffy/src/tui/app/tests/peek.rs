@@ -324,6 +324,43 @@ fn a_partial_answer_is_asked_again_once_indexed_with_the_cursor_kept() {
     assert_eq!(current, "mm/x.c", "the cursor stayed on its definition");
 }
 
+/// A module that's a file, as Rust's `mod name;` declares, is listed as the
+/// file and what it is, not as its first line: a definition there of the
+/// same name would show the same line, and read as listed twice.
+#[test]
+fn a_module_that_is_a_file_is_listed_as_the_file() {
+    let mut f = Fixture::new(160, false);
+    f.peek();
+    f.run_jobs(|j| matches!(j, Job::Navigator(_)), true);
+    f.app.draw();
+    let lookup = (f.app.jobs().into_iter())
+        .find(|j| matches!(j, Job::Lookup(_)))
+        .expect("a lookup asked for");
+    let Done::Looked {
+        id,
+        result: Ok(mut looked),
+    } = worker::run(lookup, Some(&f.repo), &f.settings)
+    else {
+        panic!("the lookup answers");
+    };
+    let first = looked.candidates[0].clone();
+    let module = navigate::Candidate {
+        kind: Some(dffy_core::highlight::DefinitionKind::Module),
+        start: 0,
+        end: 0,
+        container: None,
+        ..first
+    };
+    looked.candidates.insert(0, module);
+    looked.total += 1;
+    f.app.event(Event::Diffed(Done::Looked {
+        id,
+        result: Ok(looked),
+    }));
+    let shown = screen(&mut f.app);
+    assert!(shown.contains("1  the whole file  module"), "{shown}");
+}
+
 /// An answer from a partial index that comes after the push saying the
 /// index is complete is asked again all the same.
 #[test]
@@ -1214,6 +1251,44 @@ fn a_refresh_moving_the_searched_version_stops_the_search() {
         .map(|c| c.path.to_string())
         .collect();
     assert!(uses.contains(&"mm/z.c".to_owned()), "{uses:?}");
+}
+
+/// `K` on a definition's row in the outline peeks under it at the lines
+/// using it; on a removed one's, at those of the newer version. On other
+/// rows it's the line's names, as in the diff.
+#[test]
+fn k_on_an_outline_row_lists_its_uses() {
+    let mut f = Fixture::new(160, true);
+    f.rewrite("mm/a.c", "int a;\n");
+    f.run(|_| true);
+    f.app.show_outline();
+    f.run(|_| true);
+    let shown = |f: &Fixture| {
+        let file = f.app.doc.document.pos.file;
+        f.app.doc.document.files()[file].change().path.clone()
+    };
+    for (keys, path) in [("jljK", "mm/x.c"), ("hkkljK", "mm/a.c")] {
+        for c in keys.chars() {
+            f.key(Key::Char(c));
+        }
+        assert_eq!(f.app.pane, Pane::Diff);
+        f.run(|_| true);
+        assert_eq!(shown(&f), path);
+        assert!(f.app.doc.peek_shown(), "{path}");
+        let peek = f.app.doc.def_peek().expect("open");
+        assert!(peek.on_a_use(), "{}", f.current());
+        assert_eq!(
+            (peek.name.as_str(), peek.version.as_str()),
+            ("kmalloc_array", "working tree")
+        );
+        assert_eq!(f.current(), "mm/use.c:5", "{path}");
+        f.key(Key::Esc);
+        f.key(Key::Tab);
+    }
+    f.key(Key::Char('h'));
+    f.key(Key::Char('K'));
+    assert!(f.app.doc.def_peek().is_none());
+    assert!(f.app.navigation.names().is_some(), "{}", f.message());
 }
 
 /// A refresh whose list is shorter leaves the viewer's work valid before

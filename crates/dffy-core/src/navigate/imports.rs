@@ -18,7 +18,7 @@ use crate::git::Repo;
 /// import the other's. TypeScript, TSX and JavaScript import each other,
 /// and C++ includes headers, which are C's (`.h`), and that C++ files
 /// implement.
-pub(super) fn shares_definitions(from: &str, of: &str) -> bool {
+pub(crate) fn shares_definitions(from: &str, of: &str) -> bool {
     const FAMILIES: [&[&str]; 2] = [&["javascript", "typescript", "tsx"], &["c", "cpp"]];
     from == of
         || FAMILIES
@@ -575,7 +575,7 @@ pub(super) fn default_export(text: &[u8]) -> Option<(usize, Result<String, Defin
 /// relative or absolute path, nor one of the aliases a bundler or a
 /// `tsconfig.json` maps into the repository (`@/`, `~/`, `#`); an alias
 /// of another form is taken for a package.
-fn is_package(spec: &[u8]) -> bool {
+pub(crate) fn is_package(spec: &[u8]) -> bool {
     !(spec.starts_with(b".")
         || spec.starts_with(b"/")
         || spec.starts_with(b"@/")
@@ -603,7 +603,7 @@ fn package_name(text: &[u8]) -> Option<BString> {
 
 /// The paths of the `use` declarations of Rust source `text`, each with
 /// the name an `as` gives it.
-fn aliased_uses(text: &[u8]) -> Vec<(Vec<BString>, Option<BString>)> {
+pub(crate) fn aliased_uses(text: &[u8]) -> Vec<(Vec<BString>, Option<BString>)> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(at) = memchr::memmem::find(rest, b"use ") {
@@ -631,7 +631,7 @@ fn aliased_uses(text: &[u8]) -> Vec<(Vec<BString>, Option<BString>)> {
 
 /// Go's imports, each with its alias: `import u "p"`, the lines of an
 /// `import ( … )` block; all before the file's first declaration.
-fn go_aliased_imports(text: &[u8]) -> Vec<(Option<Vec<u8>>, &[u8])> {
+pub(crate) fn go_aliased_imports(text: &[u8]) -> Vec<(Option<Vec<u8>>, &[u8])> {
     const DECLARATIONS: &[&[u8]] = &[b"func ", b"type ", b"var ", b"const "];
     let mut out = Vec::new();
     let mut block = false;
@@ -672,7 +672,7 @@ fn go_aliased_imports(text: &[u8]) -> Vec<(Option<Vec<u8>>, &[u8])> {
 
 /// Whether a re-export indexed in the file at `path` is one: a Python
 /// module's relative imports re-export only in a package's `__init__.py`.
-pub(super) fn reexports(path: &BStr) -> bool {
+pub(crate) fn reexports(path: &BStr) -> bool {
     let name = &path[folder(path).len()..];
     !(name.ends_with(b".py") || name.ends_with(b".pyi")) || name.starts_with(b"__init__.")
 }
@@ -1220,7 +1220,7 @@ fn ancestors(path: &BStr) -> impl Iterator<Item = &[u8]> {
 /// The string literal right after each of `words` in `text`, past spaces
 /// and an opening parenthesis: `from "./x"`, `require('x')`,
 /// `@import("x.zig")`. A word counts only where it isn't part of another.
-fn quoted_after<'t>(text: &'t [u8], words: &[&[u8]]) -> Vec<&'t [u8]> {
+pub(crate) fn quoted_after<'t>(text: &'t [u8], words: &[&[u8]]) -> Vec<&'t [u8]> {
     let mut out = Vec::new();
     for word in words {
         for at in memchr::memmem::find_iter(text, word) {
@@ -1267,7 +1267,7 @@ fn reexported_from(text: &[u8]) -> Vec<&[u8]> {
 /// The script statement at the start of `rest`: to its `;`, or to the next
 /// line starting an `import` or an `export` when it has none, or
 /// [`STATEMENT_BYTES`].
-fn statement(rest: &[u8]) -> &[u8] {
+pub(crate) fn statement(rest: &[u8]) -> &[u8] {
     let mut rest = &rest[..rest.len().min(STATEMENT_BYTES)];
     for stop in [&b";"[..], b"\nimport", b"\nexport"] {
         if let Some(end) = memchr::memmem::find(rest, stop) {

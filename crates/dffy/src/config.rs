@@ -9,7 +9,7 @@ use clap::ValueEnum;
 use dffy_core::diff::Whitespace;
 
 use crate::keys::{self, Keys};
-use crate::plugin::{Renderers, Review};
+use crate::plugin::{Renderers, Review, agent};
 use crate::render::{Canvas, escape_lines};
 use crate::theme::Role;
 
@@ -316,6 +316,21 @@ pub(crate) const KEYS: &[Key] = &[
         default: "",
     },
     Key {
+        name: "agent-model",
+        doc: "Experimental: the model the agent plugin has Claude Code, Codex or Pi use when asked, as that agent's own --model takes it (sonnet), handed to it unread. Empty leaves it to the agent. A smaller model is faster and costs less. The question before an agent reads a change says which. A command of your own in agent, and Fix with agent, don't take it.",
+        default: "",
+    },
+    Key {
+        name: "agent-effort",
+        doc: "Experimental: how hard the agent plugin has that model think, in the agent's own word for it (low, medium, high), as agent-model is handed over. Empty leaves it to the agent.",
+        default: "",
+    },
+    Key {
+        name: "keep-prompts",
+        doc: "Keep what you ask your coding agent for, when its hooks hand dffy your prompts as dffy's Claude Code plugin does, to show beside the changes it makes: in the git directory, on this machine only, for 30 days at most. false keeps no new prompt and shows none. `dffy asked` lists those kept, and `dffy asked rm --all` deletes them. See docs/asked.md.",
+        default: "true",
+    },
+    Key {
         name: "watch",
         doc: "Start the viewer in watch mode, refreshing as files, the index or refs change; `w` toggles it. With nothing to show, a watching viewer opens and waits for changes instead of printing that there are none.",
         default: "false",
@@ -410,8 +425,8 @@ pub(crate) struct Config {
     pub render: Renderers,
     pub rendered: bool,
     pub review: Review,
-    /// Handed to the agent plugin unread.
-    pub agent: Option<String>,
+    pub agent: agent::Settings,
+    pub keep_prompts: bool,
     pub watch: bool,
     pub tree: TreeMode,
     /// `None` follows the terminal's width.
@@ -458,7 +473,8 @@ impl Default for Config {
             render: Renderers::default(),
             rendered: false,
             review: Review::Auto,
-            agent: None,
+            agent: agent::Settings::default(),
+            keep_prompts: true,
             watch: false,
             tree: TreeMode::Auto,
             tree_width: None,
@@ -531,7 +547,10 @@ impl Config {
             "render" => self.render = Renderers::parse(value)?,
             "rendered" => self.rendered = boolean(value)?,
             "review" => self.review = value.parse()?,
-            "agent" => self.agent = Some(value.to_owned()).filter(|v| !v.is_empty()),
+            "agent" => self.agent.agent = given(value),
+            "agent-model" => self.agent.model = given(value),
+            "agent-effort" => self.agent.effort = given(value),
+            "keep-prompts" => self.keep_prompts = boolean(value)?,
             "watch" => self.watch = boolean(value)?,
             "tree" => self.tree = choice(value)?,
             "tree-width" => {
@@ -580,7 +599,10 @@ impl Config {
             "render" => self.render.to_string(),
             "rendered" => self.rendered.to_string(),
             "review" => self.review.to_string(),
-            "agent" => self.agent.clone().unwrap_or_default(),
+            "agent" => self.agent.agent.clone().unwrap_or_default(),
+            "agent-model" => self.agent.model.clone().unwrap_or_default(),
+            "agent-effort" => self.agent.effort.clone().unwrap_or_default(),
+            "keep-prompts" => self.keep_prompts.to_string(),
             "watch" => self.watch.to_string(),
             "tree" => choice_name(&self.tree),
             "tree-width" => self
@@ -710,6 +732,11 @@ pub(crate) fn render_defaults(c: &mut Canvas) {
     }
     c.end_line();
     keys::render_defaults(c);
+}
+
+/// `value`, unless it's empty.
+fn given(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 fn choice<T: ValueEnum>(value: &str) -> Result<T, String> {

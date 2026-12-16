@@ -64,6 +64,4 @@ fn front_matter_comments_and_a_missing_final_newline() {
 fn labels_lose_quotes_and_break_at_br() {
     assert_eq!(clean(" \"a<br/>b\" "), "a\nb");
     assert_eq!(clean("`md`"), "md");
-    assert_eq!(wrap("one two three", 7), ["one two", "three"]);
-    assert_eq!(wrap("a\nbb", 9), ["a", "bb"]);
 }

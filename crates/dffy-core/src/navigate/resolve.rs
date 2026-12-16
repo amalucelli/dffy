@@ -153,16 +153,12 @@ impl Navigator {
         // Each candidate's file is read: fine for a handful, not for the
         // thousands a common kernel name has.
         const READ: usize = 16;
-        const MARKERS: &[&[u8]] = &[b"Code generated", b"@generated", b"DO NOT EDIT"];
         if candidates.len() > READ {
             return;
         }
         let generated = |c: &Candidate| {
             let text = self.find(&c.path).and_then(|l| self.text(repo, l));
-            let top = text.as_deref().map_or(&[][..], |t| &t[..t.len().min(1024)]);
-            MARKERS
-                .iter()
-                .any(|m| memchr::memmem::find(top, m).is_some())
+            text.is_some_and(|text| says_generated(&text))
         };
         let mut keyed: Vec<(bool, Candidate)> = (candidates.drain(..))
             .map(|c| (kept_out(c.path.as_ref()) || generated(&c), c))
@@ -719,51 +715,217 @@ impl Navigator {
     }
 }
 
-/// Whether `path` is vendored or generated code, by its folders (a
-/// `vendor/`, a `third_party/`, a `node_modules/`) or its name (Protocol
-/// Buffers' and other generators').
-pub(super) fn kept_out(path: &BStr) -> bool {
-    const FOLDERS: &[&[u8]] = &[b"vendor/", b"third_party/", b"node_modules/"];
-    const NAMES: &[&[u8]] = &[
-        b"_pb2.py",
-        b"_pb2_grpc.py",
-        b".pb.go",
-        b".pb.cc",
-        b".pb.h",
-        b"_generated.go",
-        b".generated.ts",
-        b".g.dart",
-    ];
+/// Whether `path` is vendored or generated, by the names that the tools that
+/// write such files give them.
+pub(crate) fn kept_out(path: &BStr) -> bool {
     let dir = super::folder(path);
     let name = &path[dir.len()..];
-    (dir.split_inclusive(|&b| b == b'/')).any(|c| FOLDERS.contains(&c))
-        || NAMES.iter().any(|n| name.ends_with(n))
-        || name.starts_with(b"zz_generated")
+    is_generated_name(name) || is_lock_name(name) || is_vendored_folder(dir)
 }
 
-/// Whether `path` is a test's: in a test folder, or named as one.
-pub(super) fn is_test(path: &BStr) -> bool {
-    const FOLDERS: &[&[u8]] = &[
-        b"test",
-        b"tests",
-        b"testing",
-        b"testdata",
-        b"__tests__",
-        b"spec",
-        b"selftests",
+/// Whether the file `name` is named as the generator that writes it names
+/// its output.
+fn is_generated_name(name: &[u8]) -> bool {
+    let Some(dot) = name.rfind_byte(b'.') else {
+        return false;
+    };
+    let (base, extension) = (&name[..dot], &name[dot + 1..]);
+    match extension {
+        // insta's snapshots and syrupy's.
+        b"snap" | b"ambr" => true,
+        // protoc's, Kubernetes' code-generator's and FlatBuffers' flatc's.
+        b"go" => base.ends_with(b".pb") || base.starts_with(b"zz_generated"),
+        b"cc" => base.ends_with(b".pb"),
+        b"h" => base.ends_with(b".pb") || base.ends_with(b"_generated"),
+        b"rs" => base.ends_with(b"_generated"),
+        b"py" => base.ends_with(b"_pb2") || base.ends_with(b"_pb2_grpc"),
+        b"pyi" => base.ends_with(b"_pb2"),
+        // Dart's build_runner, and C#'s XAML compiler and form designer.
+        b"dart" => base.ends_with(b".g"),
+        b"cs" => base.ends_with(b".g") || base.ends_with(b".designer"),
+        // Minified bundles carry no marker, and reading every script's
+        // lines to tell would cost each lookup.
+        b"js" | b"css" => base.ends_with(b".min"),
+        // GitHub Agentic Workflows' compiled workflows.
+        b"yml" => base.ends_with(b".lock"),
+        _ => false,
+    }
+}
+
+/// Whether `path` is in a folder of other projects' code, or of snapshots.
+pub(crate) fn is_vendored(path: &BStr) -> bool {
+    is_vendored_folder(super::folder(path))
+}
+
+/// [`is_vendored`] of a path's folder, `dir`: what Go modules, Bundler and
+/// Composer vendor, npm's packages, and Jest's snapshots. `third_party` is
+/// no tool's, but where Bazel's and Chromium's guides keep others' code,
+/// which nothing else tells.
+fn is_vendored_folder(dir: &[u8]) -> bool {
+    (dir.split(|&b| b == b'/')).any(|segment| {
+        matches!(
+            segment,
+            b"vendor" | b"third_party" | b"node_modules" | b"__snapshots__"
+        )
+    })
+}
+
+/// Whether `path` is a package manager's lock file.
+pub(crate) fn is_lock(path: &BStr) -> bool {
+    is_lock_name(&path[super::folder(path).len()..])
+}
+
+/// [`is_lock`] of a file called `name`: the names package managers write
+/// theirs under.
+fn is_lock_name(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"Cargo.lock"
+            | b"Gemfile.lock"
+            | b"Package.resolved"
+            | b"Pipfile.lock"
+            | b"Podfile.lock"
+            | b".terraform.lock.hcl"
+            | b"bun.lockb"
+            | b"composer.lock"
+            | b"deno.lock"
+            | b"flake.lock"
+            | b"go.sum"
+            | b"go.work.sum"
+            | b"mix.lock"
+            | b"npm-shrinkwrap.json"
+            | b"package-lock.json"
+            | b"packages.lock.json"
+            | b"pnpm-lock.yaml"
+            | b"poetry.lock"
+            | b"pubspec.lock"
+            | b"uv.lock"
+            | b"yarn.lock"
+    )
+}
+
+/// Whether the file `text` says that a program wrote it, as generators have
+/// theirs say in a comment at the top.
+pub(crate) fn says_generated(text: &[u8]) -> bool {
+    const OPENS: &[&[u8]] = &[
+        b"//", b"/*", b"*", b"#", b"--", b"<!--", b";", b"%", b"\"\"\"",
     ];
+    const LINES: usize = 20;
+    // Go's generators say it in these words, below a license too.
+    const GO: &[u8] = b"// Code generated ";
+    let go = |line: &[u8]| line.starts_with(GO) && line.trim_ascii_end().ends_with(b"DO NOT EDIT.");
+    let head = &text[..text.len().min(4096)];
+    if memchr::memmem::find(head, GO).is_some() && head.lines().take(3 * LINES).any(go) {
+        return true;
+    }
+    let top = &text[..text.len().min(2048)];
+    let end = memchr::memchr_iter(b'\n', top).nth(LINES - 1);
+    let top = &top[..end.unwrap_or(top.len())];
+    // The rest has the word too, as few files do.
+    if !has_word(top, b"generated") {
+        return false;
+    }
+    let (mut generated, mut untouched) = (false, false);
+    for line in top.lines() {
+        let line = line.trim_ascii();
+        if !OPENS.iter().any(|opens| line.starts_with(opens)) {
+            continue;
+        }
+        // One that tells of the marker quotes it.
+        if line.contains(&b'`') {
+            continue;
+        }
+        if let Some(at) = line.find(b"@generated") {
+            let before = at.checked_sub(1).map(|before| line[before]);
+            let after = line.get(at + b"@generated".len());
+            let part = |b: Option<&u8>| b.is_some_and(|b| !b.is_ascii_whitespace());
+            if before.is_none_or(|b| b.is_ascii_whitespace() || b == b'*' || b == b'/')
+                && (!part(after) || after == Some(&b'*'))
+            {
+                return true;
+            }
+        }
+        generated |= has_word(line, b"generated");
+        untouched |= has_word(line, b"do not edit") || has_word(line, b"do not modify");
+        if generated && untouched {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `text` has `word`, whatever the case of either.
+fn has_word(text: &[u8], word: &[u8]) -> bool {
+    let first = word[0];
+    memchr::memchr2_iter(first.to_ascii_lowercase(), first.to_ascii_uppercase(), text).any(|at| {
+        (text.get(at..at + word.len())).is_some_and(|found| found.eq_ignore_ascii_case(word))
+    })
+}
+
+/// Whether `path` is a test's, a test's data or a benchmark's, by where the
+/// tool that runs them looks for them:
+///
+/// - Go: `_test.go`, and `testdata`, which the go tool leaves out.
+/// - Cargo, pytest and `PHPUnit`: a `tests` folder, and Cargo's `benches`.
+/// - Maven and Gradle: `src/test`, in a `test` folder. Surefire: `*Test`,
+///   `Test*`, `*Tests` and `*TestCase` of Java, Kotlin, Scala and Groovy.
+///   `PHPUnit`: `*Test.php`.
+/// - Jest and Vitest: `__tests__`, and `.test.` and `.spec.` scripts, with
+///   Vitest's type tests, `.test-d.`. Deno: `*_test` and `test` scripts.
+/// - pytest: `test_*.py`, `*_test.py` and `conftest.py`.
+/// - `RSpec`: `spec`, and `*_spec.rb`. Rails and Minitest, Mix, Dart's test
+///   package and Mocha: a `test` folder, and `*_test` of their languages.
+/// - `SwiftPM`: `Tests`. The Linux kernel's kselftest: `selftests`.
+/// - C and C++: `*_test` and `*_unittest`, googletest's custom, as no tool
+///   says where they go.
+///
+/// Rust's `tests.rs` is the module that a parent's `#[cfg(test)] mod
+/// tests;` names, which only the parent's text says: it's taken by its name.
+pub(crate) fn is_test(path: &BStr) -> bool {
     let dir = super::folder(path);
     let name = &path[dir.len()..];
-    let stem = name.split(|&b| b == b'.').next().unwrap_or(name);
-    let named = name
-        .split(|&b| b == b'.')
-        .skip(1)
-        .any(|part| part == b"test" || part == b"spec")
-        || [&b"_test"[..], b"_spec", b"Test", b"Tests"]
-            .iter()
-            .any(|s| stem.ends_with(s))
-        || stem.starts_with(b"test_");
-    named || dir.split(|&b| b == b'/').any(|c| FOLDERS.contains(&c))
+    let (stem, extension) = name.rsplit_once_str(".").unwrap_or((name, b""));
+    let script = matches!(
+        extension,
+        b"js" | b"jsx" | b"ts" | b"tsx" | b"mjs" | b"cjs" | b"mts" | b"cts"
+    );
+    let jvm = matches!(extension, b"java" | b"kt" | b"scala" | b"groovy");
+    let named = match extension {
+        b"go" | b"exs" | b"dart" => stem.ends_with(b"_test"),
+        b"py" => stem.starts_with(b"test_") || stem.ends_with(b"_test") || stem == b"conftest",
+        b"rb" => stem.ends_with(b"_spec") || stem.ends_with(b"_test"),
+        // No tool places C's and C++'s, and googletest's sit beside the code
+        // they test under this name.
+        b"c" | b"cc" | b"cpp" => stem.ends_with(b"_test") || stem.ends_with(b"_unittest"),
+        b"php" => stem.ends_with(b"Test"),
+        b"rs" => name == b"tests.rs",
+        _ if script => {
+            let deno = stem.ends_with(b"_test") || stem == b"test";
+            deno || (stem.split(|&b| b == b'.').skip(1))
+                .any(|part| matches!(part, b"test" | b"spec" | b"test-d" | b"spec-d"))
+        }
+        _ if jvm => {
+            stem.ends_with(b"Test")
+                || stem.ends_with(b"Tests")
+                || stem.ends_with(b"TestCase")
+                || stem.starts_with(b"Test")
+        }
+        _ => false,
+    };
+    named
+        || (dir.split(|&b| b == b'/')).any(|segment| {
+            matches!(
+                segment,
+                b"test"
+                    | b"tests"
+                    | b"testdata"
+                    | b"__tests__"
+                    | b"spec"
+                    | b"benches"
+                    | b"Tests"
+                    | b"selftests"
+            )
+        })
 }
 
 /// Puts `pinned` first among `candidates`, in place of a candidate of the

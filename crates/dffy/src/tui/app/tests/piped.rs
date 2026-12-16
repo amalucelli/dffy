@@ -77,6 +77,19 @@ fn a_piped_diff_has_no_file_view() {
     assert_eq!(app.pending_remembered(), []);
 }
 
+/// Without whole files there's no overview and no outline: `:` says so and
+/// nothing changes.
+#[test]
+fn a_piped_diff_has_no_overview() {
+    let mut app = piped_app(LOG, 120, 24);
+    let before = app.pane;
+    key(&mut app, ':');
+    let said = status(&mut app);
+    assert!(said.contains("the overview needs whole files"), "{said}");
+    assert!(!app.overview_shown() && !app.tree.outlined());
+    assert_eq!(app.pane, before);
+}
+
 /// The control API's `view/open` of a path a piped diff doesn't have is
 /// `not_found`: there are no other files to open whole.
 #[test]

@@ -149,7 +149,7 @@ Code and paths never reach the terminal raw. Control characters show in caret no
 | `tab` | The keys, between the left panel and the diff |
 | `esc` | One step back: closes a panel, ends a search or filter, cancels a selection, leaves a thread or the left panel |
 
-`t` shows or hides the left panel ([The file tree](#the-file-tree)). `e` opens `$VISUAL` or `$EDITOR` at the line last tapped, else at the top line. `q` quits.
+`t` shows or hides the left panel ([The file tree](#the-file-tree)). `:` shows the change as a whole ([The overview](#the-overview)), and again turns the tree into its functions and types ([The outline](#the-outline)). `` ` `` has an agent sort those into groups ([Groups by an agent](#groups-by-an-agent)), and `R` in the overview has one read the change ([Decisions by an agent](#decisions-by-an-agent)). `e` opens `$VISUAL` or `$EDITOR` at the line last tapped, else at the top line. `q` quits.
 
 ### Jumping back
 
@@ -167,6 +167,7 @@ Each jump keeps the place it leaves: the file and the line at the top of the scr
 - A place whose file isn't shown any more, such as a file opened outside the diff and closed since, or whose version is another one now, is skipped and counted: `skipped 1 no longer shown`.
 - A place is its file's path and version, so it holds when the diff's list is read again.
 - The last 100 places are kept. A commit's page and the conversation have no path, so jumps from them aren't kept.
+- After [the overview](#the-overview) opened something, `backspace` goes back over the jumps made since and then to the overview. In the outline's panel it goes there at once.
 - The command panel lists `Back` and `Forward` under Go while there's somewhere to go.
 
 A jump that lands on a line marks it: the row is in the theme's `landed` style with `❯` in its gutter, on every row of a wrapped line. A definition, a use and a `view/open` line show a quarter of the screen down, with the lines before it above. Back and forward show the screen as it was. They mark the line that was marked when you left, else the top line. The mark stays until the view moves: a key that scrolls or goes elsewhere, a click or the wheel, or the next jump.
@@ -191,7 +192,7 @@ The peek hangs under the line, as a comment thread does. It has the keys until y
 Its top edge reads `kmalloc_array · 3 definitions · include/linux/slab.h:612 · v6.1`, with `changed in this diff` when this diff changes the definition's lines.
 
 - The left side shows the code of the line the cursor is on, highlighted: a few lines above it and the rest of the body below.
-- The right side lists the name's definitions, grouped by file, each with its line. Below them are the lines using it ([References](#references)).
+- The right side lists the name's definitions, grouped by file, each with its line, and a module that's a file, as Rust's `mod name;` declares, as `the whole file  module`. Below them are the lines using it ([References](#references)).
 - On a narrow screen the list goes above the code.
 
 Each group shows as soon as what it holds is known, and fills in as more comes. The cursor stays where it is. When you ask from the line defining the name, the peek opens on its uses.
@@ -227,7 +228,7 @@ Within each of these, the first rule that tells two definitions apart decides:
 
 1. Vendored and generated code comes last: code in a `vendor/`, `third_party/` or `node_modules/` folder, a Protocol Buffers file, or a file marked `Code generated`, `@generated` or `DO NOT EDIT` at its top.
 2. A member of a type the file names comes first.
-3. A test's definition comes after other code, unless the asking file is a test's.
+3. A test's, a fixture's or a benchmark's definition comes after other code, unless the asking file is one.
 4. The asking file's own package comes before another, by the manifest nearest above it (`Cargo.toml`, `go.mod`, `package.json`, `pyproject.toml`, …).
 
 #### Imports
@@ -443,7 +444,7 @@ The box's heading says what it writes, where, what `enter` does, then the other 
 
 A paste goes in whole, its line breaks kept. On macOS, `option` is `alt` when the terminal sends it so (Ghostty's `macos-option-as-alt`, iTerm2's "Esc+"). Ghostty sends `ctrl+u` for `cmd+backspace`, `ctrl+a` for `cmd+left` and `ctrl+e` for `cmd+right`.
 
-`enter` saves the comment. A new one leaves the keys to the diff with `comment saved · m goes to it`, and `m` right after focuses it. A reply, an edit or a comment that asks an agent keeps its thread focused, where `esc` stops the ask. An empty box saves nothing, and a comment edited down to nothing is deleted.
+`enter` saves the comment. A new one leaves the keys to the diff with `comment saved · m goes to it`, and `m` right after focuses it. A reply, an edit or a comment that asks an agent keeps its thread focused, where `ctrl+x` stops the ask. An empty box saves nothing, and a comment edited down to nothing is deleted.
 
 `esc` keeps the text too, so leaving the box never loses it. A new comment kept this way stays focused, with `draft kept · d d deletes`. A signal to stop (`SIGTERM`, `SIGHUP`) saves the box's text, as `ctrl+c` does. When a save fails, the box stays open with the text and says why. A second `esc` discards it.
 
@@ -518,7 +519,7 @@ A mention stays private. On a host, `@claude` would mention whoever has that nam
 
 ### While it runs
 
-The status bar says `asking claude… thinking…`, with what the agent is doing. On the focused thread it adds `esc stops it`, and `esc` there stops that ask and the agent with everything it started. With nothing else to back out of, the status bar says `esc stops all asks`, and `esc` stops every ask running. Quitting stops them too. One ask runs per thread at a time.
+The status bar says `asking claude… thinking…`, with what the agent is doing. On its thread, focused or selected in the comments panel, it adds `ctrl+x stops it`, and `ctrl+x` (`stop_agent`) there stops that ask and the agent with everything it started. `esc` leaves the thread as it does with no ask, and the ask goes on: `esc` never stops one. In the diff away from a thread, while no agent reads the change or sorts the outline, the status bar says `ctrl+x stops all asks`, and `ctrl+x` there stops every ask running. Quitting stops them too. One ask runs per thread at a time.
 
 While a post runs, an answer waits to be written until the post ends, since the review plugin is writing what it posted to the comments file.
 
@@ -607,7 +608,7 @@ Address the open dffy review threads: run dffy comments prompt --open, change on
 
 When the threads are in another comments file than the local review's, the line names the file in both commands: `dffy --comments <file> comments`. [comments.md](comments.md#as-a-prompt-dffy-comments-prompt) has the prompt.
 
-Yours are the open threads you started or replied in. While you have some, the command panel's Here offers to send them, except with lines selected or in a conflict. Its row, run with `enter` or its key `^` (`send_open_threads`), sends at once.
+Yours are the open threads you started or replied in, but for your notes and questions on the overview's [decisions](#decisions-by-an-agent), which ask for no change. While you have some, the command panel's Here offers to send them, except with lines selected or in a conflict. Its row, run with `enter` or its key `^` (`send_open_threads`), sends at once.
 
 The agent reads one comments file. On a review with your branch drafts beside it, that's the file with more of yours. When both have as many, it's the one new threads go to.
 
@@ -811,6 +812,236 @@ Untracked files sit in their folders among the changed ones, in path order, with
 
 In the tree, `enter` or `l` opens, `h` collapses, and `u` goes to the parent folder. `v` marks a file viewed, which dims it, `x` closes a file opened outside the diff, and `+`/`-` resize the tree. The tree follows the diff as you move between files.
 
+### The overview
+
+`:` shows the change as a whole, on a page in place of the tree and the diff, for you to decide whether it can go in. `:` again goes to [the outline](#the-outline), and again to the files. `esc` or `q` goes back to where you were. The command panel's Overview (`2`) goes to the page from anywhere, and back to the files from it.
+
+At the top is whether it can go in, in a word:
+
+| It says | When |
+|---|---|
+| `NOT READ YET` | No agent read the change. `R`, which has one read it, is beside it. |
+| `READING` | [An agent reads it](#decisions-by-an-agent). |
+| `HOLD` | Something is left to decide. |
+| `FAILING` | A check of the review's CI fails. |
+| `READY` | An agent had in its prompt or opened every file but docs, lock files and binary ones, nothing is left to decide, to fix or to be answered, the review's CI passes, and its host doesn't say that it can't be merged, unless all it waits for is your approval, which the page says then ([all it takes](plugins.md#summing-up-a-change)). |
+| `YOUR CALL` | Nothing is left to decide, but dffy can't say that it's ready. Beside the list is why, such as that no CI ran on it: uncommitted changes, a branch with no review, or a host that reports none. |
+| `OUT OF DATE` | The review shown has newer commits on its host than the code shown, as [its plugin pushed](#keeping-up): `PR #7 has 3 new commits · p updates`. The count is there when git can tell, as of commits already in the clone, and else it says `new commits`. It stands in for any of the others but `READING`, and the rest of the page stays as it was. `p` updates the review. Nothing updates it on its own. Your changes, as plain `dffy` shows them on a branch's review, are never out of date. |
+
+At the right of it is what the review's CI says, how many files the agent had whole in its prompt apart from how many more it opened (`146 files in the prompt · 31 more opened`, and `3 not read` for those it neither had nor opened), and what it wasn't to read (`2 docs left out`). That a file was in the prompt doesn't say that it was read. Right under it is what went wrong with the last run, if something did: why it failed, what it said that dffy couldn't read, or that dffy-agent is older than dffy. Under it is what the change is: the agent's sentence, or else a review's title or a commit's message.
+
+Before an agent reads it, the list has four groups:
+
+- `SURE` is what dffy can tell from the change itself, such as a table dropped or a dependency added, what the review's CI says unless the headline shows it, and the size.
+- `NEW POWERS` is what the code can do now that dffy is sure of too: a host it talks to, a program it runs, files it deletes, a safety check it turns off, a key that's written out. What no other code in the repository does comes first, and says so: `talks to api.example.com, a first here`.
+- `WORTH A LOOK` is what may be nothing, such as tests that look removed, errors thrown away or places that can crash. The same thing can be sure in one language and worth a look in another.
+- `NOT KNOWN` is what only someone who reads it can say, and the files dffy couldn't read. With no CI on a review's host, it says `whether it works: no CI ran on this`.
+
+Each fact comes from what the files say, their syntax and the rules of the languages and tools they're for, never from a word in a name. `Dependencies` is a package manager's manifest or lock file, by the name the tool reads, such as `Cargo.toml` or `package-lock.json`. A table dropped, changed or added, and rows deleted, are the statements of SQL that a migration tool runs, by where the tool keeps it or what it says at its top: golang-migrate's `*.up.sql`, Flyway's `V1__*.sql`, Prisma's `migrations/*/migration.sql`, Diesel's `migrations/*/up.sql`, sqlx's `migrations/<version>_*.sql`, and goose's, dbmate's, sql-migrate's and Liquibase's markers. Other SQL, such as a test's seed, says nothing of a database. A test is where the tool that runs it looks for it, such as Go's `_test.go`, Jest's `.test.` and `__tests__`, pytest's `test_*.py`, Cargo's `tests` and RSpec's `spec`. Generated code is what says so at its top, as Go's `// Code generated … DO NOT EDIT.` and `@generated` do, or what a generator names as its own, such as protoc's `.pb.go`, and vendored code is under `vendor` or `node_modules`. A few are taken by a name no tool defines, as nothing else tells them: Rust's `tests.rs`, the module of a parent's `#[cfg(test)] mod tests;`, C and C++'s `*_test` and `*_unittest`, googletest's custom, `third_party`, where Bazel's and Chromium's guides keep others' code, and minified `.min.js` and `.min.css`.
+
+`Contract` is what pins what others rely on, a line with its files: `Contract  2 files  api/store.proto, …/agent-protocol/messages.json`. Each file counts at the first line that changes:
+
+- A description in a format made for one: a `.proto`, a `.thrift`, an Avro `.avsc`, a GraphQL file that defines types, and JSON or YAML whose top has an `openapi`, `swagger` or `asyncapi` key that gives the format's version, or a `$schema` that's JSON Schema's. Not one under `vendor`, `node_modules` or `third_party`, nor where tests are kept.
+- JSON or JSON Lines kept where tests are, that a test reads: a file with tests names it by its path, as `fixtures/messages.json`.
+- What other packages see of one, by its language's rules. Lines with `pub` at the top of a Rust crate's `src/lib.rs`, or of the root of a module it declares `pub mod`, and what a `pub use` lists. Lines with `export` in a file that a JavaScript package's `package.json` names as its `main`, `module`, `types` or `exports`, where that file is in the repository rather than built. A Rust or JavaScript package counts unless its manifest says `publish = false` or `"private": true`. Go's capitalized names don't count: most packages that see them are the same program's.
+
+It's worth a look, as an example's and a test's descriptions are descriptions too, and nothing in them says whose they are. What a test reads and what Rust and JavaScript packages export are known once all the code is read.
+
+`Untested` under `WORTH A LOOK` counts the new or changed functions that no test names, of all the tests in the repository, inline Rust test modules among them: `3 new functions no test calls directly`, each its own place. Left out are tests, Cargo's examples, `main`, functions of one line, what runs without being named, such as a trait's methods, and a function that a test reaches only through code of its own file. It's known once all the code is read. They're in the order to look at them: those that other files' changed code uses first, then those with a new power in them, then the longest. The details list the first 5 under the line, each by name with its file and line, for `enter` to open, and how many more there are: `… and 198 more`.
+
+With a line of the first three selected, every place it counts is beside it, with the code of one. `l` goes into those, `j` and `k` through them, and `h` back out.
+
+Once an agent did, the list has [what there is to decide](#decisions-by-an-agent) first, and under it the four groups, which `j` goes into from the last decision. Where the list has no room for all of them, they're one line, `▸ what dffy is sure of: 9 facts`, with what of them is bad news under it, such as tests removed or skipped, checks turned off and keys written out. `enter` or a click opens it, and `h` closes it. When it raised nothing, the list says that it read it, how often, and what it had in its prompt and opened (`claude read it twice · nothing raised`, then `146 files in the prompt · 31 more opened`), which the headline doesn't say then, and under that the four groups as before it read it. Beside the decision selected is its code as the diff shows it, with the lines that change marked. With nothing selected, at the top, the map is there. `esc` on a decision or a fact selects the top again, as `k` from the first decision does, and the decision's keys say so: `esc map`. A screen that isn't wide has the two one above the other, and one that's small too shows the list alone: `l` opens the code, and `h` goes back.
+
+| Key | Does |
+|---|---|
+| `j` `k` | Go through the list: the decisions, then what dffy is sure of |
+| `a` | Accept the decision, or not any more |
+| `f` | Have it fixed: it becomes a thread for your agent. Again takes that back |
+| `c` | Comment on it. On a review, ask its author about it, in a draft with the words the page shows, and again takes that back. On your own work, a note of yours on its code |
+| `A` | Ask your agent about it, in a thread on its code. It answers there and edits nothing |
+| `F` | On a review no agent can fix here, suggest a fix: your words, and the change your agent writes, in a draft. Again takes that back |
+| `u` | Undo what you decided about it |
+| `J` `K` | Scroll its code, as `ctrl+d` `ctrl+u` do |
+| `n` `N` | Open the next place of its code, or the one before, as the diff's keys for the next change and the one before. The others stay where they are, a line each. Past the last it's the first again, and the status bar says so |
+| `enter` `l` | Open its code in the diff, or at the top, go to the map. At the top `enter` does what the headline says, if it says something to do: has an agent read the change, or with nothing left, what's next |
+| `h` | Go back to the list |
+| `tab` | Turn to the details, and back |
+| `R` | Have an agent read the change |
+| `x` | Stop the agent reading it, keeping what it found until then |
+| `y` | Copy the map as Markdown for a pull request's description ([the details](#the-details)) |
+| `m` | Draw the map across the whole page, over the rest ([the details](#the-details)). `esc` goes back |
+| `esc` `q` | Go back to where you were. `esc` on a decision or a fact first selects the top, which has the map. An agent that reads the change goes on |
+
+These are the [`overview:` keys](keys.md#on-the-overview). A click selects, and a second one opens. In a decision's pane a click on a key, or on what it does, presses it, and one on a place of its code that's a line opens that place. `backspace` in what that opened comes back to the page, where you left it.
+
+#### The details
+
+`tab` turns the page to all else that dffy knows of the change. From the top, as far as there's something to say:
+
+- **What it is.** The agent's summary, else, under `THE AUTHORS SAY`, a review's title and description with its name beside that, a commit's message, or the subjects of several commits, the oldest first. A description is drawn as its Markdown renders: a blank row between paragraphs, inline code in the color comments give it, list items under their bullets, code blocks line by line. One without room for all of it ends at a sentence, and `12 more lines` opens the rest. After a summary, `what its authors say` opens both. Under it is whose it is and what it took: `took 2m 10s · 3 agents · 61 turns · 2.1M tokens · first decision after 38s`. The turns and the tokens are there when the agent says them. Where every agent ran on an API key, what that was charged follows the tokens: `$0.84 at API prices`. Of a login to a plan, no amount shows.
+- **You asked.** [What you asked your coding agent for](asked.md), up to three of the prompts. `E` edits it, or writes it down when nothing was kept. What you write that can't be kept stays in a file, which the status bar names. The first time prompts show in a repository, a line says how they're kept.
+- **Look at.** The parts and files to read yourself, at most 10, [worked out from the code](architecture.md#overview): files with declarations that changed where no build tells who relies on them or code that changed silently, new parts, large new files, those marked as generated too, code no test reaches, and the files whose code changes most. Each has how many of its lines change and, under that, why it's there, the strongest reason first. A file that's there only as it changes most gives a stronger reason when dffy has one, that other files use what changed in it, a new power in it, functions in it that no test reaches, or else the new functions in it that no test calls directly, as worth a look counts them, and goes last when it has none. How many files or functions use what changed in it is worded as what could break words it, both in one reason where it has both: `used by 23 functions and in 3 files`. Files named alike in the list are named by as many of their folders as tell them apart (`tui/overview/places.rs`, `src/overview/places.rs`). `v` marks one as looked at, and it goes to the end, dimmed. The mark is kept until that code changes.
+- **Could break.** The functions and types the change edits or removes, at most 5: the old declaration above the new one with what differs in color, or `same signature, new body` for one whose code changed and whose declaration didn't. What no build checks the uses of comes first, then what other files use, the most used first, matched by name, then the rest. The heading counts what's listed, and how many of it other files use. Beside each is how many other files use it (`used in 3 files`): of a declaration those whose changed code does, and of code that changed silently any that does. One that only its own file uses says by how many functions there (`used by 6 functions in its file`), and one seen nowhere else says the file it's in. Of a function whose code changed along with what's around it, such as the comment above it, it says `its code changed`, as dffy doesn't tell its body from the rest then. `N more` opens the outline.
+- **Sure**, **New powers** and **Worth a look.** What the list has, under the decisions or alone, but for what could break, which is listed apart. `enter` goes to the first place that a line counts.
+- **Its size.** The lines of code, of tests, and of docs and other files, sorted by each file's path and name alone as in the outline, and how much of the code is in new files. Under it is what else the change touches that matters however few its lines, by the names that the tools that read those files give them: `Also changes 2 package manifest or lock files`.
+- **Map.** The parts of the code that change, and which import which. A part is a folder or a module, such as `outline.rs` with `outline/`. Its box is a line: its name, which is what the agent that read the change calls it or else its folder, and its lines (`~ Secrets and frontends +630 -398`). An import that's gone is a dotted arrow, and where the map has one the legend says so, `┄ import removed`, when there's room for all of it. With a part selected, its arrows stand out from the others, and under the map is the rest of it: its folder where an agent named it, how many definitions it edits or removes in files that were there, how much of it the agents read, what an agent says the change does there, and what it imports and what imports it. The map shows only when a part or an import between two of them is new or gone, an agent says what the parts are, or it's a piece's, as otherwise it says nothing of the change. Where it would be on the page, it then says why there's none. A change with no code says so, unless some of its files are in no language dffy knows, which may be code: then it names their extensions, those of the most files first, `No map: dffy doesn't read .vue or .svelte yet`. Where there's no room to draw it, the parts are listed, with what each now imports. Beside the decisions the list then ends `too many parts to draw here · m opens the map`. `m` (`show_map`), on either page, draws the map across the whole page, over the rest, its boxes selected as in its pane, and `esc` goes back. Where even the whole page has no room for it, the parts are listed there, under `too many parts to draw, even across the page`. `y`, anywhere on the page, copies it as Markdown for a pull request's description: a Mermaid flowchart, which code hosts such as GitHub draw, with each part by its folder's name with its lines and whether it's new or removed, and the arrows as the map has them. It's there once every file is read, and not for two paths compared outside git, where which imports which isn't known.
+
+They're made for the screen. What you decide by comes first, through the places to look at, and gives up rows to fit on the first screen. The rest may be below it, and the title says so (`more below`). From 160 columns on, the map and what could break are beside the rest.
+
+| Key | Does |
+|---|---|
+| `j` `k` | Go through the entries: the checks, the places to look at, what could break and the parts |
+| `↑` `↓` `←` `→` | Go between the map's boxes by where they are, and else as `j` and `k` do. `←` and `→` also cross to the map and back where it's beside the rest |
+| `g` `G` | Go to the first or the last entry |
+| `enter` `l` | Open the one selected |
+| `v` | Mark the place selected as looked at, or not any more |
+| `m` | Draw the map across the whole page, over the rest. `esc` goes back |
+| `E` | Edit what you asked for, in `$EDITOR` |
+| `tab` `esc` | Turn back to the list |
+
+`enter` on a declaration opens the outline on it, with the diff at its lines. On a part, it opens the outline on that part's files alone: the panel's title is the way there (`Overview › tui/tree`), `f`/`F` and `n`/`N` keep to it, and `esc` there lifts that. On a file it opens the outline on the file. `backspace` comes back to the overview, on the entry you left, and so does a click on `Overview` in the title. The status bar says so first (`backspace overview`) for as long as there's an overview to come back to. In the diff after a jump it says `backspace back`, as the key goes back over the jump before that.
+
+- The size and the parts show at once. The rest shows once every file is read, and until then its place is kept and the title says how far that is (`reading 24 of 117 files`). The places to look at come last, as they take the code that the change leaves alone too. In a working tree with over 4,000 files or 32MB of code that isn't read, and the places are told without it.
+- Watch mode keeps it up to date in place, the selection where it was. From when a file changes until all that changed is read again, nothing that was said of the code is said of it still: the checks are `checking that it still holds`, and the page says that what changed is checked.
+- The command panel and `?` open over it, and its settings apply. A key for the diff, such as `D`, says that it is.
+- Under the size, a line counts the files that are too large to read, or in conflict. The rest of the page leaves them out.
+- The map's arrows are the code's imports, never names that match. They aren't known of two paths compared outside git, and the map says so.
+- A piped diff has only its hunks, so it has no overview and no outline, and `:` says so.
+
+#### Decisions by an agent
+
+Experimental. `R` on the page, or the command panel's Read the change with AI, has a coding agent read the whole change and say what a person must decide before it goes in, at most seven things. It also says in a sentence what the change is, and what to call each part of the map. It goes through the agent plugin, as [asking an agent](#asking-an-agent) does: the `agent` setting picks the agent, which runs read-only. Without the plugin the page says so.
+
+A run costs what the agent charges and sends it your code, so it's asked about first, saying what leaves your machine: `enter: sends the change's 61 files twice to claude, in a few minutes`. A file a tool keeps credentials in by its name for it, such as `.npmrc` or an SSH key, isn't in the copy of a change the agent reads, and the question counts those: `apart from 2 credential files`. Where the agent reads your working tree, which has them, it's asked not to open them, and the question says that instead: `asked not to open 2 credential files`. A file found holding a key is known only as the run starts, so the question doesn't count it, and it's held back the same way. It's read twice, by agents that know nothing of each other, so a run costs about twice what one read would. `enter` starts it, and any other key doesn't. Once one ran on the diff, the question says how long that took: `last time: 2m 10s`. With `agent-model` or `agent-effort` in the [config](config.md), which has the agent use a model that's faster or costs less, that's after the agent's name: `claude · sonnet`. A large change is read by several agents at once, and the question says up to how many may run. Of a change that isn't your working tree's, which may be a stranger's, it says what the agent can still do too, such as that it runs your own hooks. An `enter` held down, or pressed again within a second, leaves the question open. [What it's sent](plugins.md#summing-up-a-change) has what the review's CI says, what you asked for, and the project's rules, its `AGENTS.md` or `CLAUDE.md` as it was before the change, too. Pressed before the lines are counted, the key waits for that and then asks, unless another key comes first. Nothing asks but the key, and `enter` at the top of the page while it says `NOT READ YET`.
+
+A change that's more than one run reads, over about 31,000 changed lines to read, is read in pieces. The page lists them, in the order to read them, each after the parts of the map it imports, with its lines of code and whether it's `READY`, on `HOLD` with how many decisions, `reading…` or `not read yet`:
+
+```
+ 4 PIECES   85,390 lines, too big to review as one · in order, the first first
+
+ ▸ 1  rest of dffy-core, dffy-core/overview    16,404   READY
+        3 new powers · contract 2 · 41 untested
+   2  review/groups, dffy-graph, tui/overview  17,746   HOLD  3 decisions
+        1 new power · 1 test removed · 88 untested
+   3  rest of tui, rest of dffy                 16,502   not read yet
+        2 new powers · 74 untested · a read: about 6m
+   4  plugins                                    3,736   not read yet
+        1 new power · 12 untested · a read: about 2m
+
+   tests 28,240 · docs 1,163 · other files 1,599 — each read with the code it's by
+```
+
+Under each piece is what matters most of what dffy is sure of in its files, or finds worth a look, before anyone reads it, at most four: what dffy is sure of first, and of those new powers, tests removed, the files that pin a contract, functions no test names, and tables dropped, in that order. After that is how long a read of it would take, where earlier runs in this repository say: what they took for each changed line they read, for the piece's lines, read twice as each run is. As readers read side by side, the time goes by the lines each reader has. The details say what that comes from in a line under the size, `a read takes about 3 min per 1,000 lines (2 runs here)`, with what a run is charged at API prices before the count of runs when earlier runs were on an API key. Without an earlier run that says, nothing is said.
+
+A piece is named by the parts of the map it has, and a part too large for one piece by its folders after a dot (`tui · app, overview`). Tests, docs and other files go with the code they're by. `enter` opens a piece's decisions, the page as it is for a change that one run reads, with the piece in its title, and `esc` goes back to the list. What dffy is sure of there, and its size, are of the piece's files alone. The CI is of the whole change and says so. The map has every part, those of other pieces dimmed, so the arrows to them show. `R` on the list reads the next piece that wasn't, asking first, and the question names it: `enter: sends piece 2 of 4, 78 files, twice to claude`. On a piece's page with nothing left to decide, while other pieces aren't ready, what's next is the list of them, and `enter` at the top goes there. The list's headline sums the pieces up, the worst first: `OUT OF DATE` when the review has newer commits, `FAILING` when the review's CI fails, `HOLD` with the decisions left in all of them, `N PIECES` while one isn't read or changed since, then `READY` once every piece is, and else `YOUR CALL`. The change is `READY` once every piece is, and the outline's `` ` `` waits until you're back on the list. Each piece is kept by its files, so one whose files are the same keeps what was decided of it, and whether it's ready, after new commits: a piece that was read keeps those of its files still changed while they fit, new files joining the piece their part is in, and only what no longer fits is split again. A piece that gained or lost files keeps what was read of it, its decisions and what you decided of them, when it still has at least three quarters of the files that were read and those hold at least three quarters of its lines to read. A decision whose code changed since says so. A range is kept by the revisions as you typed them, so `main..topic` is the same change after a push, and `v1..v2` another than `v3..v4`. One whose files changed since, or that the split gave files of another piece, says `changed since read`, the headline says how many did (`2 of 4 pieces changed since read`), and `R` reads those first. All of a change's pieces count as one of the 20 diffs kept, and when a run would let go of what's kept of older changes, the question says so: `drops kept results of 2 older changes`. A change that one run reads has no pieces.
+
+While the agent reads, the top of the page says for how long it has, and once it has said nothing for half a minute, that too. When several do, it says how many files were in their prompts and how many more they opened so far (`12 files in the prompt · 3 more opened, of 95`), and the map, under it, what's left of the part selected, or `done`. Decisions show as it finds them, each at the foot of the list, to decide on at once. At the end they're put in order. `x` (`stop_agent`) on the page stops it, and what it found until then stays: the page's foot says `x stops it`. `esc` goes back as it does with no read. Leaving the page lets it go on, the status bar saying so, and `ctrl+x` stops it in the left panel and in the diff. The status bar says too that nothing was heard for long. Quitting meanwhile takes a second `q`, and keeps what the agent said so far. When it fails, the page and the status bar say why, and an answer there was stays. It's one run at a time, with [the groups](#groups-by-an-agent): while those are sorted, `R` says so.
+
+A decision is what's at stake in a word or two, and what happens. Beside it, from the top, are all that it says, which reads raised it and whether it can be undone (`raised by one read · can't be undone`), what to see in its code, what happens if it goes in as is, what its author would be asked, and its keys, which always show. Its keys keep to one row: where what each does doesn't fit in full, all of them say it short (`a accept  f change  c comment  A ask`), and only where even that doesn't fit do they take more rows. Its code takes the rows left under them: its places in the order the agent gave them, the first open and the others a line each (`▸ src/flags.rs:2`), with which is open over them where there's room: `place 2 of 3 · n next · N previous`. `n` and `N`, or a click on one, open another where it is. A click on a line of the code open opens that line in the diff. Once both reads of its files said all they would, it says too which raised it: `raised by both reads`, or `raised by one read`, which goes after those both raised. Where the two say the opposite of the same code it's one decision, `the reads disagree`, with what each says, to decide as any other. One that shows what was raised again in other words lists that after its reads, under `also raised as:`. The line under what the change is that says how many there were, `2 decisions merged into others`, and how many the agent raised and then took back as it read on, `1 decision withdrawn by claude`, comes first in the list: `enter` or a click lists each merged one beside it with the decision it went into, which `enter` or a click on one selects, and under them each one withdrawn. Each key that decides it goes on to the next decision left:
+
+- `a` accepts it.
+- `f` opens a box under it, `what should change?`, for what you want your coding agent to do, in your own words. `enter` makes it a thread on its code, kept local: what the agent said, what happens if it goes in as is and what to see in its code, under the agent's name, then what you wrote, under yours. Only your words are under your name, so that the agent it's handed to takes them as what to do, and the rest, which may come of what a stranger wrote, as what it's about. Nothing is handed over yet, and the decision says when it will be: `● to be fixed · goes to your agent once you're done here · S sends it now`, on a narrow page `● to be fixed · S sends it now`. It's done once that code changes. Left empty, the box makes a thread of the agent's words alone, under its name, for a decision it says to fix. For one that only you can decide, the agent said nothing of what to do, so the box stays open and the status bar says it needs your words. On a change that isn't checked out, an agent has no tree to fix it in, and the key says so. A review whose head is the commit checked out is fixed in your working tree, as a branch is. Of a checkout behind or ahead of the review's head, the key says which: `the checkout is ahead of PR #7: push, or p updates the review`.
+- `F`, on a review that isn't checked out here, suggests a fix: it opens the box, `what should change?`, for your words, and `enter` makes them a draft of yours on the decision's code. Your agent then writes the lines that go in place of that code, reading nothing of your working tree, as it's given the thread and its lines, and they go in the draft as its suggestion, under your words. It posts with your review. Lines that aren't a change of that code, the same lines or none, aren't put in, and the draft says so.
+- `c`, on a review, opens the box with the question to the author, for you to change: `enter` makes it a draft of yours on its code that posts with your review. The agent may have read what a stranger wrote for it, so what a code host would act on is in its question as code. Where there's room, the page shows the question before `c` too.
+
+Two keys leave the decision open, and the selection where it is:
+
+- `c`, on your own work, opens the box, `what's your note?`, and `enter` makes it a thread on its code, kept local: what the agent said under its name, then your note under yours. Nothing is fixed.
+- `A` opens the box, `what to ask your agent?`, and `enter` asks your agent through the agent plugin, as [asking an agent](#asking-an-agent) does, in a thread on its code made as a note is. It answers in that thread, read-only, to help you decide: why it's a risk or isn't, what it would do, and whether there's a simpler way. It edits nothing. It runs in your working tree where that's a side of the change or has its code checked out, and else in a private copy of the change, as an agent that reads the change does, told to read nothing outside it. `enter` on the decision opens its code in the diff, where the thread is. On a review the thread is kept local too.
+
+Neither a note nor a question asks for a change, so neither is among [your open threads](#every-open-thread-at-once) that `h` hands over, whatever is written in it later.
+
+In the box, `alt+enter` and `ctrl+j` start a new line and `esc` closes it with nothing decided. Of a text longer than the box, it says how many rows are above or below. Where the page has no room for the box beside the list, it covers the list.
+
+A key is for the decision that was on screen: one that the agent took back or said otherwise just then isn't decided on.
+
+What's decided goes to the end of the list, dimmed, until its code changes: then it's left again. With none left, the top of the page says what's next, and `enter` there does it: sends what's to fix to [a session that listens or your agent](#review-your-agents-work), posts your questions, opens the dialog that posts a review, on approving it if it's `READY`, or opens a terminal to commit.
+
+While fixes wait to be sent, the top of the page says how many, while an agent reads too: `2 fixes to send · S sends now`. `S` sends them before you're done, the same way `enter` does at the end, to the same session or agent, the list of sessions opening where that isn't clear. Once a session or the agent has them, each decision says to whom and when, `● sent to claude · 18:14`, and keeps saying so in the next viewer, until its code changes. `u` takes a fix back only until it's sent; after, it says `it was sent to claude already`. Fixes sent aren't what's next at the end. A fix counts as sent however its thread went, with the page closed too: from its thread in the diff, or with [every open thread of yours](#every-open-thread-at-once), which has those with your words but not one of the agent's words alone.
+
+When the code changes, the top of the page says how many files did since the agent read it, and a decision whose code changed says so. One whose code is gone from the change, removed or rewritten, no longer applies, and neither does one of an earlier read that the next read drops as its code is gone. They're in a fold at the foot of the list, `▸ 2 no longer apply: their code changed`, closed until `enter`, `l` or a click opens it (`h` closes it again), each listed once however many reads raised it, by its title, whatever its case and spaces, or its places. They hold nothing back and have no keys; the one selected shows all it said and its places, and a click on one opens it in the diff, as `enter` does the first of them, or the one clicked last. `R` asks again, and what you decided holds for what's raised again of the same code in the same words. One that's raised in others says what you decided it as, and one that isn't raised again says so: both are yours to decide. The map says of which parts it wasn't given or didn't open every file.
+
+The answers for the last 20 diffs are kept in the repository's git directory (`dffy/summaries.json`), and what you decided beside them (`dffy/decided.json`). They come back as the page opens on the same diff. An answer that your dffy didn't get, as in a copy of somebody's repository, shows too, but never as `READY`.
+
+### The outline
+
+`:` in the overview turns the tree into an outline of the change, and `:` again turns it back. `1` goes to the outline at once, from the files or the overview, and back to the files from it. It shows the tree if it was hidden and gives it the keys, on the file shown, or at the top when that one is in a folded group. The outline isn't remembered: the next run starts with the files.
+
+The code comes first, in the tree's order with its folders. Three groups follow, folded: `Tests (4)`, `Docs (2)` and `Other files (3)`, sorted by each file's path and name alone. Tests hold fixtures and benchmarks too, and other files are configuration, data and files in no language dffy knows. [Files opened outside the diff](#files-outside-the-diff) come last, as in the tree.
+
+Each code file and test counts the functions, types and other definitions it changes, in place of its lines: `A2  M1  D1` is two new, one changed and one removed. Those that only moved aren't counted, unless they're all there is (`»3`). A file that changes none, such as one where only imports change, counts its lines as in the tree. A dim `–` stands for a file dffy couldn't outline.
+
+`l`, `→`, `enter` or a tap on a file opens it to what it changes, and again closes it, as on a folder; the diff shows the file either way, and `tab` gives it the keys. `h` or `←` closes the file from any of its rows, but on an open `▼` row under it, or a row under that, it closes only what's under that `▼` row, and goes to it. A file that changes no definitions doesn't open: `l` goes to the diff.
+
+An open file lists first the definitions whose declaration changed, those removed, and new ones that other changed files use. A file the diff adds lists first what it gives other files: what they use, and what its language exports, such as Rust's `pub`, a script's `export` and Go's capitalized names. The rest is under one row, `▶ 4 more`, or in a new file `▶ 4 used only here`, which opens the same way. When nothing would be listed before it, the rest shows at once. A file of code's own tests come after its code, under one row that counts them and names those removed in the removed color: `▶ tests: 2 added, 1 changed, 1 removed: the old check runs`. They're what its language marks as tests there, Rust's `#[test]` and `#[cfg(test)]` and a module named `tests` or `test` in any language, with what only tests use. In Go, Python, JavaScript, TypeScript, Java, Kotlin, C#, Swift, Ruby, PHP and Elixir, tests live in files of their own, under the Tests group. A test named by a sentence in snake_case or camelCase shows it with spaces: `a check of the code is listed`. Members are under their type, or have its name dimmed beside theirs where it isn't above them. Each row starts with how the definition changed:
+
+| Mark | Means |
+|---|---|
+| `A` | New |
+| `D` | Removed |
+| `M` | Its declaration changed |
+| `b` | Only its body changed |
+| `m` | Changed, where the language doesn't tell a body apart, or it's a comment above it, a value or a type's own lines |
+| `»` | Moved: the diff removes its code in one place and adds the same in another, which the row names (`to b.rs:40`, `from line 12`) |
+| `·` | It's listed for the members under it, or it's `other lines`, those changed outside every definition |
+
+Above the rows, in a panel of 12 rows or more, a line says what the marks mean, the rarest first, as far as there's room: `b body m changed M declaration`.
+
+A row also says how much of the changed code uses the definition, each user a definition or a file's lines outside them, then names as many as fit, other files' first: `A early_flags ← 2 uses: main, Config::load`. The status bar has the whole list for the row selected: `used by main, Config::load`. That's the code on added lines, and for a definition whose declaration changed or that's removed, the calls that changed functions keep too.
+
+A use is told by its language's rules, as [go to definition](#go-to-definition) reads them, before any name is matched:
+
+- Code uses only what it can name: Rust's private items in their module, `pub(super)` and `pub(crate)` where they reach, Go's lowercase names in their package, a module script's names in their file unless it exports them, a `private` member and C's `static` in their file.
+- A Rust macro's call, `name!`, calls no function, a module is named only in a path, and a closure a function declares is what its name calls there.
+- An import, a path (`crate::a::B`, `Type::f`), `self.` and `this.` name the definition they lead to, through re-exports of the diff's files, in Rust, JavaScript, TypeScript, Python, Go, Java and Kotlin. A name written alone that nothing imports is its own file's, or in Go its package's, and one reached through a value is no file's top-level definition.
+
+What these leave open, such as a method called on a value whose type isn't written there, is matched by name, so it may be another definition's. A row counts those as maybes and lists them after the others, each with a `?`: `A open_all ← 2 uses, 1 maybe: exact, ?guess`. The status bar names them after `by name:`: `used by exact · by name: guess`. A name that other changes have too, that such a use may mean, says how many, `← name shared with 2 others in this change`, in place of who uses it, and one in too many places to read says that. A test, or a module of tests, says nothing of a name it shares: code doesn't name those. A removed definition says when changed code still names it.
+
+`K` on a definition's row goes to it and lists the lines using it in the whole repository, in [go to definition](#go-to-definition)'s peek. For a removed definition those are the newer version's, which still use it. The name is looked up as code writes it, so `save!` as `save`. One that code has no name for, such as an operator, says so.
+
+Moving onto a row shows it in the diff, a removed definition on the older version, and opens the gap that hides it. The diff moves and the selection stays, as long as the diff is in that file. `enter` or a click goes there, and `backspace` comes back. `v` on a row marks its file viewed.
+
+When a file changes, as in watch mode, its rows are read again and the selection stays on its definition. When that's gone it goes to the file. Moving onto a row read before the file changed goes to its definition once the rows are read again. A row says so when a file has no outline (`no outline for this language`, `binary, no outline`, `too large to outline`, `too slow to parse`, `conflicted, no outline yet`), or may miss changes because its newer version, unlike its older one, has code that doesn't parse (`some code doesn't parse`).
+
+`f`/`F` and `n`/`N` go through the diff's files in the diff's order, the folded groups included, and `/` filters the outline's files by path.
+
+- Files are read as they come on screen, so a large diff opens at once. The rest are read in the background for what they use, and the title says how far that is (`reading uses 24%`). Until it's done, what rows say of uses may be missing some, and a file you opened keeps the rows it has unless you open it again.
+- A commit (`dffy show`) has its code under its row and the groups after it.
+- The outline takes the place of [all files](#all-files), which come back when it's turned off, and turning on all files turns it off.
+- A piped diff has only its hunks, a piped log's commits included, so it has no outline.
+
+### Groups by an agent
+
+Experimental. `` ` ``, or the command panel's Sort outline with AI, has a coding agent sort the outline's changes into groups, order the groups by risk, explain each, and say what problems it found. It goes through the agent plugin, as [asking an agent](#asking-an-agent) does: the `agent` setting picks the agent, which runs read-only, and nothing is edited. Without the plugin the status bar says so.
+
+A run costs what the agent charges and sends it your code, so it's asked about first: `sort? enter sends 4 files' code to claude (+120 -34) · esc keeps`. `enter` starts it, and any other key keeps the code here. The agent has no name there until one has run. Only `` ` `` on a diff without groups and `enter` on the groups' first row ask. Opening the outline, a refresh, a comment and any other key never do.
+
+`` ` `` turns the outline on first when it's off. Pressed while the diff is still being listed, as right after `'`, it waits for that and then asks, unless another key comes first. While the agent works, the status bar says how far it is (`sorting: asking claude… thinking… · ctrl+x stops it`) and everything else keeps working. `` ` `` again says it's still sorting. `ctrl+x` (`stop_agent`) stops it, in the left panel and the diff, and `x` on the overview. `esc` backs out as it does with no run. `:` back to the files lets it go on, and says so. When it fails, the files stay, and the status bar says why until you press a key or click.
+
+The agent is sent the code of the changes, at most 4 KiB of each and 256 KiB in all, code first and then tests, docs and other files. With it go the commits' messages and a review's description. Of a file that [may hold secrets](plugins.md#summing-up-a-change), such as `.env`, `*.pem` or one with a private key in it, only the path goes, and the agent is told not to open it. It runs in the working tree when that's the diff's newer side. Otherwise it runs in an empty directory and is told not to look for the files elsewhere, so it doesn't take another version's for these. That's no fence: an agent can read any file you can ([what stays possible](plugins.md#the-agents-and-their-recipes)).
+
+Once it answers, the groups take the files' place, and the panel's title says `Groups`. The cursor is on the group with changes of the file shown, else on the first. `` ` `` then goes between the groups and the files, asking nothing:
+
+- The first row says who sorted the changes and how long ago, and how many are new or changed since. `enter` sorts them again, asking first. The groups stay until the answer.
+- Each group has its risk (`high`, `medium` or `low`, the riskiest first), its title and how many changes it holds. `l`, `enter` or a tap unfolds it to them, and `h` folds it. A change reads as in the files, with its file's name where the row above is of another file.
+- `Not sorted` holds every other change, by file, saying why: `left out` (the agent put it in no group), `not sent` (its code didn't fit) or `changed` (it's new, or changed, since the agent answered).
+
+Only the diff's changes are there: the Conversation, a commit's own row and the files opened outside the diff have no row in the groups. While files are still being read, if only one, the title says how many (`reading 3 files`), as their changes aren't listed yet.
+
+On a group's row, the diff shows the file of its first change from the top, with that change marked. A block there, under the file's first row, has the agent's name, the risk and what the agent says of the group. It stays on each change in the group, at the top of the file that's in, and goes with the groups, or when the panel is hidden or shows the comments. On a narrow screen the panel covers it: `tab` shows it. `/`, `c`, `v`, `K`, the mouse, `f`/`F` and `n`/`N` work as in the files.
+
+A change stays in its group as long as it's the same, whatever happens to the rest of the diff. One that changes goes to `Not sorted` alone, and the cursor stays on it. Undone, it's back in its group.
+
+Each problem becomes a thread by the agent on its line, kept [private](comments.md#drafts) until `A` makes it yours. The status bar says how many came, and `m` goes to them first. Sorting again deletes none of them. It resolves those nobody replied to, but only where the agent was sent every change of their file again, none cut ([comments.md](comments.md#problems-an-agent-found)).
+
+The groups of the last 20 diffs sorted are kept in the repository's git directory (`dffy/groups.json`). They come back when the outline opens on the same diff:
+
+- A review's stays the same as commits come.
+- Uncommitted changes stay the same as you edit and commit them, on one branch. With HEAD detached, on one commit of one working tree.
+- Two revisions stay the same while what's in them does, whatever names them. The working tree or the index against a revision also needs the same branch.
+- `--staged`, `--unstaged`, `-R`, what changed since a checkpoint and only some paths are each a diff of their own.
+
 ### All files
 
 `a` in the tree, or the command panel's All files row, lists every file of the repository instead, as Zed's project panel does. It's one tree, and the title names the version (`All files · working tree`, `All files · v6.1`). From the diff, the row shows the tree and gives it the keys.
@@ -953,7 +1184,7 @@ Editing, replying, resolving or deleting in a branch draft's thread writes the l
 
 The status bar starts with the review: `PR #6064 · 18 threads · 2 drafts`. It adds `closed` or `merged` when the host says so, and what the plugin is doing while it runs. Comments waiting in your pending review on the host add `2 pending · P submits`.
 
-A plugin that watches tells dffy when the review's head moved or new comments came, on its own cadence ([review-github.md](review-github.md#watching) has dffy-review-github's). dffy never asks on a timer. When the plugin has news, the status bar says `PR #6064 updated · new commits · p to update`, or `PR #6064 · new comments · p to update`.
+A plugin that watches tells dffy when the review's head moved or new comments came, on its own cadence ([review-github.md](review-github.md#watching) has dffy-review-github's). dffy never asks on a timer. When the plugin has news, the status bar says `PR #6064 updated · new commits · p to update`, or `PR #6064 · new comments · p to update`. With new commits, [the overview](#the-overview)'s headline says `OUT OF DATE` until you update.
 
 After 10 minutes without a key, dffy tells the plugin you're idle, and it stops asking until the next key. Why asking failed is said once, until it fails another way.
 
@@ -1013,7 +1244,7 @@ The status bar's and the panel title's counts are threads, without the general c
 
 | Terminal | Found by | Opens |
 |---|---|---|
-| Rex | `TERM_PROGRAM=rex`, else `REX_SESSION` | a window in the session, through the `rex` in `REX_BIN_DIR`, else on `PATH` |
+| Rex | `TERM_PROGRAM=rex`, else `REX_SESSION` or `REX_BLOCK` | a window in the session holding the pane, through the `rex` in `REX_BIN_DIR`, else on `PATH` |
 | herdr | `TERM_PROGRAM=herdr`, else `HERDR_ENV` | a tab in the workspace (`HERDR_BIN_PATH`, `HERDR_WORKSPACE_ID`) |
 | tmux | `TERM_PROGRAM=tmux`, else `TMUX` | a window (`tmux new-window`) |
 | zellij | `ZELLIJ` | a tab (`zellij action new-tab`) |
@@ -1147,6 +1378,9 @@ The viewer remembers these settings in `$XDG_STATE_HOME/dffy/state`: your last l
 | `o` | Find a file by name |
 | `x` `X` | 20 more lines of the highlighted `⋯ N unchanged lines` gap / every file whole or changes only |
 | `t` `tab` | Show or hide the left panel / move the keys between it and the diff |
+| `:` | The change as a whole ([The overview](#the-overview)), then the tree as an outline of the functions and types changed ([The outline](#the-outline)), then the files again |
+| `R` | In the overview, an agent reads the change for what there is to decide ([Decisions by an agent](#decisions-by-an-agent), experimental) |
+| `` ` `` | In the outline, its changes in groups by risk, as an agent sorts them, or its files again ([Groups by an agent](#groups-by-an-agent), experimental) |
 | `s` | Layout: split, unified, auto |
 | `W` `d` `w` | Wrap long lines / syntax diff / watch mode |
 | `r` | Rendered view, for file types with a renderer plugin (experimental, [plugins.md](plugins.md)) |

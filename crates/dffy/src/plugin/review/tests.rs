@@ -133,6 +133,7 @@ fn an_initialize_answer_is_checked() {
                 id_prefix: String::new(),
                 events: default_events(),
                 outdated_reply_warning: None,
+                checks: false,
             },
             watch: false,
         }
@@ -1037,6 +1038,166 @@ fn a_watching_plugin_pushes_what_changed() {
         "watch {\"id\":\"7\"}\nidle/changed {\"idle\":true}\nidle/changed {\"idle\":false}\n"
     );
     plugin.close();
+}
+
+/// [`INIT`] of a plugin that says how a review's checks went.
+fn init_with_checks() -> String {
+    INIT.replace(r#""watch":true"#, r#""checks":true"#)
+}
+
+/// What the protocol's fixture says under `method`, `@HEAD@` as [`HEAD`].
+fn checks_fixture(method: &str) -> Value {
+    let fixture = include_str!("../../../tests/fixtures/review-protocol/checks.json");
+    (parse(&fixture.replace("@HEAD@", HEAD)).get(method))
+        .expect(method)
+        .clone()
+}
+
+/// The contract with every plugin that says how a review's checks went on
+/// its host: what dffy asks it with and what it makes of the answer, for
+/// the messages in tests/fixtures/review-protocol, which
+/// dffy-review-github's tests check too. A plugin started again after a
+/// crash is asked again, and one that doesn't offer them isn't asked.
+#[test]
+fn a_plugin_pushes_how_the_reviews_checks_went() {
+    let stub = Stub::new();
+    stub.answer("initialize", &[&init_with_checks()]);
+    let mut changed = String::from(r#"{"jsonrpc":"2.0","method":"checks/changed","params":"#);
+    json::write(&mut changed, &checks_fixture("checks/changed"));
+    changed.push('}');
+    stub.answer("checks_watch", &[&changed]);
+    let crash = stub.touch("list.crash");
+    let plugin = stub.start();
+    let (tx, rx) = mpsc::channel();
+    plugin.on_push(move |push| tx.send(push).is_ok());
+    plugin.watch_checks(Some("7"));
+    plugin.watch_checks(Some("7"));
+    let check = |name: &str, state, required, reason: Option<&str>, n: Option<u32>| HostCheck {
+        name: name.to_owned(),
+        state,
+        required,
+        reason: reason.map(str::to_owned),
+        url: n.map(|n| format!("https://ci.example.com/{n}")),
+    };
+    let expected = Push::Checks {
+        id: "7".to_owned(),
+        said: Ok(HostChecks {
+            head: HEAD.to_owned(),
+            checks: vec![
+                check(
+                    "build",
+                    CheckState::Failed,
+                    true,
+                    Some("2 tests failed"),
+                    Some(1),
+                ),
+                check("docs", CheckState::Skipped, false, None, Some(2)),
+                check("lint", CheckState::Passed, true, None, Some(3)),
+                check("nightly", CheckState::Cancelled, false, None, Some(4)),
+                check("preview", CheckState::Running, false, None, None),
+            ],
+            unread: None,
+            merge: Some(Merge {
+                can: false,
+                why: [
+                    ("it conflicts with main", false),
+                    ("it needs an approving review", true),
+                ]
+                .map(|(words, review)| Unmerged {
+                    words: words.to_owned(),
+                    review,
+                })
+                .to_vec(),
+            }),
+        }),
+    };
+    assert_eq!(rx.recv_timeout(WAIT).expect("a push"), expected);
+    ask(&plugin, &Request::List);
+    std::fs::remove_file(crash).expect("no more crashes");
+    assert_eq!(rx.recv_timeout(WAIT).expect("asked again"), expected);
+    plugin.watch_checks(None);
+    stub.wait_lines("calls", 4);
+    let mut watch = String::from("checks/watch ");
+    json::write(&mut watch, &checks_fixture("checks/watch"));
+    assert_eq!(
+        stub.read("calls"),
+        format!("{watch}\nlist {{}}\n{watch}\nchecks/watch {{\"id\":null}}\n")
+    );
+    plugin.close();
+
+    let without = Stub::new();
+    let plugin = without.start();
+    plugin.watch_checks(Some("7"));
+    ask(&plugin, &Request::Detect);
+    assert_eq!(without.read("calls"), "detect {}\n");
+    plugin.close();
+}
+
+/// Checks that couldn't be read say why, whole or for some of them, and
+/// what the plugin says that dffy can't read is said too, never passed
+/// over: a check in a state dffy doesn't know may have failed.
+#[test]
+fn checks_dffy_cant_read_say_why() {
+    let read = |params: &str| host_checks("dffy-review-x", &parse(params));
+    assert_eq!(
+        read(r#"{"id":"7","error":"gh isn't logged in"}"#),
+        Err("gh isn't logged in".to_owned())
+    );
+    let some = read(&format!(
+        r#"{{"id":"7","head":"{HEAD}","checks":[{{"name":"a","state":"passed","url":"file:///bin/sh","reason":"x\u001by"}}],"error":"not allowed"}}"#
+    ))
+    .expect("some");
+    assert_eq!(
+        (some.unread.as_deref(), some.checks.len(), &some.merge),
+        (Some("not allowed"), 1, &None)
+    );
+    assert_eq!(
+        (&some.checks[0].url, &some.checks[0].reason),
+        (&None, &None)
+    );
+    for (params, why) in [
+        (
+            format!(r#"{{"id":"7","head":"{HEAD}","checks":[{{"name":"a","state":"exploded"}}]}}"#),
+            "dffy-review-x: its check a is in no state dffy knows",
+        ),
+        (
+            format!(
+                r#"{{"id":"7","head":"{HEAD}","checks":[{{"name":"a\u001b","state":"passed"}}]}}"#
+            ),
+            "isn't 1 to 200 printable characters",
+        ),
+        (
+            r#"{"id":"7","head":"e4f5a6b","checks":[]}"#.to_owned(),
+            "dffy-review-x: its checks are of no commit",
+        ),
+        (
+            format!(r#"{{"id":"7","head":"{HEAD}"}}"#),
+            "dffy-review-x: it lists no checks",
+        ),
+    ] {
+        let refused = read(&params).expect_err(&params);
+        assert!(refused.contains(why), "{params}: {refused}");
+    }
+}
+
+/// A reason a review can't be merged is words, or an object that has them
+/// and what it waits for. Beside one that can't be shown none only waits for
+/// a review: what that one says isn't known.
+#[test]
+fn a_reason_may_wait_for_a_review() {
+    let waits = r#"{"words":"a","waits":"review"}"#;
+    let reads = |why: &str| {
+        let merge = merge(&parse(&format!(r#"{{"can":false,"why":[{why}]}}"#)));
+        let why = merge.expect("says").why.into_iter();
+        why.map(|why| (why.words, why.review)).collect::<Vec<_>>()
+    };
+    let a = |review| ("a".to_owned(), review);
+    assert_eq!(reads(waits), [a(true)]);
+    assert_eq!(reads(r#"{"words":"a","waits":"votes"}"#), [a(false)]);
+    assert_eq!(reads(r#"{"words":"a"},"a""#), [a(false), a(false)]);
+    for odd in [r#""x\u001b""#, r#"{"says":"b"}"#, "7"] {
+        assert_eq!(reads(&format!("{waits},{odd}")), [a(false)], "{odd}");
+    }
 }
 
 /// Closing the plugin while a crashed process is being started again,

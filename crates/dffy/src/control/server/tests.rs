@@ -234,6 +234,61 @@ fn a_registered_view_is_listed_until_its_connection_closes() {
     assert_eq!(views.load(Ordering::SeqCst), 0);
 }
 
+/// A parked listener is answered `stopped` at once; one between requests
+/// gets it to its next. Both are listed with their pid when they gave it,
+/// and the answer to `listeners/stop` waits for them to hang up.
+#[test]
+fn stopping_listeners_answers_each_one_s_next_request() {
+    let (_dir, path, attached) = start(me());
+    let mut parked = Peer::listener(&path, "claude", None);
+    counted(&attached, 1);
+    let mut between = Peer::connect(&path);
+    between.send(r#"{"version":1,"client":"codex"}"#);
+    between.recv();
+    between.send(r#"{"id":"l","method":"comments/listen","params":{"worktree":"/w","pid":7}}"#);
+    counted(&attached, 2);
+    let mut viewer = Peer::register(&path);
+    let handed = [viewer.handed().0, viewer.handed().0];
+    viewer.hand_over(handed[1], "go");
+    between.prompted();
+    let mut client = Peer::open(&path);
+    client.send(r#"{"id":1,"method":"listeners/list"}"#);
+    let listed = client.recv();
+    let names = |answer: &Value| -> Vec<(String, Option<Value>)> {
+        let result = answer.get("result").expect("a result");
+        (result
+            .get("listeners")
+            .and_then(Value::as_array)
+            .expect("listeners"))
+        .iter()
+        .map(|l| {
+            let client = l.get("client").and_then(Value::as_str);
+            (client.expect("client").to_owned(), l.get("pid").cloned())
+        })
+        .collect()
+    };
+    let both = vec![
+        ("claude".to_owned(), Some(Value::Null)),
+        ("codex".to_owned(), Some(number(7))),
+    ];
+    assert_eq!(names(&listed), both);
+
+    let stopping = thread::spawn(move || {
+        client.send(r#"{"id":2,"method":"listeners/stop"}"#);
+        client.recv()
+    });
+    let code = |answer: &Value| {
+        let error = answer.get("error").expect("an error");
+        error.get("code").and_then(Value::as_str).map(str::to_owned)
+    };
+    assert_eq!(code(&parked.recv()).as_deref(), Some("stopped"));
+    assert_eq!(viewer.called_off(), Some(handed[0]));
+    between.listen(None);
+    assert_eq!(code(&between.recv()).as_deref(), Some("stopped"));
+    drop((parked, between));
+    assert_eq!(names(&stopping.join().expect("answered")), both);
+}
+
 #[test]
 fn requests_reach_their_view_and_answers_come_back_with_its_id() {
     let (_dir, path, _) = start(me());

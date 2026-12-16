@@ -12,7 +12,7 @@ use dffy_core::git::FileDiff;
 use super::{App, Land, SEARCH_AHEAD, Search};
 use crate::term::{Key, Mods};
 use crate::tui::view;
-use crate::tui::worker::Job;
+use crate::tui::worker::{Job, Within};
 
 /// What a scan's matches were found in: the diff, its hidden lines, how
 /// it was read alone and the version of its blocks.
@@ -558,14 +558,7 @@ impl App {
             .map(|file| Job::Search {
                 file,
                 version: files[file].version(),
-                change: (!files[file].is_page()).then(|| files[file].change().clone()),
-                piped: match &files[file].source() {
-                    Source::Piped(piped) => Some(Arc::clone(piped)),
-                    Source::Repo | Source::Commit(_) | Source::Page { .. } | Source::Unchanged => {
-                        None
-                    }
-                },
-                reading: self.doc.document.reading_in(file),
+                within: self.within(file),
                 // Its comments as placed, once they are.
                 threads: (self.comments.as_ref())
                     .and_then(|c| {
@@ -581,6 +574,23 @@ impl App {
                 live: Arc::clone(&self.live_search),
             })
             .collect()
+    }
+
+    /// What of `file` its matches are counted in.
+    fn within(&self, file: usize) -> Within {
+        let document = &self.doc.document;
+        let entry = &document.files()[file];
+        if entry.is_page() {
+            return Within::Nothing;
+        }
+        if let Some(diff) = document.diff_of(file).filter(|_| !entry.wants_diff()) {
+            return Within::Diff(Arc::clone(diff), document.reading_in(file));
+        }
+        let piped = match &entry.source() {
+            Source::Piped(piped) => Some(Arc::clone(piped)),
+            Source::Repo | Source::Commit(_) | Source::Page { .. } | Source::Unchanged => None,
+        };
+        Within::Change(entry.change().clone(), piped, document.reading_of(file))
     }
 }
 

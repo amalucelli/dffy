@@ -14,6 +14,8 @@
     reason = "fixture helpers fail the test at the step that broke"
 )]
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -74,7 +76,7 @@ impl Runtime {
     }
 
     fn dffy(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dffy"));
+        let mut cmd = common::dffy();
         cmd.args(args)
             .env("XDG_RUNTIME_DIR", self.dir.path())
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
@@ -93,6 +95,22 @@ impl Runtime {
         assert!(
             out.status.success(),
             "status: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// What `dffy daemon stop` with `args` prints.
+    #[track_caller]
+    fn stop(&self, args: &[&str]) -> String {
+        let out = self
+            .dffy(&["--color=never", "daemon", "stop"])
+            .args(args)
+            .output()
+            .expect("stop");
+        assert!(
+            out.status.success(),
+            "stop: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).into_owned()
@@ -722,6 +740,21 @@ impl Raw {
         line
     }
 
+    /// A listener of `worktree` from before listeners gave their pid, as
+    /// the client `codex`, once it's handed to `view`.
+    #[track_caller]
+    fn older_listener(runtime: &Runtime, worktree: &Path, view: &mut Self) -> Self {
+        let mut raw = Self::on(UnixStream::connect(runtime.control()).expect("connect"));
+        raw.send(r#"{"version":1,"client":"codex"}"#);
+        raw.recv();
+        raw.send(&format!(
+            r#"{{"id":1,"method":"comments/listen","params":{{"worktree":"{}"}}}}"#,
+            worktree.canonicalize().expect("canonical").display()
+        ));
+        assert!(view.recv().contains(r#""client":"codex""#));
+        raw
+    }
+
     /// The id of the listener handed to this view next.
     #[track_caller]
     fn handed(&mut self) -> String {
@@ -831,6 +864,139 @@ fn a_listener_starts_dffyd_again_when_it_goes() {
     assert_eq!(listener.line(), "thread 1");
 }
 
+/// The viewers and listening sessions are what start dffyd again, so
+/// stopping it names them, and says nothing more when there are none.
+#[test]
+fn stopping_dffyd_names_who_starts_it_again() {
+    let repo = repo();
+    let runtime = Runtime::new();
+    let subscriber = Subscriber::spawn(&runtime, repo.path());
+    subscriber.wait_for("ready", |l| l.starts_with("ready"));
+    let pid = runtime.broker_pid();
+    assert_eq!(runtime.stop(&[]), format!("stopped dffyd (pid {pid})\n"));
+    drop(subscriber);
+
+    let listener = Listener::spawn(&runtime, repo.path());
+    let mut view = Raw::view(&runtime, repo.path());
+    view.handed();
+    let pid = runtime.broker_pid();
+    assert_eq!(
+        runtime.stop(&[]),
+        format!(
+            "stopped dffyd (pid {pid}); 1 viewer and 1 listening session will start it again: \
+             viewer (pid 1), claude (pid {})\n",
+            listener.child.id()
+        )
+    );
+}
+
+/// A listener from before listeners gave their pid shows by its name.
+#[test]
+fn dffyd_s_status_lists_its_viewers_and_listening_sessions() {
+    let repo = repo();
+    let runtime = Runtime::new();
+    let listener = Listener::spawn(&runtime, repo.path());
+    let mut view = Raw::view(&runtime, repo.path());
+    view.handed();
+    let _older = Raw::older_listener(&runtime, repo.path(), &mut view);
+    let status = runtime.status();
+    let want = format!(
+        "\n1 viewer and 2 listening sessions: viewer (pid 1), claude (pid {}), codex\n",
+        listener.child.id()
+    );
+    assert!(status.contains(&want), "{status}");
+}
+
+/// `--all` ends the listening sessions, cleanly and for good, and leaves
+/// the viewers, which start dffyd again.
+#[test]
+fn stopping_all_ends_the_listening_sessions() {
+    let repo = repo();
+    let runtime = Runtime::new();
+    let mut listener = Listener::spawn(&runtime, repo.path());
+    let mut view = Raw::view(&runtime, repo.path());
+    view.handed();
+    let mut older = Raw::older_listener(&runtime, repo.path(), &mut view);
+    // It hangs up on an answer it doesn't know, to listen again.
+    let older = std::thread::spawn(move || older.recv());
+    let pid = runtime.broker_pid();
+    assert_eq!(
+        runtime.stop(&["--all"]),
+        format!(
+            "stopped dffyd (pid {pid}) and 1 listening session: claude (pid {}); \
+             1 viewer and 1 listening session will start it again: viewer (pid 1), codex\n",
+            listener.child.id()
+        )
+    );
+    assert!(older.join().expect("answered").contains(r#""stopped""#));
+    listener.wait_exit();
+    let status = listener.child.try_wait().expect("wait").expect("exited");
+    assert!(status.success(), "{status}");
+    let said = std::iter::from_fn(|| listener.errors.recv_timeout(TIMEOUT).ok())
+        .find(|l| l.contains("dffy daemon stop --all"));
+    assert!(said.is_some(), "it says why it ended");
+    while !view.recv().is_empty() {}
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(runtime.status().contains("isn't running"));
+}
+
+/// A dffyd too old to stop the listening sessions leaves them, and `--all`
+/// says so.
+#[test]
+fn stopping_all_says_when_dffyd_can_t_stop_the_sessions() {
+    let repo = repo();
+    let runtime = Runtime::new();
+    let older = runtime.older();
+    // Held, so the broker started below leaves the control API to `older`.
+    let lock =
+        std::fs::File::create(runtime.dir.path().join("dffy/control-v1.lock")).expect("lock");
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).expect("flock");
+    // Every connection, as `daemon status` makes too: lists no views and
+    // knows nothing else.
+    std::thread::spawn(move || {
+        for stream in older.incoming().flatten() {
+            let Ok(mut writer) = stream.try_clone() else {
+                continue;
+            };
+            let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
+            let welcome = r#"{"version":1,"capabilities":{"methods":["views/list"],"events":[]}}"#;
+            if lines.next().is_none() || writeln!(writer, "{welcome}").is_err() {
+                continue;
+            }
+            for asked in lines {
+                let id = id_of(&asked);
+                let answer = if asked.contains(r#""method":"views/list""#) {
+                    format!(r#"{{"id":{id},"result":{{"views":[]}}}}"#)
+                } else {
+                    format!(r#"{{"id":{id},"error":{{"code":"unknown_method","message":"no"}}}}"#)
+                };
+                if writeln!(writer, "{answer}").is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    // The first watches alone, as the broker it starts waits for the lock
+    // longer than it waits for the broker; the second keeps the broker.
+    let first = Subscriber::spawn(&runtime, repo.path());
+    first.wait_for("ready", |l| l.starts_with("ready"));
+    let start = Instant::now();
+    while !runtime.status().contains("running  pid") {
+        assert!(start.elapsed() < TIMEOUT, "no broker");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let subscriber = Subscriber::spawn(&runtime, repo.path());
+    subscriber.wait_for("ready", |l| l.starts_with("ready"));
+    let pid = runtime.broker_pid();
+    assert_eq!(
+        runtime.stop(&["--all"]),
+        format!(
+            "stopped dffyd (pid {pid}); this dffyd can't stop listening sessions: \
+             they'll start it again\n"
+        )
+    );
+}
+
 /// It says so once, stays connected, and listens once the dffyd that
 /// doesn't know how is gone.
 #[test]
@@ -908,6 +1074,7 @@ fn a_listener_ends_with_its_parent() {
     std::fs::write(&stub, include_str!("fixtures/stubs/listener-parent.sh")).expect("write");
     let mut dffy = runtime.dffy(&[]);
     let mut parent = Command::new("sh");
+    parent.env_clear();
     for (key, value) in dffy.current_dir(repo.path()).get_envs() {
         parent.env(key, value.expect("set"));
     }

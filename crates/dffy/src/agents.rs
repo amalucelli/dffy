@@ -421,7 +421,10 @@ pub(crate) fn guide(checkpoints: bool, open_prompt: bool, listen: bool) -> Strin
          1. `dffy --json --stat` lists the changed files with their line counts: one JSON \
          object a line, a header first and an end object last. Without revisions it's the \
          uncommitted changes, staged, unstaged and untracked.\n\
-         2. `dffy --json -- <path>` gives one file's hunks and lines. Read only the files \
+         2. For a large change, `dffy --json --outline --stat` adds what each file's changes \
+         do to its functions and types: which are new, removed or changed, and the lines \
+         they're on, without the code.\n\
+         3. `dffy --json -- <path>` gives one file's hunks and lines. Read only the files \
          that matter, so a large change never lands in your context at once.\n\n\
          Revisions go before `--`, as in git: `dffy --json --stat main...HEAD` for a \
          branch, `HEAD~3..HEAD` for the last commits, `<commit>^!` for one commit.\n",

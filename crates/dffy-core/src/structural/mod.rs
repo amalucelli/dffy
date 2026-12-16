@@ -74,7 +74,7 @@ impl Unavailable {
     #[must_use]
     pub fn note(self) -> &'static str {
         match self {
-            Self::Language => "no syntax diff: unknown language",
+            Self::Language => "no syntax diff for this language",
             Self::TooLarge => "no syntax diff: file too large",
             Self::Parse => "no syntax diff: parsing took too long",
         }

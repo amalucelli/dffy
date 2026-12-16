@@ -1,8 +1,9 @@
 //! TUI frame time at 200×60 against the 8ms budget, on the Linux range
 //! v6.0..v6.1: its largest file (too large to highlight), `kernel/sched/fair.c`
-//! with and without highlighting, whole and in file view, the file tree
-//! over the whole range, the picker over it and v6.1's other files, and
-//! go to definition's peek.
+//! with and without highlighting, whole and in file view, the file tree,
+//! the overview and the change outline over the whole range, with an
+//! agent's groups in it, the picker over it and v6.1's other files, and go
+//! to definition's peek.
 //! Needs the kernel clone named by `DFFY_BENCH_REPO`; skipped without it.
 //! Timings are reported, never asserted.
 #![expect(
@@ -10,6 +11,7 @@
     reason = "benchmark setup: a failed step leaves nothing to measure"
 )]
 
+use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -314,6 +316,230 @@ fn tree_next_file(bencher: divan::Bencher) {
     let mut next = true;
     bencher.bench_local(|| {
         frame.press(if next { 'f' } else { 'F' });
+        next = !next;
+        frame.draw()
+    });
+}
+
+/// Files of code open in [`outline`].
+const OPEN: usize = 40;
+
+/// The whole range in the change outline, its first files open to what they
+/// change, and selected in it fair.c.
+fn outline() -> Frame {
+    let root = PathBuf::from(std::env::var_os("DFFY_BENCH_REPO").expect("checked in main"));
+    let repo = Repo::discover(&root).expect("bench repo opens");
+    let (_, highlighted) = DIFFS.clone().expect("checked in main");
+    Frame::with_outline(&repo, CHANGES.clone(), highlighted, SIZE, OPEN)
+}
+
+/// The outline on, from the file tree to the frame it's in.
+#[divan::bench(sample_size = 1)]
+fn outline_on(bencher: divan::Bencher) {
+    let frame = RefCell::new(tree());
+    let mut on = false;
+    bencher
+        .with_inputs(|| {
+            if std::mem::replace(&mut on, true) {
+                let mut frame = frame.borrow_mut();
+                frame.press(':');
+                frame.draw();
+            }
+        })
+        .bench_local_values(|()| {
+            let mut frame = frame.borrow_mut();
+            frame.outline();
+            frame.draw()
+        });
+}
+
+/// What the outline leaves for once its frame is out: the files to read.
+#[divan::bench(sample_size = 1)]
+fn outline_pass(bencher: divan::Bencher) {
+    let frame = RefCell::new(tree());
+    let mut on = false;
+    bencher
+        .with_inputs(|| {
+            let mut frame = frame.borrow_mut();
+            if std::mem::replace(&mut on, true) {
+                frame.press(':');
+                frame.draw();
+            }
+            frame.outline();
+            frame.draw();
+        })
+        .bench_local_values(|()| frame.borrow_mut().outline_pass());
+}
+
+/// A screen of the outline's rows, what uses them and all.
+#[divan::bench]
+fn outline_frame(bencher: divan::Bencher) {
+    let mut frame = outline();
+    frame.press('g');
+    frame.draw();
+    bencher.bench_local(|| {
+        frame.invalidate();
+        frame.draw()
+    });
+}
+
+/// `j` and `k` in turn between two of fair.c's changes, each to the frame
+/// that shows it in the diff.
+#[divan::bench]
+fn outline_next_change(bencher: divan::Bencher) {
+    let mut frame = outline();
+    frame.press('l');
+    frame.press('j');
+    frame.draw();
+    let mut next = true;
+    bencher.bench_local(|| {
+        frame.press(if next { 'j' } else { 'k' });
+        next = !next;
+        frame.draw()
+    });
+}
+
+/// The overview of the whole range, every file read: what dffy is sure of,
+/// with the code of each selected, or its `details`. The map, which has
+/// nothing new, isn't shown.
+fn overview(details: bool) -> Frame {
+    let root = PathBuf::from(std::env::var_os("DFFY_BENCH_REPO").expect("checked in main"));
+    let repo = Repo::discover(&root).expect("bench repo opens");
+    let (_, highlighted) = DIFFS.clone().expect("checked in main");
+    let spec = repo
+        .resolve(&["v6.0", "v6.1"], false, false)
+        .expect("tags resolve");
+    let snapshots = spec.snapshots(false).expect("a range has snapshots");
+    let repo = (&repo, snapshots);
+    Frame::with_overview(repo, CHANGES.clone(), highlighted, SIZE, details)
+}
+
+/// `:` from the file tree to the frame the overview is in, which hands the
+/// workers the list.
+#[divan::bench(sample_size = 1)]
+fn overview_on(bencher: divan::Bencher) {
+    let frame = RefCell::new(tree());
+    let mut on = false;
+    bencher
+        .with_inputs(|| {
+            if std::mem::replace(&mut on, true) {
+                let mut frame = frame.borrow_mut();
+                frame.press('q');
+                frame.draw();
+            }
+        })
+        .bench_local_values(|()| {
+            let mut frame = frame.borrow_mut();
+            frame.press(':');
+            frame.draw()
+        });
+}
+
+/// `q` in the overview, with every file read, to the frame the files are in
+/// again.
+#[divan::bench(sample_count = 10, sample_size = 1)]
+fn overview_off(bencher: divan::Bencher) {
+    let frame = RefCell::new(overview(false));
+    let closed = std::cell::Cell::new(false);
+    bencher
+        .with_inputs(|| {
+            if closed.replace(true) {
+                let mut frame = frame.borrow_mut();
+                frame.press(':');
+                frame.draw();
+            }
+        })
+        .bench_local_values(|()| {
+            let mut frame = frame.borrow_mut();
+            frame.press('q');
+            frame.draw()
+        });
+}
+
+/// A screen of the overview, of what's selected and its code, and of its
+/// details.
+#[divan::bench(args = [false, true])]
+fn overview_frame(bencher: divan::Bencher, details: bool) {
+    let mut frame = overview(details);
+    frame.press('j');
+    bencher.bench_local(|| {
+        frame.invalidate();
+        frame.draw()
+    });
+}
+
+/// `j` and `k` in turn between two of the overview's entries, each with its
+/// code beside it, or of its details'.
+#[divan::bench(args = [false, true])]
+fn overview_next_entry(bencher: divan::Bencher, details: bool) {
+    let mut frame = overview(details);
+    frame.press('j');
+    let mut next = true;
+    bencher.bench_local(|| {
+        frame.press(if next { 'j' } else { 'k' });
+        next = !next;
+        frame.draw()
+    });
+}
+
+/// The overview laid out again, as for what a worker made of the change or
+/// a resized terminal, which this is.
+#[divan::bench(args = [false, true])]
+fn overview_laid_out(bencher: divan::Bencher, details: bool) {
+    let mut frame = overview(details);
+    let mut wide = false;
+    bencher.bench_local(|| {
+        frame.resize(SIZE.0 - usize::from(wide), SIZE.1);
+        wide = !wide;
+        frame.draw()
+    });
+}
+
+/// The groups in [`groups`].
+const GROUPS: usize = 8;
+
+/// The whole range's changes in an agent's groups, the first unfolded.
+fn groups() -> Frame {
+    let root = PathBuf::from(std::env::var_os("DFFY_BENCH_REPO").expect("checked in main"));
+    let repo = Repo::discover(&root).expect("bench repo opens");
+    let (_, highlighted) = DIFFS.clone().expect("checked in main");
+    Frame::with_groups(&repo, CHANGES.clone(), highlighted, SIZE, GROUPS)
+}
+
+/// The whole range's changes, put in new groups by a worker, taken to the
+/// frame that shows them.
+#[divan::bench(sample_size = 1)]
+fn groups_taken(bencher: divan::Bencher) {
+    let frame = RefCell::new(groups());
+    bencher
+        .with_inputs(|| frame.borrow_mut().sort(GROUPS))
+        .bench_local_values(|sorted| {
+            let mut frame = frame.borrow_mut();
+            frame.take_sorted(sorted);
+            frame.draw()
+        });
+}
+
+/// A screen of the groups' rows, and the block saying what one is.
+#[divan::bench]
+fn groups_frame(bencher: divan::Bencher) {
+    let mut frame = groups();
+    bencher.bench_local(|| {
+        frame.invalidate();
+        frame.draw()
+    });
+}
+
+/// `j` and `k` in turn between two of a group's changes, each to the frame
+/// that shows it in the diff.
+#[divan::bench]
+fn groups_next_change(bencher: divan::Bencher) {
+    let mut frame = groups();
+    frame.press('j');
+    frame.draw();
+    let mut next = true;
+    bencher.bench_local(|| {
+        frame.press(if next { 'j' } else { 'k' });
         next = !next;
         frame.draw()
     });

@@ -1,0 +1,53 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+assertion_line: 431
+expression: "shown(page, size).join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄▄▄▄▄▄
+  YOUR CALL    Nothing left to decide: approve the review
+▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+▸ Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+  claude read it twice · nothing raised       │   dffy can't say that it's ready: nothing was checked.
+  146 files in the prompt · 31 more opened    │
+                                              │    enter  approve the review
+  SURE                                        │
+  1 table changed                             │ MAP              A ──▶ B: A imports B    + new  ~ changed  - removed
+  CI            ✓ passed                      │   ┌───────────────────────┐  ┌──────────────────────┐
+  Dependencies  3 files                       │   │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
+  Size          +26,217 -2,339 in 144 files   │   └─────┬───────────┬─────┘  └───────────┬──────────┘
+                                              │         │           │                    │
+  NOT KNOWN                                   │         └──────┐    └────┐           ┌───┘
+  whether it works, or is what you asked for  │                │         │          new
+                                              │                │         ▼           ▼
+                                              │                │  ┌─────────────────────────┐
+                                              │                │  │ ~ dffy-core +2,760 -114 │
+                                              │                │  └────────────┬────────────┘
+                                              │                │               │
+                                              │                └─┐           ┌─┘
+                                              │                  ▼           ▼
+                                              │            ┌───────────────────────┐
+                                              │            │ + core/outline +2,378 │
+                                              │            └───────────────────────┘
+                                              │   Select a part to see what it imports and what imports it.
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

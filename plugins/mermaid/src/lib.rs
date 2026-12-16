@@ -7,25 +7,31 @@
 //! that doesn't parse or is too large to draw, gets `None` so the caller
 //! can show its source instead.
 
-mod canvas;
-pub mod columns;
 mod flowchart;
 mod sequence;
 
 use std::ops::Range;
 
-/// Past this many cells (columns times rows) a drawing isn't made and the
-/// source shows instead: drawing and sending it would take longer than
-/// dffy waits for a renderer.
-const MAX_CELLS: usize = 1_000_000;
+pub use dffy_graph::columns;
 
-/// A stretch of a line in one style.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Span {
-    pub text: String,
-    /// Style names from the protocol's vocabulary.
-    pub style: &'static [&'static str],
-}
+/// Style names from the protocol's vocabulary.
+type Style = &'static [&'static str];
+
+const PLAIN: Style = &[];
+/// Node, participant, note and frame outlines, and lifelines.
+const BORDER: Style = &["dim"];
+/// Edges, message arrows and their heads.
+const EDGE: Style = &["syntax-operator"];
+const EDGE_LABEL: Style = &["italic"];
+/// Subgraph titles and participant names.
+const TITLE: Style = &["bold"];
+/// The word that opens a sequence frame (`loop`, `alt`, `else`...).
+const KEYWORD: Style = &["syntax-keyword"];
+const NUMBER: Style = &["syntax-number"];
+
+type Canvas = dffy_graph::canvas::Canvas<Style>;
+
+pub type Span = dffy_graph::canvas::Span<&'static [&'static str]>;
 
 pub type Line = Vec<Span>;
 
@@ -109,37 +115,6 @@ fn clean(text: &str) -> String {
     out.chars()
         .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
         .collect()
-}
-
-/// `text`'s lines, each broken into lines of at most `width` columns, at
-/// spaces where it can and inside words where it must.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        let mut used = 0;
-        for word in paragraph.split_whitespace() {
-            let w = canvas::width(word);
-            if used > 0 && used + 1 + w > width {
-                lines.push(std::mem::take(&mut line));
-                used = 0;
-            } else if used > 0 {
-                line.push(' ');
-                used += 1;
-            }
-            for (piece, w) in columns::clusters(word) {
-                if used > 0 && used + w > width {
-                    lines.push(std::mem::take(&mut line));
-                    used = 0;
-                }
-                line.push_str(piece);
-                used += w;
-            }
-        }
-        lines.push(line);
-    }
-    lines
 }
 
 #[cfg(test)]

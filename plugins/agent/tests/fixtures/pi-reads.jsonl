@@ -1,0 +1,19 @@
+{"type":"session","version":3,"id":"01a1fa21-3264-713b-a9e2-bbc29df88f2e","timestamp":"2026-11-20T18:04:02.021Z","cwd":"@WORK@"}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"tool_execution_start","toolCallId":"call_1","toolName":"read","args":{"path":"src/sum.rs"}}
+{"type":"tool_execution_start","toolCallId":"call_2","toolName":"read","args":{"path":"src/gone.rs"}}
+{"type":"tool_execution_start","toolCallId":"call_3","toolName":"read","args":{"path":"@@WORK@/src/lib.rs","offset":1}}
+{"type":"tool_execution_start","toolCallId":"call_4","toolName":"grep","args":{"pattern":"sum","path":"src/searched.rs"}}
+{"type":"tool_execution_start","toolCallId":"call_5","toolName":"read","args":{"path":"src/refused.rs"}}
+{"type":"tool_execution_end","toolCallId":"call_2","toolName":"read","result":{"content":[{"type":"text","text":"ENOENT"}],"details":{}},"isError":true}
+{"type":"tool_execution_end","toolCallId":"call_1","toolName":"read","result":{"content":[{"type":"text","text":"fn sum() {}"}],"details":{}},"isError":false,"durationMs":3}
+{"type":"tool_execution_end","toolCallId":"call_3","toolName":"read","result":{"content":[{"type":"text","text":"mod sum;"}],"details":{}},"isError":false,"durationMs":3}
+{"type":"tool_execution_end","toolCallId":"call_4","toolName":"grep","result":{"content":[{"type":"text","text":"src/searched.rs:1"}],"details":{}},"isError":false,"durationMs":3}
+{"type":"tool_execution_end","toolCallId":"call_5","toolName":"read","result":{"content":[{"type":"text","text":"EACCES"}],"details":{}},"isError":true}
+{"type":"tool_execution_start","toolCallId":"call_7","toolName":"read","args":{"path":"dffy/diff/src/sum.rs.diff"}}
+{"type":"tool_execution_end","toolCallId":"call_7","toolName":"read","result":{"content":[{"type":"text","text":"+fn sum() {}"}],"details":{}},"isError":false,"durationMs":3}
+{"type":"tool_execution_start","toolCallId":"call_6","toolName":"read","args":{"path":"src/unanswered.rs"}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"It's fine."}],"stopReason":"stop","timestamp":1795000000004}}
+{"type":"agent_end","messages":[],"willRetry":false}
+{"type":"agent_settled","aborted":false}

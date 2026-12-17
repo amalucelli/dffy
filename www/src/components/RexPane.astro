@@ -1,0 +1,27 @@
+---
+// One pane of a RexWindow, without a header, as Rex shows panes with headers
+// off. The focused pane has Rex's active pane border.
+interface Props {
+  focused?: boolean;
+  class?: string;
+}
+
+const { focused = false, class: className } = Astro.props;
+---
+
+<div class:list={['pane', focused && 'focused', className]}>
+  <slot />
+</div>
+
+<style>
+  .pane {
+    position: relative;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid transparent;
+    border-radius: 9px;
+  }
+  .pane.focused {
+    border-color: #4a475c;
+  }
+</style>

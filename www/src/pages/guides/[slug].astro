@@ -1,0 +1,118 @@
+---
+import { getCollection, render } from 'astro:content';
+import Base from '../../layouts/Base.astro';
+import '../../styles/prose.css';
+import CopyPrompt from '../../components/CopyPrompt.astro';
+import Icon from '../../components/Icon.astro';
+
+export async function getStaticPaths() {
+  const guides = (await getCollection('guides')).sort((a, b) => a.data.order - b.data.order);
+  return guides.map((guide) => ({ params: { slug: guide.id }, props: { guide, others: guides.filter((g) => g.id !== guide.id) } }));
+}
+
+const { guide, others } = Astro.props;
+const { Content } = await render(guide);
+---
+
+<Base title={guide.data.title} description={guide.data.lede} markdown={`/guides/${guide.id}.md`}>
+  <article class="page guide">
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <a href="/guides/">← All guides</a>
+      <CopyPrompt
+        markdown={`/guides/${guide.id}.md`}
+        ask={`Here is dffy's guide "${guide.data.title}". Walk me through it step by step on my machine, and ask before you run anything.`}
+      />
+    </nav>
+    <div class="prose">
+      <span class="mark" aria-hidden="true"><Icon name={guide.data.icon} size={28} /></span>
+      <h1>{guide.data.title}</h1>
+      <p class="lede">{guide.data.lede}</p>
+      <Content />
+    </div>
+    <aside class="next" aria-label="Other guides">
+      <h2>Other guides</h2>
+      <div>
+        {
+          others.map((g) => (
+            <a href={`/guides/${g.id}/`}>
+              <strong>{g.data.title}</strong>
+              <span>{g.data.lede}</span>
+            </a>
+          ))
+        }
+      </div>
+    </aside>
+  </article>
+</Base>
+
+<style>
+  .guide {
+    max-width: 760px;
+    padding-top: 40px;
+  }
+  .crumbs {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 40px;
+    font-size: 15px;
+  }
+  .crumbs > a {
+    color: var(--muted);
+  }
+  .mark {
+    display: grid;
+    place-items: center;
+    width: 52px;
+    height: 52px;
+    margin-bottom: 20px;
+    border: 1px solid var(--line-strong);
+    border-radius: 14px;
+    background: var(--panel);
+  }
+  .lede {
+    margin: 0 0 40px;
+    color: var(--muted);
+    font-size: 20px;
+    line-height: 1.5;
+  }
+  .prose :global(h2) {
+    margin-top: 48px;
+  }
+  .prose :global(figure.term) {
+    margin: 32px 0;
+  }
+  .next {
+    margin-top: 72px;
+    padding-top: 28px;
+    border-top: 1px solid var(--line);
+  }
+  .next h2 {
+    margin: 0 0 14px;
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .next div {
+    display: grid;
+    gap: 10px;
+  }
+  .next a {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 16px 18px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--bg-raised);
+    color: var(--text);
+  }
+  .next a:hover {
+    border-color: var(--line-strong);
+    text-decoration: none;
+  }
+  .next span {
+    color: var(--muted);
+    font-size: 14.5px;
+  }
+</style>

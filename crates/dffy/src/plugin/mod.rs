@@ -5,7 +5,7 @@
 //! until the viewer asks for a rendered file.
 //!
 //! The protocol is one JSON request on the renderer's stdin and one JSON
-//! answer on its stdout, both carrying [`PROTOCOL`]; docs/plugins.md has
+//! answer on its stdout, both carrying [`PROTOCOL`]; docs/plugin-protocols.md has
 //! the shapes. A renderer runs in its own process group with no stderr,
 //! is killed whole on timeout, on cancellation and when dffy exits, its
 //! group is killed once it exits, and its answer is checked against the

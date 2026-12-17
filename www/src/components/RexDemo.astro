@@ -1,0 +1,376 @@
+---
+// A Rex window with its command palette open on dffy's actions. Picking
+// Toggle floats the viewer over the window, as `Dffy: Toggle` does in Rex;
+// the other actions say what they would open.
+import RexPane from './RexPane.astro';
+import RexWindow from './RexWindow.astro';
+import Terminal from './Terminal.astro';
+
+const actions = [
+  ['Toggle', 'Floats dffy --watch over the window. Again, it hides it.'],
+  ['Review Changes', 'Opens dffy --watch in a split beside the pane.'],
+  ['Review This Branch', 'Opens the branch against its base, in a split.'],
+  ['Since Checkpoint', "Shows only what changed since your last checkpoint: your agent's turn."],
+  ['Pull Requests…', 'Lists the pull requests, with the review plugin.'],
+  ['Take Checkpoint', 'Saves the working tree, so the next diff starts here.'],
+  ['Go to File…', 'Shows a changed file in the viewer that runs in the repository.'],
+  ['Go to Thread…', "Focuses a review thread in the running viewer."],
+  ['Open Threads…', 'Lists open threads to go to, reply to or resolve.'],
+];
+---
+
+<div class="rex-demo" data-rex>
+  <div class="window">
+    <RexWindow
+      split
+      sessions={[
+        { title: 'Claude Code ~/code/limiter', icon: 'claude', active: true },
+        { title: 'dffy ~/code/limiter', icon: 'dffy' },
+        { title: 'bun run dev', icon: 'shell' },
+      ]}
+    >
+      <RexPane focused>
+        <pre class="shell" aria-hidden="true"><span class="w">●</span> I'll move the limiter to a sliding window.
+
+<span class="g">●</span> <b>Read</b>(src/limiter.ts)
+  <span class="d">└ Read 88 lines</span>
+
+<span class="g">●</span> <b>Update</b>(src/limiter.ts)
+  <span class="d">└ Updated with</span> <b>24</b> <span class="d">additions and</span> <b>9</b> <span class="d">removals</span>
+
+<span class="g">●</span> <b>Write</b>(src/window.ts)
+  <span class="d">└ Wrote 41 lines</span>
+
+<span class="g">●</span> <b>Bash</b>(bun test)
+  <span class="d">└</span> <span class="g">✓ 14 passed</span> <span class="d">(0.84s)</span>
+
+<span class="w">●</span> The limiter counts requests in a sliding
+  window now. dffy has the change.
+
+<span class="box">&gt; <span class="cursor"> </span>                                      </span>
+  <span class="o">▸▸ accept edits on</span> <span class="d">· ? for shortcuts</span></pre>
+      </RexPane>
+      <RexPane class="side">
+        <pre class="shell" aria-hidden="true"><span class="p">~/code/limiter</span> <span class="g">main*</span> <span class="d">›</span> bun run dev
+<span class="d">$ bun --watch src/server.ts</span>
+listening on <span class="p">http://localhost:8080</span>
+
+<span class="d">21:40:12</span> GET /limit <span class="g">200</span> <span class="d">1.2ms</span>
+<span class="d">21:40:12</span> GET /limit <span class="g">200</span> <span class="d">0.9ms</span>
+<span class="d">21:40:13</span> GET /limit <span class="o">429</span> <span class="d">0.4ms</span>
+<span class="d">21:41:02</span> <span class="d">restarting, src/limiter.ts changed</span>
+<span class="d">21:41:03</span> GET /limit <span class="g">200</span> <span class="d">1.1ms</span></pre>
+      </RexPane>
+    </RexWindow>
+    <div class="palette" role="dialog" aria-label="Rex command palette, showing dffy's actions">
+      <label class="field">
+        <span class="sr-only">Filter actions</span>
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"></path></svg>
+        <input type="text" value="Dffy" autocomplete="off" spellcheck="false" aria-controls="rex-actions" />
+        <kbd>⌘⇧P</kbd>
+      </label>
+      <ul id="rex-actions" role="listbox" aria-label="Actions">
+        {
+          actions.map(([name, what], i) => (
+            <li role="option" aria-selected={i === 0 ? 'true' : 'false'} data-name={name} data-what={what}>
+              <span class="badge">D</span>
+              <span class="name">
+                <span class="ns">Dffy:</span> {name}
+              </span>
+              <span class="what">{what}</span>
+            </li>
+          ))
+        }
+      </ul>
+      <p class="foot"><kbd>↑</kbd><kbd>↓</kbd> to move, <kbd>↵</kbd> to run</p>
+    </div>
+    <div class="float" hidden>
+      <Terminal scene="rex" title="dffy --watch, floating over the window" steps="none" bare />
+      <button type="button" class="hide">Toggle again to hide</button>
+    </div>
+    <p class="toast" role="status" aria-live="polite"></p>
+  </div>
+  <p class="install">
+    <code>dffy rex install</code> puts the actions in Rex's command palette, under Dffy.
+  </p>
+</div>
+
+<script>
+  document.querySelectorAll<HTMLElement>('[data-rex]').forEach((root) => {
+    const input = root.querySelector<HTMLInputElement>('.palette input')!;
+    const palette = root.querySelector<HTMLElement>('.palette')!;
+    const items = [...root.querySelectorAll<HTMLLIElement>('[role=option]')];
+    const float = root.querySelector<HTMLElement>('.float')!;
+    const toast = root.querySelector<HTMLElement>('.toast')!;
+    let toastTimer = 0;
+
+    const visible = () => items.filter((i) => !i.hidden);
+    const select = (item: HTMLLIElement | undefined) => {
+      items.forEach((i) => i.setAttribute('aria-selected', String(i === item)));
+      item?.scrollIntoView({ block: 'nearest' });
+    };
+    const selected = () => items.find((i) => i.getAttribute('aria-selected') === 'true' && !i.hidden);
+
+    const run = (item: HTMLLIElement) => {
+      if (item.dataset.name === 'Toggle') {
+        float.hidden = !float.hidden;
+        palette.hidden = !float.hidden;
+        if (!float.hidden) float.querySelector<HTMLElement>('.window')?.focus({ preventScroll: true });
+        return;
+      }
+      toast.textContent = `Dffy: ${item.dataset.name}. ${item.dataset.what}`;
+      toast.classList.add('on');
+      clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => toast.classList.remove('on'), 2600);
+    };
+
+    input.addEventListener('input', () => {
+      const words = input.value.toLowerCase().replace(/^\s*dffy:?\s*/, '').split(/\s+/).filter(Boolean);
+      items.forEach((i) => {
+        const name = i.dataset.name!.toLowerCase();
+        i.hidden = !words.every((w) => name.includes(w));
+      });
+      select(visible()[0]);
+    });
+
+    input.addEventListener('keydown', (e) => {
+      const list = visible();
+      const at = list.indexOf(selected()!);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        select(list[(at + step + list.length) % list.length]);
+      } else if (e.key === 'Enter' && list[at]) {
+        e.preventDefault();
+        run(list[at]);
+      }
+    });
+
+    items.forEach((item) => {
+      item.addEventListener('pointerenter', () => select(item));
+      item.addEventListener('click', () => run(item));
+    });
+
+    root.querySelector('.hide')!.addEventListener('click', () => {
+      float.hidden = true;
+      palette.hidden = false;
+      input.focus({ preventScroll: true });
+    });
+  });
+</script>
+
+<style>
+  .rex-demo {
+    min-width: 0;
+  }
+  .window {
+    position: relative;
+  }
+  .shell {
+    height: 480px;
+    overflow: hidden;
+    padding: 2px 14px 14px;
+    border: 0;
+    border-radius: 0;
+    background: none !important;
+    color: #d5dade;
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .shell b {
+    font-weight: 700;
+  }
+  .shell .p {
+    color: #6cb6ff;
+  }
+  .shell .g {
+    color: #57c785;
+  }
+  .shell .w {
+    color: #e6e6e6;
+  }
+  .shell .d {
+    color: #7d858d;
+  }
+  .shell .o {
+    color: #d97757;
+  }
+  .shell .box {
+    display: inline-block;
+    margin-top: 4px;
+    padding: 3px 8px;
+    border: 1px solid #39414a;
+    border-radius: 4px;
+  }
+  .cursor {
+    background: #d5dade;
+    animation: blink 1.1s steps(1) infinite;
+  }
+  .palette {
+    position: absolute;
+    top: 70px;
+    left: 50%;
+    width: min(560px, calc(100% - 28px));
+    transform: translateX(-50%);
+    overflow: hidden;
+    border: 1px solid #363c43;
+    border-radius: 16px;
+    background: rgb(26 30 35 / 0.9);
+    -webkit-backdrop-filter: blur(20px) saturate(1.5);
+    backdrop-filter: blur(20px) saturate(1.5);
+    box-shadow: 0 30px 80px -20px rgb(0 0 0 / 0.8);
+    color: #e6e6e6;
+  }
+  .palette[hidden] {
+    display: none;
+  }
+  .field {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border-bottom: 1px solid #333;
+    color: #8a8a8a;
+  }
+  .field input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: none;
+    color: #f2f2f2;
+    font: 500 16px/1.4 var(--sans);
+    outline: none;
+  }
+  .field kbd,
+  .foot kbd {
+    border-color: #444;
+    background: #262626;
+    color: #bdbdbd;
+  }
+  ul {
+    max-height: 340px;
+    margin: 0;
+    padding: 6px;
+    overflow-y: auto;
+    list-style: none;
+  }
+  li {
+    display: grid;
+    grid-template-columns: 26px 1fr;
+    grid-template-rows: auto auto;
+    column-gap: 10px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    cursor: pointer;
+  }
+  li[hidden] {
+    display: none;
+  }
+  li[aria-selected='true'] {
+    background: #2a2f35;
+    box-shadow: inset 0 0 0 1px #363c43;
+  }
+  .badge {
+    display: grid;
+    grid-row: span 2;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: linear-gradient(90deg, var(--red-deep) 50%, var(--green-deep) 50%);
+    color: #fff;
+    font: 700 13px/1 var(--mono);
+  }
+  .name {
+    font-size: 14px;
+    font-weight: 550;
+  }
+  .ns {
+    color: #8a8a8a;
+  }
+  .what {
+    overflow: hidden;
+    color: #8f8f8f;
+    font-size: 12.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  li[aria-selected='true'] .what {
+    color: #b5b5b5;
+  }
+  .foot {
+    margin: 0;
+    padding: 9px 14px;
+    border-top: 1px solid #333;
+    color: #8a8a8a;
+    font-size: 12px;
+  }
+  .float {
+    position: absolute;
+    inset: 64px 28px 28px 28px;
+    border-radius: 12px;
+    box-shadow: 0 30px 80px -10px rgb(0 0 0 / 0.85);
+    animation: pop 0.35s var(--ease);
+  }
+  .float[hidden] {
+    display: none;
+  }
+  .hide {
+    position: absolute;
+    top: 6px;
+    right: 10px;
+    padding: 4px 10px;
+    border: 1px solid #3a3a3a;
+    border-radius: 7px;
+    background: #222;
+    color: #cfcfcf;
+    font: 500 12px/1.4 var(--sans);
+    cursor: pointer;
+  }
+  .toast {
+    position: absolute;
+    left: 50%;
+    bottom: 18px;
+    width: max-content;
+    max-width: calc(100% - 28px);
+    margin: 0;
+    padding: 10px 14px;
+    border: 1px solid #3a3a3a;
+    border-radius: 12px;
+    background: #1f1f1f;
+    color: #e6e6e6;
+    font-size: 13.5px;
+    opacity: 0;
+    transform: translate(-50%, 8px);
+    transition: opacity 0.25s, transform 0.25s var(--ease);
+    pointer-events: none;
+  }
+  .toast:global(.on) {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  .install {
+    margin: 18px 0 0;
+    color: var(--muted);
+    font-size: 15px;
+  }
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.98);
+    }
+  }
+  @keyframes blink {
+    50% {
+      background: transparent;
+    }
+  }
+  @media (max-width: 760px) {
+    .window :global(.side) {
+      display: none;
+    }
+    .float {
+      inset: 46px 8px 8px 8px;
+    }
+  }
+</style>

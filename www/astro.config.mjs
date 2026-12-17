@@ -1,0 +1,21 @@
+import { defineConfig } from 'astro/config';
+import mdx from '@astrojs/mdx';
+import { satteri } from '@astrojs/markdown-satteri';
+import sitemap from '@astrojs/sitemap';
+import { mermaidDiagrams } from './src/lib/diagrams.mjs';
+import { docLinks } from './src/lib/doc-links.mjs';
+import { referenceTables } from './src/lib/reference-tables.mjs';
+import theme from './src/lib/code-theme.json' with { type: 'json' };
+
+export default defineConfig({
+  site: 'https://dffy.dev',
+  // Pages are small, so inlining their CSS beats a render-blocking request.
+  build: { inlineStylesheets: 'always' },
+  prefetch: { prefetchAll: true, defaultStrategy: 'hover' },
+  devToolbar: { enabled: false },
+  integrations: [mdx(), sitemap()],
+  markdown: {
+    processor: satteri({ mdastPlugins: [docLinks, mermaidDiagrams], hastPlugins: [referenceTables] }),
+    shikiConfig: { theme, wrap: false },
+  },
+});

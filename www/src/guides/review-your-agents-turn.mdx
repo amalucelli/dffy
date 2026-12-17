@@ -1,0 +1,47 @@
+---
+title: Review your agent's turn
+lede: Leave comments on the lines it wrote, hand them back in one key, and read only what it changed since.
+order: 1
+icon: claude
+---
+
+import Terminal from '../components/Terminal.astro';
+
+## Connect Claude Code
+
+Install dffy's plugin once. Every Claude Code session you start after that listens for the threads you send it.
+
+```sh
+claude plugin marketplace add amalucelli/dffy
+claude plugin install dffy@dffy
+```
+
+Codex, Pi and Amp read diffs and threads through the skill `dffy agents setup` installs. They answer a thread you ask them about with <kbd>a</kbd> instead of listening.
+
+## Open the change
+
+Start `claude` and `dffy --watch` in the same working tree, in either order. The viewer repaints as the agent edits, so leave it open in a split.
+
+```sh
+dffy --watch
+```
+
+<kbd>n</kbd> and <kbd>N</kbd> move between changes, <kbd>f</kbd> and <kbd>F</kbd> between files, and <kbd>:</kbd> shows the overview of the change first, when it's a big one.
+
+## Comment on what should change
+
+<kbd>c</kbd> on a line leaves a comment. Select lines first to comment on all of them. Say what should change and why, as you would to a colleague: the agent reads the lines, the change near them and your words.
+
+## Hand the threads over
+
+<kbd>h</kbd> sends all your open threads to the session, after taking a checkpoint. <kbd>f</kbd> on a thread sends just that one. The session wakes, makes each change, and replies in the thread as `claude`. A reply can carry a suggestion instead of an edit.
+
+<Terminal scene="claude" title="dffy --watch" steps="under" />
+
+## Read only what it changed
+
+<kbd>'</kbd> shows the diff since the checkpoint <kbd>h</kbd> took: the agent's turn and nothing else. <kbd>m</kbd> goes to the next thread, to read its reply.
+
+## Resolve what's done
+
+<kbd>x</kbd> resolves a thread once you've checked the change. The agent never resolves one. That stays yours.

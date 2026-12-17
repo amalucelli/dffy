@@ -1,23 +1,24 @@
 # dffy documentation
 
-- [install.md](install.md): Homebrew, the install script, mise, building from source, plugins, shell completions, the man page, supported platforms.
-- [usage.md](usage.md): what to compare, paths, comparing files and folders outside git, a diff on stdin, every flag and subcommand, exit codes.
-- [json.md](json.md): `--json` output for scripts and agents, and the versioned schema of its header, file, hunk and line objects.
-- [agents.md](agents.md): coding agents and dffy: the skill `dffy agents setup` installs, the guide it points to, the Claude Code plugin that takes threads in a running session, what an agent can do and the rules it follows, and when to use MCP instead.
-- [mcp.md](mcp.md): `dffy mcp`, the Model Context Protocol server for coding agents: registering it, its tools, paging and truncation.
-- [control.md](control.md): driving a running viewer with `dffy ctl` and the control API: the protocol, the commands and the security model.
-- [viewer.md](viewer.md): the full-screen viewer: layout, panels, search, selection and copy, comments, asking an agent, applying a suggestion, fixing with an agent, opening a terminal, dffy's actions in Rex's command palette, phones.
-- [keys.md](keys.md): every action with its default keys, and how to rebind them (generated).
-- [config.md](config.md): the config file, every setting (generated), remembered settings.
-- [themes.md](themes.md): built-in themes and writing your own.
-- [git.md](git.md): dffy as git's pager, `git add -p` filter and `git difftool`, staging, checkpoints, merge conflicts, repositories without commits, line endings.
-- [asked.md](asked.md): what you asked your coding agent for: what dffy keeps of it, where and until when, which prompts a diff is about, and how an agent's hook hands them over.
-- [watch.md](watch.md): watch mode, the `dffyd` broker, the Linux inotify limit, macOS.
-- [plugins.md](plugins.md): experimental plugins. Renderers, the rendered view and the Markdown plugin, review plugins, the agent plugin and its recipes, their protocols, and writing your own.
-- [review-github.md](review-github.md): `dffy-review-github`, the experimental review plugin for GitHub pull requests: how it opens, imports, posts and watches a PR, and what it keeps.
-- [comments.md](comments.md): experimental review comments: the comments file's format, anchors and placement, and the operations of `dffy comments apply` and `import`, and `dffy comments listen` for a running agent.
-- [navigate.md](navigate.md): `dffy __navigate`, the helper process go to definition runs in for the viewer and the MCP server, and its protocol.
-- [troubleshooting.md](troubleshooting.md): `dffy doctor` and its checks, copying, the mouse, colors, watch mode, a garbled terminal.
-- [architecture.md](architecture.md): crates and modules, data flow, the engine, performance, testing and releases.
-- [design.md](design.md): the approach a change follows, and step-by-step guides for adding a review plugin, an agent recipe, an annotation source, a frontend and a benchmark scenario.
-- [benchmarks.md](benchmarks.md): dffy timed against `delta`, `diff-so-fancy`, `difftastic`, `hunk` and `lumen` on the Linux kernel, the feature comparison with its sources, and how to rerun both.
+- [install.md](install.md): Install dffy and its plugins, and set up shell completions.
+- [usage.md](usage.md): What to compare, and every flag and subcommand.
+- [json.md](json.md): The `--json` output and its schema, for scripts and agents.
+- [agents.md](agents.md): Teach coding agents to use dffy and answer your review threads.
+- [mcp.md](mcp.md): `dffy mcp`, the Model Context Protocol server for coding agents.
+- [control.md](control.md): Drive a running viewer with `dffy ctl` and the control API.
+- [viewer.md](viewer.md): The full-screen viewer: layout, panels, search, copying and comments.
+- [keys.md](keys.md): Every action with its default keys, and how to rebind them.
+- [config.md](config.md): The config file, every setting, and remembered settings.
+- [themes.md](themes.md): Built-in themes, and how to write your own.
+- [git.md](git.md): dffy as git's pager, `git add -p` filter and difftool, and staging.
+- [asked.md](asked.md): What dffy keeps of the prompts you give your coding agent.
+- [watch.md](watch.md): Watch mode, the `dffyd` broker and the Linux inotify limit.
+- [plugins.md](plugins.md): Experimental plugins: renderers, review plugins and the agent plugin.
+- [plugin-protocols.md](plugin-protocols.md): The renderer, review and agent protocols, for writing your own plugin.
+- [review-github.md](review-github.md): `dffy-review-github`, the experimental plugin for GitHub pull requests.
+- [comments.md](comments.md): The experimental review comments file and the `dffy comments` commands.
+- [navigate.md](navigate.md): The helper process go to definition runs in, and its protocol.
+- [troubleshooting.md](troubleshooting.md): `dffy doctor`, copying, colors, watch mode and other common problems.
+- [architecture.md](architecture.md): Crates and modules, data flow, performance, testing and releases.
+- [design.md](design.md): The rules a change follows, and guides for extending dffy.
+- [benchmarks.md](benchmarks.md): dffy timed against other diff tools on the Linux kernel.

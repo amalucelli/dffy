@@ -1,0 +1,71 @@
+---
+// Copies a page's Markdown twin, with a short prompt in front, for pasting
+// into an AI assistant. The Markdown is fetched on click rather than kept in
+// the page, so a long doc isn't shipped twice.
+interface Props {
+  // The page's Markdown twin.
+  markdown: string;
+  // What the assistant is asked to do with it.
+  ask: string;
+}
+
+const { markdown, ask } = Astro.props;
+---
+
+<div class="copy-prompt">
+  <button
+    type="button"
+    class="button"
+    data-markdown={markdown}
+    data-ask={ask}
+    title="Copy this page and a prompt to paste into your AI assistant"
+  >
+    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="5" y="5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"></rect>
+      <path d="M11 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h.5" fill="none" stroke="currentColor" stroke-width="1.5"></path>
+    </svg>
+    <span class="idle">Copy prompt</span><span class="done">Copied</span>
+  </button>
+  <a href={markdown}>Markdown</a>
+</div>
+
+<script>
+  document.querySelectorAll<HTMLButtonElement>('.copy-prompt button').forEach((button) =>
+    button.addEventListener('click', async () => {
+      const { markdown, ask } = button.dataset;
+      // The text is a promise inside the ClipboardItem, so Safari still sees
+      // the write as part of the click.
+      const text = fetch(markdown!)
+        .then((r) => r.text())
+        .then((md) => new Blob([`${ask}\n\n${md}`], { type: 'text/plain' }));
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text })]);
+      button.classList.add('copied');
+      setTimeout(() => button.classList.remove('copied'), 1600);
+    }),
+  );
+</script>
+
+<style>
+  .copy-prompt {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .copy-prompt a {
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .button {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 13.5px;
+  }
+  .done,
+  .button:global(.copied) .idle {
+    display: none;
+  }
+  .button:global(.copied) .done {
+    display: inline;
+    color: var(--green);
+  }
+</style>

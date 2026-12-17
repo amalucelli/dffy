@@ -1,0 +1,41 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Not found">
+  <div class="page lost">
+    <pre aria-hidden="true"><span class="del">- the page you were looking for</span>
+<span class="add">+ a page that isn't here</span></pre>
+    <h1>Nothing at this address</h1>
+    <p>It may have moved. The <a href="/docs/">docs</a> and the <a href="/changelog/">changelog</a> are a good place to look.</p>
+  </div>
+</Base>
+
+<style>
+  .lost {
+    max-width: 640px;
+    padding-top: 96px;
+  }
+  pre {
+    margin-bottom: 32px;
+    font-size: 15px;
+  }
+  .del {
+    display: block;
+    background: #392322;
+    color: #ffa098;
+  }
+  .add {
+    display: block;
+    background: #1e2e24;
+    color: #82d6a0;
+  }
+  h1 {
+    margin: 0 0 12px;
+    font-size: 36px;
+    letter-spacing: -0.02em;
+  }
+  p {
+    color: var(--muted);
+  }
+</style>

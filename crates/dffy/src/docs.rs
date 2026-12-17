@@ -58,47 +58,41 @@ pub(crate) fn keys() -> String {
     }
     section(
         &mut out,
-        "\n## In the tree\n\nWhile the file tree has focus, these keys come first; \
-         every other key does what it does in the diff.\n\n",
+        "\n## In the tree\n\nWhile the file tree has focus, these keys come first.\n\n",
         |action| spans(keys.chords(true, action)),
     );
     section(
         &mut out,
-        "\n## On a thread\n\nWhile a comment thread is focused in the diff, or selected in the \
-         comments panel, these keys come first and act on it; every other key does what it \
-         does without one. `esc` takes the focus off the thread.\n\n",
+        "\n## On a thread\n\nWhile a comment thread is focused, or selected in the comments \
+         panel, these keys come first. `esc` takes the focus off the thread.\n\n",
         |action| spans(keys.thread_chords(action)),
     );
     section(
         &mut out,
         "\n## In a conflicted file\n\nWhile the file at the cursor has conflicts to resolve, \
-         these keys come after a thread's and before every other; the rest do what they do \
-         elsewhere. While a search goes on, `n` and `N` keep stepping through its matches, \
-         and past the last conflict that way they go on to the next change.\n\n",
+         these keys come after a thread's. During a search, `n` and `N` step through its \
+         matches instead.\n\n",
         |action| spans(keys.conflict_chords(action)),
     );
     section(
         &mut out,
         "\n## In a peek\n\nWhile a go-to-definition peek has the keys, these keys come before \
-         every other table's; the rest do what they do without it. Clicking the code above it \
-         gives the keys back to the diff, and clicking the peek takes them again.\n\n",
+         every other table's. Click the code above the peek to give the keys back to the \
+         diff.\n\n",
         |action| spans(keys.peek_chords(action)),
     );
     section(
         &mut out,
-        "\n## On the overview\n\nOn the [overview](viewer.md#overview)'s page these keys come \
-         first. `f` on anything but something to fix does what it does elsewhere. Most other \
-         keys for the diff do nothing there, and say so.\n\n",
+        "\n## On the overview\n\nOn the [overview](viewer.md#the-overview)'s page these keys come \
+         first. Most other keys for the diff do nothing there.\n\n",
         |action| spans(keys.overview_chords(action)),
     );
     out.push_str(
-        "\n## Command panel\n\n`space` opens the panel as a quick popup of what applies to \
-         what you're on; `space` or `tab` again shows the whole panel. These keys run its \
-         entries from the popup and from any tab; within a group, the panel lists them in this \
-         order. On a setting with values \
-         (`Layout ‹ auto ›`), `h`/`l` and `left`/`right` step back and forward; on other rows \
-         they do nothing, so a `leader:h` or `leader:l` binding never runs, and `tab` and \
-         `shift+tab` switch tabs. `enter` on Theme opens the theme list.\n\n\
+        "\n## Command panel\n\n`space` opens the panel as a popup of what applies where you \
+         are; `space` or `tab` again shows all of it. These keys run its entries, listed here \
+         in the panel's order within a group.\n\n`h`/`l` and `left`/`right` change a setting's \
+         value, so `leader:h` and `leader:l` bindings never run. `tab` and `shift+tab` switch tabs, and \
+         `enter` on Theme opens the theme list.\n\n\
          | Key | Entry | Action |\n|---|---|---|\n",
     );
     for &(chord, action) in keys.leader_entries() {
@@ -133,14 +127,12 @@ fn section(out: &mut String, intro: &str, keys: impl Fn(Action) -> String) {
 const KEYS_INTRO: &str = "\
 # Keys
 
-Every action in the viewer with its default keys. In the viewer, `?` lists the keys in effect, \
-your own bindings included, and `space` opens the command panel. [viewer.md](viewer.md) \
-covers what the keys act on.
+Every action in the viewer and its default keys. In the viewer, `?` lists the keys in effect, \
+yours included. [viewer.md](viewer.md) covers what the keys act on.
 
 ## Rebinding
 
-`keybind` lines in the [config file](config.md) change the bindings. The line can repeat; \
-later lines win.
+`keybind` lines in the [config file](config.md) change the bindings. Later lines win.
 
 ```
 # Bind a key to an action
@@ -163,26 +155,20 @@ keybind = leader:z=toggle_wrap
 
 - **Keys:** a character as typed (`n`, `N`, `<`, `?`) or a name: `space`, `enter`, `tab`, \
 `shift+tab`, `esc`, `backspace`, `up`, `down`, `left`, `right`, `home`, `end`, `page_up`, \
-`page_down`, `insert`, `delete`, `f1` to `f12`. `ctrl+` and `alt+` go before the key. \
-`shift+` works with letters (`shift+n` is `N`) and `tab`; for other characters, bind the \
-shifted character itself.
-- **Tables:** there are seven. Keys pressed while the tree has focus look in the tree's \
-table (`tree:`) first, then in the main one. Keys pressed on a comment thread look in the \
-thread's table (`thread:`) first, then, in a file with conflicts to resolve, in the \
-conflict's (`conflict:`). Keys pressed while a go-to-definition peek has the keys look in \
-its table (`peek:`) before any other, and keys pressed on the overview's page look in its \
-(`overview:`). The command panel has its own table (`leader:`); rebinding a key \
-there keeps the entry's place in the panel. By default a panel key the main table binds \
-too does the same thing there.
-- **Fallbacks:** a key pressed with `alt` or `shift` that has no binding of its own acts \
-as the plain key.
-- **`esc`:** it always backs out first (closes a panel, ends a search or filter, cancels \
-a selection, leaves the tree). Bound to another action, as in `keybind = esc=quit`, it \
-runs that action only when there's nothing left to back out of.
-- **Mistakes:** a line with an unknown key or action is skipped with a warning that \
-suggests the closest name.
-- **Checking:** `dffy config` ends with the `keybind` lines that turn the defaults into \
-your bindings, and `dffy config --default` lists every action with its keys.
+`page_down`, `insert`, `delete`, `f1` to `f12`.
+- **Modifiers:** `ctrl+` and `alt+` go before the key. `shift+` works with letters \
+(`shift+n` is `N`) and `tab`; for other characters, bind the shifted character.
+- **Tables:** a prefix binds a key in one place only, ahead of the main table: `tree:` \
+while the tree has focus, `thread:` on a focused thread, `conflict:` in a file with \
+conflicts, `peek:` in a go-to-definition peek, `overview:` on the overview.
+- **Command panel:** `leader:` binds a key in the panel, and the entry keeps its place \
+there. A panel key the main table binds too does the same thing in both.
+- **Fallbacks:** a key with `alt` or `shift` and no binding of its own acts as the plain key.
+- **`esc`:** it always backs out first, out of a panel, search, selection or the tree. \
+Bound to another action, it runs that only when there's nothing left to back out of.
+- **Checking:** a line with an unknown key or action is skipped with a warning. \
+`dffy config` prints the `keybind` lines that make your bindings, and \
+`dffy config --default` lists every action with its keys.
 
 ## Actions
 ";

@@ -18,7 +18,10 @@ It runs on Linux and macOS. `docs/keys.md` and the settings table in `docs/confi
 - [Themes](docs/themes.md): built-in themes, custom theme files and their roles.
 - [Git integration](docs/git.md): pager setup, `interactive.diffFilter`, `git difftool`, `diff.external`, piped input, staging, unborn repositories.
 - [Watch mode](docs/watch.md): what's watched, the `dffyd` broker, inotify limits, macOS FSEvents.
-- [Plugins](docs/plugins.md): experimental `dffy-render-<name>` programs that show files rendered, diffed block by block, and the Markdown and Mermaid plugins (Mermaid flowcharts and sequence diagrams drawn in text); where dffy finds plugins (the `dffy-plugins` folder beside it, then `PATH`) and the `plugins` setting that picks which it uses; the `render` setting, `r`, the versioned JSON protocol over stdin and stdout, a minimal Python renderer, timeouts and caching. Review plugins, `dffy-review-<name>`: the `review` setting and `--review`, `dffy pr`, review protocol 1 (verbs run in the background as JSON lines, when dffy runs each, environment variables, exit codes), and `dffy-review-github` for GitHub pull requests.
+- [Plugins](docs/plugins.md): experimental; where dffy finds plugins (the `dffy-plugins` folder beside it, then `PATH`) and the `plugins` setting; renderers and the `render` setting (the Markdown and Mermaid plugins); review plugins, the `review` setting and `dffy pr`; the agent plugin, `dffy-agent`, its agents and what it sends them.
+- [GitHub pull requests](docs/review-github.md): `dffy-review-github`, `dffy pr`, posting a review, watching for pushes, CI checks.
+- [Coding agents](docs/agents.md): `dffy agents setup`, the skill and guide it installs, the Claude Code plugin that takes threads in a running session.
+- [Plugin protocols](docs/plugin-protocols.md): the renderer, review and agent protocols, each versioned, for writing your own plugin.
 - [Troubleshooting](docs/troubleshooting.md): `dffy doctor` checks, clipboard and OSC 52, mouse selection, colors, terminal reset.
 
 ## Contributing

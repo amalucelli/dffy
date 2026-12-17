@@ -227,17 +227,17 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         name: "indicators",
-        doc: "How changed lines are marked besides their color: background (a tint behind the line and a stronger one behind its numbers), bars (a colored bar in the gutter), classic (+ and - signs) or none. Auto picks background on truecolor terminals (COLORTERM=truecolor or 24bit) and bars otherwise. Without color, classic signs are always used so the output stays a readable diff.",
+        doc: "How changed lines are marked besides color: background tints, gutter bars, classic + and - signs, or none. Auto picks background on truecolor terminals, else bars. Without color, always classic.",
         default: "auto",
     },
     Key {
         name: "modified-lines",
-        doc: "How a changed line is colored when it pairs with the line it was edited into: changed (both lines in the modified color, theme keys `modified`, `modified-line` and `modified-number`, with only the edited tokens in red and green) or added-removed (a red line and a green one, as for lines wholly removed or added). Lines without a partner are red or green either way. --color-only keeps red and green.",
+        doc: "How an edited line and the line it replaced are colored: changed (both in the modified color, the edited tokens red and green) or added-removed (red and green). --color-only keeps red and green.",
         default: "changed",
     },
     Key {
         name: "background",
-        doc: "The terminal's background for the tints of indicators = background: auto, dark or light. Auto starts dark and asks the terminal (OSC 11), switching to light tints if it answers within 200ms; printed output uses dark.",
+        doc: "The terminal's background, for the tints: auto, dark or light. Auto uses dark unless the terminal reports a light one (OSC 11) within 200ms. Printed output uses dark.",
         default: "auto",
     },
     Key {
@@ -257,12 +257,12 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         name: "context",
-        doc: "Lines of context around each change (-U), or full for the whole file with changes inline. In the viewer, `X` switches every file between the two and is remembered; `x` reveals hidden lines in one file, for that run.",
+        doc: "Lines of context around each change (-U), or full for whole files with changes inline. In the viewer, `X` switches between the two and `x` reveals hidden lines in one file.",
         default: "3",
     },
     Key {
         name: "file-view",
-        doc: "Start the viewer in file view: every file whole as it is in the diff's newer version, with a mark in the gutter where removed lines were. `l` toggles it and `s` flips to the older version; neither is remembered, so without this key every run starts on the diff. A piped diff has only its hunks, so it opens as the diff.",
+        doc: "Start the viewer in file view: each file whole at the diff's newer version, its changes marked in the gutter. `l` toggles it. A piped diff opens as the diff.",
         default: "false",
     },
     Key {
@@ -277,7 +277,7 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         name: "default-diff",
-        doc: "What dffy without revisions shows: all (everything not committed: HEAD against the working tree, with staged, unstaged and untracked files, each file marked by its staging) or unstaged (the working tree against the index, as plain git diff, which hides staged and untracked files; the same as --unstaged). --staged and revisions are unaffected.",
+        doc: "What plain dffy shows: all (staged, unstaged and untracked changes against HEAD) or unstaged (the working tree against the index, as git diff). --staged and revisions are unaffected.",
         default: "all",
     },
     Key {
@@ -292,17 +292,17 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         name: "syntax-diff",
-        doc: "Diff code by syntax: emphasize only changed tokens (reordered arguments included), dim code that was only reformatted (~) and mark whole statements or items that moved (», theme key `moved`). `d` toggles it in the viewer. Files over 2MB or in unknown languages keep the line diff.",
+        doc: "Diff code by syntax: emphasize only changed tokens, reordered ones too, dim reformatted code (~) and mark moved code (»). Files over 2MB or in unknown languages keep the line diff.",
         default: "false",
     },
     Key {
         name: "plugins",
-        doc: "The only plugins dffy uses, as space-separated names: a renderer's or review plugin's name as render and review name it (markdown, mermaid, github), and agent for the agent plugin. Those left out are as if not installed: no keys, hints or commands of theirs, and dffy doctor shows them as off. Unset uses every plugin found, in the dffy-plugins folder beside dffy first, then on PATH. See docs/plugins.md.",
+        doc: "The only plugins dffy uses, by name (markdown, github, agent). The rest act as if not installed. Unset uses every plugin found. See docs/plugins.md.",
         default: "",
     },
     Key {
         name: "render",
-        doc: "Experimental: renderer plugins by file extension, as space-separated extension:name pairs (md:markdown csv:csv). A file of a listed type can show rendered in the viewer, with `r`, by the program dffy-render-<name>, which is looked up and run only then. See docs/plugins.md.",
+        doc: "Experimental: renderer plugins by file extension, as extension:name pairs (md:markdown). `r` shows a listed file rendered by dffy-render-<name>, run only then. See docs/plugins.md.",
         default: "",
     },
     Key {
@@ -312,37 +312,37 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         name: "review",
-        doc: "Experimental: the review plugin, the program dffy-review-<name>. It adds the command it names to open one of the code host's reviews in the viewer, and plain `dffy` asks it for the branch's. auto uses the only such program found, one you installed on PATH over one that came with dffy, and no plugin when there are several (dffy doctor lists them). none, or empty, means no plugin and no such command. --review <name|auto|none> sets it for one run. See docs/plugins.md.",
+        doc: "Experimental: the review plugin, dffy-review-<name>, which adds a command such as dffy pr. auto uses the only one found; none, or empty, turns reviews off. See docs/plugins.md.",
         default: "auto",
     },
     Key {
         name: "agent",
-        doc: "Experimental: which coding agent the agent plugin, dffy-agent, asks about a thread (`a`, or a comment starting @<name>), handed to it unread: claude, codex or pi picks the default, and a command with arguments, split at spaces, runs in their place with the prompt on its stdin. Empty leaves the pick to the plugin, Claude Code first. Fix with agent (`f`) starts the one this names of those the plugin can hand a thread to (claude, codex, pi or amp, when on PATH), else the first it lists. See docs/plugins.md.",
+        doc: "Experimental: the agent dffy-agent asks about a thread and Fix with agent starts: claude, codex, pi, or a command reading the prompt on stdin. Empty prefers Claude Code. See docs/plugins.md.",
         default: "",
     },
     Key {
         name: "agent-model",
-        doc: "Experimental: the model the agent plugin has Claude Code, Codex or Pi use when asked, as that agent's own --model takes it (sonnet), handed to it unread. Empty leaves it to the agent. A smaller model is faster and costs less. The question before an agent reads a change says which. A command of your own in agent, and Fix with agent, don't take it.",
+        doc: "Experimental: the model the agent plugin has Claude Code, Codex or Pi use, as its --model takes it (sonnet). Empty leaves it to the agent. The question before a change is read names it.",
         default: "",
     },
     Key {
         name: "agent-effort",
-        doc: "Experimental: how hard the agent plugin has that model think, in the agent's own word for it (low, medium, high), as agent-model is handed over. Empty leaves it to the agent.",
+        doc: "Experimental: how hard the agent plugin has that model think, in the agent's own word for it (low, medium, high). Empty leaves it to the agent.",
         default: "",
     },
     Key {
         name: "keep-prompts",
-        doc: "Keep what you ask your coding agent for, when its hooks hand dffy your prompts as dffy's Claude Code plugin does, to show beside the changes it makes: in the git directory, on this machine only, for 30 days at most. false keeps no new prompt and shows none. `dffy asked` lists those kept, and `dffy asked rm --all` deletes them. See docs/asked.md.",
+        doc: "Keep the prompts your coding agent's hooks hand dffy, to show beside the changes, for at most 30 days. false keeps no new prompt and shows none. See docs/asked.md.",
         default: "true",
     },
     Key {
         name: "watch",
-        doc: "Start the viewer in watch mode, refreshing as files, the index or refs change; `w` toggles it. With nothing to show, a watching viewer opens and waits for changes instead of printing that there are none.",
+        doc: "Start the viewer in watch mode, refreshing as files, the index or refs change; `w` toggles it. With nothing to show, it opens and waits for changes.",
         default: "false",
     },
     Key {
         name: "tree",
-        doc: "Whether the viewer starts with the file tree: auto shows it on terminals at least 100 columns wide, show also opens it on narrower ones, over the diff, and hide starts without it. `t` and `T` toggle it; a `show` remembered from a wide terminal doesn't open it over the diff on a narrow one.",
+        doc: "Whether the viewer starts with the tree: auto from 100 columns, show on narrower terminals too, over the diff, hide never. A show remembered from a wide terminal doesn't open it on a narrow one.",
         default: "auto",
     },
     Key {
@@ -352,12 +352,12 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         name: "all-files",
-        doc: "Start the tree on every file of the repository, the diff's changes colored among them, rather than the diff's files alone. `a` in the tree toggles it. A piped diff and two paths compared have only their files.",
+        doc: "Start the tree on every file of the repository, the diff's changes among them, not the diff's files alone. A piped diff or two compared paths list only their own files.",
         default: "false",
     },
     Key {
         name: "status-bar",
-        doc: "Where the viewer shows what's compared, the position, the modes and the key hints: bottom (in the frame's bottom border) or top (in its top border, after the file's name). The command panel's Status bar entry switches it.",
+        doc: "Where the viewer's status bar goes: bottom (in the frame's bottom border) or top (in its top border, after the file's name).",
         default: "bottom",
     },
     Key {
@@ -377,7 +377,7 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         name: "remember",
-        doc: "Remember the view choices made in the viewer (layout, wrap, the tree, its width and whether it lists all files, the status bar, indicators, modified lines, syntax diff, rendered view, highlighting, theme, mouse, line numbers, hunk headers, copy decorations, whole files, ignored whitespace, watch mode) for the next run, in $XDG_STATE_HOME/dffy/state. A choice made in the viewer beats this file in the viewer; a flag beats both, for that run only. Printed output never takes them. A remembered split layout shows unified under 100 columns; --split doesn't.",
+        doc: "Remember view choices made in the viewer for the next run, in $XDG_STATE_HOME/dffy/state. In the viewer they beat this file, and a flag beats both. Printed output ignores them.",
         default: "true",
     },
     Key {
@@ -387,7 +387,7 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         name: "mouse",
-        doc: "Take mouse input in the viewer: clicks, the wheel, and dragging over code to select and copy it. The command panel's Mouse selection entry turns it off for the terminal's own selection (many terminals, Ghostty included, also select natively with shift held while dragging).",
+        doc: "Take mouse input in the viewer: clicks, the wheel, and dragging to select and copy code. The command panel's Mouse selection entry turns it off for the terminal's own selection.",
         default: "true",
     },
     Key {

@@ -1,6 +1,5 @@
 ---
 source: crates/dffy/src/tui/help.rs
-assertion_line: 796
 expression: "shown(&mut help, &keys, 100, 30)"
 ---
 
@@ -26,6 +25,7 @@ expression: "shown(&mut help, &keys, 100, 30)"
      │ P                 post the review                                                     │
      │ O                 open a review…                                                      │
      │ R                 since last review                                                   │
+     │                                                                                       │
      │                                                                                       │
      │                                                                                       │
      │ more settings: space · all keys: docs/keys.md                                         │

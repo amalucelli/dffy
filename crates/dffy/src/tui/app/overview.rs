@@ -1069,6 +1069,15 @@ impl App {
             let own = self.keys.overview_action(key, mods);
             own.or_else(|| self.keys.action(false, key, mods))?
         };
+        if action == Act::EditDraft {
+            if self.edits_decision() {
+                self.decide(action);
+                return None;
+            }
+            // With nothing of the user's to edit, it's the diff's `e`.
+            return self.act(Act::Edit);
+        }
+        let page = self.overview.as_mut()?.page();
         let screen = page.proof_height().cast_signed();
         match action {
             Act::MarkViewed => self.mark_place(),

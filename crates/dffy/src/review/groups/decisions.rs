@@ -97,8 +97,12 @@ pub(crate) struct Decision {
     /// What it said when the user decided it, if that was something else:
     /// it's open again.
     pub before: Option<String>,
-    /// The user's note on it, while it's an open note that isn't its fix.
+    /// What the user wrote on it: their comment while it's open, else what
+    /// its thread says of theirs.
     pub yours: Option<Yours>,
+    /// The user's last question to their agent on it, while its thread is
+    /// open.
+    pub to_agent: Option<Yours>,
     /// Which of its run's two reads raised it.
     pub reads: Agreement,
     /// What else was raised in other words that shows as it, by what's at
@@ -172,13 +176,39 @@ pub(crate) enum State {
     Asked(String),
 }
 
-/// A note of the user's on a decision.
+/// What the user wrote on a decision, in a thread on its code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Yours {
-    /// Its thread's first comment, which is the agent's words.
+    pub kind: Wrote,
+    /// Its thread's first comment.
     pub root: String,
-    /// The user's words, their reply in it.
+    /// The comment with the user's words, which an edit changes; `None` of
+    /// a fix of the agent's words alone.
+    pub id: Option<String>,
     pub text: String,
+    /// On the review's host: its text is the host's now, and more of the
+    /// user's is a reply.
+    pub posted: bool,
+    /// Its thread is resolved.
+    pub resolved: bool,
+    /// Of a fix that was handed over, the user's follow-ups in it since,
+    /// by id, which wait to be handed over too.
+    pub waiting: Vec<String>,
+}
+
+/// What the user wrote on a decision is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wrote {
+    /// A comment of theirs, kept local, that decides nothing.
+    Comment,
+    /// What to fix, for their agent.
+    Fix,
+    /// A question to the review's author, in a draft of theirs.
+    Ask,
+    /// A draft of theirs that an agent writes the change for.
+    Suggest,
+    /// A question to their agent, which answers in its thread.
+    Question,
 }
 
 /// Whom the thread of a fix was handed to, and when.
@@ -529,7 +559,8 @@ pub(super) fn sheet(
     };
     for decision in &mut decisions {
         (decision.state, decision.before) = marks.state(decision, around.comments);
-        decision.yours = marks.note(decision, around.comments);
+        decision.yours = marks.yours(decision, around.comments);
+        decision.to_agent = marks.question(decision, around.comments);
     }
     // What was accepted, and isn't raised any more, is done with.
     decisions.retain(|of| !(of.unsaid && of.state == State::Accepted));

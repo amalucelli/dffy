@@ -5530,7 +5530,7 @@ fn a_change_is_decided_on_the_overview() {
     term.wait_for("the decision", |t| t.contains("▸ Existing users"));
     term.send("f");
     term.wait_for("the box", |t| {
-        t.contains("what should change?") && t.contains("enter makes the thread · esc cancels")
+        t.contains("what should change?") && t.contains("enter makes it a fix for claude")
     });
     term.send("Say so first\r");
     term.wait_for("the next one", |t| {

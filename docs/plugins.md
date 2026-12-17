@@ -309,10 +309,10 @@ The protocol is experimental and may change. It knows nothing of any host. The p
 
 **Designed for.** Each message is checked against these before it's added or changed:
 
-- GitHub pull requests, through `gh`: a pending review that a submitting event sends, and threads resolved by id.
-- GitLab merge requests, through `glab`: draft notes that a submitting event publishes together, discussions resolved by id, and an approval as an event.
-- Gerrit changes: a patch set as the session's head, and a newer one as `head/moved`. Drafts published with a reply. Comments ported from older patch sets, placed by their anchors. Votes on several labels, which a session names and a `post`'s answer repeats once it changed one. A thread resolved by a reply that says so, which the plugin sends from `resolves`.
-- A review with no host, kept in the repository: no `url`, no `watch`, no `checks`, and its own `detect` and `list`.
+- GitHub pull requests, through `gh`: a pending review that a submitting event sends, threads resolved by id, and whether you opened it as the session's `yours`.
+- GitLab merge requests, through `glab`: draft notes that a submitting event publishes together, discussions resolved by id, an approval as an event, and its author against the user signed in as `yours`.
+- Gerrit changes: a patch set as the session's head, and a newer one as `head/moved`. Drafts published with a reply. Comments ported from older patch sets, placed by their anchors. Votes on several labels, which a session names and a `post`'s answer repeats once it changed one. A thread resolved by a reply that says so, which the plugin sends from `resolves`. The change's owner as `yours`.
+- A review with no host, kept in the repository: no `url`, no `watch`, no `checks`, its own `detect` and `list`, and `yours` left out or set as the plugin knows.
 
 [design.md](design.md#designed-for) has how [the checks](#the-checks) map onto GitLab and Gerrit.
 
@@ -384,7 +384,7 @@ The protocol is experimental and may change. It knows nothing of any host. The p
 
 `detect` answers `{"review":{…}}` with the session of the open review of what's checked out, or `{"review":null}`. That's the branch's review, or whichever the host ties to the commit, as Gerrit does by its Change-Id. It runs on every start of `dffy`, so it should answer from what the plugin keeps when it can. When it names a review, dffy prepares it and keeps showing what plain `dffy` shows, with the review's comments and status. The whole review (`--merge-base <base>` against the working tree) is a command away.
 
-`prepare` sends a `session` notification, then `progress` for each page of threads written (threads so far, of all of them), and answers `{}` once the threads are in. When it answered the session from what it kept and the head turns out not to be the host's, it pushes `head/moved`. `pull` does the same after fetching the head, with a session on the new head.
+`prepare` sends a `session` notification, then `progress` for each page of threads written (threads so far, of all of them), and answers `{}` once the threads are in. When it answered the session from what it kept and the head turns out not to be the host's, it pushes `head/moved`. When the host says otherwise of what the session told, on the same head, such as whose it is (`yours`), it sends the session again, and dffy takes the last one. `pull` does the same after fetching the head, with a session on the new head.
 
 `dryRun` answers `{"drafts":[…]}`, a [plan](#a-plan) for each draft in the order they came. It sends and writes nothing. dffy counts the plans, what's pending on the host and the resolves waiting itself.
 
@@ -517,7 +517,7 @@ dffy refuses a description that breaks these, and `dffy doctor` says why.
 #### The session
 
 ```json
-{"id":"7","title":"Spell out five","url":"https://github.com/acme/widgets/pull/7","base":"<commit>","head":"<commit>","last_reviewed_head":null,"state":"open","checkout":"gh pr checkout 7"}
+{"id":"7","title":"Spell out five","url":"https://github.com/acme/widgets/pull/7","base":"<commit>","head":"<commit>","last_reviewed_head":null,"state":"open","checkout":"gh pr checkout 7","yours":false}
 ```
 
 | Field | Meaning |
@@ -530,6 +530,7 @@ dffy refuses a description that breaks these, and `dffy doctor` says why.
 | `state` | Optional. `open`, `closed` or `merged`, as the host last said. |
 | `checkout` | Optional. A command that checks the review out, one printable line of up to 200 bytes, such as `gh pr checkout 7`. dffy shows it where something needs HEAD on the review's head, as applying a suggestion does (`check out PR #7 first: gh pr checkout 7`). dffy never runs it. Without it, dffy says HEAD isn't the review's head. |
 | `labels` | Optional. Up to 9 labels this review is voted on beside the event, for a host whose verdict is more than one choice, such as a Gerrit change's Code-Review and Verified. None when left out. |
+| `yours` | Optional. `true` when the review is the user's own, as the host says of whoever the plugin asks as: a pull request or merge request they opened, a change they own. There's no other author to ask, so the overview treats its decisions as the user's own work's ([viewer.md](viewer.md#decisions-by-an-agent)). `false`, `null` or left out is someone else's, as for a review with no host. |
 
 Labels belong to the review, so the session names them, not `initialize`: each review may have its own, and your votes on it. Each label looks like this:
 
@@ -545,7 +546,7 @@ Labels belong to the review, so the session names them, not `initialize`: each r
 
 No names or values repeat. The post dialog shows each label under the events, starting on your vote. j/k go to a label and ←/→ change it.
 
-dffy refuses a session whose `base`, `head` or `last_reviewed_head` isn't a full commit id, or whose labels break these.
+dffy refuses a session whose `base`, `head` or `last_reviewed_head` isn't a full commit id, whose `yours` isn't `true`, `false` or `null`, or whose labels break these.
 
 #### The checks
 

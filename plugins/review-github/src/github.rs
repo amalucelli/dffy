@@ -162,7 +162,7 @@ const DETECT: &str = "query Detect($owner: String!, $name: String!, $branch: Str
     pullRequest(number: $number) @include(if: $byNumber) { ...Detected }
   }
 }
-fragment Detected on PullRequest { number title url baseRefOid headRefOid isCrossRepository headRepositoryOwner { login } state }";
+fragment Detected on PullRequest { number title url baseRefOid headRefOid isCrossRepository headRepositoryOwner { login } state viewerDidAuthor }";
 
 /// What's read of a commit's check runs and commit statuses, a page of
 /// them.
@@ -487,7 +487,8 @@ pub(crate) fn page(remote: &Remote, pr: u64, after: Option<&After>) -> Result<Pa
     Ok(Page {
         about: json!({"title": found["title"], "url": found["url"], "head_ref": found["headRefName"],
             "state": found["state"], "cross_repository": found["isCrossRepository"],
-            "head_owner": found["headRepositoryOwner"]["login"], "updated_at": found["updatedAt"]}),
+            "head_owner": found["headRepositoryOwner"]["login"], "updated_at": found["updatedAt"],
+            "yours": (found["viewerDidAuthor"] == true)}),
         base: string(&found["baseRefOid"]),
         head: string(&found["headRefOid"]),
         pending: pending_ids(&found["reviews"]["nodes"][0]["comments"]),
@@ -1101,7 +1102,8 @@ fn heads<'a>(repository: &'a Value, head: &Head) -> Vec<&'a Value> {
     }
 }
 
-/// The open PR `head` is the branch of: `{number, title, url, base, head}`.
+/// The open PR `head` is the branch of: `{number, title, url, base, head,
+/// state, yours}`.
 pub(crate) fn detect(remote: &Remote, head: &Head) -> Result<Option<Value>, Error> {
     let mut vars = head_variables(Some(head));
     vars["owner"] = json!(remote.owner);
@@ -1112,7 +1114,8 @@ pub(crate) fn detect(remote: &Remote, head: &Head) -> Result<Option<Value>, Erro
     };
     Ok(pr["number"].as_u64().map(|number| {
         json!({"number": number, "title": pr["title"], "url": pr["url"],
-            "base": pr["baseRefOid"], "head": pr["headRefOid"], "state": pr["state"]})
+            "base": pr["baseRefOid"], "head": pr["headRefOid"], "state": pr["state"],
+            "yours": (pr["viewerDidAuthor"] == true)})
     }))
 }
 

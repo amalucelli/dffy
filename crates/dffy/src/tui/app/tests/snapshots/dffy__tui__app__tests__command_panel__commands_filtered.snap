@@ -1,6 +1,5 @@
 ---
 source: crates/dffy/src/tui/app/tests/command_panel.rs
-assertion_line: 851
 expression: screen(&mut app)
 ---
 ┌ Files · 2 +2 -2 ────────────────────┬─ modified · src/some/deeply/nested/module/file.rs · +2 -2 ─────────────────────── @@ -1,7 +1,7 @@ ─┐
@@ -33,10 +32,10 @@ expression: screen(&mut app)
 │                       │                                                                                         │                        ┃
 │                       │                                                                                         │                        ┃
 │                       │                                                                                         │                        ┃
+│                       │                                                                                         │                        ┃
 │                       │ key or enter runs · j/k move · h/l step a value                                         │                        ┃
-│                       │ /wrp▏ · esc clear                                                                       │                        ┃
-│                       └─────────────────────────────────────────────────────────────────────────────────────────┘                        █
-│                                     │                                                                                                    ┃
+│                       │ /wrp▏ · esc clear                                                                       │                        █
+│                       └─────────────────────────────────────────────────────────────────────────────────────────┘                        ┃
 │                                     │                                                                                                    ┃
 │                                     │                                                                                                    ┃
 │                                     │                                                                                                    │

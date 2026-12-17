@@ -672,14 +672,21 @@ fn prepare(pr: u64, carried: &[Value], out: &Out) -> Result<(), String> {
             .reviewed
             .as_deref()
             .filter(|oid| kept["last_reviewed_head"].is_null() && source.has_commit(oid));
-        if reviewed.is_some() || KEPT.iter().any(|&k| kept[k] != page.about[k]) {
-            for key in KEPT {
-                kept[key] = page.about[key].clone();
+        // Whose it is is sent, unlike the rest of what GitHub says of it:
+        // a session saved before it was, or kept from another login's,
+        // goes again with it.
+        let yours = kept["yours"] != page.about["yours"];
+        if reviewed.is_some() || yours || KEPT.iter().any(|&k| kept[k] != page.about[k]) {
+            for key in KEPT.iter().chain(&["yours"]) {
+                kept[*key] = page.about[*key].clone();
             }
             if let Some(oid) = reviewed {
                 kept["last_reviewed_head"] = json!(oid);
             }
             review.save(&kept)?;
+        }
+        if yours {
+            out.session(&review.printed(&kept));
         }
     }
     review.saw_head(&page.head)?;

@@ -451,6 +451,9 @@ pub(crate) struct Session {
     /// The command that checks the review out, as the plugin says it, for
     /// dffy to show where something needs HEAD on the review's head.
     pub checkout: Option<String>,
+    /// The review is the user's own, as its host says: there's no other
+    /// author to ask. False when the plugin didn't say.
+    pub yours: bool,
 }
 
 impl Session {
@@ -888,6 +891,11 @@ fn session(value: &Value, reviews: Option<&Path>) -> Result<Session, String> {
         // Only ever shown, never run; a line of text or nothing.
         checkout: text(value, "checkout")
             .filter(|c| !c.is_empty() && c.len() <= 200 && !c.contains(char::is_control)),
+        yours: match value.get("yours") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(yours)) => *yours,
+            Some(_) => return Err("the session's yours isn't true or false".to_owned()),
+        },
     };
     Ok(session)
 }

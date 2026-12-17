@@ -26,6 +26,7 @@ fn seven(reviews: &Path) -> Session {
         labels: Vec::new(),
         comments: reviews.join("7.json"),
         checkout: Some("gh pr checkout 7".to_owned()),
+        yours: false,
     }
 }
 
@@ -227,6 +228,26 @@ fn an_initialize_answer_names_labels_and_events() {
         let refused = Naming::decode(&parse(&answer)).expect_err(&answer);
         assert!(refused.contains(why), "{answer}: {refused}");
     }
+}
+
+/// A session says whether the review is your own, as its host does; one
+/// that doesn't say is someone else's, and one that says it in other than
+/// true or false isn't taken.
+#[test]
+fn a_session_says_whether_the_review_is_yours() {
+    let reviews = Some(Path::new("/r"));
+    let with = |yours: &str| SESSION.replace("null", &format!(r#"null,"yours":{yours}"#));
+    for (text, yours) in [
+        (with("true"), true),
+        (with("false"), false),
+        (with("null"), false),
+        (SESSION.to_owned(), false),
+    ] {
+        let read = session(&parse(&text), reviews).expect("a session");
+        assert_eq!(read.yours, yours, "{text}");
+    }
+    let refused = session(&parse(&with(r#""yes""#)), reviews).expect_err("not a bool");
+    assert!(refused.contains("yours"), "{refused}");
 }
 
 /// A session may name labels to vote on beside the events, each a choice

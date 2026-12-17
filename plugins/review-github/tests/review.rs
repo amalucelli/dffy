@@ -1344,7 +1344,7 @@ fn prepare_prints_the_session_once_the_head_is_local_then_imports_the_rest() {
         [
             json!({"session": {"id": "7", "title": "Spell out five", "url": URL,
                 "base": f.base, "head": f.head, "last_reviewed_head": null,
-                "state": "open", "checkout": "gh pr checkout 7"}}),
+                "state": "open", "checkout": "gh pr checkout 7", "yours": false}}),
             json!({"progress": "1/4"}),
             json!({"progress": "4/4"}),
         ]
@@ -1824,7 +1824,7 @@ fn pull_moves_the_session_to_the_new_head_and_leaves_the_last_reviewed_one() {
         [
             json!({"session": {"id": "7", "title": "Spell out five", "url": URL,
                 "base": f.base, "head": f.head2, "last_reviewed_head": null,
-                "state": "open", "checkout": "gh pr checkout 7"}}),
+                "state": "open", "checkout": "gh pr checkout 7", "yours": false}}),
             json!({"progress": "0/0"}),
         ]
     );
@@ -1867,6 +1867,66 @@ fn the_last_reviewed_head_starts_as_your_last_reviews_on_github() {
     f.save_session(&session);
     f.run(&["pull", PR]).ok();
     assert_eq!(f.saved_session()["last_reviewed_head"], Value::Null);
+}
+
+/// A PR you opened is yours in the session, as GitHub says of who's asking,
+/// and stays so in the session kept for when GitHub can't be reached.
+#[test]
+fn a_pr_you_opened_is_yours() {
+    let f = Fixture::new();
+    f.reply("PullRequest", Some(1), "pull_request_page_1.json");
+    let mut first = f.answer("PullRequest.1.json");
+    first["data"]["repository"]["pullRequest"]["viewerDidAuthor"] = json!(true);
+    fs::write(f.path("stub/gh/PullRequest.1.json"), first.to_string()).expect("fixture");
+    f.reply("PullRequest", Some(2), "pull_request_page_2.json");
+    f.reply("files", None, "files.json");
+    let run = f.run(&["prepare", PR]);
+    run.ok();
+    assert_eq!(run.session()["yours"], true);
+    assert_eq!(f.saved_session()["yours"], true);
+}
+
+/// A PR prepared before whose session was kept without `yours`, by a
+/// plugin from before it, answers from that session at once, then sends it
+/// again with `yours` once GitHub said, and keeps that.
+#[test]
+fn a_session_kept_without_yours_gets_it_on_the_next_prepare() {
+    let f = Fixture::new();
+    f.prepare();
+    let mut kept = f.saved_session();
+    kept.as_object_mut().expect("an object").remove("yours");
+    f.save_session(&kept);
+    f.reply("PullRequest", Some(3), "pull_request_page_1.json");
+    let mut first = f.answer("PullRequest.3.json");
+    first["data"]["repository"]["pullRequest"]["viewerDidAuthor"] = json!(true);
+    fs::write(f.path("stub/gh/PullRequest.3.json"), first.to_string()).expect("fixture");
+    f.reply("PullRequest", Some(4), "pull_request_page_2.json");
+    let run = f.run(&["prepare", PR]);
+    run.ok();
+    let sessions: Vec<&Value> = (run.lines.iter())
+        .filter_map(|line| line.get("session"))
+        .collect();
+    let [kept, told] = sessions[..] else {
+        panic!("{:?}", run.lines);
+    };
+    assert_eq!(kept.get("yours"), None, "as it was kept");
+    assert_eq!(told["yours"], true);
+    assert_eq!(told["head"], kept["head"]);
+    assert_eq!(f.saved_session()["yours"], true);
+    // Told once: the next one answers as it's kept.
+    f.reply("PullRequest", Some(5), "pull_request_page_1.json");
+    let mut again = f.answer("PullRequest.5.json");
+    again["data"]["repository"]["pullRequest"]["viewerDidAuthor"] = json!(true);
+    fs::write(f.path("stub/gh/PullRequest.5.json"), again.to_string()).expect("fixture");
+    f.reply("PullRequest", Some(6), "pull_request_page_2.json");
+    let run = f.run(&["prepare", PR]);
+    run.ok();
+    let sessions = run
+        .lines
+        .iter()
+        .filter(|line| line.get("session").is_some());
+    assert_eq!(sessions.count(), 1, "{:?}", run.lines);
+    assert_eq!(run.session()["yours"], true);
 }
 
 /// `post` records the head it posted against as the last reviewed one,
@@ -2940,7 +3000,7 @@ fn detect_finds_the_pr_of_the_branch_from_its_session_else_by_one_query() {
         run.lines[0]["review"],
         json!({"id": "7", "title": "Spell out five", "url": URL,
             "base": f.base, "head": f.head, "last_reviewed_head": null, "state": "open",
-            "checkout": "gh pr checkout 7"})
+            "checkout": "gh pr checkout 7", "yours": false})
     );
     assert_eq!(f.operations(), ["Detect"]);
 

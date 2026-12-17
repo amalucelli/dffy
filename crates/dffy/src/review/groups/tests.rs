@@ -1950,6 +1950,7 @@ fn since_the_last_review_is_a_diff_of_its_own() {
         labels: Vec::new(),
         comments: f.0.path().join("7.json"),
         checkout: None,
+        yours: false,
     };
     let key = |reviewing: &Reviewing| f.subject_of(&Revisions::default(), reviewing).key;
     let now = Instant::now();

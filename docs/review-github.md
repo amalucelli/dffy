@@ -37,6 +37,7 @@ The code comes only through `git fetch`, as the ref `refs/dffy/pull/<pr>`.
 - dffy shows the session's head until a `pull`, even after the PR moves on. The watcher reports when it has.
 - When GitHub can't be reached, the code still opens on the fetched head, with the session's base or the default branch's tip. The threads stay as they were.
 - The session's `checkout` is `gh pr checkout <pr>`. dffy shows it where it needs the PR checked out, as to apply a suggestion.
+- The session's `yours` is whether you opened the PR, as GitHub says of the login `gh` uses, read with the rest of the PR and kept with the session for when GitHub can't be reached. A `prepare` that answers from a session kept without it, or with what GitHub no longer says, sends the session again once GitHub answered. `detect` says it of the branch's PR too.
 
 ## Threads
 

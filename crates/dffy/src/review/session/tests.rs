@@ -22,6 +22,7 @@ fn session(file: &Path, head: &str) -> Session {
         labels: Vec::new(),
         comments: file.to_owned(),
         checkout: None,
+        yours: false,
     }
 }
 

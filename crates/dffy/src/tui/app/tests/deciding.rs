@@ -34,6 +34,17 @@ impl Fixture {
         f
     }
 
+    /// The keys in the pane of the decision selected that act, each with
+    /// what it does in full: `f fix it`.
+    fn chips(&mut self) -> Vec<String> {
+        let page = self.app.overview.as_mut().expect("open").page();
+        let keys = page.decision().map_or(&[][..], |of| &of.keys);
+        let works = keys.iter().filter(|chip| chip.works);
+        works
+            .map(|chip| format!("{} {}", chip.key, chip.does))
+            .collect()
+    }
+
     /// The decision that's selected, by what's at stake.
     fn stake(&mut self) -> String {
         let page = self.app.overview.as_mut().expect("open").page();
@@ -437,8 +448,8 @@ fn a_decision_has_its_proof_beside_it() {
 }
 
 /// `a` accepts, which counts at once, and goes to the next one left; it
-/// sinks, and the key again or `u` takes it back. It's so in the next
-/// viewer too, until its code changes.
+/// sinks, and `u` takes it back, the one key its pane shows: `a` again says
+/// so. It's so in the next viewer too, until its code changes.
 #[test]
 fn a_decision_is_accepted_and_taken_back() {
     let mut f = Fixture::judged();
@@ -453,13 +464,17 @@ fn a_decision_is_accepted_and_taken_back() {
     f.last_decision();
     assert_eq!(f.stake(), "Customer data");
     f.has(" u  undo");
+    f.lacks(" a  accept");
     f.keys("a");
-    f.has("3 decisions before this can go in");
-    assert_eq!(f.stake(), "Customer data");
-    f.keys("a");
-    f.last_decision();
+    f.has("2 decisions before this can go in");
+    assert!(
+        f.status().contains("it's accepted: u takes that back"),
+        "{}",
+        f.status()
+    );
     f.keys("u");
     f.has("3 decisions before this can go in");
+    assert_eq!(f.stake(), "Customer data");
 
     f.keys("a");
     let mut f = Fixture::open(f.dir, &[], (120, 40));
@@ -477,8 +492,9 @@ fn a_decision_is_accepted_and_taken_back() {
     f.has("Its code changed since the agent read it.");
 }
 
-/// `f` leaves a thread to fix it, which nothing is handed yet, and takes it
-/// back.
+/// `f` leaves a thread to fix it, which nothing is handed yet, and `u` takes
+/// it back. `f` again makes no other, and says that `e` is for your words in
+/// it: left empty, nothing changes.
 #[test]
 fn a_decision_is_to_be_fixed() {
     let mut f = Fixture::judged();
@@ -491,15 +507,27 @@ fn a_decision_is_to_be_fixed() {
     f.last_decision();
     f.has("● to be fixed");
     f.keys("f");
-    f.has("3 decisions before this can go in");
-    assert_eq!(threads(&f), 0);
-    assert_eq!(f.stake(), "Customer data");
-    f.keys("f");
+    let status = f.status();
+    assert!(
+        status.contains("it's to be fixed: e edits your words in it"),
+        "{status}"
+    );
+    assert_eq!((f.writing(), threads(&f)), (None, 1));
+    f.keys("e");
+    f.has("enter adds your words to the fix");
     f.press(Key::Enter);
-    f.last_decision();
+    assert!(
+        f.status().contains("nothing written; nothing kept"),
+        "{}",
+        f.status()
+    );
+    assert_eq!(f.writing(), None);
+    f.has("2 decisions before this can go in");
+    assert_eq!(threads(&f), 1);
     f.keys("u");
     f.has("3 decisions before this can go in");
     assert_eq!(threads(&f), 0);
+    assert_eq!(f.stake(), "Customer data");
 }
 
 /// In a decision's pane a click on a key, or on what it does, is the key,
@@ -626,7 +654,7 @@ fn at_none_left_it_says_whats_next() {
     assert!(f.app.overview_shown());
 
     // Accepted, it's to be fixed after all.
-    f.keys("jf");
+    f.keys("juf");
     f.press(Key::Enter);
     f.has("send the 2 fixes to your agent");
     f.press(Key::Enter);
@@ -1175,7 +1203,7 @@ fn a_decision_is_asked_of_the_author() {
     f.has("2 decisions before this can go in");
     assert_eq!(drafts(&f), 1);
     f.last_decision();
-    f.has("? asked");
+    f.has("● asked the author · draft, not posted yet");
     f.keys("u");
     f.has("3 decisions before this can go in");
     assert_eq!(drafts(&f), 0);
@@ -1303,13 +1331,404 @@ fn what_the_author_is_asked_is_yours_to_edit() {
     f.keys("c");
     f.ctrl('u');
     f.press(Key::Enter);
-    assert!(f.status().contains("nothing to ask"), "{}", f.status());
-    assert_eq!((f.threads(), f.writing().as_deref()), (0, Some("")));
+    assert!(
+        f.status().contains("nothing written; nothing kept"),
+        "{}",
+        f.status()
+    );
+    assert_eq!((f.threads(), f.writing()), (0, None));
+    f.keys("c");
+    f.ctrl('u');
     f.keys("Up to 255, or more?");
     f.press(Key::Enter);
     assert_eq!(f.threads(), 1);
     let asked = ("you".to_owned(), "Up to 255, or more?".to_owned());
     assert_eq!(f.thread_of("existing users"), asked);
+}
+
+/// A draft to the author shows in its decision's pane, all of it, with where
+/// it stands in words that don't pass for a key, and `e` opens it to edit,
+/// as on a thread: `enter` saves the edit to the same draft, and `esc`
+/// leaves it as it was. `c` only adds, so it says `e` is for that. `u` still
+/// takes it back.
+#[test]
+fn your_draft_to_the_author_is_yours_to_edit() {
+    let mut f = Fixture::reviewed();
+    f.keys("jjc");
+    f.ctrl('u');
+    f.keys("Up to 255, or more?");
+    f.press(Key::Enter);
+    f.last_decision();
+    assert_eq!(f.stake(), "Existing users");
+    f.has("your question to the author: Up to 255, or more?");
+    f.has("● asked the author · draft, not posted yet");
+    f.lacks("? asked");
+    f.has(" e  edit your question");
+    f.has(" u  undo");
+    f.lacks(" c  ");
+    f.keys("c");
+    assert_eq!(f.writing(), None);
+    let status = f.status();
+    assert!(
+        status.contains("it's your draft, not posted yet: e edits it"),
+        "{status}"
+    );
+    f.keys("e");
+    assert_eq!(f.writing().as_deref(), Some("Up to 255, or more?"));
+    f.has("enter saves your edit · esc keeps it as it was");
+    f.press(Key::Esc);
+    let asked = |text: &str| ("you".to_owned(), text.to_owned());
+    assert_eq!(f.thread_of("existing users"), asked("Up to 255, or more?"));
+    f.keys("e");
+    f.ctrl('u');
+    f.keys("Up to 65535?");
+    f.press(Key::Enter);
+    assert_eq!(f.writing(), None);
+    assert_eq!(f.threads(), 1);
+    assert_eq!(f.comments_of("existing users"), [asked("Up to 65535?")]);
+    f.has("your question to the author: Up to 65535?");
+    f.keys("u");
+    assert_eq!(f.threads(), 0);
+}
+
+/// Once your draft to the author is posted, `c` adds a reply to it in a
+/// draft, and the box and the key say so: what's posted is the host's.
+#[test]
+fn a_posted_question_gets_a_reply() {
+    let mut f = Fixture::reviewed();
+    f.keys("jjc");
+    f.press(Key::Enter);
+    f.last_decision();
+    let root = f.root_of_any("existing users");
+    let posted = Op::Set {
+        target: Target::Id(root),
+        change: Box::new(Change {
+            reference: Some(Some("r1".to_owned())),
+            ..Change::default()
+        }),
+    };
+    f.app
+        .write_comments(vec![posted], "posted")
+        .expect("written");
+    f.settle();
+    f.has("● asked the author · posted");
+    f.has(" c  reply to the author");
+    f.lacks(" u  undo");
+    f.lacks(" e  ");
+    f.keys("c");
+    assert_eq!(f.writing().as_deref(), Some(""));
+    f.has("enter adds a reply to what you posted · it posts with your review");
+    f.keys("Any news?");
+    f.press(Key::Enter);
+    let said = f.comments_of("existing users");
+    let texts: Vec<&str> = said.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(texts[1..], ["Any news?"], "{said:?}");
+    assert!(texts[0].starts_with("A flag above 255 wraps"), "{said:?}");
+}
+
+/// A comment on your own work shows in its decision's pane, and `e` opens
+/// it to edit, the same comment changed, not another; `c` adds another,
+/// which the pane shows then.
+#[test]
+fn your_comment_is_yours_to_edit() {
+    let mut f = Fixture::judged();
+    f.keys("jcCheck the old data");
+    f.press(Key::Enter);
+    f.has("your comment: Check the old data");
+    let chips = f.chips();
+    assert!(
+        chips.contains(&"e edit your comment".to_owned()),
+        "{chips:?}"
+    );
+    assert!(chips.contains(&"c comment".to_owned()), "{chips:?}");
+    f.keys("e");
+    assert_eq!(f.writing().as_deref(), Some("Check the old data"));
+    f.has("enter saves your edit · esc keeps it as it was");
+    f.ctrl('u');
+    f.keys("Check the old rows");
+    f.press(Key::Enter);
+    assert!(f.status().contains("your edit is saved"), "{}", f.status());
+    f.has("your comment: Check the old rows");
+    let [thread] = &all_threads(&f)[..] else {
+        panic!("{:?}", all_threads(&f));
+    };
+    let texts: Vec<&str> = thread.iter().map(|(_, text, _)| text.as_str()).collect();
+    assert_eq!(texts[1..], ["Check the old rows"]);
+    f.keys("cAnd the new ones");
+    f.press(Key::Enter);
+    assert_eq!(all_threads(&f).len(), 2);
+    f.has("your comment: And the new ones");
+}
+
+/// A fix that waits to be sent shows your words, and `e` opens them to
+/// edit, which `S` sends as edited. Once it's sent, there's nothing of yours
+/// to edit, and `f` adds a follow-up in its thread, which waits for the
+/// next `S`.
+#[test]
+fn your_fix_is_yours_to_edit_and_follow_up() {
+    let mut f = Fixture::judged();
+    f.keys("jfKeep the old data");
+    f.press(Key::Enter);
+    f.last_decision();
+    assert_eq!(f.stake(), "Customer data");
+    f.has("your fix for your agent: Keep the old data");
+    f.has(" e  edit your fix");
+    f.keys("e");
+    assert_eq!(f.writing().as_deref(), Some("Keep the old data"));
+    f.ctrl('u');
+    f.keys("Keep the old rows");
+    f.press(Key::Enter);
+    f.has("your fix for your agent: Keep the old rows");
+    assert_eq!(f.threads(), 1);
+    f.keys("S");
+    let handoff = f.app.take_handoff().expect("handed over");
+    let roots = handoff.what.roots();
+    let prompt = match f.app.root_prompt(&roots[0], None, false) {
+        Some(Ok(made)) => made.text,
+        other => panic!("{:?}", other.map(|made| made.map(|of| of.text))),
+    };
+    assert!(prompt.contains("you:\n  Keep the old rows\n"), "{prompt}");
+    assert!(!prompt.contains("old data"), "{prompt}");
+    f.reached(roots.clone());
+    f.last_decision();
+    f.sent_to_claude();
+    f.has("your fix for claude: Keep the old rows");
+    f.has(" f  add a follow-up");
+    f.lacks(" u  undo");
+    f.lacks(" e  ");
+    f.keys("f");
+    assert_eq!(f.writing().as_deref(), Some(""));
+    f.has("enter adds it to the fix as a follow-up · S sends it");
+    f.keys("And the tests");
+    f.press(Key::Enter);
+    let texts: Vec<String> = f
+        .comments_of("customer data")
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(texts[1..], ["Keep the old rows", "And the tests"]);
+    f.has("1 fix to send · S sends now");
+    f.keys("S");
+    let handoff = f.app.take_handoff().expect("handed over again");
+    assert_eq!(handoff.what.roots(), roots);
+}
+
+/// What you wrote that hasn't left your machine, `u` removes, and so does
+/// its edit saved empty: your comment, the last of several, and your draft.
+#[test]
+fn what_you_wrote_is_removed_by_u_or_an_empty_edit() {
+    let mut f = Fixture::judged();
+    f.keys("jcCheck the old data");
+    f.press(Key::Enter);
+    f.keys("cAnd the new");
+    f.press(Key::Enter);
+    assert_eq!(all_threads(&f).len(), 2);
+    assert!(
+        f.chips().contains(&"u remove your comment".to_owned()),
+        "{:?}",
+        f.chips()
+    );
+    f.keys("u");
+    assert!(
+        f.status().contains("your comment removed"),
+        "{}",
+        f.status()
+    );
+    let [thread] = &all_threads(&f)[..] else {
+        panic!("{:?}", all_threads(&f));
+    };
+    assert_eq!(thread[1].1, "Check the old data", "the last one went");
+    // Saved empty, the edit is `u`.
+    f.keys("cOne more");
+    f.press(Key::Enter);
+    f.keys("e");
+    f.ctrl('u');
+    f.keys("   ");
+    f.press(Key::Enter);
+    assert!(
+        f.status().contains("your comment removed"),
+        "{}",
+        f.status()
+    );
+    assert_eq!(all_threads(&f).len(), 1);
+
+    let mut f = Fixture::reviewed();
+    f.keys("jjc");
+    f.press(Key::Enter);
+    f.last_decision();
+    f.keys("e");
+    f.ctrl('u');
+    f.press(Key::Enter);
+    assert!(
+        f.status().contains("your question removed"),
+        "{}",
+        f.status()
+    );
+    assert_eq!(f.threads(), 0);
+}
+
+/// A follow-up to a fix that was handed over waits to be handed over, and
+/// `u` removes only it: never what was handed over, which the agent may be
+/// at work on, a fix of the agent's words alone too.
+#[test]
+fn undo_after_a_follow_up_keeps_what_was_sent() {
+    let mut f = Fixture::judged();
+    f.keys("jf");
+    f.press(Key::Enter);
+    f.keys("S");
+    let roots = f.app.take_handoff().expect("handed over").what.roots();
+    f.reached(roots);
+    f.last_decision();
+    f.sent_to_claude();
+    f.keys("fAnd the tests");
+    f.press(Key::Enter);
+    f.has("1 fix to send · S sends now");
+    let chips = f.chips();
+    assert!(
+        chips.contains(&"u remove your follow-up".to_owned()),
+        "{chips:?}"
+    );
+    f.keys("u");
+    assert!(
+        f.status().contains("your follow-up removed"),
+        "{}",
+        f.status()
+    );
+    let said = f.comments_of("customer data");
+    assert_eq!(said.len(), 1, "what was sent stays: {said:?}");
+    f.lacks("to send");
+    f.sent_to_claude();
+    f.lacks(" u  ");
+    f.keys("u");
+    assert!(
+        f.status().contains("it was sent to claude already"),
+        "{}",
+        f.status()
+    );
+    assert_eq!(f.comments_of("customer data").len(), 1);
+}
+
+/// A follow-up to a fix whose thread was resolved opens it again, so `S`
+/// sends it as it says.
+#[test]
+fn a_follow_up_on_a_resolved_fix_opens_it_again() {
+    let mut f = Fixture::judged();
+    f.keys("jfKeep it");
+    f.press(Key::Enter);
+    f.keys("S");
+    let roots = f.app.take_handoff().expect("handed over").what.roots();
+    f.reached(roots.clone());
+    let resolve = Op::Set {
+        target: Target::Id(roots[0].clone()),
+        change: Box::new(Change {
+            resolved: Some(true),
+            ..Change::default()
+        }),
+    };
+    f.app
+        .write_comments(vec![resolve], "resolved")
+        .expect("written");
+    f.settle();
+    f.last_decision();
+    f.keys("fAnd the tests");
+    f.press(Key::Enter);
+    let status = f.status();
+    assert!(status.contains("its thread is open again"), "{status}");
+    let comments = f.app.comments.as_ref().expect("there");
+    assert!(!comments.thread(&roots[0])[0].resolved);
+    f.has("1 fix to send · S sends now");
+    f.keys("S");
+    let handoff = f.app.take_handoff().expect("handed over again");
+    assert_eq!(handoff.what.roots(), roots);
+}
+
+/// Every key that acts on the decision selected is in its pane, whatever it
+/// stands at, and no key there that doesn't: what each state's keys say is
+/// what pressing them does.
+#[test]
+fn a_decisions_keys_are_what_acts_on_it() {
+    // Each with whether it's on a review, and the keys that make it so.
+    let states = [
+        ("open", false, "j"),
+        ("open with your comment", false, "jcCheck it\n"),
+        ("accepted", false, "jaG"),
+        ("to be fixed", false, "jf\nG"),
+        ("sent", false, "jf\n⇒G"),
+        ("open on a review", true, "jj"),
+        ("asked of the author", true, "jjc\nG"),
+        ("posted to the author", true, "jjc\nG✓"),
+        ("suggested to the author", true, "jjFKeep it\nG"),
+        ("open on your own review", true, "♦jj"),
+        ("asked on your own review", true, "jjc\n♦G"),
+    ];
+    for (state, review, keys) in states {
+        for key in ['a', 'f', 'c', 'e', 'A', 'F', 'u'] {
+            let mut f = if review {
+                Fixture::reviewed()
+            } else {
+                Fixture::judged()
+            };
+            for c in keys.chars() {
+                match c {
+                    '\n' => f.press(Key::Enter),
+                    'G' => f.last_decision(),
+                    // The fixes waiting are sent, and reach claude.
+                    '⇒' => {
+                        f.keys("S");
+                        let handoff = f.app.take_handoff().expect("handed over");
+                        f.reached(handoff.what.roots());
+                    }
+                    // What the decision selected became is posted.
+                    '✓' => {
+                        let stake = f.stake();
+                        let root = f.root_of_any(&stake);
+                        let posted = Op::Set {
+                            target: Target::Id(root),
+                            change: Box::new(Change {
+                                reference: Some(Some("r1".to_owned())),
+                                ..Change::default()
+                            }),
+                        };
+                        f.app
+                            .write_comments(vec![posted], "posted")
+                            .expect("written");
+                        f.settle();
+                    }
+                    // The review is the user's own.
+                    '♦' => {
+                        f.app
+                            .reviewing
+                            .mode
+                            .as_mut()
+                            .expect("a review")
+                            .session
+                            .yours = true;
+                        f.app.dirty = true;
+                    }
+                    c => f.keys(&c.to_string()),
+                }
+            }
+            f.app.take_agent_work();
+            let stake = f.stake();
+            let page = f.app.overview.as_mut().expect("open").page();
+            let decision = page.decision().expect("selected").clone();
+            let shown =
+                (decision.keys.iter()).any(|chip| chip.works && chip.key == key.to_string());
+            let before = (f.listed(), all_threads(&f), f.writing());
+            f.keys(&key.to_string());
+            let (asks, _) = f.app.take_agent_work();
+            let acted = before != (f.listed(), all_threads(&f), f.writing())
+                || !asks.is_empty()
+                || f.app.take_handoff().is_some();
+            assert_eq!(
+                shown,
+                acted,
+                "{state}, {stake}, {key}: {:?}\n{}",
+                decision.keys,
+                f.status()
+            );
+        }
+    }
 }
 
 /// A key is for the decision that was on screen: not for the one that's in
@@ -1436,11 +1855,11 @@ fn a_fix_is_suggested_on_a_review() {
         f.has("what should change?");
         f.press(Key::Enter);
         assert!(
-            f.status().contains("say what should change"),
+            f.status().contains("nothing written; nothing kept"),
             "{}",
             f.status()
         );
-        f.keys("Keep flags under 256");
+        f.keys("FKeep flags under 256");
         f.press(Key::Enter);
         let (asks, _) = f.app.take_agent_work();
         let [(id, Request::Ask { prompt, .. }, cwd)] = asks.as_slice() else {
@@ -1477,7 +1896,11 @@ fn a_fix_is_suggested_on_a_review() {
             assert!(draft.text.contains("didn't apply"), "{}", draft.text);
             assert_eq!(draft.suggestion, None);
         }
-        f.has("? asked");
+        f.last_decision();
+        f.has("● suggested a fix to the author · draft, not posted yet");
+        if suggested {
+            f.has("your suggestion to the author: Keep flags under 256");
+        }
     }
     // Where an agent can fix it in the working tree, that's the key.
     let mut f = Fixture::judged();
@@ -1530,6 +1953,129 @@ fn a_review_at_the_checkout_is_fixed_there() {
         if let Some(says) = says {
             assert!(f.status().contains(says), "{}", f.status());
         }
+    }
+}
+
+/// A plugin that answers from a session kept from before `yours` and then
+/// says it again with `yours`, as it learns it from its host, has the
+/// review be yours from then on, the decision selected as it was.
+#[test]
+fn a_review_said_again_as_yours_is_yours() {
+    let mut f = Fixture::reviewed();
+    let dir = std::rc::Rc::clone(&f.dir);
+    f.keys("jj");
+    f.has(" c  author");
+    let prepare = (f.app).start_review("test".to_owned(), session(&dir, HEAD, None));
+    let shown = f.screen();
+    let mut yours = session(&dir, HEAD, None);
+    yours.yours = true;
+    said(&mut f.app, prepare, Said::Session(yours));
+    f.settle();
+    assert!(f.app.reviewing.yours());
+    f.lacks(" c  author");
+    f.has(" c  comment");
+    said(&mut f.app, prepare, Said::Done(Ok(())));
+    f.settle();
+    assert!(f.app.reviewing.yours());
+    assert_eq!(f.stake(), "Existing users", "{shown}");
+}
+
+/// On a review that's your own, as its plugin says, there's no author to
+/// ask: `c` is a comment of yours, as on your own work, and there's no `F`.
+/// With its head not checked out, `f` says so in words, not as a key;
+/// checked out, it fixes as on your own work, and a draft to yourself kept
+/// from before becomes the fix, kept local, which the status bar tells
+/// apart from the drafts that post.
+#[test]
+fn your_own_review_is_fixed_as_your_work() {
+    for checked_out in [false, true] {
+        let dir = Fixture::of(&["HEAD~5..HEAD"], (120, 40)).dir;
+        let repo = Repo::discover(dir.path()).expect("repo");
+        let head = repo.resolve_show("HEAD").expect("a commit").0.to_string();
+        let mut f = Fixture::open(std::rc::Rc::clone(&dir), &["HEAD~5..HEAD"], (120, 40));
+        described(&mut f.app, DESCRIBED);
+        let prepare = (f.app).start_review("test".to_owned(), session(&dir, &head, None));
+        said(&mut f.app, prepare, Said::Done(Ok(())));
+        f.app.set_comments(dir.path().join("comments.json"));
+        f.app.set_head(checked_out.then(|| head.clone()));
+        f.settle();
+        f.keys(":");
+        let id = f.ask();
+        f.answered(id, DECISIONS);
+        // Two drafts to the author, before it's known to be yours.
+        for (keys, asks) in [("jc", "Why?"), ("c", "How?")] {
+            f.keys(keys);
+            f.ctrl('u');
+            f.keys(asks);
+            f.press(Key::Enter);
+        }
+        assert_eq!(f.threads(), 2);
+        f.app
+            .reviewing
+            .mode
+            .as_mut()
+            .expect("a review")
+            .session
+            .yours = true;
+        f.app.dirty = true;
+        f.keys("gj");
+        assert_eq!(f.stake(), "API");
+        f.lacks(" F  suggest");
+        f.lacks("c asks:");
+        f.has(" c  comment");
+        if !checked_out {
+            f.app.resize(200, 40);
+            f.has("f needs PR #7's head checked out");
+            f.lacks(" f  ");
+            assert!(
+                !f.chips().iter().any(|chip| chip.starts_with("f ")),
+                "{:?}",
+                f.chips()
+            );
+            continue;
+        }
+        f.has(" f  change");
+        f.keys("cCheck the callers");
+        f.has("enter keeps it as a comment · f makes it a fix for your agent");
+        f.press(Key::Enter);
+        f.has("your comment: Check the callers");
+        f.last_decision();
+        f.has("your question to the author: How?");
+        let chips = [
+            "e edit your question",
+            "f make your question the fix",
+            "u undo",
+        ];
+        assert_eq!(f.chips()[..3], chips);
+        f.keys("f");
+        let status = f.status();
+        assert!(
+            status.contains("your question goes to your agent as the fix · S sends"),
+            "{status}"
+        );
+        let draft = f.comments_of("existing users");
+        assert_eq!(draft, [("you".to_owned(), "How?".to_owned())]);
+        let comments = f.app.comments.as_ref().expect("there");
+        let file = review::read(comments.file()).expect("reads");
+        let fix = file
+            .comments
+            .iter()
+            .find(|c| c.text == "How?")
+            .expect("there");
+        assert!(
+            fix.local_only && fix.purpose == Some(review::Purpose::Fix),
+            "{fix:?}"
+        );
+        f.app.message = None;
+        f.app.dirty = true;
+        let status = f.status();
+        assert!(
+            status.contains("1 draft posts with your review · 1 fix · S sends"),
+            "{status}"
+        );
+        f.keys("S");
+        let handoff = f.app.take_handoff().expect("handed over");
+        assert_eq!(handoff.what.roots(), [f.root_of("existing users")]);
     }
 }
 
@@ -1650,9 +2196,9 @@ impl Fixture {
 
 /// `f` opens a box to say what to change, empty as the agent says no more
 /// than what the decision does: what's written is your reply in the thread,
-/// under what the agent said, and `f` again or `u` takes both back. Only you can
-/// say what to do of a decision that needs you, so empty it does nothing;
-/// of one the agent says to fix, it leaves the agent's words alone.
+/// under what the agent said, and `u` takes both back. Only you can say what
+/// to do of a decision that needs you, so empty it keeps nothing; of one the
+/// agent says to fix, it leaves the agent's words alone.
 #[test]
 fn what_you_say_to_fix_is_your_reply() {
     let mut f = Fixture::judged();
@@ -1660,16 +2206,16 @@ fn what_you_say_to_fix_is_your_reply() {
     assert_eq!(f.stake(), "Existing users");
     assert_eq!(f.writing().as_deref(), Some(""));
     f.has("what should change?");
-    f.has("enter makes the thread · esc cancels");
+    f.has("enter makes it a fix for your agent · S sends it · esc cancels");
     // Under the keys.
     let shown = f.screen();
     let at = |text: &str| shown.lines().position(|row| row.contains(text));
     assert!(at(" a  accept") < at("what should change?"), "{shown}");
     f.press(Key::Enter);
     let status = f.status();
-    assert!(status.contains("only you can say what to do"), "{status}");
-    assert_eq!((f.threads(), f.writing().as_deref()), (0, Some("")));
-    f.keys("Keep flags under 256");
+    assert!(status.contains("nothing written; nothing kept"), "{status}");
+    assert_eq!((f.threads(), f.writing()), (0, None));
+    f.keys("fKeep flags under 256");
     // Where it has no room beside the list, it's over it.
     f.app.resize(80, 24);
     f.has("Keep flags under 256▏");
@@ -1691,14 +2237,7 @@ fn what_you_say_to_fix_is_your_reply() {
     assert_eq!(second, "Keep flags under 256");
     assert_eq!(purposes(&f), [Some(review::Purpose::Fix)]);
     assert!(f.app.take_handoff().is_none());
-    // Taken back whole.
-    f.last_decision();
-    assert_eq!(f.stake(), "Existing users");
-    f.keys("f");
-    assert_eq!((f.threads(), f.stake()), (0, "Existing users".to_owned()));
-    f.keys("fKeep flags under 256");
-    f.press(Key::Enter);
-    // And by `u`.
+    // Taken back whole, by `u`.
     f.last_decision();
     assert_eq!(f.stake(), "Existing users");
     f.keys("u");
@@ -1874,33 +2413,47 @@ fn purposes(f: &Fixture) -> Vec<Option<review::Purpose>> {
     roots.map(|root| root.purpose).collect()
 }
 
-/// On your own work `c` opens a box for a note of yours on the decision's
-/// code, kept local, under what the agent said: nothing is fixed, and the
-/// decision is left as it was. The box and then the status bar say that
-/// it's yours alone, and which key sends it to your agent, and the pane
-/// shows it with that key.
+/// On your own work `c` opens a box for a comment of yours on the
+/// decision's code, kept local, under what the agent said: nothing is
+/// fixed, and the decision is left as it was. The box and then the status
+/// bar say that it's yours alone, and which key makes it a fix for your
+/// agent, and the pane shows it with that key.
 #[test]
-fn a_note_on_your_own_work() {
+fn a_comment_on_your_own_work() {
     let mut f = Fixture::judged();
     f.keys("j");
     f.has(" c  comment");
     f.keys("c");
-    f.has("what's your note?");
-    f.has("enter keeps it as a note · f makes it the fix · esc cancels");
+    f.has("what's your comment?");
+    f.has("enter keeps it as a comment · f makes it a fix for your agent");
+    f.has("esc cancels");
     f.press(Key::Enter);
-    assert!(f.status().contains("nothing to note"), "{}", f.status());
-    f.keys("Check the old data");
+    assert!(
+        f.status().contains("nothing written; nothing kept"),
+        "{}",
+        f.status()
+    );
+    assert_eq!((f.writing(), all_threads(&f).len()), (None, 0));
+    f.keys("cCheck the old data");
     f.press(Key::Enter);
     assert_eq!(f.writing(), None);
     let status = f.status();
-    let says = "kept as a note for you · f makes it the fix, S sends";
+    let says = "comment kept · f makes it a fix for your agent";
     assert!(status.contains(says), "{status}");
     f.has("3 decisions before this can go in");
     assert_eq!(f.stake(), "Customer data");
-    f.has("your note: Check the old data");
-    f.has(" f  note as fix ");
-    f.app.resize(200, 40);
-    f.has(" f  make your note the fix ");
+    f.has("your comment: Check the old data");
+    // In short, as all in full don't fit on a row.
+    f.has(" f  comment as fix   a  accept   e  edit   c  comment ");
+    assert_eq!(
+        f.chips()[..4],
+        [
+            "f make your comment the fix",
+            "a accept",
+            "e edit your comment",
+            "c comment"
+        ]
+    );
     f.lacks(" f  fix it");
     let [thread] = &all_threads(&f)[..] else {
         panic!("{:?}", all_threads(&f));
@@ -1919,12 +2472,12 @@ fn a_note_on_your_own_work() {
     assert_eq!(f.app.open_threads(), 0, "nothing to hand over");
 }
 
-/// `f` on a decision with a note of yours makes the note its fix, in the
-/// next viewer too: no box opens, the thread is the same with what it's for
-/// now a fix, your words as your reply, and it waits to be sent as any fix
-/// does, which `S` sends with your words as yours.
+/// `f` on a decision with a comment of yours makes the comment its fix, in
+/// the next viewer too: no box opens, the thread is the same with what it's
+/// for now a fix, your words as your reply, and it waits to be sent as any
+/// fix does, which `S` sends with your words as yours.
 #[test]
-fn f_makes_your_note_the_fix() {
+fn f_makes_your_comment_the_fix() {
     let mut f = Fixture::judged();
     f.keys("jcCheck the old data");
     f.press(Key::Enter);
@@ -1933,11 +2486,11 @@ fn f_makes_your_note_the_fix() {
     f.app.set_comments(comments.expect("in a repository"));
     f.keys(":j");
     assert_eq!(f.stake(), "Customer data");
-    f.has("your note: Check the old data");
+    f.has("your comment: Check the old data");
     f.keys("f");
     assert_eq!(f.writing(), None, "no box");
     let status = f.status();
-    let says = "your note goes to your agent as the fix · S sends it now";
+    let says = "your comment goes to your agent as the fix · S sends";
     assert!(status.contains(says), "{status}");
     assert_eq!(purposes(&f), [Some(review::Purpose::Fix)]);
     let [thread] = &all_threads(&f)[..] else {
@@ -1960,16 +2513,18 @@ fn f_makes_your_note_the_fix() {
     assert!(prompt.contains("you:\n  Check the old data\n"), "{prompt}");
     f.last_decision();
     assert_eq!(f.stake(), "Customer data");
-    f.lacks("your note:");
+    f.lacks("your comment:");
+    f.has("your fix for your agent: Check the old data");
     f.has("● to be fixed");
     f.keys("S");
     let handoff = f.app.take_handoff().expect("handed over");
     assert_eq!(handoff.what.roots(), [root]);
     // Until it's reached, `u` takes the fix back as any other, and the
-    // note it was goes with it.
+    // comment it was goes with it.
     f.keys("u");
     assert_eq!(f.threads(), 0);
-    f.lacks("your note:");
+    f.lacks("your comment:");
+    f.lacks("your fix for");
 }
 
 /// `A` opens a box for a question to your agent, which answers in a thread
@@ -1989,8 +2544,12 @@ fn your_agent_is_asked_about_a_decision() {
         f.click_on(" A  ask");
         f.has("what to ask your agent?");
         f.press(Key::Enter);
-        assert!(f.status().contains("nothing to ask"), "{}", f.status());
-        f.keys("Why is that a risk?");
+        assert!(
+            f.status().contains("nothing written; nothing kept"),
+            "{}",
+            f.status()
+        );
+        f.keys("AWhy is that a risk?");
         f.press(Key::Enter);
         assert_eq!(f.writing(), None);
         f.has("3 decisions before this can go in");
@@ -2026,6 +2585,21 @@ fn your_agent_is_asked_about_a_decision() {
         assert_eq!(file.drafts().count(), 0, "{thread:?}");
         assert!(f.status().contains("answered"), "{}", f.status());
         f.has("3 decisions before this can go in");
+        // The pane shows what you asked.
+        let shown = f.screen();
+        let asked =
+            |row: &&str| row.contains("your question to ") && row.contains("Why is that a risk?");
+        assert!(shown.lines().any(|row| asked(&row)), "{shown}");
+        // And in the next viewer.
+        if !review {
+            let mut f = Fixture::open(std::rc::Rc::clone(&f.dir), &[], (120, 40));
+            let comments = review::local_file(&f.repo).expect("a file");
+            f.app.set_comments(comments.expect("in a repository"));
+            f.keys(":jj");
+            assert_eq!(f.stake(), "Existing users");
+            let shown = f.screen();
+            assert!(shown.lines().any(|row| asked(&row)), "{shown}");
+        }
         assert_eq!(f.app.open_threads(), 0, "nothing to hand over");
     }
 }

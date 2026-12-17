@@ -1,0 +1,37 @@
+---
+title: dffy in Rex
+lede: Put dffy's actions in Rex's command palette, and float a viewer over any window with one action.
+order: 3
+icon: rex
+---
+
+import Terminal from '../components/Terminal.astro';
+
+## Install the actions
+
+[Rex](https://www.superlogical.com/rex) is a terminal with a command palette that programs can add actions to. `dffy rex install` writes dffy's and loads them.
+
+```sh
+dffy rex install   # write the actions and load them in Rex
+dffy rex status    # are they there, and current?
+dffy rex remove    # take them out
+```
+
+After upgrading dffy, run `dffy rex install` again.
+
+## Float a viewer
+
+<kbd>cmd+shift+p</kbd> opens the palette. `Dffy: Toggle` opens `dffy --watch` in a floating pane over the window's others, for the repository of the focused pane. Run it again to hide it. The session keeps one for each repository, and it follows you between windows.
+
+<Terminal scene="rex" title="dffy --watch" chrome="rex" steps="under" />
+
+## Open a review beside your work
+
+- `Dffy: Review Changes` opens the working tree's changes in a split.
+- `Dffy: Review This Branch` opens the branch against the branch `origin/HEAD` names, else `main`.
+- `Dffy: Since Checkpoint` opens only what changed since your last checkpoint, such as your agent's turn.
+- `Dffy: Take Checkpoint` takes one.
+
+## Go to a file or a thread
+
+`Dffy: Go to File…` and `Dffy: Go to Thread…` list the changed files and the branch's threads, and show the one you pick in the viewer already running. With none running, they open one. `Dffy: Open Threads…` lets you reply to a thread or resolve it from the palette.

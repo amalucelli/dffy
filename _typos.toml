@@ -5,7 +5,19 @@ extend-ignore-re = ["\\b[0-9a-f]{6,40}\\b", "[A-Za-z0-9+/]{24,}={0,2}", "\\w+…
 [default.extend-words]
 # The test framework, whose package is `org.testng`.
 testng = "testng"
+# A name half typed into go to definition, in the website's reading mock.
+allo = "allo"
 
 [files]
 # Fixtures are captured git output; abbreviated object ids read as words.
-extend-exclude = [".claude/", "target/", "crates/dffy/tests/fixtures/"]
+# The site's mocks are captured screens, and its icons and lockfile come from elsewhere.
+extend-exclude = [
+  ".claude/",
+  "target/",
+  "crates/dffy/tests/fixtures/",
+  "www/src/mocks/",
+  "www/capture/fixture/",
+  "www/src/icons/",
+  "www/public/icons/",
+  "www/bun.lock",
+]

@@ -4,7 +4,7 @@
 //! start each agent on a thread for Fix with agent. One long-lived process
 //! per viewer, a [`Plugin`], started on the first ask or handoff, or by
 //! `dffy doctor`, and never as dffy starts, speaking JSON-RPC 2.0 over its
-//! stdin and stdout through an [`rpc::Client`]; docs/plugins.md has the
+//! stdin and stdout through an [`rpc::Client`]; docs/plugin-protocols.md has the
 //! messages. dffy names no agent: what it runs is what the plugin says.
 //!
 //! Its `initialize` answer isn't kept in the disk cache: the agents it

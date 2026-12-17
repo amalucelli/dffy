@@ -13,38 +13,14 @@
 
 <p align="center"><img src="assets/view.png" alt="dffy showing a split diff with the file tree on the left"></p>
 
-```sh
-brew install --cask amalucelli/tap/dffy
-dffy            # in any git repository: everything you haven't committed
-```
-
-## Who it's for
-
-- **You work in a large repository.** dffy shows the first files while it diffs the rest in the background, and it doesn't slow down at the scale of the Linux kernel.
-- **You review what your coding agent wrote.** Leave comments on its lines, send them back to the agent with one key, then see only what it changed in response.
-- **You review pull requests.** `dffy pr 123` opens a GitHub pull request with its threads inline, and posts your review without leaving the terminal.
-- **You live in the terminal, sometimes over SSH from a phone.** dffy is a single native binary, with plain-letter keys and a layout that fits small screens.
-
 ## Install
 
-dffy is a native binary for Linux and macOS, on x86_64 and arm64. Its [plugins](#plugins) come with it.
-
 ```sh
-brew install --cask amalucelli/tap/dffy
-# or
-curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh
+brew install --cask amalucelli/tap/dffy                                          # Homebrew
+curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh  # macOS or Linux
 ```
 
-[install.md](docs/install.md) covers mise, building from source, shell completions and the [plugins](#plugins).
-
-## Make it your default
-
-```sh
-git config --global core.pager dffy
-git config --global interactive.diffFilter "dffy --color-only"
-```
-
-`git diff`, `git show` and `git log -p` then open in dffy's viewer, and `git add -p` gets dffy's colors. To try it once without changing your config: `git -c core.pager=dffy diff`.
+A native binary for Linux and macOS, x86_64 and arm64, with its plugins. [install.md](docs/install.md) covers mise, building from source and shell completions.
 
 ## Usage
 
@@ -54,75 +30,60 @@ dffy main...feature         # any revision git understands
 dffy show HEAD              # a commit with its message
 dffy --watch                # refresh on every change
 dffy a.txt b.txt            # two files or folders, no repository needed
+dffy pr 123                 # a GitHub pull request, with its threads
+dffy agents setup           # teach your coding agent to read diffs and answer threads
+dffy mcp                    # an MCP server for agents
+dffy --json                 # the diff as JSON Lines
 ```
 
-[usage.md](docs/usage.md) has the rest: paths, `--staged`, `--syntax`, `--stat`, `--json` and more.
+`space` lists every command and `?` every key. `n`/`N` move between changes, `f`/`F` between files, `/` searches, `c` comments on a line. [usage.md](docs/usage.md) has every flag and [keys.md](docs/keys.md) every key.
 
-| Key | Does |
-|---|---|
-| `n` / `N` | next / previous change |
-| `f` / `F` | next / previous file |
-| `/` | search the diff |
-| `o` | find any file in the repository |
-| `l` | show files whole, with their changes marked |
-| `K` | go to a definition, no language server needed |
-| `c` | comment on a line |
-| `space` | list every command |
-| `?` / `q` | help / quit |
+To make dffy git's pager:
 
-[keys.md](docs/keys.md) lists every key and how to rebind it. Settings go in `~/.config/dffy/config` as `key = value` lines, and `dffy config --default` lists them all.
+```sh
+git config --global core.pager dffy
+git config --global interactive.diffFilter "dffy --color-only"
+```
+
+## See the shape of a change before its lines
+
+The overview (`:`) says what dffy is sure of: tests removed, a new host the code talks to, whether CI passes. The outline (`:` again) lists each function and type a change adds, changes or removes, with what uses it. See [viewer.md](docs/viewer.md#the-overview).
 
 ## Review your agent's work
 
-```sh
-dffy agents setup    # a skill for Claude Code, Codex, Pi and Amp
-```
-
-The skill teaches your agent to read changes with dffy a file at a time, and to answer the review threads you leave it under its own name. It never resolves or posts them. Agents without a shell use [`dffy mcp`](docs/mcp.md) instead.
-
-With Claude Code, install dffy's plugin so a session you already have open takes the threads you send:
+Comment on a line, and Claude answers in the thread. Install dffy's Claude Code plugin once:
 
 ```sh
 claude plugin marketplace add amalucelli/dffy
 claude plugin install dffy@dffy
 ```
 
-Then, with `claude` and `dffy` open in the same working tree:
+With Claude Code and dffy open in the same working tree, `c` leaves a comment and `h` sends your open threads to the running session. It makes each change and replies under your comment, as `claude`. `'` then shows only what changed since, and resolving is yours.
 
-1. `c` on a line leaves a comment for the agent.
-2. `h` sends all your open threads to the session, after a confirm, and takes a checkpoint of the working tree first. `f` sends only the thread in focus.
-3. The session makes each change and replies in its thread.
-4. `'` shows only what changed since the checkpoint, the agent's turn. `x` on a thread resolves it once you're happy.
-
-### Ask or start an agent from the viewer
-
-The `dffy-agent` plugin (experimental), which comes with dffy, runs Claude Code, Codex, Pi or Amp for you, with no session open.
-
-- `a` on a thread asks an agent about it. The answer comes as a reply in the thread, read-only, with a suggestion when it proposes a change, and `s` applies the suggestion to the working tree.
-- `f` and `h` with no session listening start your agent in a new tab, pointed at the threads.
-
-It needs `claude`, `codex` or `pi` logged in. [agents.md](docs/agents.md) and [viewer.md](docs/viewer.md#fixing-with-an-agent) have the details.
+`dffy agents setup` teaches Codex, Pi and Amp to read diffs and your threads with dffy instead of `git diff`. From the viewer, `R` on the overview has your agent list what you must decide before the change goes in, and `a` asks it about a thread. See [agents.md](docs/agents.md).
 
 <p align="center"><img src="assets/ai.png" alt="Claude Code answering a review thread inline in dffy"></p>
 
 ## Review pull requests
 
-The `dffy-review-github` plugin (experimental), which comes with dffy, brings GitHub pull requests into the viewer. It needs [`gh`](https://cli.github.com), logged in.
+`dffy pr 123` opens a GitHub pull request with its threads under their lines. `P` posts your review, `p` fetches new pushes and `R` shows what changed since your last review. It needs [`gh`](https://cli.github.com), logged in. See [review-github.md](docs/review-github.md).
 
-```sh
-dffy pr 123
-```
+## Plugins that come with it
 
-- The pull request opens with its threads under their lines. You reply, resolve and suggest changes as on your own comments.
-- `P` posts your drafts, replies and resolves as one review, and `p` fetches new pushes and threads in place.
-- `R` shows only what changed since your last review, and `O` lists the reviews waiting on you.
-- Plain `dffy` on a branch with an open pull request brings in its comments too. `review = none` in the config turns that off.
+Every plugin is a program of its own, in a folder beside dffy or on your `PATH`, speaking JSON over its standard input and output. Code-host logic lives only in them, so dffy itself never touches the network.
 
-[viewer.md](docs/viewer.md#code-host-reviews) and [review-github.md](docs/review-github.md) have the details.
+| Plugin | What it does |
+|---|---|
+| `dffy-render-markdown` | Shows a Markdown file rendered, and diffs it block by block. |
+| `dffy-render-mermaid` | Draws Mermaid flowcharts and sequence diagrams in the terminal, in Markdown too. |
+| `dffy-review-github` | `dffy pr`: a pull request with its threads, CI on the overview, and `P` to post. |
+| `dffy-agent` | Runs Claude Code, Codex or Pi to answer a thread, fix it, group a change or list decisions. |
+
+See [plugins.md](docs/plugins.md), and to write your own, [plugin-protocols.md](docs/plugin-protocols.md).
 
 ## Benchmarks
 
-Opening Linux v6.0..v6.1 (13,168 changed files, a 48MB patch) in a viewer, time until the first changed line is on screen:
+Opening Linux v6.0..v6.1 (13,168 changed files, a 48MB patch), time until the first changed line is on screen:
 
 | | `dffy` | `lumen` 2.32.0 | `hunk` 0.25.0 |
 |---|--:|--:|--:|
@@ -131,30 +92,7 @@ Opening Linux v6.0..v6.1 (13,168 changed files, a 48MB patch) in a viewer, time 
 | As a pager, `git diff v6.0 v6.1 \| …` | 210ms | n/a | 15.2s |
 | Memory, opening the range | 99MB | 676MB | 4.39GB |
 
-As git's pager, `dffy` streams the whole 48MB patch in 3.1MB of its own memory, about as fast as plain `git diff`. [benchmarks.md](docs/benchmarks.md) has the method.
-
-## Comparison
-
-| | `dffy` | `hunk` | `lumen` | `difftastic` | `delta` | `diff-so-fancy` | `diff` |
-|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
-| Interactive viewer with a file tree | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Watch mode | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
-| git's pager (reads a diff on stdin) | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ❌ |
-| `git add -p` filter | ✅ | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ |
-| Syntax highlighting | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
-| Changed-word emphasis | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 | ❌ |
-| Syntax-aware diff | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
-| Split and unified, picked by width | ✅ | ✅ | ❌ | 🟡 | 🟡 | ❌ | 🟡 |
-| Mouse | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Compares files outside a repository | ✅ | 🟡 | ❌ | ✅ | ✅ | 🟡 | ✅ |
-| Plugins or extensions | 🟡 | 🟡 | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Single native binary | ✅ | 🟡 | ✅ | ✅ | ✅ | ❌ | ✅ |
-| Your own line comments | ✅ | 🟡 | ✅ | ❌ | ❌ | ❌ | ❌ |
-| GitHub pull request review | 🟡 | 🟡 | 🟡 | ❌ | ❌ | ❌ | ❌ |
-| AI or agent annotations | ✅ | ✅ | 🟡 | ❌ | ❌ | ❌ | ❌ |
-| Other VCSs (Jujutsu, Mercurial, Sapling) | ❌ | ✅ | ✅ | ✅ | ✅ | 🟡 | — |
-
-🟡 means partial support. All seven are open source. GNU diff is GPL-3.0-or-later and the rest are MIT. Checked against `hunk` 0.25.0, `lumen` 2.32.0, `difftastic` 0.72.0, `delta` 0.20.1, `diff-so-fancy` 1.4.14 and GNU diffutils 3.10, with [a source for every cell](docs/benchmarks.md#feature-comparison-sources).
+[benchmarks.md](docs/benchmarks.md) has the method and a [feature comparison](docs/benchmarks.md#feature-comparison) with `hunk`, `lumen`, `difftastic`, `delta` and `diff-so-fancy`.
 
 ## Features
 
@@ -179,7 +117,7 @@ As git's pager, `dffy` streams the whole 48MB patch in 3.1MB of its own memory, 
 - 🎯 [Each file opens at its first change](docs/viewer.md#where-a-file-opens), and `n`/`N` jump between changes.
 
 **Reviewing**
-- 🧭 [An overview of the change](docs/viewer.md#the-overview) (`:`) to decide whether it can go in: what dffy is sure of, such as tests removed or a new host it talks to, whether a pull request's CI passes, a map of its parts, and when you ask, [what's left to decide](docs/viewer.md#decisions-by-an-agent) as your coding agent found it, a key on each.
+- 🧭 [An overview of the change](docs/viewer.md#the-overview) (`:`): what dffy is sure of, a map of its parts, and when you ask, [what's left to decide](docs/viewer.md#decisions-by-an-agent), with a key on each.
 - 🪜 [An outline](docs/viewer.md#the-outline) (`:` again) by function and type, with what uses each, and [groups by your coding agent](docs/viewer.md#groups-by-an-agent) when you ask.
 - 💬 [Review comments](docs/comments.md) on lines and files, drawn under their code, with replies, resolve and suggestions. They're kept in a plain file in the repository's git directory.
 - 🗒️ A [Comments panel](docs/viewer.md#the-comments-panel) beside the file tree. Picking a thread takes the diff to it.
@@ -200,33 +138,19 @@ As git's pager, `dffy` streams the whole 48MB patch in 3.1MB of its own memory, 
 
 **Scripts and agents**
 - 🧱 [`--json`](docs/json.md): the diff as JSON Lines, with each line's kind and whether it moved or was only reformatted.
-- 🤖 [`dffy mcp`](docs/mcp.md): an MCP server. Coding agents list a change's files, read its diffs a page at a time, find where a name is defined and used, read your review comments, and reply in a thread or apply its suggestion.
+- 🤖 [`dffy mcp`](docs/mcp.md): an MCP server agents page through: a change's files and diffs, where a name is defined and used, and your threads, which they can reply to.
 - ✍️ [`dffy comments`](docs/comments.md): review comments as JSON. Scripts and agents add their own with `dffy comments apply`, shown inline with their author.
 
-## Plugins
+## Documentation
 
-Plugins are separate programs that dffy runs, and these four come with it, in a folder beside the binary. All are experimental.
+- [Install](docs/install.md), [usage](docs/usage.md) and [troubleshooting](docs/troubleshooting.md)
+- [The viewer](docs/viewer.md), [keys](docs/keys.md), [configuration](docs/config.md) and [themes](docs/themes.md)
+- [Git integration](docs/git.md) and [watch mode](docs/watch.md)
+- [Review comments](docs/comments.md), [GitHub pull requests](docs/review-github.md) and [plugins](docs/plugins.md)
+- [Coding agents](docs/agents.md), [MCP](docs/mcp.md), [JSON output](docs/json.md) and [the control API](docs/control.md)
+- [Changelog](CHANGELOG.md)
 
-| Plugin | What it adds |
-|---|---|
-| `dffy-render-markdown` | Markdown files diffed as rendered text, with Mermaid fences drawn |
-| `dffy-render-mermaid` | `.mmd` and `.mermaid` flowcharts and sequence diagrams drawn in the terminal |
-| `dffy-review-github` | [GitHub pull request reviews](#review-pull-requests) |
-| `dffy-agent` | [Asking and starting coding agents](#ask-or-start-an-agent-from-the-viewer) |
-
-The renderers need one line in `~/.config/dffy/config`, then `r` switches a file between its lines and its rendered form:
-
-```
-render = md:markdown mmd:mermaid mermaid:mermaid
-```
-
-`dffy-review-github` and `dffy-agent` need nothing more. `plugins = markdown mermaid` in the config has dffy use only the plugins it lists. `dffy doctor` lists each plugin it finds, and checks that `gh` and the agents are logged in. Plugins of your own go on `PATH`. [plugins.md](docs/plugins.md) has the details.
-
-## Docs
-
-The [documentation](docs/README.md) covers every key, flag and setting: [installation](docs/install.md), [usage](docs/usage.md), [the viewer](docs/viewer.md), [keys](docs/keys.md), [configuration](docs/config.md), [themes](docs/themes.md), [git integration](docs/git.md), [watch mode](docs/watch.md), [review comments](docs/comments.md), [plugins](docs/plugins.md), [JSON output](docs/json.md), [coding agents](docs/agents.md), [the MCP server](docs/mcp.md) and [troubleshooting](docs/troubleshooting.md). [CHANGELOG.md](CHANGELOG.md) lists what each release changed.
-
-To contribute, start with [design.md](docs/design.md) and [architecture.md](docs/architecture.md): dffy is a library, `dffy-core`, with its own diff engine and terminal renderer, and the viewer, printed output, JSON and MCP server are thin frontends over it.
+To contribute, start with [design.md](docs/design.md) and [architecture.md](docs/architecture.md).
 
 ## Credits
 

@@ -18,16 +18,9 @@ keybind = ctrl+d=page_down
 keybind = q=unbind
 ```
 
-- One `key = value` per line. Spaces around `=` are optional, and a value can be wrapped in double quotes (`pager = "less -S"`).
-- Lines starting with `#` are comments.
-- An empty value (`theme =`) restores the default.
-- A later line for the same key wins. `keybind` lines add up instead ([keys.md](keys.md)).
-- A line dffy can't use, such as an unknown key or a bad value, is skipped with a warning on stderr. The rest of the file still applies, and `dffy doctor` lists the same problems.
+Each line is `key = value`, and lines starting with `#` are comments. A value can be wrapped in double quotes (`pager = "less -S"`), and an empty value (`theme =`) restores the default. A later line for the same key wins, except `keybind` lines, which add up ([keys.md](keys.md)).
 
-  ```
-  warning: /home/me/.config/dffy/config:3: unknown key 'colour'
-  hint: did you mean 'color'?
-  ```
+If a line has an unknown key or a bad value, dffy skips it with a warning and applies the rest of the file. `dffy doctor` lists the same problems.
 
 Themes go in `themes/` next to the file ([themes.md](themes.md)). dffy never writes to either, so both can live in a dotfiles repository.
 
@@ -44,39 +37,39 @@ Flags that choose what to compare, such as `--staged`, `--stat` or `-R`, have no
 | `pager` | empty | a shell command |  | Pager command, run through sh. Empty uses $PAGER, then less -RFX. DFFY_PAGER overrides it. |
 | `theme` | `default` | a theme name | yes | Theme name: a built-in or a file in the themes directory next to this file. |
 | `view` | `auto` | `auto`, `split`, `unified` | yes | Diff layout: auto, split or unified. Auto splits on terminals at least split-min-width wide. |
-| `indicators` | `auto` | `auto`, `background`, `bars`, `classic`, `none` | yes | How changed lines are marked besides their color: background (a tint behind the line and a stronger one behind its numbers), bars (a colored bar in the gutter), classic (+ and - signs) or none. Auto picks background on truecolor terminals (COLORTERM=truecolor or 24bit) and bars otherwise. Without color, classic signs are always used so the output stays a readable diff. |
-| `modified-lines` | `changed` | `changed`, `added-removed` | yes | How a changed line is colored when it pairs with the line it was edited into: changed (both lines in the modified color, theme keys `modified`, `modified-line` and `modified-number`, with only the edited tokens in red and green) or added-removed (a red line and a green one, as for lines wholly removed or added). Lines without a partner are red or green either way. --color-only keeps red and green. |
-| `background` | `auto` | `auto`, `dark`, `light` |  | The terminal's background for the tints of indicators = background: auto, dark or light. Auto starts dark and asks the terminal (OSC 11), switching to light tints if it answers within 200ms; printed output uses dark. |
+| `indicators` | `auto` | `auto`, `background`, `bars`, `classic`, `none` | yes | How changed lines are marked besides color: background tints, gutter bars, classic + and - signs, or none. Auto picks background on truecolor terminals, else bars. Without color, always classic. |
+| `modified-lines` | `changed` | `changed`, `added-removed` | yes | How an edited line and the line it replaced are colored: changed (both in the modified color, the edited tokens red and green) or added-removed (red and green). --color-only keeps red and green. |
+| `background` | `auto` | `auto`, `dark`, `light` |  | The terminal's background, for the tints: auto, dark or light. Auto uses dark unless the terminal reports a light one (OSC 11) within 200ms. Printed output uses dark. |
 | `split-min-width` | `140` | columns |  | Terminal width in columns from which view = auto picks the split layout. |
 | `wrap` | `false` | `true`, `false` | yes | Wrap long lines instead of truncating them. |
 | `tab-width` | `4` | columns, at least 1 |  | Columns per tab stop. |
-| `context` | `3` | lines, or `full` | yes | Lines of context around each change (-U), or full for the whole file with changes inline. In the viewer, `X` switches every file between the two and is remembered; `x` reveals hidden lines in one file, for that run. |
-| `file-view` | `false` | `true`, `false` |  | Start the viewer in file view: every file whole as it is in the diff's newer version, with a mark in the gutter where removed lines were. `l` toggles it and `s` flips to the older version; neither is remembered, so without this key every run starts on the diff. A piped diff has only its hunks, so it opens as the diff. |
+| `context` | `3` | lines, or `full` | yes | Lines of context around each change (-U), or full for whole files with changes inline. In the viewer, `X` switches between the two and `x` reveals hidden lines in one file. |
+| `file-view` | `false` | `true`, `false` |  | Start the viewer in file view: each file whole at the diff's newer version, its changes marked in the gutter. `l` toggles it. A piped diff opens as the diff. |
 | `ignore-all-space` | `false` | `true`, `false` | yes | Ignore all whitespace when comparing lines (-w). The command panel's Ignore whitespace entry toggles it in the viewer. |
 | `ignore-space-change` | `false` | `true`, `false` | yes | Ignore changes in the amount of whitespace (-b). The command panel's Ignore whitespace entry switches between ignoring all whitespace and none. |
-| `default-diff` | `all` | `all`, `unstaged` |  | What dffy without revisions shows: all (everything not committed: HEAD against the working tree, with staged, unstaged and untracked files, each file marked by its staging) or unstaged (the working tree against the index, as plain git diff, which hides staged and untracked files; the same as --unstaged). --staged and revisions are unaffected. |
+| `default-diff` | `all` | `all`, `unstaged` |  | What plain dffy shows: all (staged, unstaged and untracked changes against HEAD) or unstaged (the working tree against the index, as git diff). --staged and revisions are unaffected. |
 | `renames` | `true` | `true`, `false` |  | Detect renames as git diff -M does. Printed output waits for the rename pass when there are both added and deleted files; the viewer shows them unpaired first. |
 | `highlight` | `true` | `true`, `false` | yes | Syntax-highlight code in diffs (with color on). Files over 512KB are never highlighted. |
-| `syntax-diff` | `false` | `true`, `false` | yes | Diff code by syntax: emphasize only changed tokens (reordered arguments included), dim code that was only reformatted (~) and mark whole statements or items that moved (», theme key `moved`). `d` toggles it in the viewer. Files over 2MB or in unknown languages keep the line diff. |
-| `plugins` | empty | plugin names, space-separated, or empty for all |  | The only plugins dffy uses, as space-separated names: a renderer's or review plugin's name as render and review name it (markdown, mermaid, github), and agent for the agent plugin. Those left out are as if not installed: no keys, hints or commands of theirs, and dffy doctor shows them as off. Unset uses every plugin found, in the dffy-plugins folder beside dffy first, then on PATH. See docs/plugins.md. |
-| `render` | empty | `extension:name` pairs, space-separated |  | Experimental: renderer plugins by file extension, as space-separated extension:name pairs (md:markdown csv:csv). A file of a listed type can show rendered in the viewer, with `r`, by the program dffy-render-<name>, which is looked up and run only then. See docs/plugins.md. |
+| `syntax-diff` | `false` | `true`, `false` | yes | Diff code by syntax: emphasize only changed tokens, reordered ones too, dim reformatted code (~) and mark moved code (»). Files over 2MB or in unknown languages keep the line diff. |
+| `plugins` | empty | plugin names, space-separated, or empty for all |  | The only plugins dffy uses, by name (markdown, github, agent). The rest act as if not installed. Unset uses every plugin found. See docs/plugins.md. |
+| `render` | empty | `extension:name` pairs, space-separated |  | Experimental: renderer plugins by file extension, as extension:name pairs (md:markdown). `r` shows a listed file rendered by dffy-render-<name>, run only then. See docs/plugins.md. |
 | `rendered` | `false` | `true`, `false` | yes | Show files that have a renderer (see render) rendered in the viewer, diffed block by block, instead of as lines; `r` toggles it. |
-| `review` | `auto` | a plugin name, `auto`, `none`, or empty |  | Experimental: the review plugin, the program dffy-review-<name>. It adds the command it names to open one of the code host's reviews in the viewer, and plain `dffy` asks it for the branch's. auto uses the only such program found, one you installed on PATH over one that came with dffy, and no plugin when there are several (dffy doctor lists them). none, or empty, means no plugin and no such command. --review <name\|auto\|none> sets it for one run. See docs/plugins.md. |
-| `agent` | empty | `claude`, `codex`, `pi`, a command, or empty |  | Experimental: which coding agent the agent plugin, dffy-agent, asks about a thread (`a`, or a comment starting @<name>), handed to it unread: claude, codex or pi picks the default, and a command with arguments, split at spaces, runs in their place with the prompt on its stdin. Empty leaves the pick to the plugin, Claude Code first. Fix with agent (`f`) starts the one this names of those the plugin can hand a thread to (claude, codex, pi or amp, when on PATH), else the first it lists. See docs/plugins.md. |
-| `agent-model` | empty | a model's name, or empty |  | Experimental: the model the agent plugin has Claude Code, Codex or Pi use when asked, as that agent's own --model takes it (sonnet), handed to it unread. Empty leaves it to the agent. A smaller model is faster and costs less. The question before an agent reads a change says which. A command of your own in agent, and Fix with agent, don't take it. |
-| `agent-effort` | empty | a word, or empty |  | Experimental: how hard the agent plugin has that model think, in the agent's own word for it (low, medium, high), as agent-model is handed over. Empty leaves it to the agent. |
-| `keep-prompts` | `true` | `true`, `false` |  | Keep what you ask your coding agent for, when its hooks hand dffy your prompts as dffy's Claude Code plugin does, to show beside the changes it makes: in the git directory, on this machine only, for 30 days at most. false keeps no new prompt and shows none. `dffy asked` lists those kept, and `dffy asked rm --all` deletes them. See docs/asked.md. |
-| `watch` | `false` | `true`, `false` | yes | Start the viewer in watch mode, refreshing as files, the index or refs change; `w` toggles it. With nothing to show, a watching viewer opens and waits for changes instead of printing that there are none. |
-| `tree` | `auto` | `auto`, `show`, `hide` | yes | Whether the viewer starts with the file tree: auto shows it on terminals at least 100 columns wide, show also opens it on narrower ones, over the diff, and hide starts without it. `t` and `T` toggle it; a `show` remembered from a wide terminal doesn't open it over the diff on a narrow one. |
+| `review` | `auto` | a plugin name, `auto`, `none`, or empty |  | Experimental: the review plugin, dffy-review-<name>, which adds a command such as dffy pr. auto uses the only one found; none, or empty, turns reviews off. See docs/plugins.md. |
+| `agent` | empty | `claude`, `codex`, `pi`, a command, or empty |  | Experimental: the agent dffy-agent asks about a thread and Fix with agent starts: claude, codex, pi, or a command reading the prompt on stdin. Empty prefers Claude Code. See docs/plugins.md. |
+| `agent-model` | empty | a model's name, or empty |  | Experimental: the model the agent plugin has Claude Code, Codex or Pi use, as its --model takes it (sonnet). Empty leaves it to the agent. The question before a change is read names it. |
+| `agent-effort` | empty | a word, or empty |  | Experimental: how hard the agent plugin has that model think, in the agent's own word for it (low, medium, high). Empty leaves it to the agent. |
+| `keep-prompts` | `true` | `true`, `false` |  | Keep the prompts your coding agent's hooks hand dffy, to show beside the changes, for at most 30 days. false keeps no new prompt and shows none. See docs/asked.md. |
+| `watch` | `false` | `true`, `false` | yes | Start the viewer in watch mode, refreshing as files, the index or refs change; `w` toggles it. With nothing to show, it opens and waits for changes. |
+| `tree` | `auto` | `auto`, `show`, `hide` | yes | Whether the viewer starts with the tree: auto from 100 columns, show on narrower terminals too, over the diff, hide never. A show remembered from a wide terminal doesn't open it on a narrow one. |
 | `tree-width` | `auto` | columns, or `auto` | yes | The tree's width in columns, or auto for 28% of the terminal (24 to 60 columns). `+` and `-` in the tree change it. |
-| `all-files` | `false` | `true`, `false` | yes | Start the tree on every file of the repository, the diff's changes colored among them, rather than the diff's files alone. `a` in the tree toggles it. A piped diff and two paths compared have only their files. |
-| `status-bar` | `bottom` | `bottom`, `top` | yes | Where the viewer shows what's compared, the position, the modes and the key hints: bottom (in the frame's bottom border) or top (in its top border, after the file's name). The command panel's Status bar entry switches it. |
+| `all-files` | `false` | `true`, `false` | yes | Start the tree on every file of the repository, the diff's changes among them, not the diff's files alone. A piped diff or two compared paths list only their own files. |
+| `status-bar` | `bottom` | `bottom`, `top` | yes | Where the viewer's status bar goes: bottom (in the frame's bottom border) or top (in its top border, after the file's name). |
 | `line-numbers` | `true` | `true`, `false` | yes | Show line numbers, in the viewer and in printed diffs. Without them the change marks stay. |
 | `hunk-headers` | `true` | `true`, `false` | yes | Show the @@ -a,b +c,d @@ numbers of hunks; without them a hunk shows only its function and the ⋯ N unchanged lines before it. |
 | `copy-decorations` | `false` | `true`, `false` | yes | Copies from the viewer include each line's number and its +/- sign, for pasting into a review, rather than only the code. |
-| `remember` | `true` | `true`, `false` |  | Remember the view choices made in the viewer (layout, wrap, the tree, its width and whether it lists all files, the status bar, indicators, modified lines, syntax diff, rendered view, highlighting, theme, mouse, line numbers, hunk headers, copy decorations, whole files, ignored whitespace, watch mode) for the next run, in $XDG_STATE_HOME/dffy/state. A choice made in the viewer beats this file in the viewer; a flag beats both, for that run only. Printed output never takes them. A remembered split layout shows unified under 100 columns; --split doesn't. |
+| `remember` | `true` | `true`, `false` |  | Remember view choices made in the viewer for the next run, in $XDG_STATE_HOME/dffy/state. In the viewer they beat this file, and a flag beats both. Printed output ignores them. |
 | `tips` | `true` | `true`, `false` |  | Show the one-time tip about the command panel on the first run of the viewer. |
-| `mouse` | `true` | `true`, `false` | yes | Take mouse input in the viewer: clicks, the wheel, and dragging over code to select and copy it. The command panel's Mouse selection entry turns it off for the terminal's own selection (many terminals, Ghostty included, also select natively with shift held while dragging). |
+| `mouse` | `true` | `true`, `false` | yes | Take mouse input in the viewer: clicks, the wheel, and dragging to select and copy code. The command panel's Mouse selection entry turns it off for the terminal's own selection. |
 | `cache` | `true` | `true`, `false` |  | Keep results that are slow to compute (renames, highlighting of large files) in $XDG_CACHE_HOME/dffy. |
 | `cache-size` | `256M` | bytes, or a number with `K`, `M` or `G` |  | Size the disk cache is trimmed to, least recently used first: bytes, or a number with K, M or G. |
 
@@ -84,7 +77,7 @@ Flags that choose what to compare, such as `--staged`, `--stat` or `-R`, have no
 
 ## Remembered settings
 
-View settings you change in the viewer, such as the layout (`s`), wrapping (`W`) or a theme picked in the command panel, carry over to the next run. They're kept in `$XDG_STATE_HOME/dffy/state` (`~/.local/state/dffy/state` by default), which dffy rewrites as you go. Keys it doesn't know, written by a newer dffy, are kept. A file it can't read counts as empty.
+View settings you change in the viewer, such as the layout (`s`), wrapping (`W`) or a theme picked in the command panel, carry over to the next run. They're kept in `$XDG_STATE_HOME/dffy/state` (`~/.local/state/dffy/state` by default).
 
 In the viewer, a value comes from the first of these that sets it:
 
@@ -93,26 +86,18 @@ In the viewer, a value comes from the first of these that sets it:
 3. The config file.
 4. The default.
 
-- Printed output, the pager and `--color-only` ignore remembered values, so scripts get the same output whatever you last picked.
-- Under 100 columns, a remembered split layout shows unified and a remembered tree doesn't open over the diff. Both stay remembered. `--split` splits anyway, and `tree = show` in the config file opens the tree.
-- `remember = false` stops dffy from using or saving remembered values. To forget them, delete the state file.
+Printed output, the pager and `--color-only` ignore remembered values, so scripts get the same output whatever you last picked. `remember = false` stops dffy from using or saving them. To forget them, delete the state file.
 
 ## Where each value comes from
 
-`dffy config` prints every setting as the viewer would use it, each marked with its source, then the `keybind` lines that differ from the defaults:
+`dffy config` prints every setting as the viewer would use it, each marked with its source: `default`, `config`, `last used` or `flag`. The sources are comments, so the output is a valid config file.
 
 ```
 $ dffy config
-# config file: /home/me/.config/dffy/config
 color = auto  # default
 view = unified  # last used
 wrap = true  # config
-tab-width = 4  # default
-...
-keybind = q=unbind
 ```
-
-The sources are `default`, `config`, `last used` and `flag`. They're comments, so the output is a valid config file.
 
 ## Other files
 

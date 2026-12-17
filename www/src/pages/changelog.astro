@@ -1,0 +1,153 @@
+---
+import { getCollection, render } from 'astro:content';
+import Base from '../layouts/Base.astro';
+import '../styles/prose.css';
+
+const entries = (await getCollection('changelog')).sort((a, b) => b.data.date.localeCompare(a.data.date));
+const releases = await Promise.all(entries.map(async (e) => ({ ...e.data, Content: (await render(e)).Content })));
+const format = (date: string) =>
+  new Date(`${date}T00:00:00Z`).toLocaleDateString('en', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+---
+
+<Base title="Changelog" description="What changed in each dffy release." markdown="/changelog.md">
+  <div class="page log">
+    <header>
+      <p class="kicker">Changelog</p>
+      <h1>What changed in each release</h1>
+      <p class="lede">
+        Upgrade with <code>brew upgrade --cask dffy</code> or by running the install script again.
+        <a href="/changelog.md">Markdown</a>
+      </p>
+    </header>
+    {
+      releases.map((r, i) => (
+        <section class="release" id={r.version} aria-labelledby={`v${r.version}`}>
+          <div class="meta">
+            <h2 id={`v${r.version}`}>
+              <a href={`#${r.version}`}>{r.version}</a>
+            </h2>
+            <time datetime={r.date}>{format(r.date)}</time>
+            {i === 0 && <span class="latest">Latest</span>}
+            <a class="gh" href={`https://github.com/amalucelli/dffy/releases/tag/v${r.version}`}>
+              Release
+            </a>
+          </div>
+          <div class="prose body">
+            <r.Content />
+          </div>
+        </section>
+      ))
+    }
+  </div>
+</Base>
+
+<style>
+  .log {
+    max-width: 980px;
+    padding-top: 64px;
+  }
+  header {
+    margin-bottom: 48px;
+  }
+  h1 {
+    margin: 0 0 14px;
+    font-size: clamp(34px, 6vw, 52px);
+    font-weight: 650;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+  }
+  .lede {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin: 0;
+    color: var(--muted);
+    font-size: 17px;
+  }
+  .release {
+    display: grid;
+    grid-template-columns: 170px minmax(0, 1fr);
+    gap: 32px;
+    padding: 36px 0;
+    border-top: 1px solid var(--line);
+  }
+  .meta {
+    position: sticky;
+    top: 84px;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .meta h2 {
+    margin: 0;
+    font: 600 24px/1.1 var(--mono);
+    letter-spacing: -0.02em;
+  }
+  .meta h2 a {
+    color: var(--text);
+  }
+  time {
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .latest {
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--green) 16%, transparent);
+    color: var(--green);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .gh {
+    font-size: 14px;
+  }
+  .body :global(h3) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 12px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .body :global(h3:not(:first-child)) {
+    margin-top: 28px;
+  }
+  .body :global(h3::before) {
+    content: '';
+    width: 9px;
+    height: 9px;
+    border-radius: 3px;
+    background: var(--dim);
+  }
+  .body :global(h3#added::before),
+  .body :global(h3[id^='added']::before) {
+    background: var(--green);
+  }
+  .body :global(h3[id^='changed']::before) {
+    background: var(--yellow);
+  }
+  .body :global(h3[id^='fixed']::before) {
+    background: var(--blue);
+  }
+  .body :global(h3[id^='removed']::before) {
+    background: var(--red);
+  }
+  .body {
+    font-size: 15.5px;
+  }
+  @media (max-width: 720px) {
+    .release {
+      display: block;
+    }
+    .meta {
+      position: static;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 10px 14px;
+      margin-bottom: 18px;
+    }
+  }
+</style>

@@ -1,0 +1,377 @@
+---
+// A captured dffy screen in a Rex pane. The first frame is in the page; the
+// player fetches the rest as the mock nears the viewport, and the real dffy
+// key of each frame moves to it while the mock has focus.
+import { linesHtml, scene as load, stylesCss } from '../lib/mock';
+import RexPane from './RexPane.astro';
+import RexWindow from './RexWindow.astro';
+
+interface Props {
+  scene: string;
+  // What the mock shows, for screen readers.
+  title: string;
+  // The keys and captions under the screen, or none for a mock that shows one frame.
+  steps?: 'under' | 'none';
+  // Which frame the page shows first.
+  start?: number;
+  // Only the pane, for a mock inside another Rex window.
+  bare?: boolean;
+  // Rex's sidebar, open; it takes width from the screen, so only the hero has it.
+  sidebar?: boolean;
+  // Drawn too small to read, so a click opens it large first.
+  small?: boolean;
+  class?: string;
+}
+
+const {
+  scene: name,
+  title,
+  steps = 'under',
+  start = 0,
+  bare = false,
+  sidebar = false,
+  small = false,
+  class: className,
+} = Astro.props;
+const sessions = [
+  { title: 'dffy ~/code/limiter', icon: 'dffy' as const, active: true },
+  { title: 'Claude Code ~/code/limiter', icon: 'claude' as const },
+  { title: 'bun run dev', icon: 'shell' as const },
+];
+const Frame = bare ? Fragment : RexWindow;
+const frameProps = bare ? {} : { sessions, sidebar };
+const data = load(name);
+const frames = data.wide.frames;
+const css = stylesCss(`.m-${name} .wide`, data.wide.styles) + stylesCss(`.m-${name} .phone`, data.phone.styles);
+const glyphs: Record<string, string> = { space: '␣', enter: '↵', tab: '⇥', 'shift+tab': '⇤', backspace: '⌫' };
+const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
+---
+
+<figure
+  class:list={['term', `m-${name}`, `steps-${steps}`, small && 'small', className]}
+  data-scene={name}
+  data-start={start}
+  data-count={frames.length}
+  role="group"
+  aria-roledescription="dffy screen"
+  aria-label={title}
+>
+  <style is:inline set:html={css}></style>
+  <div class:list={['window', bare && 'bare']} tabindex="0">
+    <Frame {...frameProps}>
+      <RexPane focused={bare}>
+        <div class="screen wide" style={`--cols:${data.wide.cols};--rows:${data.wide.rows}`}>
+          <pre aria-hidden="true" set:html={linesHtml(data.wide.frames[start].lines)} />
+        </div>
+        <div class="screen phone" style={`--cols:${data.phone.cols};--rows:${data.phone.rows}`}>
+          <pre aria-hidden="true" set:html={linesHtml(data.phone.frames[Math.min(start, data.phone.frames.length - 1)].lines)} />
+        </div>
+      </RexPane>
+    </Frame>
+    <span class="keycast" aria-hidden="true"></span>
+    {
+      !bare && (
+        <button type="button" class="expand" aria-label={`Show ${title} large`}>
+          <svg class="open" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+            <path d="M8.5 1.5h4v4M5.5 12.5h-4v-4M12.5 1.5 8 6M1.5 12.5 6 8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+          <svg class="shut" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+            <path d="m3 3 8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+      )
+    }
+  </div>
+  {!bare && <dialog class="zoom" aria-label={title} />}
+  {
+    steps !== 'none' && frames.length > 1 && (
+      <figcaption class="controls">
+        <ol class="steps" aria-label="Steps">
+          {frames.map((frame, i) => (
+            <li>
+              <button
+                type="button"
+                data-i={i}
+                aria-label={frame.caption}
+                title={frame.caption}
+                aria-current={i === start ? 'step' : undefined}
+              >
+                {frame.key ? (
+                  keyLabel(frame.key)
+                ) : (
+                  <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+                    <path d="M2.5 7a4.5 4.5 0 1 0 1.4-3.3M2.5 1.8v2.4h2.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                )}
+              </button>
+            </li>
+          ))}
+        </ol>
+        <p class="caption">{frames[start].caption}</p>
+        <button type="button" class="next" data-next>
+          <span class="press">Press</span>
+          <kbd>{keyLabel(frames[Math.min(start + 1, frames.length - 1)].key ?? '')}</kbd>
+          <span class="arrow" aria-hidden="true">→</span>
+        </button>
+      </figcaption>
+    )
+  }
+  {steps === 'none' && <figcaption class="sr-only">{frames[start].caption}</figcaption>}
+  <p class="sr-only live" aria-live="polite"></p>
+</figure>
+
+<script>
+  import { mount } from '../scripts/player';
+  document.querySelectorAll<HTMLElement>('figure.term').forEach(mount);
+</script>
+
+<style>
+  .term {
+    --cell: 0.6;
+    margin: 0;
+    min-width: 0;
+  }
+  .window {
+    position: relative;
+    border-radius: 16px;
+    cursor: default;
+    outline: none;
+    transition: box-shadow 0.3s;
+  }
+  .window.bare {
+    border-radius: 9px;
+    background: var(--term);
+  }
+  .expand {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    top: 7px;
+    right: 8px;
+    z-index: 2;
+    width: 30px;
+    height: 30px;
+    border: 1px solid #3b3948;
+    border-radius: 8px;
+    background: #2c2b38;
+    color: #c9c7d6;
+    cursor: pointer;
+    opacity: 0.7;
+    transition: opacity 0.2s, background 0.2s;
+  }
+  .window:hover .expand,
+  .expand:focus-visible,
+  .small .expand {
+    opacity: 1;
+  }
+  .expand:hover {
+    background: #3a3947;
+  }
+  .expand .shut,
+  .window:global(.zoomed) .expand .open {
+    display: none;
+  }
+  .window:global(.zoomed) .expand .shut {
+    display: block;
+  }
+  .small .window {
+    cursor: zoom-in;
+  }
+  .small .window:global(.zoomed) {
+    cursor: default;
+  }
+  .zoom {
+    width: min(1500px, 100vw - 48px);
+    max-width: none;
+    max-height: calc(100dvh - 48px);
+    margin: auto;
+    padding: 0;
+    overflow: auto;
+    border: 0;
+    border-radius: 16px;
+    background: none;
+  }
+  .zoom::backdrop {
+    background: rgb(5 5 8 / 0.72);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  .zoom[open] {
+    animation: zoom-in 0.25s var(--ease);
+  }
+  @keyframes zoom-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+  }
+  @media (max-width: 640px) {
+    .zoom {
+      width: calc(100vw - 16px);
+    }
+  }
+  /* Only for keyboard focus; a click shows focus through the hint under the mock. */
+  .window:focus-visible {
+    box-shadow: 0 0 0 2px #6a6680;
+  }
+  .screen {
+    container-type: inline-size;
+    padding: 8px 10px;
+  }
+  .screen pre {
+    overflow: hidden;
+    height: calc(var(--rows) * 1.32em);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none !important;
+    color: var(--term-text);
+    font-size: calc(100cqi / (var(--cols) * var(--cell)));
+    line-height: 1.32;
+    font-weight: 400;
+    font-variant-ligatures: none;
+    user-select: text;
+  }
+  .screen :global(.l) {
+    display: block;
+    height: 1.32em;
+    white-space: pre;
+  }
+  .screen :global(.l > span) {
+    display: inline-block;
+    height: 100%;
+    vertical-align: top;
+  }
+  .phone {
+    display: none;
+  }
+  @media (max-width: 640px) {
+    .wide {
+      display: none;
+    }
+    .phone {
+      display: block;
+    }
+  }
+  .keycast {
+    position: absolute;
+    right: 14px;
+    bottom: 14px;
+    padding: 6px 12px;
+    border: 1px solid #3a3a3a;
+    border-bottom-width: 3px;
+    border-radius: 9px;
+    background: #222;
+    color: #f2f2f2;
+    font: 600 18px/1.2 var(--mono);
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+    transition: opacity 0.25s, transform 0.25s var(--ease);
+    pointer-events: none;
+  }
+  .keycast:global(.on) {
+    opacity: 1;
+    transform: none;
+  }
+
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-top: 14px;
+    padding: 8px 8px 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--bg-raised);
+  }
+  .steps {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  /* The mock also sits in guides' prose, whose list items are spaced apart. */
+  .steps li {
+    display: flex;
+    margin: 0;
+  }
+  .steps button {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    min-width: 30px;
+    height: 30px;
+    padding: 0 6px;
+    line-height: 1;
+    border: 1px solid var(--line-strong);
+    border-bottom-width: 2px;
+    border-radius: 7px;
+    background: var(--panel);
+    color: var(--muted);
+    font: 600 13px/1 var(--mono);
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s, background 0.15s;
+  }
+  .steps button:hover {
+    border-color: var(--dim);
+    color: var(--text);
+  }
+  .steps button[aria-current='step'] {
+    border-color: var(--green);
+    background: color-mix(in srgb, var(--green) 16%, var(--panel));
+    color: var(--text);
+  }
+  .caption {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    color: var(--text);
+    font-size: 14.5px;
+    line-height: 1.4;
+  }
+  .next {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 10px 0 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    font: 500 13px/1 var(--sans);
+    cursor: pointer;
+  }
+  .next:hover {
+    background: var(--panel);
+    color: var(--text);
+  }
+  .next kbd {
+    border-color: var(--green);
+  }
+  /* On the last frame the button starts the scene again. */
+  .next:global(.again) .press,
+  .next:global(.again) kbd {
+    display: none;
+  }
+  .next:global(.again)::before {
+    content: 'Again';
+  }
+  @media (max-width: 640px) {
+    .controls {
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .caption {
+      flex-basis: 100%;
+      order: -1;
+    }
+    .next {
+      margin-left: auto;
+    }
+  }
+</style>

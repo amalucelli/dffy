@@ -1,0 +1,180 @@
+---
+// The install commands as tabs. The tabs are radio buttons, so they work
+// without script; only copying needs it.
+import Icon from './Icon.astro';
+import type { Vendor } from '../lib/vendors';
+
+interface Props {
+  id?: string;
+}
+
+const { id = 'install' } = Astro.props;
+const methods: { label: string; icon?: Vendor; command: string }[] = [
+  { label: 'Homebrew', icon: 'homebrew', command: 'brew install --cask amalucelli/tap/dffy' },
+  { label: 'Script', command: 'curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh' },
+  { label: 'mise', icon: 'mise', command: 'mise use -g github:amalucelli/dffy' },
+];
+---
+
+<div class="install">
+  <div class="tabs" role="radiogroup" aria-label="Install with">
+    {
+      methods.map((m, i) => (
+        <label>
+          <input type="radio" name={id} value={m.label} checked={i === 0} />
+          {m.icon ? <Icon name={m.icon} size={16} /> : <span class="prompt">$</span>}
+          {m.label}
+        </label>
+      ))
+    }
+  </div>
+  {
+    methods.map((m) => (
+      <div class="command" data-for={m.label}>
+        <code>
+          <span class="dollar" aria-hidden="true">
+            ${' '}
+          </span>
+          {m.command}
+        </code>
+        <button type="button" class="copy" data-copy={m.command} aria-label={`Copy the ${m.label} command`}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="5" y="5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" />
+            <path d="M11 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+          </svg>
+          <span class="done">Copied</span>
+        </button>
+      </div>
+    ))
+  }
+  <p class="note">
+    Linux and macOS, x86_64 and arm64. The plugins come with it. <a href="/docs/install/">More ways</a>
+  </p>
+</div>
+
+<script>
+  document.querySelectorAll<HTMLButtonElement>('button[data-copy]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(button.dataset.copy!);
+      button.classList.add('copied');
+      setTimeout(() => button.classList.remove('copied'), 1400);
+    }),
+  );
+</script>
+
+<style>
+  .install {
+    max-width: 640px;
+    min-width: 0;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+  label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: 9px;
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s;
+  }
+  label:hover {
+    color: var(--text);
+  }
+  label:has(:checked) {
+    background: var(--bg-raised);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    color: var(--text);
+  }
+  label:has(:focus-visible) {
+    outline: 2px solid var(--green);
+    outline-offset: 2px;
+  }
+  input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .prompt {
+    color: var(--dim);
+    font-family: var(--mono);
+  }
+  .command {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 6px 6px 6px 16px;
+    border: 1px solid var(--term-line);
+    border-radius: 12px;
+    background: var(--term);
+    color: var(--term-text);
+  }
+  .install:has(input[value='Homebrew']:checked) [data-for='Homebrew'],
+  .install:has(input[value='Script']:checked) [data-for='Script'],
+  .install:has(input[value='mise']:checked) [data-for='mise'] {
+    display: flex;
+  }
+  code {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    padding: 8px 0;
+    border: 0;
+    background: none;
+    font-size: 14px;
+    white-space: nowrap;
+    scrollbar-width: none;
+  }
+  .dollar {
+    color: var(--green);
+    user-select: none;
+  }
+  .copy {
+    display: grid;
+    place-items: center;
+    position: relative;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #9a9a9a;
+    cursor: pointer;
+  }
+  .copy:hover {
+    background: #222;
+    color: #fff;
+  }
+  .done {
+    position: absolute;
+    right: 46px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--green-deep);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0;
+    transform: translateX(4px);
+    transition: opacity 0.2s, transform 0.2s var(--ease);
+    pointer-events: none;
+  }
+  .copy:global(.copied) .done {
+    opacity: 1;
+    transform: none;
+  }
+  .note {
+    margin: 10px 0 0;
+    color: var(--dim);
+    font-size: 13.5px;
+  }
+</style>

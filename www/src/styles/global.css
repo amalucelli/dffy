@@ -1,0 +1,302 @@
+@font-face {
+  font-family: 'Inter';
+  src: url('../assets/fonts/inter.woff2') format('woff2');
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('../assets/fonts/jetbrains-mono.woff2') format('woff2');
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+/* Metric-matched fallbacks, so the swap to the web fonts doesn't move text. */
+@font-face {
+  font-family: 'Inter Fallback';
+  src: local('Arial');
+  size-adjust: 107%;
+  ascent-override: 90%;
+  descent-override: 22%;
+}
+
+@font-face {
+  font-family: 'Mono Fallback';
+  src: local('Menlo'), local('Consolas'), local('DejaVu Sans Mono');
+  size-adjust: 99%;
+}
+
+:root {
+  color-scheme: dark light;
+
+  /* The terminal surfaces are dark in both schemes, so mocks look as they do in dffy. */
+  /* The Rex theme the mocks are captured in. */
+  --term: #22212b;
+  --term-line: #3b3948;
+  --term-text: #f8f8f2;
+
+  --red: #e8766b;
+  --red-deep: #c94440;
+  --green: #6fc98a;
+  --green-deep: #2f9e5a;
+  --cream: #fff4d6;
+  --yellow: #e5c07b;
+  --blue: #7cb7ff;
+
+  --bg: #1a1a1a;
+  --panel: #212121;
+  --bg-raised: #272727;
+  --bg-sunk: #151515;
+  --line: #313131;
+  --line-strong: #3f3f3f;
+  --text: #ededed;
+  --muted: #a3a3a3;
+  --dim: #7a7a7a;
+  --accent: var(--green);
+  --link: #9ad9ad;
+
+  --sans: 'Inter', 'Inter Fallback', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', 'Mono Fallback', ui-monospace, monospace;
+
+  --radius: 14px;
+  --radius-lg: 22px;
+  --shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 24px 60px -20px rgb(0 0 0 / 0.7);
+  --page: min(1180px, 100% - 2 * var(--gutter));
+  --gutter: clamp(16px, 4vw, 32px);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #e9e9e9;
+    --panel: #f6f6f6;
+    --bg-raised: #ffffff;
+    --bg-sunk: #ececec;
+    --line: #dedede;
+    --line-strong: #cacaca;
+    --text: #161616;
+    --muted: #5c5c5c;
+    --dim: #8a8a8a;
+    --accent: var(--green-deep);
+    --link: #1f7a45;
+    --shadow: 0 1px 0 rgb(255 255 255 / 0.6) inset, 0 24px 50px -24px rgb(40 30 10 / 0.35);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-padding-top: 80px;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 16px/1.6 var(--sans);
+  font-feature-settings: 'cv11', 'ss01';
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--green) 32%, transparent);
+}
+
+img,
+svg {
+  max-width: 100%;
+}
+
+a {
+  color: var(--link);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+code,
+kbd,
+pre {
+  font-family: var(--mono);
+  font-size: 0.875em;
+}
+
+:not(pre) > code {
+  padding: 0.1em 0.35em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  white-space: nowrap;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 1.7em;
+  padding: 0.05em 0.45em;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: 0.8em;
+  line-height: 1.6;
+  text-align: center;
+}
+
+pre {
+  margin: 0;
+  overflow-x: auto;
+  padding: 16px 18px;
+  border: 1px solid var(--term-line);
+  border-radius: var(--radius);
+  background: var(--term) !important;
+  color: var(--term-text);
+  line-height: 1.6;
+  tab-size: 4;
+}
+
+/* Block elements in captured screens (lib/cells.ts): whole-cell fills in the
+   run's foreground, over its background. */
+.l .k {
+  display: inline-block;
+  height: 100%;
+  vertical-align: top;
+}
+.k.f {
+  background: currentColor;
+}
+.k.t {
+  background: linear-gradient(currentColor 50%, transparent 50%);
+}
+.k.b {
+  background: linear-gradient(transparent 50%, currentColor 50%);
+}
+.k.l {
+  background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
+.k.r {
+  background: linear-gradient(90deg, transparent 50%, currentColor 50%);
+}
+
+.page {
+  width: var(--page);
+  margin-inline: auto;
+}
+
+/* A section on its own gray panel, a little in from the window's edges. */
+.panel {
+  margin: 10px;
+  padding-block: 96px;
+  border-radius: 28px;
+  background: var(--panel);
+}
+
+@media (max-width: 640px) {
+  .panel {
+    margin: 6px;
+    padding-block: 64px;
+    border-radius: 20px;
+  }
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A section's kicker: its subject after the icon's red and green seam. */
+.kicker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  color: var(--muted);
+  font: 600 14px/1.2 var(--sans);
+}
+
+.kicker::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--red) 50%, var(--green) 50%);
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font: 500 14px/1 var(--sans);
+  cursor: pointer;
+  transition: border-color 0.2s, transform 0.2s var(--ease);
+}
+
+.button:hover {
+  border-color: var(--dim);
+  text-decoration: none;
+}
+
+.button:active {
+  transform: translateY(1px);
+}
+
+.button.primary {
+  border-color: transparent;
+  background: var(--text);
+  color: var(--bg);
+}
+
+/* Sections fade up as they enter, where the browser can tie it to scrolling. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .reveal {
+      animation: reveal linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 40%;
+    }
+  }
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

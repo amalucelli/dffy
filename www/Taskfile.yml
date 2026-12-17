@@ -1,0 +1,57 @@
+version: '3'
+
+tasks:
+  setup:
+    desc: Install dependencies
+    cmds:
+      - bun install
+
+  build:
+    desc: Build the site into dist
+    cmds:
+      - bun run build
+
+  run:
+    desc: Run the dev server
+    cmds:
+      - bun run dev
+
+  preview:
+    desc: Build, then serve dist as it deploys
+    deps: [build]
+    cmds:
+      - bun run preview
+
+  lint:
+    desc: Type-check the site, and fail when a docs diagram isn't rendered
+    cmds:
+      - bun run check
+      - bun scripts/diagrams.ts --check
+
+  diagrams:
+    desc: Render the docs' Mermaid diagrams to SVG in src/diagrams, with Chrome (CHROME sets its path)
+    cmds:
+      - bun scripts/diagrams.ts
+
+  budget:
+    desc: Build, then fail when a page goes over the size budget
+    deps: [build]
+    cmds:
+      - bun scripts/budget.ts
+
+  capture:
+    desc: "Record the mocks from a release build in Rex windows, every scene or the ones named, e.g. task capture -- hero"
+    cmds:
+      # The review and agent plugins are stubs in capture/stubs, so they aren't built.
+      - cargo build --release -p dffy -p dffy-render-markdown -p dffy-render-mermaid
+      - python3 -I capture/capture.py {{.CLI_ARGS}}
+
+  fonts:
+    desc: Subset the fonts to what the pages and mocks draw; run after capture
+    cmds:
+      - sh scripts/fonts.sh
+
+  clean:
+    desc: Clean untracked files
+    cmds:
+      - git clean -fdX .

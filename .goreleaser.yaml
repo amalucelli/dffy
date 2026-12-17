@@ -153,7 +153,7 @@ homebrew_casks:
   - name: dffy
     ids: [dffy]
     description: "A fast terminal diff viewer for large repos: side-by-side TUI, git pager, and watch mode."
-    homepage: https://github.com/amalucelli/dffy
+    homepage: https://dffy.dev
     # Only dffy is linked into bin. The plugins stay in the dffy-plugins folder
     # beside the binary, where dffy finds them through the link.
     binaries: [dffy]
@@ -170,7 +170,7 @@ homebrew_casks:
   - name: dffy-render-markdown
     ids: [dffy-render-markdown]
     description: "Markdown renderer plugin for dffy, now part of dffy"
-    homepage: https://github.com/amalucelli/dffy
+    homepage: https://dffy.dev
     binaries: [dffy-render-markdown]
     caveats: "dffy-render-markdown is now part of dffy, and this cask is no longer needed: brew uninstall --cask dffy-render-markdown"
     custom_block: |
@@ -188,7 +188,7 @@ homebrew_casks:
   - name: dffy-render-mermaid
     ids: [dffy-render-mermaid]
     description: "Mermaid renderer plugin for dffy, now part of dffy"
-    homepage: https://github.com/amalucelli/dffy
+    homepage: https://dffy.dev
     binaries: [dffy-render-mermaid]
     caveats: "dffy-render-mermaid is now part of dffy, and this cask is no longer needed: brew uninstall --cask dffy-render-mermaid"
     custom_block: |
@@ -206,7 +206,7 @@ homebrew_casks:
   - name: dffy-review-github
     ids: [dffy-review-github]
     description: "GitHub pull request review plugin for dffy, now part of dffy"
-    homepage: https://github.com/amalucelli/dffy
+    homepage: https://dffy.dev
     binaries: [dffy-review-github]
     caveats: "dffy-review-github is now part of dffy, and this cask is no longer needed: brew uninstall --cask dffy-review-github"
     custom_block: |
@@ -224,7 +224,7 @@ homebrew_casks:
   - name: dffy-agent
     ids: [dffy-agent]
     description: "Agent plugin for dffy, now part of dffy"
-    homepage: https://github.com/amalucelli/dffy
+    homepage: https://dffy.dev
     binaries: [dffy-agent]
     caveats: "dffy-agent is now part of dffy, and this cask is no longer needed: brew uninstall --cask dffy-agent"
     custom_block: |

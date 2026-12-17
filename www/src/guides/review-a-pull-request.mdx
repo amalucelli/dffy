@@ -1,0 +1,44 @@
+---
+title: Review a pull request
+lede: Open a GitHub pull request with its threads under their lines, write your review in the terminal, and post it.
+order: 2
+icon: github
+---
+
+import Terminal from '../components/Terminal.astro';
+
+## Set up gh
+
+dffy reaches GitHub only through the GitHub CLI, and its `dffy-review-github` plugin comes with dffy. Log `gh` in to your repository's host.
+
+```sh
+gh auth login
+```
+
+## Open the pull request
+
+Run it in a clone of the repository. Without a number, `dffy pr` lists the open pull requests to pick from.
+
+```sh
+dffy pr 42
+```
+
+The code comes through `git fetch`. Your working tree stays as it is.
+
+## See where it stands
+
+<kbd>:</kbd> opens the overview: what dffy is sure of in the change, and the state of the pull request's checks. `READY` needs them to pass.
+
+<Terminal scene="pr" title="dffy pr 42" steps="under" />
+
+## Write your review
+
+<kbd>c</kbd> comments on a line, and replying in a thread works the same. Your comments are drafts until you post them, so write as many as you like.
+
+## Post it
+
+<kbd>P</kbd> posts your review. dffy shows what it will send first, and any draft it can't place on the pull request's lines.
+
+## Come back to it
+
+<kbd>p</kbd> fetches new pushes, and <kbd>R</kbd> shows only what changed since your last review.

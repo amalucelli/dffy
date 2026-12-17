@@ -1,0 +1,115 @@
+---
+// Everything else dffy does, each with the glyph or key it shows in the viewer.
+const features: { glyph: string; tone: 'red' | 'green' | 'cream' | 'blue'; title: string; text: string; href: string }[] = [
+  { glyph: '▌▐', tone: 'green', title: 'Split or unified', text: 'Picked by the terminal width, with changed words emphasized.', href: '/docs/viewer/#modified-lines' },
+  { glyph: '~ »', tone: 'cream', title: 'Syntax-aware diff', text: 'd marks reformatted (~) and moved (») code, so you can skip it.', href: '/docs/viewer/' },
+  { glyph: 'K', tone: 'blue', title: 'Go to definition', text: 'At either version, with the lines using a name, in 18 languages. No language server.', href: '/docs/viewer/#go-to-definition' },
+  { glyph: 'l', tone: 'blue', title: 'File view', text: 'Each file whole, at either version, with its changes marked and opened in place.', href: '/docs/viewer/#file-view' },
+  { glyph: '◉', tone: 'green', title: '--watch', text: 'Repaints as you edit, stage and commit.', href: '/docs/watch/' },
+  { glyph: '±', tone: 'red', title: 'Stage and discard', text: 'Lines or hunks, from the viewer. Conflicts resolved in place.', href: '/docs/keys/#stage-discard--resolve' },
+  { glyph: '|', tone: 'cream', title: "git's pager", text: 'Also the git add -p filter and a difftool. Compares folders outside git too.', href: '/docs/git/#as-gits-pager' },
+  { glyph: 'ssh', tone: 'green', title: 'Phones over SSH', text: 'Plain-letter keys and a frameless layout. Mouse selection copies over SSH.', href: '/docs/viewer/#phones-and-small-screens' },
+  { glyph: '{}', tone: 'blue', title: '--json and MCP', text: 'The diff as JSON Lines, and an MCP server agents page through.', href: '/docs/json/' },
+  { glyph: '◐', tone: 'cream', title: '16 themes', text: 'And a config file for your dotfiles, with every key rebindable.', href: '/docs/themes/' },
+  { glyph: '↩', tone: 'red', title: 'Back and forward', text: 'Between the places you jumped from, like a browser.', href: '/docs/viewer/#jumping-back' },
+  { glyph: '30', tone: 'green', title: '30 languages', text: 'Syntax highlighting, and renames detected the way git detects them.', href: '/docs/viewer/' },
+];
+---
+
+<section class="panel reveal" aria-labelledby="features-title">
+<div class="page">
+  <p class="kicker">And the rest</p>
+  <h2 id="features-title">A diff viewer first</h2>
+  <ul>
+    {
+      features.map((f) => (
+        <li>
+          <a href={f.href}>
+            <span class:list={['glyph', f.tone]} aria-hidden="true">
+              {f.glyph}
+            </span>
+            <strong>{f.title}</strong>
+            <span class="text">{f.text}</span>
+          </a>
+        </li>
+      ))
+    }
+  </ul>
+</div>
+</section>
+
+<style>
+  h2 {
+    margin: 0 0 32px;
+    font-size: clamp(28px, 4vw, 40px);
+    font-weight: 650;
+    letter-spacing: -0.025em;
+  }
+  ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+    gap: 1px;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--line);
+    list-style: none;
+  }
+  li {
+    min-width: 0;
+    background: var(--panel);
+  }
+  a {
+    display: grid;
+    grid-template-columns: 44px 1fr;
+    grid-template-rows: auto 1fr;
+    column-gap: 14px;
+    height: 100%;
+    padding: 20px;
+    color: var(--text);
+    transition: background 0.2s;
+  }
+  a:hover {
+    background: var(--bg-raised);
+    text-decoration: none;
+  }
+  .glyph {
+    display: grid;
+    grid-row: span 2;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 11px;
+    background: var(--term);
+    box-shadow: inset 0 0 0 1px #2c2c2c;
+    font: 700 15px/1 var(--mono);
+    letter-spacing: -0.04em;
+    transition: transform 0.3s var(--ease);
+  }
+  a:hover .glyph {
+    transform: scale(1.06) rotate(-4deg);
+  }
+  .red {
+    color: #f07a74;
+  }
+  .green {
+    color: #82d6a0;
+  }
+  .cream {
+    color: #f2dfae;
+  }
+  .blue {
+    color: var(--blue);
+  }
+  strong {
+    font-weight: 600;
+  }
+  .text {
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 14.5px;
+    line-height: 1.5;
+  }
+</style>

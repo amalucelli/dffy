@@ -1,0 +1,91 @@
+---
+import { getCollection } from 'astro:content';
+import Icon from '../../components/Icon.astro';
+import Base from '../../layouts/Base.astro';
+
+const guides = (await getCollection('guides')).sort((a, b) => a.data.order - b.data.order);
+---
+
+<Base title="Guides" description="Step-by-step guides to reviewing with dffy: your agent's turn, a pull request, dffy in Rex.">
+  <div class="page index">
+    <p class="kicker">Guides</p>
+    <h1>Step by step</h1>
+    <p class="lede">Each guide is also Markdown, and has a prompt to copy, so your assistant can walk you through it.</p>
+    <ol>
+      {
+        guides.map((g) => (
+          <li>
+            <a href={`/guides/${g.id}/`}>
+              <span class="n" aria-hidden="true">
+                <Icon name={g.data.icon} size={22} />
+              </span>
+              <strong>{g.data.title}</strong>
+              <span class="text">{g.data.lede}</span>
+            </a>
+          </li>
+        ))
+      }
+    </ol>
+  </div>
+</Base>
+
+<style>
+  .index {
+    max-width: 820px;
+    padding-top: 64px;
+  }
+  h1 {
+    margin: 0 0 14px;
+    font-size: clamp(34px, 6vw, 52px);
+    font-weight: 650;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+  }
+  .lede {
+    margin: 0 0 40px;
+    color: var(--muted);
+    font-size: 18px;
+  }
+  ol {
+    display: grid;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  a {
+    display: grid;
+    grid-template-columns: 44px 1fr;
+    column-gap: 16px;
+    padding: 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    color: var(--text);
+    transition: border-color 0.2s, transform 0.2s var(--ease);
+  }
+  a:hover {
+    border-color: var(--line-strong);
+    text-decoration: none;
+    transform: translateY(-2px);
+  }
+  .n {
+    display: grid;
+    grid-row: span 2;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 11px;
+    background: var(--term);
+    color: #82d6a0;
+    font: 700 16px/1 var(--mono);
+  }
+  strong {
+    font-size: 17px;
+    font-weight: 600;
+  }
+  .text {
+    color: var(--muted);
+    font-size: 15px;
+  }
+</style>

@@ -1,0 +1,232 @@
+---
+import '../styles/global.css';
+import inter from '../assets/fonts/inter.woff2?url';
+import mono from '../assets/fonts/jetbrains-mono.woff2?url';
+import Icon from '../components/Icon.astro';
+import { latest } from '../lib/changelog';
+
+interface Props {
+  title?: string;
+  description?: string;
+  // The page's Markdown twin, for agents.
+  markdown?: string;
+  // The page shows the logo large at its top, so the header's waits until it's scrolled away.
+  hero?: boolean;
+}
+
+const {
+  title,
+  description = 'A fast terminal diff viewer for git, with a review loop for your coding agent. Opens a Linux kernel release diff in milliseconds.',
+  markdown,
+  hero = false,
+} = Astro.props;
+const fullTitle = title ? `${title} · dffy` : 'dffy · a fast terminal diff viewer for git';
+const canonical = new URL(Astro.url.pathname, Astro.site);
+const path = Astro.url.pathname;
+const nav = [
+  { href: '/docs/', label: 'Docs' },
+  { href: '/guides/', label: 'Guides' },
+  { href: '/changelog/', label: 'Changelog' },
+];
+---
+
+<!doctype html>
+<html lang="en" class:list={[hero && 'hero-top']}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="preload" href={inter} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={mono} as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    {markdown && <link rel="alternate" type="text/markdown" href={markdown} />}
+    <meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#e9e9e9" media="(prefers-color-scheme: light)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="dffy" />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={new URL('/og.jpg', Astro.site)} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="600" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="mast">
+      <div class="page mast-inner">
+        <a class="brand" href="/" aria-label="dffy, home">
+          <img src="/favicon.svg" width="28" height="28" alt="" />
+          <span>dffy</span>
+        </a>
+        <a class="ver" href={`https://github.com/amalucelli/dffy/releases/tag/v${latest.version}`}>v{latest.version}</a>
+        <nav aria-label="Site">
+          {
+            nav.map((item) => (
+              <a href={item.href} aria-current={path.startsWith(item.href) ? 'page' : undefined}>
+                {item.label}
+              </a>
+            ))
+          }
+          <a class="gh" href="https://github.com/amalucelli/dffy" aria-label="dffy on GitHub">
+            <Icon name="github" size={20} />
+          </a>
+        </nav>
+      </div>
+    </header>
+    <main id="main">
+      <slot />
+    </main>
+    <footer class="foot">
+      <div class="page foot-inner">
+        <div class="foot-brand">
+          <img src="/favicon.svg" width="22" height="22" alt="" loading="lazy" />
+          <span>dffy</span>
+          <span class="foot-note">MIT licensed.</span>
+        </div>
+        <nav aria-label="Footer">
+          <a href="/docs/install/">Install</a>
+          <a href="/docs/">Docs</a>
+          <a href="/guides/">Guides</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/amalucelli/dffy">GitHub</a>
+          <a href="/llms.txt">llms.txt</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>
+
+<style>
+  .skip {
+    position: absolute;
+    left: 12px;
+    top: -60px;
+    z-index: 100;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--text);
+    color: var(--bg);
+  }
+  .skip:focus {
+    top: 12px;
+  }
+  .mast {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+    background: color-mix(in srgb, var(--bg) 78%, transparent);
+    -webkit-backdrop-filter: saturate(1.4) blur(14px);
+    backdrop-filter: saturate(1.4) blur(14px);
+  }
+  .mast-inner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 60px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--text);
+    font: 600 18px/1 var(--mono);
+    letter-spacing: -0.01em;
+  }
+  .brand:hover {
+    text-decoration: none;
+  }
+  .brand img {
+    transition: opacity 0.3s, transform 0.3s var(--ease), width 0.3s var(--ease);
+  }
+  :global(html.hero-top) .brand img {
+    width: 0;
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  :global(html.hero-top) .brand {
+    gap: 0;
+  }
+  .ver {
+    padding: 3px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 7px;
+    color: var(--muted);
+    font: 500 12px/1.2 var(--mono);
+  }
+  .ver:hover {
+    color: var(--text);
+    text-decoration: none;
+  }
+  nav[aria-label='Site'] {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+  }
+  nav[aria-label='Site'] a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 15px;
+    font-weight: 500;
+  }
+  nav[aria-label='Site'] a:hover,
+  nav[aria-label='Site'] a[aria-current='page'] {
+    color: var(--text);
+    text-decoration: none;
+  }
+  nav[aria-label='Site'] a[aria-current='page'] {
+    background: var(--bg-raised);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  @media (max-width: 440px) {
+    .ver {
+      display: none;
+    }
+    nav[aria-label='Site'] a {
+      padding: 0 8px;
+    }
+  }
+  .foot {
+    margin-top: 96px;
+    border-top: 1px solid var(--line);
+  }
+  .foot-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    padding-block: 32px 48px;
+  }
+  .foot-brand {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    font: 600 15px/1 var(--mono);
+  }
+  .foot-note {
+    color: var(--dim);
+    font: 400 14px/1.4 var(--sans);
+  }
+  .foot nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+  }
+  .foot nav a {
+    color: var(--muted);
+    font-size: 14px;
+  }
+</style>

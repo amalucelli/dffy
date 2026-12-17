@@ -1,0 +1,228 @@
+---
+// The same change in several of dffy's built-in themes, on one screen with a
+// chip per theme. Each theme is a captured frame drawn on its theme's
+// background, since dffy leaves the background to the terminal. Every frame is
+// in the page, so a chip only swaps which one shows; without script, the
+// first does.
+import { linesHtml, scene as load, stylesCss } from '../lib/mock';
+
+const { wide } = load('themes');
+const frames = wide.frames as ((typeof wide.frames)[number] & { bg?: string })[];
+
+// A theme's swatch: the three colors its text uses most in this frame, leaving
+// out grays, which every theme has.
+const swatch = (frame: (typeof frames)[number]) => {
+  const count = new Map<string, number>();
+  const vivid = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    return Math.max(r, g, b) - Math.min(r, g, b) > 60;
+  };
+  for (const runs of frame.lines)
+    for (const [s, text] of runs) {
+      const fg = wide.styles[s].fg;
+      if (fg && vivid(fg) && text.trim()) count.set(fg, (count.get(fg) ?? 0) + text.length);
+    }
+  return [...count].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([fg]) => fg);
+};
+---
+
+<section class="panel reveal" aria-labelledby="themes-title">
+  <style is:inline set:html={stylesCss('.themes .screen', wide.styles)}></style>
+  <div class="page head">
+    <p class="kicker">Themes</p>
+    <h2 id="themes-title">Sixteen themes, or your terminal's own colors</h2>
+    <p>
+      The default draws in your terminal's 16 colors. The others carry their published palettes, and a theme of your own
+      can inherit one and change a few keys.
+    </p>
+  </div>
+  <div class="page themes" data-themes style={`--cols:${wide.cols};--rows:${wide.rows};--bg:${frames[0].bg}`}>
+    <div class="picker">
+      <div class="chips" role="group" aria-label="Theme">
+        {
+          frames.map((f, i) => (
+            <button type="button" data-bg={f.bg} aria-pressed={i === 0 ? 'true' : 'false'}>
+              <span class="swatch" aria-hidden="true" style={`background:${f.bg}`}>
+                {swatch(f).map((c) => (
+                  <i style={`background:${c}`} />
+                ))}
+              </span>
+              {f.caption}
+            </button>
+          ))
+        }
+      </div>
+      <a class="own" href="/docs/themes/#custom-themes">Make your own →</a>
+    </div>
+    <div class="screen" aria-hidden="true">
+      {frames.map((f, i) => <pre hidden={i > 0} set:html={linesHtml(f.lines)} />)}
+    </div>
+  </div>
+</section>
+
+<script>
+  document.querySelectorAll<HTMLElement>('[data-themes]').forEach((root) => {
+    const chips = [...root.querySelectorAll<HTMLButtonElement>('.chips button')];
+    const screens = [...root.querySelectorAll<HTMLElement>('.screen pre')];
+    let at = 0;
+    let timer = 0;
+    const pick = (i: number) => {
+      at = i;
+      chips.forEach((c, n) => c.setAttribute('aria-pressed', String(n === i)));
+      screens.forEach((s, n) => (s.hidden = n !== i));
+      root.style.setProperty('--bg', chips[i].dataset.bg!);
+    };
+    chips.forEach((c, i) =>
+      c.addEventListener('click', () => {
+        clearInterval(timer);
+        pick(i);
+      }),
+    );
+    // Cycles while in view until a chip is picked; not under reduced motion.
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    new IntersectionObserver(([entry]) => {
+      clearInterval(timer);
+      if (entry.isIntersecting && !root.dataset.picked) timer = window.setInterval(() => pick((at + 1) % chips.length), 2600);
+    }).observe(root);
+    root.addEventListener('click', () => (root.dataset.picked = '1'), { capture: true });
+  });
+</script>
+
+<style>
+  .head {
+    margin-bottom: 40px;
+    text-align: center;
+  }
+  .head h2 {
+    margin: 0 0 14px;
+    font-size: clamp(28px, 4vw, 40px);
+    font-weight: 650;
+    line-height: 1.1;
+    letter-spacing: -0.025em;
+  }
+  .head .kicker {
+    justify-content: center;
+  }
+  .head p:not(.kicker) {
+    max-width: 640px;
+    margin: 0 auto;
+    color: var(--muted);
+    font-size: 17px;
+  }
+  .themes {
+    display: grid;
+    grid-template-columns: 230px minmax(0, 680px);
+    justify-content: center;
+    align-items: start;
+    gap: 28px;
+  }
+  .picker {
+    display: grid;
+    gap: 18px;
+  }
+  .screen {
+    container-type: inline-size;
+    /* About Rex's own text size: 72 columns of 14-15px type. */
+    width: 100%;
+    padding: 16px 18px;
+    border: 1px solid rgb(255 255 255 / 0.12);
+    border-radius: 16px;
+    background: var(--bg);
+    box-shadow: 0 30px 70px -28px rgb(0 0 0 / 0.8);
+    transition: background 0.35s;
+  }
+  .screen pre {
+    overflow: hidden;
+    height: calc(var(--rows) * 1.32em);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none !important;
+    color: var(--term-text);
+    font-size: calc(100cqi / (var(--cols) * 0.6));
+    line-height: 1.32;
+    font-variant-ligatures: none;
+  }
+  .screen pre[hidden] {
+    display: none;
+  }
+  .screen :global(.l) {
+    display: block;
+    height: 1.32em;
+    white-space: pre;
+  }
+  .screen :global(.l > span) {
+    display: inline-block;
+    height: 100%;
+    vertical-align: top;
+  }
+  .chips {
+    display: grid;
+    gap: 2px;
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--bg-raised);
+  }
+  .chips button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 40px;
+    padding: 0 12px 0 8px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--muted);
+    font: 500 13.5px/1 var(--mono);
+    text-align: left;
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s;
+  }
+  .chips button:hover {
+    background: var(--panel);
+    color: var(--text);
+  }
+  .chips button[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--green) 14%, var(--panel));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 45%, transparent);
+    color: var(--text);
+  }
+  .swatch {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 3px;
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 7px;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16);
+  }
+  .swatch i {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  .own {
+    padding-left: 10px;
+    font-size: 15px;
+    font-weight: 550;
+  }
+  @media (max-width: 960px) {
+    .themes {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .picker {
+      order: 1;
+    }
+    .chips {
+      display: flex;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .chips button {
+      flex: none;
+    }
+  }
+</style>

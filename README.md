@@ -16,8 +16,11 @@
 ## Install
 
 ```sh
-brew install --cask amalucelli/tap/dffy                                          # Homebrew
-curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh  # macOS or Linux
+# Homebrew
+brew install --cask amalucelli/tap/dffy
+
+# macOS or Linux
+curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh
 ```
 
 A native binary for Linux and macOS, x86_64 and arm64, with its plugins. [install.md](docs/install.md) covers mise, building from source and shell completions.
@@ -25,15 +28,32 @@ A native binary for Linux and macOS, x86_64 and arm64, with its plugins. [instal
 ## Usage
 
 ```sh
-dffy                        # staged, unstaged and untracked changes
-dffy main...feature         # any revision git understands
-dffy show HEAD              # a commit with its message
-dffy --watch                # refresh on every change
-dffy a.txt b.txt            # two files or folders, no repository needed
-dffy pr 123                 # a GitHub pull request, with its threads
-dffy agents setup           # teach your coding agent to read diffs and answer threads
-dffy mcp                    # an MCP server for agents
-dffy --json                 # the diff as JSON Lines
+# staged, unstaged and untracked changes
+dffy
+
+# any revision git understands
+dffy main...feature
+
+# a commit with its message
+dffy show HEAD
+
+# refresh on every change
+dffy --watch
+
+# two files or folders, no repository needed
+dffy a.txt b.txt
+
+# a GitHub pull request, with its threads
+dffy pr 123
+
+# teach your coding agent to read diffs and answer threads
+dffy agents setup
+
+# an MCP server for agents
+dffy mcp
+
+# the diff as JSON Lines
+dffy --json
 ```
 
 `space` lists every command and `?` every key. `n`/`N` move between changes, `f`/`F` between files, `/` searches, `c` comments on a line. [usage.md](docs/usage.md) has every flag and [keys.md](docs/keys.md) every key.

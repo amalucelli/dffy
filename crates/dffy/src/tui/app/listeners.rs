@@ -403,6 +403,15 @@ impl App {
         }
     }
 
+    /// The session the keys that hand threads over hand them to, when one
+    /// listens and it's clear which.
+    pub(super) fn hands_to_one(&self) -> Option<String> {
+        match self.listeners.target() {
+            Target::One(session) => Some(session.shown()),
+            Target::Nobody | Target::Unclear => None,
+        }
+    }
+
     /// `action`'s words in the command panel and the menu: where it hands
     /// threads to, when a session listens, else its own.
     pub(super) fn hand_over_title(&self, action: Act) -> String {

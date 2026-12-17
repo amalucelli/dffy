@@ -165,7 +165,7 @@ fn failures_say_why() {
     assert_eq!(
         asking.said((2, Said::NotInstalled), None),
         [
-            Effect::Fail("dffy-agent isn't on PATH (see docs/plugins.md)".to_owned()),
+            Effect::Fail("dffy-agent isn't installed (see docs/plugins.md)".to_owned()),
             Effect::Redraw
         ]
     );

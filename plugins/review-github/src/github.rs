@@ -162,7 +162,7 @@ const DETECT: &str = "query Detect($owner: String!, $name: String!, $branch: Str
     pullRequest(number: $number) @include(if: $byNumber) { ...Detected }
   }
 }
-fragment Detected on PullRequest { number title url baseRefOid headRefOid isCrossRepository headRepositoryOwner { login } state }";
+fragment Detected on PullRequest { number title url baseRefOid headRefOid isCrossRepository headRepositoryOwner { login } state viewerDidAuthor }";
 
 /// What's read of a commit's check runs and commit statuses, a page of
 /// them.
@@ -213,8 +213,19 @@ const MORE_CHECKS: &str = concat!(
     check_contexts!()
 );
 
-pub(crate) const NO_GH: &str =
-    "dffy-review-github needs the GitHub CLI (gh): https://cli.github.com";
+pub(crate) const NO_GH: &str = "the GitHub CLI, gh, isn't installed; install it from \
+     https://cli.github.com (`brew install gh` with Homebrew), then run `gh auth login`";
+
+/// Whether an executable `gh` is in an absolute directory of PATH, as
+/// running it would find it.
+pub(crate) fn installed() -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| std::fs::metadata(dir.join("gh")).ok())
+        .any(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
 
 /// gh's own host when it's given none: `GH_HOST`, else github.com.
 pub(crate) fn default_host() -> String {
@@ -476,7 +487,8 @@ pub(crate) fn page(remote: &Remote, pr: u64, after: Option<&After>) -> Result<Pa
     Ok(Page {
         about: json!({"title": found["title"], "url": found["url"], "head_ref": found["headRefName"],
             "state": found["state"], "cross_repository": found["isCrossRepository"],
-            "head_owner": found["headRepositoryOwner"]["login"], "updated_at": found["updatedAt"]}),
+            "head_owner": found["headRepositoryOwner"]["login"], "updated_at": found["updatedAt"],
+            "yours": (found["viewerDidAuthor"] == true)}),
         base: string(&found["baseRefOid"]),
         head: string(&found["headRefOid"]),
         pending: pending_ids(&found["reviews"]["nodes"][0]["comments"]),
@@ -1090,7 +1102,8 @@ fn heads<'a>(repository: &'a Value, head: &Head) -> Vec<&'a Value> {
     }
 }
 
-/// The open PR `head` is the branch of: `{number, title, url, base, head}`.
+/// The open PR `head` is the branch of: `{number, title, url, base, head,
+/// state, yours}`.
 pub(crate) fn detect(remote: &Remote, head: &Head) -> Result<Option<Value>, Error> {
     let mut vars = head_variables(Some(head));
     vars["owner"] = json!(remote.owner);
@@ -1101,7 +1114,8 @@ pub(crate) fn detect(remote: &Remote, head: &Head) -> Result<Option<Value>, Erro
     };
     Ok(pr["number"].as_u64().map(|number| {
         json!({"number": number, "title": pr["title"], "url": pr["url"],
-            "base": pr["baseRefOid"], "head": pr["headRefOid"], "state": pr["state"]})
+            "base": pr["baseRefOid"], "head": pr["headRefOid"], "state": pr["state"],
+            "yours": (pr["viewerDidAuthor"] == true)})
     }))
 }
 

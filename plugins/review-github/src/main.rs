@@ -304,6 +304,11 @@ fn remote() -> Result<Remote, String> {
          or the one `gh repo set-default` picked",
     )?;
     if !github_host(&remote) {
+        // Without gh, no host but github.com and GH_HOST can be known as
+        // GitHub's, so the host isn't what's wrong.
+        if !github::installed() {
+            return Err(github::NO_GH.to_owned());
+        }
         return Err(format!(
             "{}'s host {} isn't github.com, GH_HOST, or a host gh is logged in to",
             remote.git_name, remote.host
@@ -667,14 +672,21 @@ fn prepare(pr: u64, carried: &[Value], out: &Out) -> Result<(), String> {
             .reviewed
             .as_deref()
             .filter(|oid| kept["last_reviewed_head"].is_null() && source.has_commit(oid));
-        if reviewed.is_some() || KEPT.iter().any(|&k| kept[k] != page.about[k]) {
-            for key in KEPT {
-                kept[key] = page.about[key].clone();
+        // Whose it is is sent, unlike the rest of what GitHub says of it:
+        // a session saved before it was, or kept from another login's,
+        // goes again with it.
+        let yours = kept["yours"] != page.about["yours"];
+        if reviewed.is_some() || yours || KEPT.iter().any(|&k| kept[k] != page.about[k]) {
+            for key in KEPT.iter().chain(&["yours"]) {
+                kept[*key] = page.about[*key].clone();
             }
             if let Some(oid) = reviewed {
                 kept["last_reviewed_head"] = json!(oid);
             }
             review.save(&kept)?;
+        }
+        if yours {
+            out.session(&review.printed(&kept));
         }
     }
     review.saw_head(&page.head)?;
@@ -913,7 +925,13 @@ fn detected(remote: &Remote, branch: &str) -> Result<Value, String> {
     {
         return Ok(Value::Null);
     }
-    let Some(mut found) = github::detect(remote, &head)? else {
+    let found = match github::detect(remote, &head) {
+        // Every start of plain `dffy` asks, set up or not: `dffy pr` and
+        // `doctor` are where a missing gh or login is said.
+        Err(Error::Setup(_)) => return Ok(Value::Null),
+        found => found?,
+    };
+    let Some(mut found) = found else {
         let mut none = none;
         none["at"] = json!(now());
         write_json(&dir, "detect.json", &none)?;

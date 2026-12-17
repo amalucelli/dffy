@@ -72,8 +72,9 @@ pub(crate) struct Facts {
     pub pager: Option<String>,
     /// `None` when the cache is off.
     pub cache: Option<Result<CacheUsage, String>>,
+    pub plugins: PluginFacts,
     /// The `render` setting's extensions and renderers, with where each
-    /// renderer's executable is, if it's on PATH.
+    /// renderer's executable is, if it's found.
     pub renderers: Vec<(String, String, Option<PathBuf>)>,
     pub review: Option<ReviewPlugin>,
     /// `None` when not gathered.
@@ -92,9 +93,11 @@ pub(crate) struct SkillFacts {
 /// The agent plugin, `dffy-agent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AgentFacts {
-    /// Where its executable is, if it's on PATH; the checks are `None`
-    /// when it isn't.
+    /// Where its executable is, if it's found; the checks are `None` when
+    /// it isn't.
     pub path: Option<PathBuf>,
+    /// The `plugins` setting leaves it out, so it isn't looked for.
+    pub off: bool,
     /// Its own checks of the agents, from its `doctor`, or why they
     /// couldn't be read.
     pub checks: Option<Result<Vec<crate::plugin::review::Check>, String>>,
@@ -119,6 +122,9 @@ pub(crate) struct ReviewFacts {
     pub command: Option<Result<String, String>>,
     /// Its own checks, from its `doctor`, or why they couldn't be read.
     pub checks: Option<Result<Vec<crate::plugin::review::Check>, String>>,
+    /// The plugins released with dffy that `auto` passed over for it, one
+    /// the user installed.
+    pub over: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,6 +265,7 @@ impl Facts {
                     budget: ctx.config.cache_size + symbols.budget(),
                 })
             }),
+            plugins: PluginFacts::gather(&ctx.config.plugins),
             renderers: renderers(&ctx.config.render),
             review,
             agent: Some(agent),
@@ -398,6 +405,7 @@ impl Facts {
             ),
             ("cache", self.cache_json()),
             ("dffyd", self.broker_json()),
+            ("plugins", self.plugins_json()),
             (
                 "renderers",
                 Json::Array(
@@ -554,6 +562,26 @@ impl Facts {
         ])
     }
 
+    fn plugins_json(&self) -> Json {
+        let found = (self.plugins.found.iter())
+            .map(|found| {
+                Json::Object(vec![
+                    ("name", Json::str(&found.name)),
+                    ("program", Json::str(&found.program)),
+                    (
+                        "paths",
+                        Json::Array(found.paths.iter().map(Json::path).collect()),
+                    ),
+                    ("off", Json::Bool(found.off)),
+                ])
+            })
+            .collect();
+        Json::Object(vec![
+            ("found", Json::Array(found)),
+            ("missing", Json::strings(&self.plugins.missing)),
+        ])
+    }
+
     /// Every check, in the order `--json` lists them.
     fn checks(&self) -> Vec<Check> {
         let mut checks = Vec::new();
@@ -574,6 +602,7 @@ impl Facts {
             self.settings(c);
         });
         add(Section::Plugins, &|c| {
+            self.found_checks(c);
             self.renderer_checks(c);
             if let Some(review) = &self.review {
                 self.review_checks(review, c);
@@ -990,6 +1019,38 @@ impl Facts {
         });
     }
 
+    /// A line per plugin found, folded into one `installed` row that names
+    /// each, and one per name the `plugins` setting lists that none has.
+    fn found_checks(&self, checks: &mut Vec<Check>) {
+        for found in &self.plugins.found {
+            let Some((used, also)) = found.paths.split_first() else {
+                continue;
+            };
+            let at = format!("{}: {}", found.program, self.short(used));
+            let mut check = if found.off {
+                Check::new(Mark::Info, "plugin", format!("{at}, off"))
+                    .brief(format!("{} off", found.name))
+            } else {
+                Check::new(Mark::Ok, "plugin", at).brief(&found.name)
+            };
+            for path in also {
+                check = check.note(format!("also {}, not used", self.short(path)));
+            }
+            checks.push(check.group("installed"));
+        }
+        for name in &self.plugins.missing {
+            checks.push(
+                Check::new(
+                    Mark::Warn,
+                    "plugin",
+                    format!("plugins lists {name}, which isn't installed"),
+                )
+                .group("installed")
+                .hint("see docs/plugins.md for the names"),
+            );
+        }
+    }
+
     /// A line per renderer the config sets, folded into one `render` row
     /// that lists each renderer found once, with its extensions.
     fn renderer_checks(&self, checks: &mut Vec<Check>) {
@@ -1032,7 +1093,7 @@ impl Facts {
                     Mark::Warn,
                     "renderer",
                     format!(
-                        ".{ext} → {name}: {}{name} isn't on PATH",
+                        ".{ext} → {name}: {}{name} isn't installed",
                         crate::plugin::PREFIX
                     ),
                 )
@@ -1048,11 +1109,14 @@ impl Facts {
     fn agent_checks(&self, agent: &AgentFacts, checks: &mut Vec<Check>) {
         let program = crate::plugin::agent::PROGRAM;
         let Some(path) = &agent.path else {
-            checks.push(
-                Check::new(Mark::Info, "agent", format!("{program} isn't on PATH"))
+            checks.push(if agent.off {
+                Check::new(Mark::Info, "agent", format!("{program} is off in plugins"))
                     .group("agents")
-                    .hint("asking an agent about a thread needs it; see docs/plugins.md"),
-            );
+            } else {
+                Check::new(Mark::Info, "agent", format!("{program} isn't installed"))
+                    .group("agents")
+                    .hint("asking an agent about a thread needs it; see docs/plugins.md")
+            });
             return;
         };
         let at = format!("{program}: {}", self.short(path));
@@ -1148,7 +1212,7 @@ impl Facts {
             ReviewPlugin::One(review) => review,
             ReviewPlugin::Several(names) => {
                 let found = format!(
-                    "review plugins on PATH: {}, so none is used",
+                    "review plugins found: {}, so none is used",
                     names.join(", ")
                 );
                 checks.push(
@@ -1160,7 +1224,7 @@ impl Facts {
         let program = format!("{}{}", crate::plugin::REVIEW_PREFIX, review.name);
         let Some(path) = &review.path else {
             checks.push(
-                Check::new(Mark::Warn, "review", format!("{program} isn't on PATH"))
+                Check::new(Mark::Warn, "review", format!("{program} isn't installed"))
                     .hint("install it, or see docs/plugins.md; until then the review keys say so"),
             );
             return;
@@ -1180,6 +1244,16 @@ impl Facts {
             check = check.note(format!("its checks: {why}"));
         }
         checks.push(check);
+        if !review.over.is_empty() {
+            let over = review.over.join(", ");
+            let detail = format!(
+                "{program}, which you installed, is used over the built-in {over}; review = {} uses that",
+                review.over[0]
+            );
+            checks.push(
+                Check::new(Mark::Info, "review", detail).brief(format!("over the built-in {over}")),
+            );
+        }
         for own in review.checks.iter().flatten().flatten() {
             // Labels aren't escaped when drawn, and these come from the
             // plugin.
@@ -1209,6 +1283,26 @@ fn own_check(
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PluginFacts {
+    /// Every plugin found, with each copy and whether the `plugins`
+    /// setting leaves it out.
+    pub found: Vec<crate::plugin::Found>,
+    /// What the `plugins` setting lists that no plugin found is named.
+    pub missing: Vec<String>,
+}
+
+impl PluginFacts {
+    fn gather(allowed: &crate::plugin::Allowed) -> Self {
+        let found = crate::plugin::every();
+        let missing = (allowed.names().unwrap_or_default().iter())
+            .filter(|name| !found.iter().any(|f| f.name == **name))
+            .cloned()
+            .collect();
+        Self { found, missing }
+    }
+}
+
 /// Starts asking the review plugin the config picks, if any, and the agent
 /// plugin, side by side on threads of their own: their checks wait on
 /// programs of theirs, a few seconds at most, so they run beside dffy's
@@ -1227,27 +1321,28 @@ fn plugins(ctx: &Ctx) -> impl FnOnce() -> (Option<ReviewPlugin>, AgentFacts) + u
     move || (joined(review), joined(agent))
 }
 
-/// The review plugin `review` picks, asked now. Under `auto` PATH is listed
-/// again, replacing the cached listing, as the plugin's description is.
+/// The review plugin `review` picks, asked now, unless the `plugins`
+/// setting leaves it out. Under `auto` the plugins are listed again,
+/// replacing the cached listing, as the plugin's description is.
 fn review_plugin(
     review: &crate::plugin::Review,
     cache: Option<&dffy_core::cache::Cache>,
 ) -> Option<ReviewPlugin> {
-    use crate::plugin::{REVIEW_PREFIX, Review};
-    let name = match review {
+    use crate::plugin::{Picked, Review};
+    let (name, over) = match review {
         Review::Off => return None,
-        Review::Named(name) => name.clone(),
-        Review::Auto => {
-            let path = std::env::var_os("PATH").unwrap_or_default();
-            let mut found = crate::plugin::installed(REVIEW_PREFIX, &path, cache, true);
-            match found.len() {
-                0 => return None,
-                1 => found.remove(0),
-                _ => return Some(ReviewPlugin::Several(found)),
-            }
-        }
+        Review::Named(name) if !crate::plugin::allowed(name) => return None,
+        Review::Named(name) => (name.clone(), Vec::new()),
+        Review::Auto => match crate::plugin::auto_review(cache, true) {
+            Picked::None => return None,
+            Picked::One { name, over } => (name, over),
+            Picked::Several(names) => return Some(ReviewPlugin::Several(names)),
+        },
     };
-    Some(ReviewPlugin::One(self::review(&name, cache)))
+    Some(ReviewPlugin::One(ReviewFacts {
+        over,
+        ..self::review(&name, cache)
+    }))
 }
 
 /// The review plugin `name`: the command it describes and its own checks,
@@ -1265,6 +1360,7 @@ fn review(name: &str, cache: Option<&dffy_core::cache::Cache>) -> ReviewFacts {
         (command, checks)
     });
     ReviewFacts {
+        over: Vec::new(),
         name: name.to_owned(),
         command,
         checks,
@@ -1272,12 +1368,13 @@ fn review(name: &str, cache: Option<&dffy_core::cache::Cache>) -> ReviewFacts {
     }
 }
 
-/// The agent plugin, found on PATH, and its own checks, asked now: a
+/// The agent plugin, where it's found, and its own checks, asked now: a
 /// process started for them alone, which probes the agents again.
 /// `config` is what the config has for it.
 fn agent(config: crate::plugin::agent::Settings) -> AgentFacts {
     let found = crate::plugin::agent::find();
     AgentFacts {
+        off: !crate::plugin::allowed(crate::plugin::agent::NAME),
         checks: (found.as_ref()).map(|program| crate::plugin::agent::doctor(program, config)),
         path: found.map(|p| p.path),
     }
@@ -1420,12 +1517,15 @@ fn review_json(review: &ReviewPlugin) -> Json {
             checks.map_or(Json::Null, |r| Json::error(r.as_ref())),
         ),
         ("installed", installed),
+        ("over", Json::strings(review.map_or(&[][..], |r| &r.over))),
     ])
 }
 
-/// Each configured renderer with its executable, if it's on PATH.
+/// Each configured renderer the `plugins` setting allows, with its
+/// executable, if it's found.
 fn renderers(render: &crate::plugin::Renderers) -> Vec<(String, String, Option<PathBuf>)> {
     render
+        .allowed()
         .pairs()
         .iter()
         .map(|(ext, name)| {
@@ -1944,6 +2044,7 @@ mod tests {
                 entries: 40,
                 budget: 256 << 20,
             })),
+            plugins: PluginFacts::default(),
             renderers: vec![
                 (
                     "md".to_owned(),
@@ -2214,6 +2315,7 @@ mod tests {
         let review = |found: bool, command: Result<&str, &str>, checks: Result<&[Own], &str>| {
             let facts = Facts {
                 review: Some(ReviewPlugin::One(ReviewFacts {
+                    over: Vec::new(),
                     name: "github".to_owned(),
                     path: found.then(|| PathBuf::from("/home/u/bin/dffy-review-github")),
                     command: found.then(|| command.map(str::to_owned).map_err(str::to_owned)),
@@ -2256,26 +2358,26 @@ mod tests {
             .join("\n\n"),
             @r#"
             <file-header>plugins</>
-              <warn>!</> render       markdown .md · .csv → csv: dffy-render-csv isn't on PATH
+              <warn>!</> render       markdown .md · .csv → csv: dffy-render-csv isn't installed
                   <hint>hint:</> install it, or see docs/plugins.md; files of this type show as lines
               <warn>!</> review       github · gh 2.62.0 · gh isn't logged in to github.com; run `gh auth login`
-            "review":{"name":"github","path":"/home/u/bin/dffy-review-github","command":"pr","command_error":null,"checks":[{"name":"gh","ok":true,"detail":"gh version 2.62.0"},{"name":"auth","ok":false,"detail":"gh isn't logged in to github.com; run `gh auth login`"}],"checks_error":null,"installed":null}
+            "review":{"name":"github","path":"/home/u/bin/dffy-review-github","command":"pr","command_error":null,"checks":[{"name":"gh","ok":true,"detail":"gh version 2.62.0"},{"name":"auth","ok":false,"detail":"gh isn't logged in to github.com; run `gh auth login`"}],"checks_error":null,"installed":null,"over":[]}
 
             <file-header>plugins</>
-              <warn>!</> render       markdown .md · .csv → csv: dffy-render-csv isn't on PATH
+              <warn>!</> render       markdown .md · .csv → csv: dffy-render-csv isn't installed
                   <hint>hint:</> install it, or see docs/plugins.md; files of this type show as lines
               <warn>!</> review       dffy-review-github: ~/bin/dffy-review-github, adds no command
                   <warn>its command 'diff' is one of dffy's own</>
                   <warn>its checks: it doesn't know doctor; it may be older than this dffy</>
                   <hint>hint:</> see docs/plugins.md; a plugin names its command with describe
-            "review":{"name":"github","path":"/home/u/bin/dffy-review-github","command":null,"command_error":"its command 'diff' is one of dffy's own","checks":null,"checks_error":"it doesn't know doctor; it may be older than this dffy","installed":null}
+            "review":{"name":"github","path":"/home/u/bin/dffy-review-github","command":null,"command_error":"its command 'diff' is one of dffy's own","checks":null,"checks_error":"it doesn't know doctor; it may be older than this dffy","installed":null,"over":[]}
 
             <file-header>plugins</>
-              <warn>!</> render       markdown .md · .csv → csv: dffy-render-csv isn't on PATH
+              <warn>!</> render       markdown .md · .csv → csv: dffy-render-csv isn't installed
                   <hint>hint:</> install it, or see docs/plugins.md; files of this type show as lines
-              <warn>!</> review       dffy-review-github isn't on PATH
+              <warn>!</> review       dffy-review-github isn't installed
                   <hint>hint:</> install it, or see docs/plugins.md; until then the review keys say so
-            "review":{"name":"github","path":null,"command":null,"command_error":null,"checks":null,"checks_error":null,"installed":null}
+            "review":{"name":"github","path":null,"command":null,"command_error":null,"checks":null,"checks_error":null,"installed":null,"over":[]}
             "#
         );
         assert_eq!(check(&text(&facts()).0, "review"), Vec::<&str>::new());
@@ -2288,14 +2390,14 @@ mod tests {
             ..facts()
         };
         insta::assert_snapshot!(check(&text(&several).0, "review").join("\n"), @r"
-        <warn>!</> review       review plugins on PATH: one, two, so none is used
+        <warn>!</> review       review plugins found: one, two, so none is used
             <hint>hint:</> pick one with review = <name>
         ");
         assert!(
             several
                 .json()
                 .0
-                .contains(r#""checks_error":null,"installed":["one","two"]}"#)
+                .contains(r#""checks_error":null,"installed":["one","two"],"over":[]}"#)
         );
     }
 
@@ -2307,6 +2409,7 @@ mod tests {
         let agent = |path: Option<&str>, checks: Option<Result<Vec<Own>, String>>| {
             let facts = Facts {
                 agent: Some(AgentFacts {
+                    off: false,
                     path: path.map(PathBuf::from),
                     checks,
                 }),
@@ -2353,7 +2456,7 @@ mod tests {
                   <warn>its checks: its doctor didn't answer in 3s</>
             "agent":{"path":"/home/u/bin/dffy-agent","checks":null,"checks_error":"its doctor didn't answer in 3s"}}
 
-            <file-header>agents</>           dffy-agent isn't on PATH
+            <file-header>agents</>           dffy-agent isn't installed
                   <hint>hint:</> asking an agent about a thread needs it; see docs/plugins.md
             "agent":{"path":null,"checks":null,"checks_error":null}}
             "#
@@ -2368,6 +2471,7 @@ mod tests {
         let facts = Facts {
             config_found: false,
             agent: Some(AgentFacts {
+                off: false,
                 path: Some(PathBuf::from("/home/u/bin/dffy-agent")),
                 checks: Some(Ok(vec![Own {
                     name: "codex".to_owned(),

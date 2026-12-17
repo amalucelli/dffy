@@ -1302,7 +1302,7 @@ fn a_failed_run_says_why_and_keeps_what_there_was() {
         ),
         (
             Said::NotInstalled,
-            "dffy-agent isn't on PATH (see docs/plugins.md)",
+            "dffy-agent isn't installed (see docs/plugins.md)",
         ),
     ] {
         f.run(&mut grouping, &comments, 2);
@@ -1950,6 +1950,7 @@ fn since_the_last_review_is_a_diff_of_its_own() {
         labels: Vec::new(),
         comments: f.0.path().join("7.json"),
         checkout: None,
+        yours: false,
     };
     let key = |reviewing: &Reviewing| f.subject_of(&Revisions::default(), reviewing).key;
     let now = Instant::now();

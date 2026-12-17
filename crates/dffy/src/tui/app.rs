@@ -916,7 +916,7 @@ impl App {
             search: None,
             search_id: 0,
             live_search: Arc::new(AtomicU64::new(u64::MAX)),
-            renderers: config.render.clone(),
+            renderers: config.render.allowed(),
             programs: Vec::new(),
             render: None,
             render_id: 0,
@@ -2981,7 +2981,7 @@ impl App {
     }
 
     /// Why `r` does nothing on the file shown, if it doesn't: it has no
-    /// renderer, or, with `installed`, its renderer isn't on PATH.
+    /// renderer, or, with `installed`, its renderer isn't installed.
     fn render_hint(&mut self, installed: bool) -> Option<String> {
         let entry = self.doc.document.files().get(self.doc.document.pos.file)?;
         if matches!(entry.source(), Source::Piped(_)) {
@@ -2997,7 +2997,7 @@ impl App {
         };
         (installed && self.program(&name).is_none()).then(|| {
             format!(
-                "{}{name} isn't on PATH (see docs/plugins.md)",
+                "{}{name} isn't installed (see docs/plugins.md)",
                 plugin::PREFIX
             )
         })
@@ -3108,7 +3108,7 @@ impl App {
                 .iter()
                 .any(|(n, found)| n == name && found.is_none()) =>
             {
-                Some(format!("lines: {}{name} isn't on PATH", plugin::PREFIX))
+                Some(format!("lines: {}{name} isn't installed", plugin::PREFIX))
             }
             _ => None,
         }

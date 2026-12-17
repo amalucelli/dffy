@@ -857,7 +857,7 @@ impl Grouping {
                 return self.answered();
             }
             Said::NotInstalled => {
-                let why = format!("{} isn't on PATH (see docs/plugins.md)", agent::PROGRAM);
+                let why = format!("{} (see docs/plugins.md)", agent::missing());
                 return (None, self.fail(why));
             }
             Said::Checks(_) => {}

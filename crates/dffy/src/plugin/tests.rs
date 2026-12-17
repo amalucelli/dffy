@@ -161,11 +161,101 @@ fn auto_takes_the_only_review_plugin_on_path() {
     let (first, second) = (first.expect("tempdir"), second.expect("tempdir"));
     install_review(first.path(), "one");
     install_review(second.path(), "one");
-    let path = std::env::join_paths([first.path(), second.path()]).expect("PATH");
-    assert_eq!(Review::Auto.resolve_in(&path, None), Some("one".to_owned()));
+    let dirs = [first.path().to_owned(), second.path().to_owned()];
+    assert_eq!(
+        Review::Auto.resolve_in(None, &dirs, None),
+        Some("one".to_owned())
+    );
     install_review(second.path(), "two");
-    assert_eq!(Review::Auto.resolve_in(&path, None), None);
-    assert_eq!(installed(REVIEW_PREFIX, &path, None, false), ["one", "two"]);
+    assert_eq!(Review::Auto.resolve_in(None, &dirs, None), None);
+    assert_eq!(installed(REVIEW_PREFIX, &dirs, None, false), ["one", "two"]);
+}
+
+/// The folder released beside dffy comes before PATH, so a copy of the
+/// plugin left on PATH isn't the one that runs. PATH's relative entries
+/// are skipped.
+#[test]
+fn the_folder_beside_dffy_comes_before_path() {
+    let (bundled, bin) = (tempfile::tempdir(), tempfile::tempdir());
+    let (bundled, bin) = (bundled.expect("tempdir"), bin.expect("tempdir"));
+    install_review(bundled.path(), "one");
+    install_review(bin.path(), "one");
+    install_review(bin.path(), "two");
+    let path = std::env::join_paths([Path::new("rel"), bin.path()]).expect("PATH");
+    let dirs = places_in(Some(bundled.path()), &path);
+    assert_eq!(dirs, [bundled.path(), bin.path()]);
+    let found = find_in(REVIEW_PREFIX, "one", &dirs).expect("found");
+    assert_eq!(found.path, bundled.path().join("dffy-review-one"));
+    assert_eq!(installed(REVIEW_PREFIX, &dirs, None, false), ["one", "two"]);
+}
+
+/// Under `auto`, a review plugin the user installed wins over one that
+/// came with dffy, which `review = <name>` still picks. A copy on PATH of a
+/// plugin that came with dffy is that plugin, not one of the user's, and
+/// two of the user's are none.
+#[test]
+fn auto_takes_your_review_plugin_over_a_built_in_one() {
+    let (bundled, bin) = (tempfile::tempdir(), tempfile::tempdir());
+    let (bundled, bin) = (bundled.expect("tempdir"), bin.expect("tempdir"));
+    install_review(bundled.path(), "builtin");
+    install_review(bin.path(), "builtin");
+    let dirs = places_in(Some(bundled.path()), bin.path().as_os_str());
+    let pick = || pick_review(Some(bundled.path()), &dirs, None, false);
+    let only = Picked::One {
+        name: "builtin".to_owned(),
+        over: Vec::new(),
+    };
+    assert_eq!(pick(), only);
+    install_review(bin.path(), "mine");
+    let mine = Picked::One {
+        name: "mine".to_owned(),
+        over: vec!["builtin".to_owned()],
+    };
+    assert_eq!(pick(), mine);
+    let resolved = Review::Auto.resolve_in(Some(bundled.path()), &dirs, None);
+    assert_eq!(resolved.as_deref(), Some("mine"));
+    let named = Review::Named("builtin".to_owned());
+    assert_eq!(
+        named
+            .resolve_in(Some(bundled.path()), &dirs, None)
+            .as_deref(),
+        Some("builtin")
+    );
+    install_review(bin.path(), "other");
+    assert_eq!(
+        pick(),
+        Picked::Several(vec!["mine".to_owned(), "other".to_owned()])
+    );
+}
+
+/// The folder is found beside the file a link to dffy leads to, as
+/// Homebrew links its `bin/dffy` to the binary it unpacked.
+#[test]
+fn the_folder_is_beside_the_binary_a_link_leads_to() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (real, links) = (dir.path().join("real"), dir.path().join("bin"));
+    std::fs::create_dir_all(real.join(FOLDER)).expect("mkdir");
+    std::fs::create_dir(&links).expect("mkdir");
+    std::fs::write(real.join("dffy"), "").expect("write");
+    std::os::unix::fs::symlink(real.join("dffy"), links.join("dffy")).expect("link");
+    let real = real.canonicalize().expect("canonical");
+    assert_eq!(beside(&links.join("dffy")), Some(real.join(FOLDER)));
+    std::fs::remove_dir(real.join(FOLDER)).expect("rmdir");
+    assert_eq!(beside(&links.join("dffy")), None);
+}
+
+/// `plugins` lists names, each once; empty is unset, which allows every
+/// plugin.
+#[test]
+fn the_plugins_setting_lists_the_only_names_allowed() {
+    let allowed = Allowed::parse(" markdown agent markdown ").expect("valid");
+    assert!(allowed.allows("markdown") && allowed.allows("agent"));
+    assert!(!allowed.allows("github"));
+    assert_eq!(allowed.to_string(), "markdown agent");
+    let unset = Allowed::parse("").expect("empty");
+    assert_eq!(unset.names(), None);
+    assert!(unset.allows("github"));
+    assert!(Allowed::parse("../evil").is_err());
 }
 
 /// What's on PATH is cached under each directory's modification time:
@@ -181,7 +271,8 @@ fn installed_plugins_are_cached_until_their_directory_changes() {
         let time = UNIX_EPOCH + Duration::from_secs(secs);
         (std::fs::File::open(&bin).and_then(|d| d.set_modified(time))).expect("set the time");
     };
-    let installed = || installed(REVIEW_PREFIX, bin.as_os_str(), Some(&cache), false);
+    let dirs = [bin.clone()];
+    let installed = || installed(REVIEW_PREFIX, &dirs, Some(&cache), false);
     install_review(&bin, "one");
     modified_at(1_000);
     assert_eq!(installed(), ["one"]);

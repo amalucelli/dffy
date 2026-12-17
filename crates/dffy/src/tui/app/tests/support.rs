@@ -318,6 +318,7 @@ pub(super) fn session(dir: &tempfile::TempDir, head: &str, last: Option<&str>) -
         labels: Vec::new(),
         comments: dir.path().join("comments.json"),
         checkout: Some("gh pr checkout 7".to_owned()),
+        yours: false,
     }
 }
 

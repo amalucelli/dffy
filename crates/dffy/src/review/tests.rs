@@ -177,6 +177,60 @@ fn a_note_or_a_question_on_a_decision_is_no_open_thread_of_yours() {
     assert_eq!(roots, ["fix", "found", "mine"]);
 }
 
+/// A note of yours on a decision, or a draft of yours not posted, made its
+/// fix is that decision's fix thread: all that's in it is as it was, under
+/// the same names, a draft kept local from then on, it's written and read
+/// back the same, and it's among your open threads. Nothing else turns into
+/// a fix, and a refusal leaves the file as it was.
+#[test]
+fn a_note_or_a_draft_made_a_fix_roundtrips_through_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = file_in(&dir);
+    fs::create_dir_all(path.parent().expect("has a parent")).expect("mkdir");
+    fs::write(
+        &path,
+        r#"{"version":1,"comments":[
+{"id":"note","path":"a.rs","side":"new","start":{"old":null,"new":2},"end":{"old":null,"new":3},"text":"It wraps","author":"claude","created":"2026-11-17T10:02:00Z","local_only":true,"label":"read-only","problem":"d","purpose":"note"},
+{"id":"note-you","path":"a.rs","text":"Check the old data","author":"","created":"2026-11-17T10:02:30Z","in_reply_to":"note","local_only":true},
+{"id":"found","path":"a.rs","text":"A leak","author":"claude","created":"2026-11-17T10:06:00Z","local_only":true,"problem":"d"},
+{"id":"draft","path":"b.rs","text":"Is that meant?","author":"","created":"2026-11-17T10:07:00Z"},
+{"id":"posted","path":"b.rs","text":"Why?","author":"","created":"2026-11-17T10:08:00Z","ref":"r1"}
+]}"#,
+    )
+    .expect("write");
+    let before = read(&path).expect("reads");
+    let roots = |review: &Review| -> Vec<String> {
+        let open = review.open_threads_of_yours(Branches::All);
+        open.iter().map(|thread| thread[0].id.clone()).collect()
+    };
+    assert_eq!(roots(&before), ["draft", "posted"]);
+    for id in ["note", "draft"] {
+        update(&path, |review| review.make_fix(id)).expect("made a fix");
+    }
+    let after = read(&path).expect("reads");
+    let purposes: Vec<Option<Purpose>> = after.comments.iter().map(|c| c.purpose).collect();
+    let fix = Some(Purpose::Fix);
+    assert_eq!(purposes, [fix, None, None, fix, None]);
+    assert!(after.comments[3].local_only, "the draft doesn't post");
+    let but_ours = |review: &Review| -> Vec<Comment> {
+        let all = review.comments.iter();
+        all.map(|c| Comment {
+            purpose: None,
+            local_only: c.local_only && c.id != "draft",
+            ..c.clone()
+        })
+        .collect()
+    };
+    assert_eq!(but_ours(&after), but_ours(&before));
+    assert_eq!(Review::parse(after.encode().as_bytes()), Ok(after.clone()));
+    assert_eq!(roots(&after), ["note", "draft", "posted"]);
+    for id in ["note", "note-you", "found", "draft", "posted", "gone"] {
+        let turned = update(&path, |review| review.make_fix(id));
+        assert!(turned.is_err(), "{id}");
+    }
+    assert_eq!(read(&path), Ok(after));
+}
+
 fn added(c: &mut Review, input: &str) -> String {
     ops(c, input).expect("applies")[0].clone().expect("an id")
 }

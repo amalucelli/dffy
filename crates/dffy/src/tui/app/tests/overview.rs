@@ -804,7 +804,7 @@ fn the_overview_says_what_the_change_is_for() {
     f.keys(":");
     let shown = f.screen();
     assert!(
-        shown.contains("  NOT READ YET    no agent can: dffy-agent isn't on PATH"),
+        shown.contains("  NOT READ YET    no agent can: dffy-agent isn't installed"),
         "{shown}"
     );
 

@@ -46,54 +46,22 @@ These keys change what the diff shows:
 
 ### File view
 
-`l` shows every file whole, as plain code, in one version of the diff. It starts on the newer version, and `s` flips to the older one.
+`l` shows each file whole at one version, the newer one first. `s` flips to the other version. `file-view = true` starts in it.
 
-The title is a file's, not a diff's: `file view · src/lib.rs · working tree · 3 changes`. It names the version as you gave it (`working tree`, `index`, `HEAD`, `v6.1`, a short id) and counts the changes in it, or says `no changes`. The status bar says which version you're reading (`reading working tree`).
+Changed lines carry a bar, `┃`, in the gutter: green for added, blue for modified, red for removed. The other version's lines are hidden. Lines removed or added outright collapse into a rule such as `── 2 lines removed · x shows them ──`.
 
-File view isn't remembered. The next run shows the diff, unless `file-view = true` is set in the config.
-
-In the [command panel](#the-command-panel) one row steps through the three states with `h`/`l`: `File view ‹ off ›`, `‹ working tree · your files now ›` and `‹ HEAD · last commit ›`. Beside each version it says what that version is:
-
-- `your files now` for the working tree;
-- `staged` for the index;
-- `last commit` for HEAD;
-- `before` or `after` for the older or newer revision of a range;
-- nothing for two paths compared outside git, which go by their names alone.
-
-Changed lines in the version you're reading have a heavy bar, `┃`, in the gutter, as gitsigns marks them. It's green for added lines, blue for modified ones, and red for removed ones in the older version. Unchanged lines have none.
-
-The other version's lines don't show:
-
-- A line edited into another has no row of its own. Its bar marks the edit, and a comment on the old line hangs under the new one.
-- Lines that pair with none, as split view pairs them, are replaced by a rule across the pane. The newer version has `── 2 lines removed · x shows them ──` for lines removed outright. The older one has `── 3 lines added · x shows them ──`.
-
-`n` and `N` stop at every change and every rule. A comment on a hidden line hangs under its rule.
-
-`x` opens a change in place, as Zed does. Its lines show as the diff shows them, removed lines on their red background and added ones on their green, under a rule that closes it again (`── 2 lines removed · x hides them ──`). `x` acts on the rule or edited line last tapped, else on the first on screen. On an opened change it closes it. A tap on a rule, or on an edited line's bar, does the same.
-
-In an opened change, only the lines of the version you're reading carry the bar, and the other version's numbers are dim. Lines select, copy, stage and search as in the diff. Changes stay open until `s` flips the version, file view ends, or a reload moves the hunks.
-
-These files show differently:
-
-| File | Shows |
+| Key | Does |
 |---|---|
-| Added, read in HEAD | The other version, titled `file view · src/new.rs · working tree · not in HEAD` |
-| Deleted, read in the working tree | The other version, titled `file view · src/gone.rs · HEAD · deleted in working tree` |
-| Not listed by the diff | The file, titled with the version it's from: `file view · notes.md · v6.1 · not in this diff` |
-| Renamed, or with only its mode changed | The file, whole too |
+| `x` | Opens the change under the cursor in place, or closes it |
+| `n` / `N` | Next / previous change or rule |
+| `s` | Flips the version, closing opened changes |
 
-Two files or folders compared outside git are named as you typed them: `dffy old/ new/` reads `old/` and `new/`. A long path is cut from the left with `…`.
+In file view:
 
-What changes in file view:
-
-- Search goes through the version you're reading and the changes you opened. Matches on the other version's hidden lines are counted, but `n` and `N` don't go to them: `match 3/12 · 2 more in HEAD (s)`.
-- `A`, `U` and `D` with nothing selected take the line's whole hunk, and say so. With lines selected they're refused unless the lines are in an opened change: `staging lines needs both versions; x opens the change in place`.
-- A comment, a suggestion and a copy take the version you're reading. `s` while selecting says `file view copies the version shown`.
-- The scope line follows the version you're reading, and a hunk's `@@` numbers don't show.
-- `X` still switches whole files, for when file view is off, and says so.
-- `d` and `r` work as elsewhere, on the version you're reading.
-
-A piped diff has only its hunks, so it has no file view, and `l` says why.
+- Search, comments, suggestions and copies use the version you're reading. Matches in hidden lines are counted but skipped.
+- `A`, `U` and `D` with nothing selected act on the whole hunk. To stage selected lines, open the change with `x` first.
+- An added or deleted file shows the version it exists in.
+- A piped diff has no file view, since it holds only hunks.
 
 ### The scope line
 
@@ -493,9 +461,9 @@ A reply or an edit whose thread goes while you write it, as when an update remov
 
 ## Asking an agent
 
-Experimental. The agent plugin, `dffy-agent` on `PATH` ([plugins.md](plugins.md#agent-plugins)), asks Claude Code, Codex, Pi or a command of yours about a thread. The `agent` setting picks which. The plugin runs the agent read-only, and neither it nor dffy edits a file. To have an agent change the code, apply its suggestion ([Applying a suggestion](#applying-a-suggestion)) or hand the thread to your own agent session ([Fixing with an agent](#fixing-with-an-agent)).
+Experimental. The agent plugin, `dffy-agent`, which comes with dffy ([plugins.md](plugins.md#agent-plugins)), asks Claude Code, Codex, Pi or a command of yours about a thread. The `agent` setting picks which. The plugin runs the agent read-only, and neither it nor dffy edits a file. To have an agent change the code, apply its suggestion ([Applying a suggestion](#applying-a-suggestion)) or hand the thread to your own agent session ([Fixing with an agent](#fixing-with-an-agent)).
 
-Without the plugin on `PATH`, `a` says so at once, before any question is written.
+Without the plugin, `a` says so at once, before any question is written.
 
 `a` on a focused thread, or one selected in the comments panel, opens a reply in it for your question. The status bar says what each key does: `enter asks claude · empty asks now · esc keeps it`. It says `enter asks` alone until the plugin names its agent.
 
@@ -608,7 +576,7 @@ Address the open dffy review threads: run dffy comments prompt --open, change on
 
 When the threads are in another comments file than the local review's, the line names the file in both commands: `dffy --comments <file> comments`. [comments.md](comments.md#as-a-prompt-dffy-comments-prompt) has the prompt.
 
-Yours are the open threads you started or replied in, but for your notes and questions on the overview's [decisions](#decisions-by-an-agent), which ask for no change. While you have some, the command panel's Here offers to send them, except with lines selected or in a conflict. Its row, run with `enter` or its key `^` (`send_open_threads`), sends at once.
+Yours are the open threads you started or replied in, but for your comments and questions on the overview's [decisions](#decisions-by-an-agent), which ask for no change. While you have some, the command panel's Here offers to send them, except with lines selected or in a conflict. Its row, run with `enter` or its key `^` (`send_open_threads`), sends at once.
 
 The agent reads one comments file. On a review with your branch drafts beside it, that's the file with more of yours. When both have as many, it's the one new threads go to.
 
@@ -856,12 +824,13 @@ Once an agent did, the list has [what there is to decide](#decisions-by-an-agent
 | Key | Does |
 |---|---|
 | `j` `k` | Go through the list: the decisions, then what dffy is sure of |
-| `a` | Accept the decision, or not any more |
-| `f` | Have it fixed: it becomes a thread for your agent. Again takes that back |
-| `c` | Comment on it. On a review, ask its author about it, in a draft with the words the page shows, and again takes that back. On your own work, a note of yours on its code |
+| `a` | Accept the decision |
+| `f` | Have it fixed: it becomes a thread for your agent, or your comment on it does. Once the fix is sent, add a follow-up |
+| `c` | Comment on it. On a review, ask its author about it, in a draft with the words the page shows, and once that's posted, reply. On your own work or a review that's yours, a comment of yours on its code, and again another |
+| `e` | Edit what you wrote on it that can still change, as on a thread: your draft not posted, your comment, or your words in a fix not sent. With none of them, the diff's `e` |
 | `A` | Ask your agent about it, in a thread on its code. It answers there and edits nothing |
-| `F` | On a review no agent can fix here, suggest a fix: your words, and the change your agent writes, in a draft. Again takes that back |
-| `u` | Undo what you decided about it |
+| `F` | On a review no agent can fix here, suggest a fix: your words, and the change your agent writes, in a draft |
+| `u` | Undo what you decided about it, or remove what you wrote that hasn't left your machine: your comment, the last of several, or a follow-up not sent yet |
 | `J` `K` | Scroll its code, as `ctrl+d` `ctrl+u` do |
 | `n` `N` | Open the next place of its code, or the one before, as the diff's keys for the next change and the one before. The others stay where they are, a line each. Past the last it's the first again, and the status bar says so |
 | `enter` `l` | Open its code in the diff, or at the top, go to the map. At the top `enter` does what the headline says, if it says something to do: has an agent read the change, or with nothing left, what's next |
@@ -941,18 +910,22 @@ While the agent reads, the top of the page says for how long it has, and once it
 A decision is what's at stake in a word or two, and what happens. Beside it, from the top, are all that it says, which reads raised it and whether it can be undone (`raised by one read · can't be undone`), what to see in its code, what happens if it goes in as is, what its author would be asked, and its keys, which always show. Its keys keep to one row: where what each does doesn't fit in full, all of them say it short (`a accept  f change  c comment  A ask`), and only where even that doesn't fit do they take more rows. Its code takes the rows left under them: its places in the order the agent gave them, the first open and the others a line each (`▸ src/flags.rs:2`), with which is open over them where there's room: `place 2 of 3 · n next · N previous`. `n` and `N`, or a click on one, open another where it is. A click on a line of the code open opens that line in the diff. Once both reads of its files said all they would, it says too which raised it: `raised by both reads`, or `raised by one read`, which goes after those both raised. Where the two say the opposite of the same code it's one decision, `the reads disagree`, with what each says, to decide as any other. One that shows what was raised again in other words lists that after its reads, under `also raised as:`. The line under what the change is that says how many there were, `2 decisions merged into others`, and how many the agent raised and then took back as it read on, `1 decision withdrawn by claude`, comes first in the list: `enter` or a click lists each merged one beside it with the decision it went into, which `enter` or a click on one selects, and under them each one withdrawn. Each key that decides it goes on to the next decision left:
 
 - `a` accepts it.
-- `f` opens a box under it, `what should change?`, for what you want your coding agent to do, in your own words. `enter` makes it a thread on its code, kept local: what the agent said, what happens if it goes in as is and what to see in its code, under the agent's name, then what you wrote, under yours. Only your words are under your name, so that the agent it's handed to takes them as what to do, and the rest, which may come of what a stranger wrote, as what it's about. Nothing is handed over yet, and the decision says when it will be: `● to be fixed · goes to your agent once you're done here · S sends it now`, on a narrow page `● to be fixed · S sends it now`. It's done once that code changes. Left empty, the box makes a thread of the agent's words alone, under its name, for a decision it says to fix. For one that only you can decide, the agent said nothing of what to do, so the box stays open and the status bar says it needs your words. On a change that isn't checked out, an agent has no tree to fix it in, and the key says so. A review whose head is the commit checked out is fixed in your working tree, as a branch is. Of a checkout behind or ahead of the review's head, the key says which: `the checkout is ahead of PR #7: push, or p updates the review`.
+- `f` opens a box under it, `what should change?`, for what you want your coding agent to do, in your own words. `enter` makes it a thread on its code, kept local, as the box says, `enter makes it a fix for your agent · S sends it`: what the agent said, what happens if it goes in as is and what to see in its code, under the agent's name, then what you wrote, under yours. Only your words are under your name, so that the agent it's handed to takes them as what to do, and the rest, which may come of what a stranger wrote, as what it's about. Nothing is handed over yet, and the decision says when it will be: `● to be fixed · goes to your agent once you're done here · S sends it now`, on a narrow page `● to be fixed · S sends it now`. It's done once that code changes. Left empty, the box makes a thread of the agent's words alone, under its name, for a decision it says to fix. For one that only you can decide, the agent said nothing of what to do, so the box left empty keeps nothing, as any box of a decision's does, and says so: `nothing written; nothing kept`. The pane shows your words under what the decision says, `your fix for claude: …`, and `e` opens them in the box to edit, `enter saves your edit · esc keeps it as it was`, the same thread changed. `f` again makes no other fix, and says so. Once the fix is sent, `f` adds a follow-up in its thread instead, `enter adds it to the fix as a follow-up · S sends it`, and the fix waits to be sent again with it, its thread opened again if it was resolved. `u` then removes the last follow-up not sent, never what was: the agent may be at work on that. On a decision with a comment of yours (`c`, below), `f` opens no box: the comment's thread becomes the fix, your words in it as they are, and waits to be sent as any fix does. The status bar says so: `your comment goes to claude as the fix · S sends`. Taking that fix back takes the comment with it. On a change that isn't checked out, an agent has no tree to fix it in, and the key says so. A review whose head is the commit checked out is fixed in your working tree, as a branch is. Of a checkout behind or ahead of the review's head, the key says which: `the checkout is ahead of PR #7: push, or p updates the review`.
 - `F`, on a review that isn't checked out here, suggests a fix: it opens the box, `what should change?`, for your words, and `enter` makes them a draft of yours on the decision's code. Your agent then writes the lines that go in place of that code, reading nothing of your working tree, as it's given the thread and its lines, and they go in the draft as its suggestion, under your words. It posts with your review. Lines that aren't a change of that code, the same lines or none, aren't put in, and the draft says so.
-- `c`, on a review, opens the box with the question to the author, for you to change: `enter` makes it a draft of yours on its code that posts with your review. The agent may have read what a stranger wrote for it, so what a code host would act on is in its question as code. Where there's room, the page shows the question before `c` too.
+- `c`, on a review, opens the box with the question to the author, for you to change: `enter` makes it a draft of yours on its code that posts with your review, as the box says, `enter drafts it to the author · it posts with your review`. The agent may have read what a stranger wrote for it, so what a code host would act on is in its question as code. Where there's room, the page shows the question before `c` too. The pane shows your draft, all of it, under what the decision says, `your question to the author: …`, and `e` opens it to edit, as on a thread, the same draft changed: `enter saves your edit · esc keeps it as it was`. `c` only adds, so until it's posted it says that `e` edits it. Once it's posted, what's posted is the host's, so there's nothing to edit and `c` adds a reply to it that posts with your review, and the box says so: `enter adds a reply to what you posted · it posts with your review`. A suggested fix (`F`) is edited the same way, its suggested lines left as they are.
 
 Two keys leave the decision open, and the selection where it is:
 
-- `c`, on your own work, opens the box, `what's your note?`, and `enter` makes it a thread on its code, kept local: what the agent said under its name, then your note under yours. Nothing is fixed.
-- `A` opens the box, `what to ask your agent?`, and `enter` asks your agent through the agent plugin, as [asking an agent](#asking-an-agent) does, in a thread on its code made as a note is. It answers in that thread, read-only, to help you decide: why it's a risk or isn't, what it would do, and whether there's a simpler way. It edits nothing. It runs in your working tree where that's a side of the change or has its code checked out, and else in a private copy of the change, as an agent that reads the change does, told to read nothing outside it. `enter` on the decision opens its code in the diff, where the thread is. On a review the thread is kept local too.
+- `c`, on your own work, opens the box, `what's your comment?`, and `enter` makes it a thread on its code, kept local: what the agent said under its name, then your comment under yours. Nothing is fixed, and nothing goes to your agent. The box says so before, `enter keeps it as a comment · f makes it a fix for claude`, and the status bar after, `comment kept · f makes it a fix for claude`. Where an agent can't fix it, neither says the part after `·`. The decision's pane shows the comment under what the decision says, `your comment: …`, and its keys start with `f make your comment the fix`. `e` opens the comment to edit, as a draft to the author is, and `c` adds another, which the pane shows from then on. On a review that's yours, as its plugin says (`yours` in [the session](plugins.md#the-session)), there's no other author to ask, so `c` is a comment as on your own work, and there's no `F`.
+- `A` opens the box, `what to ask your agent?`, and `enter` asks your agent through the agent plugin, as [asking an agent](#asking-an-agent) does, in a thread on its code made as a comment is. It answers in that thread, read-only, to help you decide: why it's a risk or isn't, what it would do, and whether there's a simpler way. It edits nothing. It runs in your working tree where that's a side of the change or has its code checked out, and else in a private copy of the change, as an agent that reads the change does, told to read nothing outside it. `enter` on the decision opens its code in the diff, where the thread is. On a review the thread is kept local too. The pane shows your last question under what the decision says, `your question to claude: …`, while its thread is open, whatever the decision stands at.
 
-Neither a note nor a question asks for a change, so neither is among [your open threads](#every-open-thread-at-once) that `h` hands over, whatever is written in it later.
+Neither a comment nor a question asks for a change, so neither is among [your open threads](#every-open-thread-at-once) that `h` hands over, whatever is written in it later. A comment that `f` made the fix is a fix like any other.
 
-In the box, `alt+enter` and `ctrl+j` start a new line and `esc` closes it with nothing decided. Of a text longer than the box, it says how many rows are above or below. Where the page has no room for the box beside the list, it covers the list.
+What you wrote on a decision shows whole under what it says, cut with `…` only where the pane has no room for it and the keys. Where a decision stands is said in words on a row of its own above its keys, dimmed, so it never passes for a key: `✓ accepted`, `● to be fixed · S sends it now`, `● sent to claude · 18:14`, `● asked the author · draft, not posted yet`, or `posted`. In the list it's beside what's at stake: `Existing users  ● asked the author · A flag…`. Its keys are those that act on it as it stands, and no others: an open one has those above, and with your comment `u remove your comment`, one accepted `u undo`, one to be fixed `e edit your fix` and `u undo`, one sent `f add a follow-up`, and with a follow-up not sent yet `● sent · a follow-up to send`, `e edit your fix` and `u remove your follow-up`, one asked of its author `e edit your question` and `u undo`, or `c reply to the author` once it's posted. `e` shows only where there's something of yours to edit; elsewhere it's the diff's `e`, as on the rest of the page. `u` shows only while it can take it back, that is until it's posted, sent or answered in. A key it doesn't take says why in the status bar, such as `it's accepted: u takes that back`. On a review that's yours whose head isn't checked out, `f` says why in words in place of its key, `f needs PR #8's head checked out`, or of a checkout ahead of it, `f needs PR #8's head: push, or p updates`.
+
+On a review that's yours, a draft to the author kept from before it was known to be yours, not posted yet, can be its fix: `f make your question the fix` makes it one, your words as they are, kept local so it never posts, and it goes with `S` as any fix does. While fixes wait, the status bar tells the drafts that post with your review apart from them, as they go to your agent instead: `PR #8 · 4 threads · 2 drafts post with your review · 1 fix · S sends`.
+
+In the box, `alt+enter` and `ctrl+j` start a new line and `esc` closes it with nothing decided, or of an edit, with what you wrote as it was. A new box left empty, or all spaces, keeps nothing (`nothing written; nothing kept`), but for a fix of the agent's words alone, above. An edit saved empty removes what it edits, as `u` does: `your comment removed`, `your question removed`, `your fix removed`. Of a text longer than the box, it says how many rows are above or below. Where the page has no room for the box beside the list, it covers the list.
 
 A key is for the decision that was on screen: one that the agent took back or said otherwise just then isn't decided on.
 

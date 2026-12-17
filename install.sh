@@ -1,16 +1,16 @@
 #!/bin/sh
-# Installs the dffy binary, and optionally plugins, from a GitHub release.
+# Installs dffy from a GitHub release, with the plugins released with it in the
+# dffy-plugins folder beside it.
 #
 #   curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh -s -- --plugin markdown
 #
 # Options:
-#   --plugin NAME     also install a plugin next to dffy; repeatable. Plugins: markdown
-#                     and mermaid (dffy-render-NAME), review-github (dffy-review-github),
-#                     agent (dffy-agent)
+#   --plugin NAME     ignored: every plugin comes with dffy. Accepted so that older
+#                     install commands still work. The config's plugins setting picks
+#                     which ones dffy uses.
 #
 # Environment:
-#   DFFY_PLUGINS      plugins to install, separated by spaces or commas; adds to --plugin
+#   DFFY_PLUGINS      ignored, as --plugin is
 #   DFFY_VERSION      release tag to install, e.g. v0.1.0 (default: the latest release)
 #   DFFY_INSTALL_DIR  where to put the binaries (default: $HOME/.local/bin)
 #   DFFY_BASE_URL     directory URL holding the archives and checksums.txt, overriding
@@ -89,71 +89,83 @@ sha256() {
 	fi
 }
 
-# add_plugin NAME
-add_plugin() {
-	case "$1" in
-	markdown | mermaid | review-github | agent) ;;
-	*) die "unknown plugin '$1'; available: markdown, mermaid, review-github, agent" ;;
-	esac
-	case " $plugins " in
-	*" $1 "*) ;;
-	*) plugins="${plugins:+$plugins }$1" ;;
-	esac
-}
-
 parse_args() {
-	plugins=""
+	plugin_flag=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--plugin)
-			[ $# -ge 2 ] || die "--plugin needs a name, e.g. --plugin markdown"
-			add_plugin "$2"
+			[ $# -ge 2 ] || die "--plugin needs a name"
+			plugin_flag=1
 			shift 2
 			;;
 		--plugin=*)
-			add_plugin "${1#--plugin=}"
+			plugin_flag=1
 			shift
 			;;
-		*) die "unknown option '$1'; usage: sh -s -- [--plugin markdown]" ;;
+		*) die "unknown option '$1'" ;;
 		esac
 	done
-
-	old_ifs=$IFS
-	IFS=', '
-	set -f
-	for name in ${DFFY_PLUGINS:-}; do
-		if [ -n "$name" ]; then
-			add_plugin "$name"
-		fi
-	done
-	set +f
-	IFS=$old_ifs
+	if [ -n "$plugin_flag" ] || [ -n "${DFFY_PLUGINS:-}" ]; then
+		say "every plugin now comes with dffy, so --plugin and DFFY_PLUGINS are ignored; the plugins setting in dffy's config picks which ones it uses"
+	fi
 }
 
-# fetch ARCHIVE BINARY: download ARCHIVE into $tmp, verify it against checksums.txt
-# and extract BINARY from it.
+# fetch ARCHIVE: download ARCHIVE into $tmp, verify it against checksums.txt and
+# extract it into $tmp/archive.
 fetch() {
 	download "$base/$1" "$tmp/$1"
 	expected=$(awk -v name="$1" '$2 == name { print $1 }' "$tmp/checksums.txt")
 	[ -n "$expected" ] || die "$1 is not listed in checksums.txt"
 	actual=$(sha256 "$tmp/$1")
 	[ "$actual" = "$expected" ] || die "checksum mismatch for $1: expected $expected, got $actual"
-	tar -xzf "$tmp/$1" -C "$tmp" "$2" || die "cannot extract $2 from $1"
+	mkdir "$tmp/archive"
+	tar -xzf "$tmp/$1" -C "$tmp/archive" || die "cannot extract $1"
+	[ -f "$tmp/archive/dffy" ] || die "$1 has no dffy in it"
 }
 
-# place BINARY: move BINARY from $tmp into $install_dir.
-place() {
-	# Copy next to the target and rename, so a running binary is never overwritten in place.
-	cp "$tmp/$1" "$install_dir/.$1.tmp" || die "cannot write to $install_dir"
-	chmod 755 "$install_dir/.$1.tmp"
-	mv -f "$install_dir/.$1.tmp" "$install_dir/$1"
-
-	if [ "$os" = darwin ] && xattr -p com.apple.quarantine "$install_dir/$1" >/dev/null 2>&1; then
-		xattr -d com.apple.quarantine "$install_dir/$1"
+# unquarantine PATH: on macOS, let PATH, a file or a folder, run though it was downloaded.
+unquarantine() {
+	if [ "$os" = darwin ]; then
+		xattr -dr com.apple.quarantine "$1" 2>/dev/null || true
 	fi
+}
+
+# place_dffy: move dffy from the archive into $install_dir.
+place_dffy() {
+	# Copy next to the target and rename, so a running binary is never overwritten in place.
+	cp "$tmp/archive/dffy" "$install_dir/.dffy.tmp" || die "cannot write to $install_dir"
+	chmod 755 "$install_dir/.dffy.tmp"
+	mv -f "$install_dir/.dffy.tmp" "$install_dir/dffy"
+	unquarantine "$install_dir/dffy"
 
 	# stdin is closed so a binary that reads it can't eat the rest of a piped script.
-	say "installed $("$install_dir/$1" --version </dev/null 2>/dev/null || echo "$1") to $install_dir/$1"
+	say "installed $("$install_dir/dffy" --version </dev/null 2>/dev/null || echo dffy) to $install_dir/dffy"
+}
+
+# place_plugins: replace the plugin folder beside dffy with the archive's, then
+# remove the copies of those plugins that older versions of this script put in
+# $install_dir itself, which dffy would otherwise still list.
+place_plugins() {
+	folder=dffy-plugins
+	# Releases before the folder have none: their plugins stay where they are.
+	[ -d "$tmp/archive/$folder" ] || return 0
+	rm -rf "$install_dir/.$folder.tmp"
+	cp -R "$tmp/archive/$folder" "$install_dir/.$folder.tmp" || die "cannot write to $install_dir"
+	chmod 755 "$install_dir/.$folder.tmp" "$install_dir/.$folder.tmp"/*
+	unquarantine "$install_dir/.$folder.tmp"
+	rm -rf "$install_dir/$folder"
+	mv "$install_dir/.$folder.tmp" "$install_dir/$folder"
+
+	names=""
+	for plugin in "$install_dir/$folder"/*; do
+		name=$(basename "$plugin")
+		names="${names:+$names, }$name"
+		if [ -f "$install_dir/$name" ]; then
+			rm -f "$install_dir/$name"
+			say "removed $install_dir/$name: it now comes with dffy"
+		fi
+	done
+	say "installed the plugins $names to $install_dir/$folder"
 }
 
 main() {
@@ -182,43 +194,18 @@ main() {
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
 
-	binaries=dffy
-	for name in $plugins; do
-		case "$name" in
-		review-* | agent) binaries="$binaries dffy-$name" ;;
-		*) binaries="$binaries dffy-render-$name" ;;
-		esac
-	done
-
-	say "downloading $binaries${version:+ ($version)}"
+	say "downloading dffy${version:+ $version}"
 	download "$base/checksums.txt" "$tmp/checksums.txt"
-	# Everything is verified before anything is installed, so a bad plugin archive
-	# leaves no half-finished install behind.
-	for bin in $binaries; do
-		fetch "${bin}_${os}_${arch}.tar.gz" "$bin"
-	done
+	# The archive is verified before anything is installed.
+	fetch "dffy_${os}_${arch}.tar.gz"
 
 	mkdir -p "$install_dir" || die "cannot create $install_dir"
-	for bin in $binaries; do
-		place "$bin"
-	done
+	place_dffy
+	place_plugins
 
 	case ":${PATH:-}:" in
 	*":$install_dir:"*) ;;
 	*) say "$install_dir is not on your PATH; add it in your shell profile, e.g. export PATH=\"$install_dir:\$PATH\"" ;;
-	esac
-
-	case " $plugins " in
-	*" review-github "*)
-		command -v gh >/dev/null 2>&1 ||
-			say "dffy-review-github needs the GitHub CLI (gh): https://cli.github.com"
-		;;
-	esac
-	case " $plugins " in
-	*" agent "*)
-		command -v claude >/dev/null 2>&1 || command -v codex >/dev/null 2>&1 ||
-			say "dffy-agent needs Claude Code (claude) or Codex (codex) on your PATH"
-		;;
 	esac
 }
 

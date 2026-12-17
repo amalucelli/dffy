@@ -166,18 +166,18 @@ tasks:
       - mv "{{.OUT}}/config.md.new" "{{.OUT}}/config.md"
       - rm "{{.OUT}}/config.section.md"
 
+  # The plugins go where a release puts them, in the dffy-plugins folder beside
+  # dffy, and copies of them left in ~/.local/bin by an older install go.
   install:
-    desc: Install dffy to ~/.local/bin
+    desc: Install dffy to ~/.local/bin, with its plugins in ~/.local/bin/dffy-plugins
+    vars:
+      PLUGINS: dffy-render-markdown dffy-render-mermaid dffy-review-github dffy-agent
     cmds:
       - cargo install --path crates/dffy --root ~/.local
-
-  install:plugins:
-    desc: Install the experimental plugins (dffy-render-markdown, dffy-render-mermaid, dffy-review-github, dffy-agent) to ~/.local/bin
-    cmds:
-      - cargo install --path plugins/markdown --root ~/.local
-      - cargo install --path plugins/mermaid --root ~/.local
-      - cargo install --path plugins/review-github --root ~/.local
-      - cargo install --path plugins/agent --root ~/.local
+      - cargo build --release {{range splitList " " .PLUGINS}}--package {{.}} {{end}}
+      - mkdir -p ~/.local/bin/dffy-plugins
+      - for: { var: PLUGINS, split: " " }
+        cmd: install -m 755 target/release/{{.ITEM}} ~/.local/bin/dffy-plugins/ && rm -f ~/.local/bin/{{.ITEM}}
 
   snapshot:
     desc: Build the release artifacts locally without tagging or publishing

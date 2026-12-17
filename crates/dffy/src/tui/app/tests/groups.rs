@@ -972,7 +972,7 @@ fn without_the_agent_plugin_the_key_says_so() {
     f.app.find_agent = || false;
     f.key('`');
     let shown = f.status();
-    assert!(shown.contains("dffy-agent isn't on PATH"), "{shown}");
+    assert!(shown.contains("dffy-agent isn't installed"), "{shown}");
     assert!(!f.app.grouping.busy());
     assert_eq!(f.asks(), []);
 }

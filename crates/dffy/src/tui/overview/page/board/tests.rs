@@ -132,11 +132,13 @@ fn decision(stake: &str, says: &str, wrong: &str, (path, lines): (&str, Range<us
         key: key.to_owned(),
         does: does.to_owned(),
         short: short.to_owned(),
+        works: true,
     };
     Decision {
         id: stake.to_lowercase(),
         stake: stake.to_owned(),
         says: says.to_owned(),
+        yours: Vec::new(),
         note: None,
         wrong: Some(wrong.to_owned()),
         asks: None,
@@ -235,6 +237,7 @@ fn a_decisions_keys_keep_to_one_row() {
         key: key.to_owned(),
         does: does.to_owned(),
         short: short.to_owned(),
+        works: true,
     };
     let chips = [
         chip("a", "accept", "accept"),
@@ -264,6 +267,72 @@ fn a_decisions_keys_keep_to_one_row() {
     );
     insta::assert_snapshot!("keys_62", short.join("\n"));
     assert!(drawn(30).len() > 1, "{:?}", drawn(30));
+}
+
+/// The pane of a decision asked of its author says what you asked, in
+/// full, under what it says, with what you asked your agent, and where it
+/// stands in dimmed words on a row of its own, apart from its keys: nothing
+/// that isn't a key is drawn as one, and a key that can't act there says
+/// why in words. Where there's no room for all of what you wrote, it's cut
+/// before the keys are.
+#[test]
+fn the_pane_shows_your_draft_and_where_it_stands() {
+    let chip = |key: &str, does: &str, works: bool| Chip {
+        key: key.to_owned(),
+        does: does.to_owned(),
+        short: does.to_owned(),
+        works,
+    };
+    let mut all = decisions();
+    let asked = "Can the saved addresses be moved over before this goes in, so that nobody who ordered before has to type theirs again at checkout?";
+    all[1].made = Some(("●", Role::Hint, "asked the author".to_owned()));
+    all[1].after = vec!["draft, not posted yet".to_owned()];
+    all[1].yours = vec![
+        ("your question to the author".to_owned(), asked.to_owned()),
+        (
+            "your question to claude".to_owned(),
+            "Is there a migration?".to_owned(),
+        ),
+    ];
+    all[1].keys = vec![
+        chip("c", "edit your question", true),
+        chip("u", "undo", true),
+        chip("f", "needs PR #8's head checked out", false),
+    ];
+    let mut shows = page(said(all.clone()));
+    shows.step(2);
+    let rows = shown(&mut shows, WIDE);
+    insta::assert_snapshot!("asked_116x48", rows.join("\n"));
+    let pane = words(&all[1], &all[1].keys, (60, 40));
+    let caps = |text: &str| {
+        let row = (pane.iter()).find(|row| row.iter().any(|(_, piece)| piece.text.contains(text)));
+        let row = row.unwrap_or_else(|| panic!("{text}: {pane:?}"));
+        (row.iter().filter(|(_, piece)| piece.role == CAP))
+            .map(|(_, piece)| piece.text.trim().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(caps("asked the author"), [""; 0], "the state isn't a key");
+    assert_eq!(caps("edit your question"), ["c", "u"]);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("f needs PR #8's head checked out"))
+    );
+    let last = |row: &Row| {
+        row.iter()
+            .any(|(_, piece)| piece.text.contains("at checkout?"))
+    };
+    assert!(pane.iter().any(last), "in full: {pane:#?}");
+    let text = |rows: &[Row]| -> Vec<String> {
+        let row = |row: &Row| row.iter().map(|(_, piece)| piece.text.as_str()).collect();
+        rows.iter().map(row).collect()
+    };
+    let short = text(&words(&all[1], &all[1].keys, (60, 6)));
+    assert!(short.iter().any(|row| row.contains(" c ")), "{short:#?}");
+    assert!(short.iter().any(|row| row.ends_with('…')), "{short:#?}");
+    assert!(
+        !short.iter().any(|row| row.contains("at checkout?")),
+        "{short:#?}"
+    );
 }
 
 /// Nothing left to decide.
@@ -629,12 +698,13 @@ fn a_decision_says_all_of_itself_before_its_code() {
         assert!(at(&rows, text).is_some(), "{text}: {rows:#?}");
     }
     insta::assert_snapshot!("long_78x22", rows.join("\n"));
-    page.write(Made::Fix, "");
+    let does = "enter makes it a fix for your agent · S sends it · esc cancels";
+    page.write(Made::Fix, ("", None), does.to_owned());
     let rows = shown(&mut page, NARROW);
     for text in [
         " a  accept",
         "what should change?",
-        "enter makes the thread",
+        "enter makes it a fix for your agent",
     ] {
         assert!(at(&rows, text).is_some(), "{text}: {rows:#?}");
     }

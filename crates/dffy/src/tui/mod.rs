@@ -404,17 +404,20 @@ pub(crate) fn theme(ctx: &Ctx) -> Theme {
     }
 }
 
-/// Applies `ctx` to a new app. The first-run tip is recorded as shown right
-/// away so a second viewer started meanwhile doesn't show it too.
-fn prepare(app: &mut App, ctx: &Ctx) {
+/// Applies `ctx` to a new app. Returns what the state file is to record:
+/// that the first-run tip was shown, when it shows. [`Session::hand_off`]
+/// writes it once the first frames are out, as the write waits for the
+/// disk; a second viewer started before then shows the tip too.
+fn prepare(app: &mut App, ctx: &Ctx) -> Vec<(&'static str, String)> {
     app.set_color(ctx.color_out);
     app.set_view_remembered(ctx.sources.get("view") == crate::config::Source::LastUsed);
     app.start_tree(ctx.sources.get("tree") == crate::config::Source::LastUsed);
     app.set_context_lines(ctx.context_lines);
-    if ctx.config.tips && !ctx.tip_shown {
-        app.show_tip();
-        state::write(&[(state::TIP_SHOWN, "true".to_owned())]);
+    if !ctx.config.tips || ctx.tip_shown {
+        return Vec::new();
     }
+    app.show_tip();
+    vec![(state::TIP_SHOWN, "true".to_owned())]
 }
 
 /// How the review plugin's command (`dffy pr`) starts the viewer.
@@ -570,7 +573,7 @@ pub(crate) fn run(
     app.versions = plan.versions;
     app.set_state(state::path().and_then(|file| Some(file.parent()?.to_owned())));
     app.set_disk_cache(ctx.cache.is_some());
-    prepare(&mut app, ctx);
+    let unwritten = prepare(&mut app, ctx);
     // Not in `prepare`: a piped diff has no review, so the plugin isn't
     // asked to describe itself for one. Unless parsing needed the
     // description, it's asked for once the first frame is out, as an
@@ -666,6 +669,7 @@ pub(crate) fn run(
     let mut session = Session {
         watching: None,
         unread: Some(unread),
+        unwritten,
         describe: described.is_none() && ctx.may_review(),
         detect,
         detect_described,
@@ -782,13 +786,14 @@ pub(crate) fn run_piped(tty: &Tty, stdin: Stdin, ctx: &Ctx) -> Result<ExitCode, 
         ctx.indicators(),
     );
     app.set_piped();
-    prepare(&mut app, ctx);
+    let unwritten = prepare(&mut app, ctx);
     app.event(Event::Piped(first));
     state::flush_on_panic();
     term::install_panic_hook();
     let mut session = Session {
         watching: None,
         unread: None,
+        unwritten,
         describe: false,
         detect: None,
         detect_described: false,
@@ -1028,6 +1033,8 @@ struct Session<'a> {
     /// may move it, and its parse and the watch thread aren't the first
     /// frame's either.
     unread: Option<Unread>,
+    /// What [`prepare`] left for the state file.
+    unwritten: Vec<(&'static str, String)>,
     /// The review plugin's naming is still to be asked for, once the first
     /// frame is out; see [`Event::Described`].
     describe: bool,
@@ -1333,7 +1340,8 @@ impl Session<'_> {
         if !languages.is_empty() {
             self.pool.prepare(languages);
         }
-        let remembered = app.take_remembered(false);
+        let mut remembered = std::mem::take(&mut self.unwritten);
+        remembered.extend(app.take_remembered(false));
         if !remembered.is_empty() {
             state::write(&remembered);
         }
@@ -1975,8 +1983,8 @@ impl Session<'_> {
             Err(_) => refuse(
                 &events,
                 format!(
-                    "{} isn't on PATH, so no agent can take {} (see docs/plugins.md)",
-                    agent::PROGRAM,
+                    "{}, so no agent can take {} (see docs/plugins.md)",
+                    agent::missing(),
                     if open.is_some() {
                         "the threads"
                     } else {
@@ -2191,7 +2199,7 @@ impl Session<'_> {
             let root = (self.files.as_ref().and_then(Repo::workdir))
                 .ok_or("there's no working tree to run the review plugin in")?;
             let program = crate::plugin::find(crate::plugin::REVIEW_PREFIX, &name)
-                .ok_or_else(|| format!("{full} isn't on PATH (see docs/plugins.md)"))?;
+                .ok_or_else(|| format!("{full} isn't installed (see docs/plugins.md)"))?;
             let reviews =
                 (self.files.as_ref()).and_then(|repo| crate::review::reviews_dir(repo, &name));
             let plugin = review::Plugin::start(&program, (Some(root), reviews), self.cache.clone())

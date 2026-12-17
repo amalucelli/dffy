@@ -352,6 +352,7 @@ pub fn main() -> ExitCode {
     let raw: Vec<_> = std::env::args_os().collect();
     // Read before parsing: the review plugin they name adds a subcommand.
     let loaded = config::load();
+    plugin::allow(loaded.config.plugins.clone());
     let (review_flag, no_cache) = cli::early_flags(&raw);
     let cache = (loaded.config.cache && !no_cache)
         .then(Cache::default_dir)
@@ -485,7 +486,7 @@ fn describe_review(
     fresh: bool,
 ) -> Result<plugin::review::Described, String> {
     let program = plugin::find(plugin::REVIEW_PREFIX, name)
-        .ok_or_else(|| format!("{}{name} isn't on PATH", plugin::REVIEW_PREFIX))?;
+        .ok_or_else(|| format!("{}{name} isn't installed", plugin::REVIEW_PREFIX))?;
     let builtin = Cli::command();
     let reserved = |command: &str| cli::is_subcommand(&builtin, command);
     let naming = plugin::review::describe(&program, cache, fresh, reserved)?;

@@ -15,7 +15,7 @@ use dffy_core::git::{FileChange, Repo};
 use super::super::kept::{self, Kept};
 use super::super::request::Diff;
 use super::super::{Grouping, Subject};
-use super::{Decision, Proof, Sent, State};
+use super::{Decision, Proof, Sent, State, Wrote, Yours};
 use crate::copy::{ChangeCopy, Unmade};
 use crate::plugin::json::Value;
 use crate::review::model::{Comments, compose};
@@ -39,6 +39,14 @@ struct Mark {
     thread: Option<(Raise, String)>,
     /// That thread, of a fix, was handed over.
     sent: Option<Sent>,
+    /// The first of the user's follow-ups in it since, by id: those from
+    /// it on wait to be handed over.
+    follow_up: Option<String>,
+    /// The user's latest note on it, by its thread's first comment.
+    note: Option<String>,
+    /// The user's latest question to their agent on it, by its thread's
+    /// first comment.
+    question: Option<String>,
 }
 
 /// What a decision says: [`Decision::words`], and the line that tells what
@@ -103,7 +111,13 @@ impl Marks {
                     comments.map_or(Some(root.as_str()), |c| c.now_at(root)),
                 ) {
                     (_, None) => State::Open,
-                    (Raise::Fix, Some(root)) => State::Fixing(root.to_owned(), mark.sent.clone()),
+                    (Raise::Fix, Some(root)) => {
+                        // Of one handed over, until what follows is too.
+                        let waits = (mark.follow_up.as_deref())
+                            .is_some_and(|id| comments.is_none_or(|c| c.now_at(id).is_some()));
+                        let sent = mark.sent.clone().filter(|_| !waits);
+                        State::Fixing(root.to_owned(), sent)
+                    }
                     (Raise::Ask | Raise::Suggest, Some(root)) => State::Asked(root.to_owned()),
                 }
             }
@@ -113,6 +127,55 @@ impl Marks {
             Some(said) if state != State::Open => (State::Open, Some(said.says.clone())),
             _ => (State::Open, None),
         }
+    }
+
+    /// What the user wrote on `decision`, among `comments`, as its state
+    /// says: of one that's open, their comment while it's an open thread
+    /// that's a comment with words of theirs in it; of one it's to fix,
+    /// their last words in its thread; of one its author is asked, their
+    /// draft.
+    pub(super) fn yours(&self, decision: &Decision, comments: Option<&Comments>) -> Option<Yours> {
+        let (mark, comments) = (self.mark_of(decision)?, comments?);
+        let (kind, root) = match (&decision.state, &mark.thread) {
+            (State::Accepted, _) => return None,
+            (State::Open, _) => (Wrote::Comment, comments.now_at(mark.note.as_deref()?)?),
+            (State::Fixing(root, _), _) => (Wrote::Fix, root.as_str()),
+            (State::Asked(root), Some((Raise::Suggest, _))) => (Wrote::Suggest, root.as_str()),
+            (State::Asked(root), _) => (Wrote::Ask, root.as_str()),
+        };
+        let mut yours = written(comments, kind, root)?;
+        if let Some(first) = mark.follow_up.as_deref().filter(|_| kind == Wrote::Fix) {
+            let thread = comments.thread(root);
+            let from = thread.iter().position(|of| of.id == first);
+            let after = from.map_or(&[][..], |at| &thread[at..]);
+            yours.waiting = (after.iter())
+                .filter(|of| of.author.is_empty())
+                .map(|of| of.id.clone())
+                .collect();
+        }
+        Some(yours)
+    }
+
+    /// The user's last question to their agent on `decision`, among
+    /// `comments`, while its thread is open, whatever it stands at.
+    pub(super) fn question(
+        &self,
+        decision: &Decision,
+        comments: Option<&Comments>,
+    ) -> Option<Yours> {
+        let (mark, comments) = (self.mark_of(decision)?, comments?);
+        let root = comments.now_at(mark.question.as_deref()?)?;
+        written(comments, Wrote::Question, root)
+    }
+
+    /// The mark of `decision`, while it says what it said then.
+    fn mark_of(&self, decision: &Decision) -> Option<&Mark> {
+        let mut marks = self.0.iter();
+        let mark = marks.find(|mark| mark.id == decision.id && mark.digest == decision.digest)?;
+        mark.said
+            .as_ref()
+            .filter(|said| said.digest == decision.words)?;
+        Some(mark)
     }
 
     /// Whether the user accepted `decision`.
@@ -135,12 +198,16 @@ impl Marks {
                 accepted: false,
                 thread: None,
                 sent: None,
+                follow_up: None,
+                note: None,
+                question: None,
             });
             self.0.len() - 1
         });
         let mark = &mut self.0[at];
         if mark.said.as_ref().map(|said| said.digest) != Some(said.digest) {
             (mark.accepted, mark.thread, mark.sent) = (false, None, None);
+            (mark.follow_up, mark.note, mark.question) = (None, None, None);
         }
         mark.said = Some(said.clone());
         mark
@@ -148,18 +215,48 @@ impl Marks {
 
     fn accept(&mut self, id: &str, digest: u64, said: &Words, accepted: bool) {
         self.of(id, digest, said).accepted = accepted;
-        (self.0).retain(|mark| mark.accepted || mark.thread.is_some());
+        (self.0).retain(|mark| {
+            mark.accepted || mark.thread.is_some() || mark.note.is_some() || mark.question.is_some()
+        });
+    }
+
+    /// The decision of `of` became a thread for `how`, with first comment
+    /// `root`: no note of the user's is apart from it.
+    fn raised(&mut self, of: &Deciding, how: Raise, root: &str) {
+        let mark = self.of(&of.id, of.digest, &of.said);
+        mark.accepted = false;
+        mark.thread = Some((how, root.to_owned()));
+        (mark.sent, mark.follow_up) = (None, None);
+        mark.note = None;
+    }
+
+    /// The fix of decision `id`, whose code has `digest`.
+    fn fix_mut(&mut self, id: &str, digest: u64) -> Option<&mut Mark> {
+        let mut marks = self.0.iter_mut();
+        marks.find(|mark| {
+            mark.id == id && mark.digest == digest && matches!(mark.thread, Some((Raise::Fix, _)))
+        })
     }
 
     /// The thread of the fix of decision `id`, whose code has `digest`, was
-    /// handed over.
+    /// handed over as `sent` says, what followed it too.
     fn send(&mut self, id: &str, digest: u64, sent: &Sent) {
-        let mut marks = self.0.iter_mut();
-        let fix = |mark: &&mut Mark| {
-            mark.id == id && mark.digest == digest && matches!(mark.thread, Some((Raise::Fix, _)))
-        };
-        if let Some(mark) = marks.find(fix) {
-            mark.sent = Some(sent.clone());
+        if let Some(mark) = self.fix_mut(id, digest) {
+            (mark.sent, mark.follow_up) = (Some(sent.clone()), None);
+        }
+    }
+
+    /// The user followed the fix of decision `id` up with the comment
+    /// `first`, which waits to be handed over with what follows it; with
+    /// `None`, nothing waits any more.
+    fn follow(&mut self, id: &str, digest: u64, first: Option<&str>) {
+        if let Some(mark) = self.fix_mut(id, digest) {
+            match first {
+                Some(first) => {
+                    mark.follow_up.get_or_insert_with(|| first.to_owned());
+                }
+                None => mark.follow_up = None,
+            }
         }
     }
 
@@ -177,6 +274,47 @@ impl Marks {
     }
 }
 
+/// What the user wrote of `kind` in the thread with first comment `root`
+/// among `comments`; `None` of a comment or a question whose thread isn't
+/// one, or is resolved.
+fn written(comments: &Comments, kind: Wrote, root: &str) -> Option<Yours> {
+    let thread = comments.thread(root);
+    let (first, replies) = thread.split_first()?;
+    let yours = || {
+        replies
+            .iter()
+            .find(|reply| reply.author.is_empty())
+            .copied()
+    };
+    let words = match kind {
+        Wrote::Comment | Wrote::Question => {
+            let purpose = match kind {
+                Wrote::Comment => Purpose::Note,
+                _ => Purpose::Question,
+            };
+            if first.purpose != Some(purpose) || first.resolved {
+                return None;
+            }
+            Some(yours()?)
+        }
+        // A draft made the fix has the user's words first.
+        Wrote::Fix => (replies.iter().rev())
+            .find(|reply| reply.author.is_empty())
+            .copied()
+            .or_else(|| first.author.is_empty().then_some(*first)),
+        Wrote::Ask | Wrote::Suggest => Some(*first),
+    };
+    Some(Yours {
+        kind,
+        root: root.to_owned(),
+        id: words.map(|words| words.id.clone()),
+        text: words.map_or_else(String::new, |words| words.text.clone()),
+        posted: words.is_some_and(|words| words.reference.is_some()),
+        resolved: first.resolved,
+        waiting: Vec::new(),
+    })
+}
+
 /// What the user just did about a decision, to keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Deciding {
@@ -191,7 +329,17 @@ pub(crate) struct Deciding {
 enum Act {
     Accept(bool),
     Raise(Box<Raising>),
+    /// The user's comment or draft, the thread with first comment `root` in
+    /// `file`, becomes the fix.
+    MakeFix {
+        root: String,
+        file: PathBuf,
+    },
+    /// The fix's thread was handed over.
     Send(Sent),
+    /// The fix was followed up with this comment, which waits to be handed
+    /// over; with `None`, nothing does any more.
+    Follow(Option<String>),
 }
 
 /// A thread to start for a decision.
@@ -254,6 +402,11 @@ impl Deciding {
         let (thread, replaces, unkept) = match &self.act {
             Act::Accept(_) => (None, None, "it isn't kept"),
             Act::Send(_) => (None, None, "that it's sent isn't kept"),
+            Act::Follow(_) => (None, None, "that your follow-up waits isn't kept"),
+            Act::MakeFix { root, file } => {
+                review::update(file, |review| review.make_fix(root))?;
+                (Some(root.clone()), None, "that it's to be fixed isn't kept")
+            }
             Act::Raise(raising) => {
                 let (root, lines) = raising.start(repo, diff)?;
                 let suggests = raising.how == Thread::Decides(Raise::Suggest);
@@ -267,11 +420,7 @@ impl Deciding {
                 )
             }
         };
-        let marked = if matches!(&self.act, Act::Raise(raising) if !raising.decides()) {
-            Ok(None)
-        } else {
-            (self.subject).decide(|marks| self.mark(marks, thread.as_deref()))
-        };
+        let marked = (self.subject).decide(|marks| self.mark(marks, thread.as_deref()));
         let (marks, failure) = match marked {
             Ok(marks) => (marks, None),
             Err(why) => (None, Some(format!("{unkept}: {why}"))),
@@ -291,27 +440,24 @@ impl Deciding {
             (Act::Accept(accepted), _) => {
                 marks.accept(&self.id, self.digest, &self.said, *accepted);
             }
-            (Act::Raise(raising), Some(root)) => {
-                let Thread::Decides(how) = raising.how else {
-                    return;
-                };
-                let mark = marks.of(&self.id, self.digest, &self.said);
-                mark.accepted = false;
-                mark.thread = Some((how, root.to_owned()));
-                mark.sent = None;
-            }
-            (Act::Raise(_), None) => {}
+            (Act::Raise(raising), Some(root)) => match raising.how {
+                Thread::Decides(how) => marks.raised(self, how, root),
+                Thread::Note => {
+                    marks.of(&self.id, self.digest, &self.said).note = Some(root.to_owned());
+                }
+                Thread::Question => {
+                    marks.of(&self.id, self.digest, &self.said).question = Some(root.to_owned());
+                }
+            },
+            (Act::MakeFix { .. }, Some(root)) => marks.raised(self, Raise::Fix, root),
+            (Act::Raise(_) | Act::MakeFix { .. }, None) => {}
             (Act::Send(sent), _) => marks.send(&self.id, self.digest, sent),
+            (Act::Follow(first), _) => marks.follow(&self.id, self.digest, first.as_deref()),
         }
     }
 }
 
 impl Raising {
-    /// Whether the thread is what the user decided.
-    fn decides(&self) -> bool {
-        matches!(self.how, Thread::Decides(_))
-    }
-
     /// Starts the thread, at the first of its code that's in `diff`, and
     /// gives its first comment and the lines it's on.
     fn start(&self, repo: &Repo, diff: &Diff) -> Result<(String, Vec<String>), String> {
@@ -438,6 +584,40 @@ impl Grouping {
         self.raise(decision, how, thread, comments.file())
     }
 
+    /// Has `decision` of the diff shown fixed as the user's comment on it,
+    /// or their draft not posted, says: its thread becomes the fix's, their
+    /// words in it as they are, and a draft is kept local from then on.
+    /// `Err` with why not.
+    pub(crate) fn make_fix(
+        &mut self,
+        decision: &Decision,
+        comments: Option<&Comments>,
+    ) -> Result<Option<Deciding>, String> {
+        let comments = comments.ok_or("there's no comments file to say what to fix in")?;
+        let yours = (decision.yours.as_ref())
+            .filter(|yours| matches!(yours.kind, Wrote::Comment | Wrote::Ask) && !yours.posted)
+            .ok_or("there's nothing of yours on it to make the fix")?;
+        let root = yours.root.clone();
+        self.waits_for(decision)?;
+        let file = comments.file_with(&root).to_owned();
+        self.keep(decision, Act::MakeFix { root, file })
+    }
+
+    /// The user added comment `first` to the fix of `decision` of the diff
+    /// shown, which was handed over: it waits to be handed over again, with
+    /// what follows it. With `None`, the follow-ups that waited are gone,
+    /// and it's as it was handed over. What to keep now,
+    /// unless something else is being kept.
+    pub(crate) fn follow_up(
+        &mut self,
+        decision: &Decision,
+        first: Option<&str>,
+    ) -> Option<Deciding> {
+        (self.marks).follow(&decision.id, decision.digest, first);
+        let act = Act::Follow(first.map(str::to_owned));
+        self.keep(decision, act).ok().flatten()
+    }
+
     /// Leaves a note of the user's, `words`, on the code of `decision` of
     /// the diff shown, as [`Grouping::fix`] has a thread start, which
     /// decides nothing. `Err` with why not.
@@ -503,7 +683,7 @@ impl Grouping {
     pub(crate) fn sent(&mut self, names: impl Fn(&str) -> bool, sent: &Sent) -> Option<Deciding> {
         let unsent = |mark: &&Mark| {
             let fix = matches!(&mark.thread, Some((Raise::Fix, root)) if names(root));
-            fix && mark.sent.is_none()
+            fix && (mark.sent.is_none() || mark.follow_up.is_some())
         };
         let marks: Vec<(String, u64, Words)> = (self.marks.0.iter())
             .filter(unsent)
@@ -573,10 +753,7 @@ impl Grouping {
         (comment, reply): (Comment, Option<Comment>),
         file: &Path,
     ) -> Result<Option<Deciding>, String> {
-        let waits = |of: &Deciding| of.id == decision.id && matches!(of.act, Act::Raise(_));
-        if self.deciding.iter().any(waits) {
-            return Err("its thread is being started".to_owned());
-        }
+        self.waits_for(decision)?;
         let act = Act::Raise(Box::new(Raising {
             how,
             comment,
@@ -586,6 +763,17 @@ impl Grouping {
             copy,
         }));
         self.keep(decision, act)
+    }
+
+    /// `Err` while a thread of `decision` is being started or made.
+    fn waits_for(&self, decision: &Decision) -> Result<(), String> {
+        let waits = |of: &Deciding| {
+            of.id == decision.id && matches!(of.act, Act::Raise(_) | Act::MakeFix { .. })
+        };
+        if self.deciding.iter().any(waits) {
+            return Err("its thread is being started".to_owned());
+        }
+        Ok(())
     }
 
     fn keep(&mut self, decision: &Decision, act: Act) -> Result<Option<Deciding>, String> {
@@ -639,11 +827,17 @@ impl Grouping {
                         self.marks = kept;
                     }
                 }
+                let file = match &was.act {
+                    Act::Raise(raising) => Some(&raising.file),
+                    Act::MakeFix { file, .. } => Some(file),
+                    Act::Accept(_) | Act::Send(_) | Act::Follow(_) => None,
+                };
+                let wrote = file.filter(|_| done.thread.is_some());
+                let comments = comments.filter(|c| wrote.is_some_and(|f| c.sources().contains(f)));
+                if let Some(comments) = comments {
+                    then.effects.extend(read_back(comments.reread()));
+                }
                 if let (Some(root), Act::Raise(raising)) = (done.thread, &was.act) {
-                    let comments = comments.filter(|c| c.sources().contains(&raising.file));
-                    if let Some(comments) = comments {
-                        then.effects.extend(read_back(comments.reread()));
-                    }
                     if raising.how == Thread::Question {
                         match done.copy.transpose() {
                             Ok(copy) => then.ask = Some((root.clone(), copy)),
@@ -823,6 +1017,15 @@ impl Kept for Marks {
                 ];
                 fields.push(("sent", kept::object(of)));
             }
+            if let Some(first) = &mark.follow_up {
+                fields.push(("follow_up", kept::string(first)));
+            }
+            if let Some(root) = &mark.note {
+                fields.push(("note", kept::string(root)));
+            }
+            if let Some(root) = &mark.question {
+                fields.push(("question", kept::string(root)));
+            }
             kept::object(fields)
         });
         vec![("decisions", Value::Array(marks.collect()))]
@@ -852,6 +1055,9 @@ impl Kept for Marks {
                     .or_else(|| thread(Raise::Ask, "ask"))
                     .or_else(|| thread(Raise::Suggest, "suggest")),
                 sent,
+                follow_up: kept::text(mark, "follow_up"),
+                note: kept::text(mark, "note"),
+                question: kept::text(mark, "question"),
             })
         })?;
         Some(Self(marks))

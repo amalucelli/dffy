@@ -1,6 +1,5 @@
 ---
 source: crates/dffy/src/config.rs
-assertion_line: 1094
 expression: text
 ---
 <dim># Color output: auto, always or never. With auto, NO_COLOR and CLICOLOR_FORCE apply.</>
@@ -60,16 +59,19 @@ expression: text
 <dim># Diff code by syntax: emphasize only changed tokens (reordered arguments included), dim code that was only reformatted (~) and mark whole statements or items that moved (», theme key `moved`). `d` toggles it in the viewer. Files over 2MB or in unknown languages keep the line diff.</>
 <hint>syntax-diff</><dim> = </>false
 
-<dim># Experimental: renderer plugins by file extension, as space-separated extension:name pairs (md:markdown csv:csv). A file of a listed type can show rendered in the viewer, with `r`, by the program dffy-render-<name> on PATH, which is looked up and run only then. See docs/plugins.md.</>
+<dim># The only plugins dffy uses, as space-separated names: a renderer's or review plugin's name as render and review name it (markdown, mermaid, github), and agent for the agent plugin. Those left out are as if not installed: no keys, hints or commands of theirs, and dffy doctor shows them as off. Unset uses every plugin found, in the dffy-plugins folder beside dffy first, then on PATH. See docs/plugins.md.</>
+<hint>plugins</><dim> = </>
+
+<dim># Experimental: renderer plugins by file extension, as space-separated extension:name pairs (md:markdown csv:csv). A file of a listed type can show rendered in the viewer, with `r`, by the program dffy-render-<name>, which is looked up and run only then. See docs/plugins.md.</>
 <hint>render</><dim> = </>
 
 <dim># Show files that have a renderer (see render) rendered in the viewer, diffed block by block, instead of as lines; `r` toggles it.</>
 <hint>rendered</><dim> = </>false
 
-<dim># Experimental: the review plugin, the program dffy-review-<name> on PATH. It adds the command it names to open one of the code host's reviews in the viewer, and plain `dffy` asks it for the branch's. auto uses the only such program on PATH, and no plugin when there are several (dffy doctor lists them). none, or empty, means no plugin and no such command. --review <name|auto|none> sets it for one run. See docs/plugins.md.</>
+<dim># Experimental: the review plugin, the program dffy-review-<name>. It adds the command it names to open one of the code host's reviews in the viewer, and plain `dffy` asks it for the branch's. auto uses the only such program found, one you installed on PATH over one that came with dffy, and no plugin when there are several (dffy doctor lists them). none, or empty, means no plugin and no such command. --review <name|auto|none> sets it for one run. See docs/plugins.md.</>
 <hint>review</><dim> = </>auto
 
-<dim># Experimental: which coding agent the agent plugin, dffy-agent on PATH, asks about a thread (`a`, or a comment starting @<name>), handed to it unread: claude, codex or pi picks the default, and a command with arguments, split at spaces, runs in their place with the prompt on its stdin. Empty leaves the pick to the plugin, Claude Code first. Fix with agent (`f`) starts the one this names of those the plugin can hand a thread to (claude, codex, pi or amp, when on PATH), else the first it lists. See docs/plugins.md.</>
+<dim># Experimental: which coding agent the agent plugin, dffy-agent, asks about a thread (`a`, or a comment starting @<name>), handed to it unread: claude, codex or pi picks the default, and a command with arguments, split at spaces, runs in their place with the prompt on its stdin. Empty leaves the pick to the plugin, Claude Code first. Fix with agent (`f`) starts the one this names of those the plugin can hand a thread to (claude, codex, pi or amp, when on PATH), else the first it lists. See docs/plugins.md.</>
 <hint>agent</><dim> = </>
 
 <dim># Experimental: the model the agent plugin has Claude Code, Codex or Pi use when asked, as that agent's own --model takes it (sonnet), handed to it unread. Empty leaves it to the agent. A smaller model is faster and costs less. The question before an agent reads a change says which. A command of your own in agent, and Fix with agent, don't take it.</>
@@ -469,8 +471,9 @@ expression: text
 <dim># reply: on a thread: reply in a text box under it; enter sends it</>
 <hint>keybind</><dim> = </>thread:r=reply
 
-<dim># edit_draft: on a thread: edit your last draft in it, in a text box; enter sends it</>
+<dim># edit_draft: on a thread: edit your last draft in it, in a text box; enter sends it. On the overview, edit what you wrote on the decision selected that can still change, in its box: your draft not posted, your comment, or your words in a fix not handed over; with none of them, it's edit</>
 <hint>keybind</><dim> = </>thread:e=edit_draft
+<hint>keybind</><dim> = </>overview:e=edit_draft
 
 <dim># delete_draft: on a thread: delete your last draft in it, the whole thread when that's its first comment or the thread is resolved with nothing on the host, once the key comes again</>
 <hint>keybind</><dim> = </>thread:d=delete_draft
@@ -484,7 +487,7 @@ expression: text
 <dim># apply_suggestion: on a thread: put its suggestion, the one last clicked or else its last, in place of the lines it's on in the working tree, refused when they changed since; an unstaged change, which discard undoes. On one applied already, put back the lines it replaced</>
 <hint>keybind</><dim> = </>thread:s=apply_suggestion
 
-<dim># fix_with_agent: on a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it. On the overview, a box opens for what to change of the decision selected: enter makes it a thread with what the agent said, to hand over once nothing is left to decide or with send_fixes before, and esc doesn't</>
+<dim># fix_with_agent: on a thread, or the selected lines with a note you write first: send it to the coding agent's session listening in this working tree, else start your coding agent in a new tab, or here until it exits, pointed at the thread to change what it asks and reply in it. On the overview, a box opens for what to change of the decision selected: enter makes it a fix, a thread with what the agent said, to hand over once nothing is left to decide or with send_fixes before, and esc doesn't. Of one with your comment, the comment becomes its fix; of one whose fix was handed over, the box adds a follow-up to it</>
 <hint>keybind</><dim> = </>thread:f=fix_with_agent
 <hint>keybind</><dim> = </>overview:f=fix_with_agent
 <hint>keybind</><dim> = </>leader:&=fix_with_agent
@@ -506,10 +509,10 @@ expression: text
 <dim># read_change: on the overview: have a coding agent, through the agent plugin dffy-agent, read the whole change and say what there's to decide, asking first each time: enter starts it, any other key doesn't. stop_agent stops it (experimental, see agent)</>
 <hint>keybind</><dim> = </>overview:R=read_change
 
-<dim># accept_decision: on the overview: accept the decision selected, which no longer holds the change back until its code changes; again takes that back</>
+<dim># accept_decision: on the overview: accept the decision selected, which no longer holds the change back until its code changes; undo_decision takes that back</>
 <hint>keybind</><dim> = </>overview:a=accept_decision
 
-<dim># comment_decision: on the overview: comment on the decision selected, in a box: enter makes it, esc doesn't. On a review it asks the author, in a draft on its code that posts with your review, the box holding the question for you to change; again deletes the draft. On your own work it's a note of yours on its code, kept local, under what the agent said, and the decision stays open</>
+<dim># comment_decision: on the overview: comment on the decision selected, in a box: enter makes it, esc doesn't. On a review it asks the author, in a draft on its code that posts with your review, the box holding the question for you to change; once it's posted, again adds a reply. On your own work, and on a review that's yours, it's a comment of yours on its code, kept local, under what the agent said, and the decision stays open; again adds another. edit_draft edits what's there</>
 <hint>keybind</><dim> = </>overview:c=comment_decision
 
 <dim># ask_about_decision: on the overview: ask your coding agent, through the agent plugin dffy-agent, about the decision selected: write the question in a box, and enter asks it in a thread on its code, under what the agent that read the change said. It answers there, read-only: why it's a risk, what it would do, a simpler way. Nothing is edited, and the decision stays open (experimental, see agent)</>
@@ -518,7 +521,7 @@ expression: text
 <dim># suggest_fix: on the overview of a review that isn't checked out: say what should change of the decision selected, in a box, and your agent writes the change: a draft of yours on its code, your words then the suggested lines, that posts with your review</>
 <hint>keybind</><dim> = </>overview:F=suggest_fix
 
-<dim># undo_decision: on the overview: take back what you did about the decision selected</>
+<dim># undo_decision: on the overview: take back what you did about the decision selected, or remove what you wrote of it that hasn't left your machine: your comment, the last of several, or a follow-up to its fix not handed over</>
 <hint>keybind</><dim> = </>overview:u=undo_decision
 
 <dim># send_fixes: on the overview: hand over every fix you made that isn't yet, as enter does once nothing is left to decide: to the coding agent's session listening in this working tree, else your coding agent. Each decision then says to whom and when</>

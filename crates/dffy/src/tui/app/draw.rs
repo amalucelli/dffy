@@ -841,7 +841,9 @@ fn stops(app: &App) -> Option<String> {
         let key = app.key_for(false, Act::StopAgent)?;
         return Some(format!("{key} stops all asks"));
     }
-    let (sorting, stops) = app.sorting_status().zip(app.stops_it())?;
+    // The status first: this runs every frame, and the key's name allocates.
+    let sorting = app.sorting_status()?;
+    let stops = app.stops_it()?;
     let tree = app.pane == Pane::Tree && app.panel.is_none();
     (diff || tree).then(|| {
         // A narrow status bar cuts the end.
@@ -871,7 +873,8 @@ fn sorting_status(app: &App, note: Option<&str>) -> Option<String> {
     })
 }
 
-/// The review's part of the status bar: `PR #7 · 18 threads · 2 drafts`,
+/// The review's part of the status bar: `PR #7 · 18 threads · 2 drafts`, and
+/// with fixes waiting, `2 drafts post with your review · 1 fix · S sends`;
 /// the review in review mode and the counts when the comments file has
 /// threads, an agent sorting the outline and an ask running before the
 /// counts, as `asking claude… thinking…`, unless the `note` says so.
@@ -879,8 +882,18 @@ fn review_status(app: &App, note: Option<&str>) -> Option<String> {
     let (threads, drafts) = app.comments.as_ref().map_or((0, 0), Comments::counts);
     let counts = (threads > 0).then(|| {
         let mut text = session::plural(threads, "thread");
+        let fixes = app.fixes_waiting();
+        // Told apart from the fixes, which go to the user's agent instead.
+        let posts = match (fixes.is_some() && app.reviewing.on_review(), drafts) {
+            (false, _) => "",
+            (true, 1) => " posts with your review",
+            (true, _) => " post with your review",
+        };
         if drafts > 0 {
-            let _ = write!(text, " · {}", session::plural(drafts, "draft"));
+            let _ = write!(text, " · {}{posts}", session::plural(drafts, "draft"));
+        }
+        if let Some(fixes) = fixes {
+            let _ = write!(text, " · {fixes}");
         }
         text
     });

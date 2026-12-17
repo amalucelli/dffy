@@ -255,6 +255,7 @@ fn values(key: &str) -> String {
         | "cache" => "`true`, `false`".to_owned(),
         "pager" => "a shell command".to_owned(),
         "theme" => "a theme name".to_owned(),
+        "plugins" => "plugin names, space-separated, or empty for all".to_owned(),
         "render" => "`extension:name` pairs, space-separated".to_owned(),
         "review" => "a plugin name, `auto`, `none`, or empty".to_owned(),
         "agent" => "`claude`, `codex`, `pi`, a command, or empty".to_owned(),

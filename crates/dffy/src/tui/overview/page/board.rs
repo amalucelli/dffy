@@ -146,16 +146,21 @@ pub(in crate::tui) struct Decision {
     /// `Customer data`.
     pub stake: String,
     pub says: String,
+    /// What the user wrote on it, under what it says, each whose words to
+    /// whom, `your comment`, and the words: all of them where there's room
+    /// for them and its keys.
+    pub yours: Vec<(String, String)>,
     /// More on it, under its code.
     pub note: Option<String>,
     pub wrong: Option<String>,
     /// What its author would be asked in the user's name, and the key for
     /// that.
     pub asks: Option<String>,
-    /// What was decided: `✓`, in its color, and `accepted`.
+    /// What was decided: `✓`, in its color, and `accepted`, which the pane
+    /// says dimmed, apart from the keys.
     pub made: Option<(&'static str, Role, String)>,
-    /// Said after that under its code, the last kept where there's no room
-    /// for all: what comes of it.
+    /// Said after that in the pane, the last kept where there's no room for
+    /// all: where it stands, what comes of it.
     pub after: Vec<String>,
     /// What there's to say of its code as it is now.
     pub doubt: Option<String>,
@@ -176,6 +181,9 @@ pub(in crate::tui) struct Chip {
     pub key: String,
     pub does: String,
     pub short: String,
+    /// It acts. One that doesn't says why it can't, as words and not as a
+    /// key: `f needs PR #8's head checked out`.
+    pub works: bool,
 }
 
 /// What a decision is made a thread for.
@@ -200,6 +208,22 @@ pub(in crate::tui) struct Writing {
     pub id: String,
     pub made: Made,
     pub text: TextBox,
+    /// What `enter` and `esc` do with it, and what else there is to know of
+    /// that.
+    pub does: String,
+    /// What's in it edits or adds to; `None` for a thread to start.
+    pub edits: Option<Edits>,
+}
+
+/// What of the user's a decision's box changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tui) enum Edits {
+    /// Their comment with this id, which said `was`: its text becomes the
+    /// box's.
+    Comment { id: String, was: String },
+    /// The thread with this first comment: the box's text is a reply of
+    /// theirs in it.
+    Reply(String),
 }
 
 /// A thing to do next.
@@ -465,13 +489,21 @@ impl Page {
     }
 
     /// Opens a box under the decision selected, holding `text`, for what
-    /// it's `made` a thread for.
-    pub(in crate::tui) fn write(&mut self, made: Made, text: &str) {
+    /// it's `made` a thread for or what of the user's it `edits`, saying
+    /// what `enter` `does`.
+    pub(in crate::tui) fn write(
+        &mut self,
+        made: Made,
+        (text, edits): (&str, Option<Edits>),
+        does: String,
+    ) {
         let id = self.decision().map(|of| of.id.clone());
         self.board.writing = id.map(|id| Writing {
             id,
             made,
             text: TextBox::new(text),
+            does,
+            edits,
         });
     }
 
@@ -1080,6 +1112,7 @@ impl Page {
                 key,
                 short: "code".to_owned(),
                 does,
+                works: true,
             });
             let all = decision.keys.iter().cloned().chain(code);
             return keys(decision, &all.collect::<Vec<_>>(), room);
@@ -1405,6 +1438,7 @@ impl Page {
                 key,
                 does: "map".to_owned(),
                 short: "map".to_owned(),
+                works: true,
             });
             let keys: Vec<Chip> = decision.keys.iter().cloned().chain(back).collect();
             let rows = words(decision, &keys, (room, fits));
@@ -2228,10 +2262,23 @@ fn words(of: &Decision, keys: &[Chip], (room, fits): (usize, usize)) -> Vec<Row>
             .map(move |line| row(0, vec![piece(line, role)]))
             .collect::<Vec<Row>>()
     };
-    let says: Vec<Row> = dffy_graph::wrap(&claim(of), room.max(1))
+    let mut says: Vec<Row> = dffy_graph::wrap(&claim(of), room.max(1))
         .into_iter()
         .map(|line| row(0, vec![bold(line)]))
         .collect();
+    let keys = self::keys(of, keys, room);
+    // All of it, but for the rows the keys need under it.
+    let mut spare = fits.saturating_sub(says.len() + keys.len());
+    for (label, yours) in &of.yours {
+        let label = format!("{label}: ");
+        let lines = cut(&format!("{label}{yours}"), room.max(1), spare.max(1));
+        spare = spare.saturating_sub(lines.len());
+        says.extend(lines.into_iter().enumerate().map(|(i, line)| {
+            let label = if i == 0 { label.len() } else { 0 };
+            let (label, rest) = line.split_at_checked(label).unwrap_or((&line, ""));
+            row(0, vec![piece(label, Role::Dim), piece(rest, Role::Plain)])
+        }));
+    }
     let mut reads: Vec<Row> = Vec::new();
     for (text, role) in &of.reads {
         reads.extend(lines(text, SAYS, *role));
@@ -2245,7 +2292,6 @@ fn words(of: &Decision, keys: &[Chip], (room, fits): (usize, usize)) -> Vec<Row>
             reads.extend(lines(title, usize::MAX, Role::Dim));
         }
     }
-    let keys = self::keys(of, keys, room);
     let lead = "If it goes in as is: ";
     let wrong = (of.wrong.as_ref()).map(|wrong| format!("{lead}{wrong}"));
     let wanted = |text: Option<&String>, most| text.map_or(0, |text| cut(text, room, most).len());
@@ -2306,21 +2352,11 @@ fn words(of: &Decision, keys: &[Chip], (room, fits): (usize, usize)) -> Vec<Row>
 /// to the cursor's, as many as [`WRITES`] with how many more there are
 /// above and below, and what the keys do.
 fn writes(writing: &mut Writing, room: usize) -> Vec<Row> {
-    let (asks, does) = match writing.made {
-        Made::Fix => ("what should change?", "enter makes the thread"),
-        Made::Ask => ("what to ask the author?", "enter drafts it"),
-        Made::Suggest => (
-            "what should change?",
-            "enter drafts it, and your agent writes the change",
-        ),
-        Made::Note => (
-            "what's your note?",
-            "enter leaves it on its code, kept local",
-        ),
-        Made::Question => (
-            "what to ask your agent?",
-            "enter asks it, and it edits nothing",
-        ),
+    let asks = match writing.made {
+        Made::Fix | Made::Suggest => "what should change?",
+        Made::Ask => "what to ask the author?",
+        Made::Note => "what's your comment?",
+        Made::Question => "what to ask your agent?",
     };
     let mut out = vec![row(0, vec![strong(asks, Role::Hint)])];
     // A column for the cursor.
@@ -2350,44 +2386,53 @@ fn writes(writing: &mut Writing, room: usize) -> Vec<Row> {
             }),
     );
     out.extend((below > 0).then(|| more(below, "↓")));
-    out.push(row(
-        0,
-        vec![piece(format!("{does} · esc cancels"), Role::Dim)],
-    ));
+    let does = dffy_graph::wrap(&writing.does, room.max(1)).into_iter();
+    out.extend(does.map(|line| row(0, vec![piece(line, Role::Dim)])));
     out
 }
 
-/// What was decided of a decision, and the keys for it, in rows of `width`
+/// What was decided of a decision, on a row of its own and dimmed so that
+/// it doesn't pass for a key, then the keys for it, in rows of `width`
 /// columns: what each key does in full where all fit on a row, else in
 /// short, and on more rows only where even that doesn't fit.
 fn keys(of: &Decision, keys: &[Chip], width: usize) -> Vec<Row> {
-    let full = chips(of, keys, width, false);
-    if full.len() <= 1 {
-        return full;
-    }
-    chips(of, keys, width, true)
-}
-
-/// [`keys`] in full or `short`.
-fn chips(of: &Decision, keys: &[Chip], width: usize, short: bool) -> Vec<Row> {
-    // Between two keys.
-    const GAP: usize = 2;
-    let mut pieces: Vec<Vec<Piece>> = Vec::new();
+    let mut out: Vec<Row> = Vec::new();
     if let Some((sign, role, made)) = &of.made {
-        let made = format!("{sign} {made}");
         let mut after = &of.after[..];
         let tail =
             |after: &[String]| -> String { after.iter().flat_map(|text| [" · ", text]).collect() };
-        let mut said = tail(after);
-        while after.len() > 1 && made.width() + said.width() > width {
+        let mut said = format!("{made}{}", tail(after));
+        while after.len() > 1 && sign.width() + 1 + said.width() > width {
             after = &after[1..];
-            said = tail(after);
+            said = format!("{made}{}", tail(after));
         }
-        pieces.push(vec![strong(made, *role), piece(said, Role::Hint)]);
+        out.push(row(
+            0,
+            vec![piece(*sign, *role), piece(format!(" {said}"), Role::Dim)],
+        ));
     }
+    let full = chips(keys, width, false);
+    if full.len() <= 1 {
+        out.extend(full);
+    } else {
+        out.extend(chips(keys, width, true));
+    }
+    out
+}
+
+/// [`keys`]' chips in full or `short`.
+fn chips(keys: &[Chip], width: usize, short: bool) -> Vec<Row> {
+    // Between two keys.
+    const GAP: usize = 2;
+    let mut pieces: Vec<Vec<Piece>> = Vec::new();
     pieces.extend(keys.iter().map(|chip| {
         let does = if short { &chip.short } else { &chip.does };
-        vec![cap(&chip.key), piece(format!(" {does}"), Role::Plain)]
+        if chip.works {
+            vec![cap(&chip.key), piece(format!(" {does}"), Role::Plain)]
+        } else {
+            // In line with a key's name, which has a space either side.
+            vec![piece(format!(" {} {does}", chip.key), Role::Dim)]
+        }
     }));
     let mut out: Vec<Row> = Vec::new();
     let mut used = width;

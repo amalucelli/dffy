@@ -286,7 +286,7 @@ These go before or after the subcommand.
 | `--paging auto\|always\|never` | `never` writes straight to the terminal and keeps the viewer from opening. `always` opens the viewer for a piped diff that fits one screen, which `auto` prints ([git.md](git.md#piped-input)). |
 | `--theme <name>` | A built-in theme or a file in the config's `themes/` directory. See [themes.md](themes.md). |
 | `--comments <file>` | The review comments file, relative to `-C`'s directory. The default is `dffy/comments.json` in the git directory the repository's worktrees share. See [comments.md](comments.md#where-the-file-is). |
-| `--review <name>` | The review plugin `dffy-review-<name>` for this run, over the `review` setting. It adds the plugin's command, such as `dffy pr`. `auto` uses the only one on `PATH` and `none` uses none. See [plugins.md](plugins.md#review-plugins). |
+| `--review <name>` | The review plugin `dffy-review-<name>` for this run, over the `review` setting. It adds the plugin's command, such as `dffy pr`. `auto` uses the only one found, beside dffy or on `PATH`, and `none` uses none. One the `plugins` setting leaves out isn't used. See [plugins.md](plugins.md#review-plugins). |
 | `-h`, `--help` | Help. `dffy diff --help` lists the diff options. |
 | `-V`, `--version` | The version. |
 

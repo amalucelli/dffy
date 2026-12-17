@@ -38,8 +38,13 @@ pub(crate) fn prepare() {
 
 /// dffy, with nothing of the user's environment.
 pub(crate) fn dffy() -> Command {
+    dffy_at(Path::new(env!("CARGO_BIN_EXE_dffy")))
+}
+
+/// [`dffy`], run as `program`, a link to it or a copy.
+pub(crate) fn dffy_at(program: &Path) -> Command {
     prepare();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dffy"));
+    let mut command = Command::new(program);
     command.env_clear().env("PATH", TOOLS).env("HOME", HOME);
     command
 }

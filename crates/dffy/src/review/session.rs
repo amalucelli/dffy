@@ -1312,6 +1312,11 @@ impl Reviewing {
         self.mode.is_some()
     }
 
+    /// Whether the review open is the user's own, as its plugin says.
+    pub(crate) fn yours(&self) -> bool {
+        self.mode.as_ref().is_some_and(|m| m.session.yours)
+    }
+
     /// Whether the review open is the one plain `dffy` found, which "Show
     /// whole review" switches; it refuses on any other.
     pub(crate) fn found_plain(&self) -> bool {

@@ -19,7 +19,7 @@ use crate::render::{escape, thousands};
 use crate::review::groups::State;
 use crate::review::groups::decisions::{
     self, Agreement, Around, By, Check, Deciding, Decision, Headline, Needs, Next, Sent, Sheet,
-    State as Decided,
+    State as Decided, Wrote as Written,
 };
 use crate::review::groups::looked::{Looked, Marking};
 use crate::review::groups::pieces::{self, Strong};
@@ -28,12 +28,12 @@ use crate::review::groups::summary::MAX_ASKED;
 use crate::review::groups::took::{Cost, Takes, Took};
 use crate::review::model::{Comments, text};
 use crate::review::session::{Effect, Standing, plural};
-use crate::review::{Op, Purpose, Target};
+use crate::review::{Change, Comment, Op, Purpose, Target};
 use crate::state;
 use crate::term::{Input, Key, Mods};
 use crate::theme::Role;
 use crate::tui::overview::page::board::{
-    self as said, Chip, Listed, Made, Ran, Said, Step, Writing,
+    self as said, Chip, Edits, Listed, Made, Ran, Said, Step, Writing,
 };
 use crate::tui::overview::proof::Place;
 use crate::tui::overview::{self, Summed};
@@ -109,6 +109,66 @@ pub(crate) enum Errand {
     /// Start the agent plugin, which lists the agents there are and runs
     /// none: the page names the one that would read the change.
     ListAgents,
+}
+
+/// What a key of the page does to the decision selected, as it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Does {
+    Accept,
+    /// Takes back what was decided of it.
+    Undo,
+    /// Removes the user's comment on it.
+    RemoveComment,
+    /// Removes the last of the user's follow-ups to its fix that wait to
+    /// be handed over.
+    RemoveFollowUp,
+    /// A box for what the user's agent is to fix.
+    Fix,
+    /// What the user wrote on it becomes its fix.
+    MakeFix,
+    /// The user's words in its fix, which isn't handed over yet, change.
+    EditFix,
+    /// More of the user's in its fix, which was handed over.
+    FollowUp,
+    Suggest,
+    /// A box for a question to the review's author.
+    Ask,
+    /// The user's draft to the author, not posted yet, changes.
+    EditDraft,
+    /// A reply of the user's under what they posted to the author.
+    Reply,
+    Comment,
+    EditComment,
+    /// A box for a question to the user's agent.
+    Question,
+}
+
+/// What `does` does to `decision`, in full and in a word or two, for its
+/// key's chip.
+fn chip_words(does: Does, decision: &Decision) -> (&'static str, &'static str) {
+    let kind = decision.yours.as_ref().map(|yours| yours.kind);
+    match does {
+        Does::Accept => ("accept", "accept"),
+        Does::Undo => ("undo", "undo"),
+        Does::RemoveComment => ("remove your comment", "remove"),
+        Does::RemoveFollowUp => ("remove your follow-up", "remove"),
+        Does::Fix if decision.needs == Needs::You => ("say what to change", "change"),
+        Does::Fix => ("fix it", "fix"),
+        Does::MakeFix if kind == Some(Written::Ask) => {
+            ("make your question the fix", "question as fix")
+        }
+        Does::MakeFix => ("make your comment the fix", "comment as fix"),
+        Does::EditFix => ("edit your fix", "edit fix"),
+        Does::FollowUp => ("add a follow-up", "follow up"),
+        Does::Suggest => ("suggest a fix", "suggest"),
+        Does::Ask => ("ask the author", "author"),
+        Does::EditDraft if kind == Some(Written::Suggest) => ("edit your suggestion", "edit"),
+        Does::EditDraft => ("edit your question", "edit"),
+        Does::Reply => ("reply to the author", "reply"),
+        Does::Comment => ("comment", "comment"),
+        Does::EditComment => ("edit your comment", "edit"),
+        Does::Question => ("ask your agent", "ask"),
+    }
 }
 
 /// Where HEAD's commit is from the head of the review shown, when it isn't
@@ -523,6 +583,21 @@ impl App {
             back: Some("esc".to_owned()),
         };
         (sheet, said)
+    }
+
+    /// The fixes on the overview's decisions that wait to be handed over,
+    /// for the status bar: `2 fixes · S sends`; `None` with none.
+    pub(super) fn fixes_waiting(&self) -> Option<String> {
+        let sheet = self.overview.as_ref()?.sheet.as_ref()?;
+        let fixes = match sheet.to_send.len() {
+            0 => return None,
+            1 => "1 fix".to_owned(),
+            n => format!("{n} fixes"),
+        };
+        Some(match self.page_key(Act::SendFixes) {
+            Some(key) => format!("{fixes} · {key} sends"),
+            None => fixes,
+        })
     }
 
     /// The page's first key for `action`, by name.
@@ -940,7 +1015,7 @@ impl App {
         }
         if !self.agent_found {
             let looked = self.overview.as_ref().is_some_and(|o| o.agent_looked_for);
-            let why = format!("no agent can: {} isn't on PATH", agent::PROGRAM);
+            let why = format!("no agent can: {}", agent::missing());
             return Some((None, if looked { why } else { String::new() }));
         }
         let key = self.read_key()?;
@@ -948,12 +1023,47 @@ impl App {
         Some((Some(key), format!("has {agent} read it")))
     }
 
+    /// What the user wrote on `decision`, each under whose words to whom it
+    /// is: `your question to the author`.
+    fn yours_said(&self, decision: &Decision) -> Vec<(String, String)> {
+        let agent = (self.asking.default_agent()).map(|agent| escape(agent.as_bytes()));
+        let all = decision.yours.iter().chain(&decision.to_agent);
+        all.filter(|yours| !yours.text.trim().is_empty())
+            .map(|yours| {
+                let label = match (yours.kind, &decision.state) {
+                    (Written::Comment, _) => "your comment".to_owned(),
+                    (Written::Fix, Decided::Fixing(_, Some(sent))) => {
+                        format!("your fix for {}", escape(sent.to.as_bytes()))
+                    }
+                    (Written::Fix, _) if !yours.waiting.is_empty() => {
+                        format!("your follow-up for {}", self.whom())
+                    }
+                    (Written::Fix, _) => format!("your fix for {}", self.whom()),
+                    (Written::Ask, _) => "your question to the author".to_owned(),
+                    (Written::Suggest, _) => "your suggestion to the author".to_owned(),
+                    (Written::Question, _) => match &agent {
+                        Some(agent) => format!("your question to {agent}"),
+                        None => "your question to your agent".to_owned(),
+                    },
+                };
+                (label, text(&yours.text))
+            })
+            .collect()
+    }
+
     /// `decision` as the page has it.
     fn decision(&self, decision: &Decision) -> said::Decision {
         let stake = stake_of(&decision.stake);
+        let yours = decision.yours.as_ref();
+        let suggested = yours.is_some_and(|yours| yours.kind == Written::Suggest);
+        let posted = yours.is_some_and(|yours| yours.posted);
+        let waits = yours.is_some_and(|yours| !yours.waiting.is_empty());
         let made = match &decision.state {
             Decided::Open => None,
             Decided::Accepted => Some(("✓", Role::Ok, "accepted".to_owned())),
+            Decided::Fixing(_, None) if waits => {
+                Some(("●", Role::Hint, "sent · a follow-up to send".to_owned()))
+            }
             Decided::Fixing(_, None) => Some(("●", Role::Hint, "to be fixed".to_owned())),
             Decided::Fixing(_, Some(Sent { to, at })) => {
                 let to = escape(to.as_bytes());
@@ -961,7 +1071,10 @@ impl App {
                 let at = at.get(11..16).unwrap_or_default();
                 Some(("●", Role::Hint, format!("sent to {to} · {at}")))
             }
-            Decided::Asked(_) => Some(("?", Role::Hint, "asked".to_owned())),
+            Decided::Asked(_) if suggested => {
+                Some(("●", Role::Hint, "suggested a fix to the author".to_owned()))
+            }
+            Decided::Asked(_) => Some(("●", Role::Hint, "asked the author".to_owned())),
         };
         let after = match &decision.state {
             Decided::Fixing(_, None) => {
@@ -970,6 +1083,8 @@ impl App {
                 let sends = key.map(|key| format!("{} sends it now", key.name()));
                 std::iter::once(goes).chain(sends).collect()
             }
+            Decided::Asked(_) if posted => vec!["posted".to_owned()],
+            Decided::Asked(_) => vec!["draft, not posted yet".to_owned()],
             _ => Vec::new(),
         };
         let note = (decision.proof.first()).and_then(|proof| proof.note.as_deref());
@@ -1002,6 +1117,7 @@ impl App {
             id: decision.id.clone(),
             stake,
             says: text(&decision.says),
+            yours: self.yours_said(decision),
             note: note.map(text),
             wrong: decision.wrong.as_deref().map(text),
             doubt: (!doubts.is_empty()).then(|| doubts.join(" ")),
@@ -1024,48 +1140,282 @@ impl App {
     }
 
     /// The keys for `decision`, what it needs most first, and what each
-    /// does.
+    /// does: each of the page's keys that acts on it as it stands, as
+    /// [`App::does`] says, and none that doesn't. Where the user's own
+    /// review isn't checked out, `f` says that in words instead.
     fn decision_keys(&self, decision: &Decision) -> Vec<Chip> {
-        let key = |action: Act, (does, short): (&str, &str)| {
-            let key = self.keys.overview_chords(action).next()?.name();
-            let (does, short) = (does.to_owned(), short.to_owned());
-            Some(Chip { key, does, short })
+        let comments =
+            (decision.yours.as_ref()).is_some_and(|yours| yours.kind == Written::Comment);
+        let order: &[Act] = match (&decision.state, decision.needs) {
+            (Decided::Open, Needs::You) if !comments => &[
+                Act::AcceptDecision,
+                Act::FixWithAgent,
+                Act::CommentDecision,
+                Act::AskAboutDecision,
+                Act::SuggestFix,
+            ],
+            (Decided::Open, _) => &[
+                Act::FixWithAgent,
+                Act::AcceptDecision,
+                Act::EditDraft,
+                Act::CommentDecision,
+                Act::UndoDecision,
+                Act::AskAboutDecision,
+                Act::SuggestFix,
+            ],
+            _ => &[
+                Act::EditDraft,
+                Act::FixWithAgent,
+                Act::CommentDecision,
+                Act::UndoDecision,
+            ],
         };
-        match decision.state {
-            Decided::Open => {}
-            // Whoever has it may be fixing it.
-            Decided::Fixing(_, Some(_)) => return Vec::new(),
-            _ => {
-                return key(Act::UndoDecision, ("undo", "undo"))
-                    .into_iter()
-                    .collect();
-            }
-        }
-        let fix = |does| key(Act::FixWithAgent, does).filter(|_| self.cant_fix().is_none());
-        let accept = key(Act::AcceptDecision, ("accept", "accept"));
-        let comment = match self.ask_key() {
-            Some(key) => Some(Chip {
+        let mut out = Vec::new();
+        for &action in order {
+            let Some(key) = self.page_key(action) else {
+                continue;
+            };
+            let (does, short, works) = match self.does(decision, action) {
+                Ok(does) => {
+                    let (full, short) = chip_words(does, decision);
+                    (full.to_owned(), short.to_owned(), true)
+                }
+                // Why, in full where the keys are short too: it has no
+                // shorter words.
+                Err(_) if action == Act::FixWithAgent => match self.fix_needs() {
+                    Some(why) => (why.clone(), why, false),
+                    None => continue,
+                },
+                Err(_) => continue,
+            };
+            out.push(Chip {
                 key,
-                does: "ask the author".to_owned(),
-                short: "author".to_owned(),
-            }),
-            None => key(Act::CommentDecision, ("comment", "comment"))
-                .filter(|_| self.cant_note().is_none()),
+                does,
+                short,
+                works,
+            });
+        }
+        out
+    }
+
+    /// What `action`, a key of the page, does to `decision` as it stands,
+    /// or why it does nothing there, which may be nothing to say. The keys
+    /// in its pane are those that act ([`App::decision_keys`]), and pressing
+    /// one does this ([`App::decide`]), so the two can't disagree.
+    fn does(&self, decision: &Decision, action: Act) -> Result<Does, String> {
+        let yours = decision.yours.as_ref();
+        let wrote = |kind: Written| yours.is_some_and(|yours| yours.kind == kind);
+        let undo = self.page_key(Act::UndoDecision);
+        let decided = |what: &str, root: &str| match self.taking_back(root) {
+            Ok(()) => match &undo {
+                Some(key) => format!("{what}: {key} takes that back"),
+                None => what.to_owned(),
+            },
+            Err(why) => why,
         };
-        let keys = match decision.needs {
-            Needs::Fix => [fix(("fix it", "fix")), accept, comment],
-            Needs::You => [accept, fix(("say what to change", "change")), comment],
+        let edit = self.page_key(Act::EditDraft);
+        let edits = |what: &str, it: &str| match &edit {
+            Some(key) => format!("{what}: {key} edits {it}"),
+            None => what.to_owned(),
         };
-        let question = key(Act::AskAboutDecision, ("ask your agent", "ask"))
-            .filter(|_| self.cant_question().is_none());
-        let suggest = key(Act::SuggestFix, ("suggest a fix", "suggest"))
-            .filter(|_| self.cant_suggest().is_none());
-        // The keys through its places are over them.
-        keys.into_iter()
-            .flatten()
-            .chain(question)
-            .chain(suggest)
-            .collect()
+        match &decision.state {
+            // What it was made is being kept, and its thread has no id yet.
+            Decided::Fixing(root, _) | Decided::Asked(root) if root.is_empty() => {
+                Err("its thread is being started".to_owned())
+            }
+            Decided::Open => match action {
+                Act::AcceptDecision => Ok(Does::Accept),
+                Act::FixWithAgent => match self.cant_fix() {
+                    Some(why) => Err(why),
+                    None if wrote(Written::Comment) => Ok(Does::MakeFix),
+                    None => Ok(Does::Fix),
+                },
+                Act::CommentDecision if self.cant_ask().is_none() => Ok(Does::Ask),
+                Act::CommentDecision => self.cant_note().map_or(Ok(Does::Comment), Err),
+                Act::EditDraft if wrote(Written::Comment) => Ok(Does::EditComment),
+                Act::AskAboutDecision => self.cant_question().map_or(Ok(Does::Question), Err),
+                Act::SuggestFix => self.cant_suggest().map_or(Ok(Does::Suggest), Err),
+                // Kept local, it hasn't left the machine.
+                Act::UndoDecision if wrote(Written::Comment) => Ok(Does::RemoveComment),
+                Act::UndoDecision => Err("it isn't decided yet".to_owned()),
+                _ => Err(String::new()),
+            },
+            Decided::Accepted => match action {
+                Act::UndoDecision => Ok(Does::Undo),
+                Act::EditDraft => Err(String::new()),
+                _ => Err(match &undo {
+                    Some(key) => format!("it's accepted: {key} takes that back"),
+                    None => "it's accepted".to_owned(),
+                }),
+            },
+            // What was handed over stays: only the follow-ups since are
+            // yours to change.
+            Decided::Fixing(_, None) if yours.is_some_and(|yours| !yours.waiting.is_empty()) => {
+                match action {
+                    Act::EditDraft | Act::FixWithAgent if self.comments.is_none() => {
+                        Err("there's no comments file".to_owned())
+                    }
+                    Act::EditDraft => Ok(Does::EditFix),
+                    Act::FixWithAgent => Ok(Does::FollowUp),
+                    Act::UndoDecision => Ok(Does::RemoveFollowUp),
+                    _ => Err("it was sent: what follows waits to be sent".to_owned()),
+                }
+            }
+            Decided::Fixing(root, None) => match action {
+                Act::EditDraft if self.comments.is_some() => Ok(Does::EditFix),
+                Act::FixWithAgent => Err(edits("it's to be fixed", "your words in it")),
+                Act::UndoDecision => self.taking_back(root).map(|()| Does::Undo),
+                _ => Err(decided("it's to be fixed", root)),
+            },
+            Decided::Fixing(_, Some(sent)) => match action {
+                Act::FixWithAgent if self.comments.is_some() => Ok(Does::FollowUp),
+                Act::EditDraft => Err(String::new()),
+                _ => Err(format!(
+                    "it was sent to {} already",
+                    escape(sent.to.as_bytes())
+                )),
+            },
+            Decided::Asked(root) => match action {
+                Act::CommentDecision if yours.is_some_and(|yours| yours.posted) => Ok(Does::Reply),
+                Act::EditDraft if yours.is_some_and(|yours| !yours.posted) => Ok(Does::EditDraft),
+                Act::EditDraft => Err(String::new()),
+                Act::CommentDecision if yours.is_some() => {
+                    Err(edits("it's your draft, not posted yet", "it"))
+                }
+                Act::UndoDecision => self.taking_back(root).map(|()| Does::Undo),
+                // A draft to yourself, of one made before the review was
+                // known to be yours.
+                Act::FixWithAgent
+                    if self.reviewing.yours()
+                        && wrote(Written::Ask)
+                        && !yours.is_some_and(|yours| yours.posted) =>
+                {
+                    self.cant_fix().map_or(Ok(Does::MakeFix), Err)
+                }
+                _ => Err(decided("its author is asked", root)),
+            },
+        }
+    }
+
+    /// Does `does` to `decision`, as [`App::does`] said it does.
+    fn act_on(&mut self, decision: &Decision, does: Does) {
+        let yours = decision.yours.clone();
+        let words = yours
+            .as_ref()
+            .map_or(String::new(), |yours| yours.text.clone());
+        let root = match &decision.state {
+            Decided::Fixing(root, _) | Decided::Asked(root) => Some(root.clone()),
+            Decided::Open | Decided::Accepted => None,
+        };
+        let root = (yours.as_ref().map(|yours| yours.root.clone())).or(root);
+        let edit = || {
+            let id = yours.as_ref().and_then(|yours| yours.id.clone());
+            match (id, &root) {
+                (Some(id), _) => Some(Edits::Comment {
+                    id,
+                    was: words.clone(),
+                }),
+                (None, Some(root)) => Some(Edits::Reply(root.clone())),
+                (None, None) => None,
+            }
+        };
+        let saves = "enter saves your edit · esc keeps it as it was".to_owned();
+        let sends = (self.page_key(Act::SendFixes))
+            .map_or(String::new(), |key| format!(" · {key} sends it"));
+        match does {
+            Does::Accept => {
+                self.accept(decision);
+                self.next_open();
+            }
+            Does::Undo => match &decision.state {
+                Decided::Accepted => self.accept(decision),
+                Decided::Fixing(root, _) | Decided::Asked(root) => {
+                    let what = match yours.as_ref().map(|yours| yours.kind) {
+                        Some(Written::Ask) => "your question removed",
+                        Some(Written::Suggest) => "your suggestion removed",
+                        _ => "your fix removed",
+                    };
+                    self.take_back(root, what);
+                }
+                Decided::Open => {}
+            },
+            Does::RemoveComment => {
+                if let Some(root) = root {
+                    let op = Op::Rm(Target::Id(root));
+                    self.write_comments(vec![op], "your comment removed").ok();
+                }
+            }
+            Does::RemoveFollowUp => {
+                let waiting = yours.map_or_else(Vec::new, |yours| yours.waiting);
+                if let Some(last) = waiting.last() {
+                    let op = Op::Rm(Target::Id(last.clone()));
+                    let removed = self.write_comments(vec![op], "your follow-up removed");
+                    // None waits any more: it's as it was handed over.
+                    if removed.is_ok() && waiting.len() == 1 {
+                        let keep = self.grouping.follow_up(decision, None);
+                        self.keep_decision(keep);
+                    }
+                }
+            }
+            Does::MakeFix => self.make_fix(decision),
+            Does::EditFix => {
+                let edits = edit();
+                let does = match &edits {
+                    Some(Edits::Reply(_)) => "enter adds your words to the fix · esc cancels",
+                    _ => saves.as_str(),
+                };
+                let does = does.to_owned();
+                self.write_decision(Made::Fix, (&words, edits), does);
+            }
+            Does::FollowUp => {
+                let edits = root.map(Edits::Reply);
+                let does = format!("enter adds it to the fix as a follow-up{sends} · esc cancels");
+                self.write_decision(Made::Fix, ("", edits), does);
+            }
+            Does::EditDraft => {
+                let made = if yours
+                    .as_ref()
+                    .is_some_and(|yours| yours.kind == Written::Suggest)
+                {
+                    Made::Suggest
+                } else {
+                    Made::Ask
+                };
+                self.write_decision(made, (&words, edit()), saves);
+            }
+            Does::Reply => {
+                let does = "enter adds a reply to what you posted · it posts with your review · esc cancels";
+                let edits = root.map(Edits::Reply);
+                self.write_decision(Made::Ask, ("", edits), does.to_owned());
+            }
+            Does::EditComment => self.write_decision(Made::Note, (&words, edit()), saves),
+            Does::Fix => self.write_new(Made::Fix, ""),
+            Does::Suggest => self.write_new(Made::Suggest, ""),
+            Does::Ask => self.write_new(Made::Ask, &decision.asks()),
+            Does::Comment => self.write_new(Made::Note, ""),
+            Does::Question => self.write_new(Made::Question, ""),
+        }
+    }
+
+    /// Why `f` can't fix a decision on the user's own review, in a few
+    /// words for its pane, where that's that its head isn't checked out.
+    fn fix_needs(&self) -> Option<String> {
+        self.reviewing.yours().then_some(())?;
+        self.cant_fix()?;
+        let checkout =
+            (self.checkout()).filter(|checkout| self.head.as_ref() != Some(&checkout.head))?;
+        let label = escape(checkout.label.as_bytes());
+        let of = self.head.clone().map(|head| [head, checkout.head.clone()]);
+        let relation = (self.relation.as_ref())
+            .and_then(|(was, relation)| relation.filter(|_| Some(was) == of.as_ref()));
+        Some(match relation {
+            Some(Relation::Behind) => format!("needs {label}'s head: pull first"),
+            Some(Relation::Ahead) => match self.key_for(false, Act::ReviewPull) {
+                Some(key) => format!("needs {label}'s head: push, or {key} updates"),
+                None => format!("needs {label}'s head: push first"),
+            },
+            Some(Relation::Elsewhere) | None => format!("needs {label}'s head checked out"),
+        })
     }
 
     /// The key that asks the author, if they can be.
@@ -1099,8 +1449,8 @@ impl App {
         }
         if !self.agent_found && !self.listeners.any {
             return Some(format!(
-                "{} isn't on PATH, so no agent can fix it (see docs/plugins.md)",
-                agent::PROGRAM
+                "{}, so no agent can fix it (see docs/plugins.md)",
+                agent::missing()
             ));
         }
         let Some(checkout) = self.checkout() else {
@@ -1253,6 +1603,9 @@ impl App {
         if !review {
             return Some("these are your own changes: there's no author to ask".to_owned());
         }
+        if self.reviewing.yours() {
+            return Some("this review is yours: there's no other author to ask".to_owned());
+        }
         let none = self.comments.is_none();
         none.then(|| "there's no comments file to ask in".to_owned())
     }
@@ -1319,10 +1672,13 @@ impl App {
         vec![step("enter", says)]
     }
 
-    /// Who a fix goes to.
+    /// Who a fix goes to: the session that listens, else the agent that
+    /// starts on it. Where several listen, the one picked as it's sent.
     fn whom(&self) -> String {
-        let session = self.hands_to();
-        session.unwrap_or_else(|| "your agent".to_owned())
+        self.hands_to_one().unwrap_or_else(|| {
+            (self.asking.default_agent())
+                .map_or_else(|| "your agent".to_owned(), |agent| escape(agent.as_bytes()))
+        })
     }
 
     /// `enter` once nothing's left to decide: does what's next.
@@ -1478,56 +1834,91 @@ impl App {
                 _ => {}
             };
         };
-        match (action, &decision.state) {
-            (Act::UndoDecision, Decided::Open) => self.message("it isn't decided yet"),
-            (Act::AcceptDecision | Act::UndoDecision, Decided::Accepted) => {
-                self.accept(&decision);
-            }
-            (Act::FixWithAgent | Act::UndoDecision, Decided::Fixing(_, Some(sent))) => {
-                let to = escape(sent.to.as_bytes());
-                self.message(format!("it was sent to {to} already"));
-            }
-            (Act::FixWithAgent | Act::UndoDecision, Decided::Fixing(root, None))
-            | (Act::CommentDecision | Act::SuggestFix | Act::UndoDecision, Decided::Asked(root)) => {
-                let root = root.clone();
-                self.take_back(&root);
-            }
-            (Act::AcceptDecision, _) => {
-                self.accept(&decision);
-                self.next_open();
-            }
-            (Act::FixWithAgent, _) => match self.cant_fix() {
-                Some(why) => self.message(why),
-                // The agent says no more of what to do than the decision does.
-                None => self.write_decision(Made::Fix, ""),
-            },
-            (Act::CommentDecision, _) if self.cant_ask().is_none() => {
-                self.write_decision(Made::Ask, &decision.asks());
-            }
-            (Act::CommentDecision, _) => match self.cant_note() {
-                Some(why) => self.message(why),
-                None => self.write_decision(Made::Note, ""),
-            },
-            (Act::AskAboutDecision, _) => match self.cant_question() {
-                Some(why) => self.message(why),
-                None => self.write_decision(Made::Question, ""),
-            },
-            (Act::SuggestFix, _) => match self.cant_suggest() {
-                Some(why) => self.message(why),
-                None => self.write_decision(Made::Suggest, ""),
-            },
-            _ => {}
+        match self.does(&decision, action) {
+            Ok(does) => self.act_on(&decision, does),
+            Err(why) if !why.is_empty() => self.message(why),
+            Err(_) => {}
         }
         // For the next key, which may come before a frame does.
         self.sync_deciding();
     }
 
-    /// Opens the box under the decision selected, holding `text`.
-    fn write_decision(&mut self, made: Made, text: &str) {
+    /// Opens the box under the decision selected, holding `text`, which
+    /// starts a thread `made` for that, or changes what `edits` says, as
+    /// `does` says.
+    fn write_decision(&mut self, made: Made, text: (&str, Option<Edits>), does: String) {
         if let Some(overview) = &mut self.overview {
-            overview.page().write(made, text);
+            overview.page().write(made, text, does);
         }
         self.message = None;
+    }
+
+    /// [`App::write_decision`] of a thread to start, saying what `enter`
+    /// makes of it.
+    fn write_new(&mut self, made: Made, text: &str) {
+        let sends = (self.page_key(Act::SendFixes))
+            .map_or(String::new(), |key| format!(" · {key} sends it"));
+        let does = match made {
+            Made::Fix => format!("enter makes it a fix for {}{sends}", self.whom()),
+            Made::Ask => "enter drafts it to the author · it posts with your review".to_owned(),
+            Made::Suggest => {
+                "enter drafts it, and your agent writes the change · it posts with your review"
+                    .to_owned()
+            }
+            Made::Note => match self.fixes_note() {
+                Some(fixes) => format!("enter keeps it as a comment · {fixes}"),
+                None => "enter keeps it as a comment".to_owned(),
+            },
+            Made::Question => "enter asks it, and it edits nothing".to_owned(),
+        };
+        self.write_decision(made, (text, None), format!("{does} · esc cancels"));
+    }
+
+    /// The key that makes the user's comment on a decision its fix, `f makes
+    /// it a fix for claude`; `None` where nothing can be fixed.
+    fn fixes_note(&self) -> Option<String> {
+        self.cant_fix().is_none().then_some(())?;
+        let key = self.page_key(Act::FixWithAgent)?;
+        Some(format!("{key} makes it a fix for {}", self.whom()))
+    }
+
+    /// `f` on a decision with a comment of the user's, or on their own
+    /// review a draft of theirs: it becomes its fix, their words as they
+    /// are, which waits to be sent as one written in the box does.
+    fn make_fix(&mut self, decision: &Decision) {
+        let keep = match self.grouping.make_fix(decision, self.comments.as_ref()) {
+            Ok(keep) => keep,
+            Err(why) => return self.message(why),
+        };
+        if let Some(overview) = &mut self.overview {
+            overview.deciding.push((decision.id.clone(), Made::Fix));
+        }
+        self.next_open();
+        let sends =
+            (self.page_key(Act::SendFixes)).map_or(String::new(), |key| format!(" · {key} sends"));
+        let whom = self.whom();
+        let what = match decision.yours.as_ref().map(|yours| yours.kind) {
+            Some(Written::Ask) => "question",
+            _ => "comment",
+        };
+        self.message(format!("your {what} goes to {whom} as the fix{sends}"));
+        self.keep_decision(keep);
+    }
+
+    /// Whether the page has a decision selected with something of the
+    /// user's to edit, which `edit_draft` edits there; else it's `edit`.
+    pub(super) fn edits_decision(&mut self) -> bool {
+        let Some(overview) = self.overview.as_mut() else {
+            return false;
+        };
+        let page = overview.page();
+        let id = (page.decision())
+            .filter(|_| page.decides() && !page.on_gone())
+            .map(|of| of.id.clone());
+        let sheet = overview.sheet.as_ref();
+        let decision = (sheet.zip(id))
+            .and_then(|(sheet, id)| sheet.decisions.iter().find(|of| of.id == id).cloned());
+        decision.is_some_and(|of| self.does(&of, Act::EditDraft).is_ok())
     }
 
     /// Whether the box of a decision has the keys.
@@ -1542,10 +1933,10 @@ impl App {
         let page = self.overview.as_mut()?.page();
         match input {
             Input::Key(Key::Enter, Mods::NONE) => self.decision_written(),
-            Input::Key(Key::Esc, _) => {
-                page.stop_writing();
-                self.message("nothing decided");
-            }
+            Input::Key(Key::Esc, _) => match page.stop_writing() {
+                Some(Writing { edits: Some(_), .. }) => self.message("kept as it was"),
+                _ => self.message("nothing decided"),
+            },
             Input::Key(Key::Char('c'), mods) if mods.contains(Mods::CTRL) => {
                 page.stop_writing();
                 return Some(Action::Quit);
@@ -1567,17 +1958,19 @@ impl App {
     /// decision's code. Empty, the box stays open but for a fix of one the
     /// agent says what to do of.
     fn decision_written(&mut self) {
-        let made = self
-            .overview
-            .as_mut()
-            .and_then(|o| Some(o.page().writing()?.made));
-        // What's checked out may have changed as the user wrote.
+        let made = (self.overview.as_mut()).and_then(|o| {
+            let writing = o.page().writing()?;
+            Some((writing.made, writing.edits.is_some()))
+        });
+        // What's checked out may have changed as the user wrote. What's
+        // there to edit stays the user's to edit.
         let cant = match made {
-            Some(Made::Fix) => self.cant_fix(),
-            Some(Made::Ask) => self.cant_ask(),
-            Some(Made::Suggest) => self.cant_suggest(),
-            Some(Made::Note) => self.cant_note(),
-            Some(Made::Question) => self.cant_question(),
+            Some((_, true)) => None,
+            Some((Made::Fix, _)) => self.cant_fix(),
+            Some((Made::Ask, _)) => self.cant_ask(),
+            Some((Made::Suggest, _)) => self.cant_suggest(),
+            Some((Made::Note, _)) => self.cant_note(),
+            Some((Made::Question, _)) => self.cant_question(),
             None => return,
         };
         if let Some(why) = cant {
@@ -1591,7 +1984,14 @@ impl App {
             self.message("that changed just now: look at it again");
             return;
         }
-        let Some(Writing { id, made, text }) = overview.page().stop_writing() else {
+        let Some(Writing {
+            id,
+            made,
+            text,
+            does,
+            edits,
+        }) = overview.page().stop_writing()
+        else {
             return;
         };
         let sheet = overview.sheet.as_ref();
@@ -1600,21 +2000,16 @@ impl App {
             self.message("it isn't there to decide any more; nothing decided");
             return;
         };
-        let empty = match made {
-            _ if !text.text().trim().is_empty() => None,
-            Made::Fix if decision.needs == Needs::You => {
-                Some("only you can say what to do of this one: write it, or esc to leave it")
-            }
-            Made::Fix => None,
-            Made::Ask | Made::Question => {
-                Some("nothing to ask: write the question, or esc to leave it")
-            }
-            Made::Suggest => Some("say what should change, or esc to leave it"),
-            Made::Note => Some("nothing to note: write it, or esc to leave it"),
-        };
-        if let Some(why) = empty {
-            overview.page().write(made, text.text());
-            self.message(why);
+        if let Some(edits) = edits {
+            self.decision_edited(&decision, made, (text.text().to_owned(), edits, does));
+            self.sync_deciding();
+            return;
+        }
+        // Empty, the box is nothing, but for a fix of one the agent says
+        // what to do of: its words alone.
+        let empty = text.text().trim().is_empty();
+        if empty && !(made == Made::Fix && decision.needs == Needs::Fix) {
+            self.message("nothing written; nothing kept");
             return;
         }
         self.raise(&decision, made, text.text());
@@ -1659,7 +2054,12 @@ impl App {
             Err(why) => return self.message(why),
         };
         match made {
-            Made::Note => self.message("noted on its code, kept local: it's still to decide"),
+            Made::Note => {
+                let then = self
+                    .fixes_note()
+                    .map_or(String::new(), |fixes| format!(" · {fixes}"));
+                self.message(format!("comment kept{then}"));
+            }
             Made::Question => {}
             Made::Fix | Made::Ask | Made::Suggest => {
                 if let Some(overview) = &mut self.overview {
@@ -1673,14 +2073,22 @@ impl App {
 
     /// Takes back the thread that a decision became, unless it's posted or
     /// someone answered in it.
-    fn take_back(&mut self, root: &str) {
-        let Some(comments) = &self.comments else {
-            return;
-        };
+    fn take_back(&mut self, root: &str, note: &str) {
+        match self.taking_back(root) {
+            Ok(()) => {
+                let op = Op::Rm(Target::Id(root.to_owned()));
+                self.write_comments(vec![op], note).ok();
+            }
+            Err(why) => self.message(why),
+        }
+    }
+
+    /// `Err` with why the thread with first comment `root`, that a decision
+    /// became, can't be taken back: it's posted, or someone answered in it.
+    fn taking_back(&self, root: &str) -> Result<(), String> {
+        let comments = self.comments.as_ref().ok_or("there's no comments file")?;
         let thread = comments.thread(root);
-        let Some(first) = thread.first() else {
-            return self.message("it's being started");
-        };
+        let first = thread.first().ok_or("it's being started")?;
         // A fix may start with the user's words as its one reply.
         let started = match &thread[1..] {
             [] => true,
@@ -1689,13 +2097,116 @@ impl App {
         };
         let unposted = thread.iter().all(|of| of.reference.is_none());
         if started && unposted {
-            let op = Op::Rm(Target::Id(root.to_owned()));
-            self.write_comments(vec![op], "taken back").ok();
+            Ok(())
         } else if thread.len() == 1 {
-            self.message("it's posted already: answer it in its thread");
+            Err("it's posted already: answer it in its thread".to_owned())
         } else {
-            self.message("it was answered: resolve it in its thread");
+            Err("it was answered: resolve it in its thread".to_owned())
         }
+    }
+
+    /// `enter` in a box that changes what the user wrote on `decision`, of
+    /// a thread `made` for that: what `edits` says becomes `text`, through
+    /// the comments file's write. A follow-up to a fix that was handed over
+    /// waits to be handed over again, and opens its thread again if it was
+    /// resolved. An edit left empty removes what it edits, as `u` does; a
+    /// reply left empty is nothing. Where nothing could be written, the box
+    /// stays open as it was.
+    fn decision_edited(
+        &mut self,
+        decision: &Decision,
+        made: Made,
+        (text, edits, does): (String, Edits, String),
+    ) {
+        let words = text.trim().to_owned();
+        let reopen = |app: &mut Self, why: Option<&str>| {
+            if let Some(overview) = &mut app.overview {
+                overview
+                    .page()
+                    .write(made, (&text, Some(edits.clone())), does.clone());
+            }
+            if let Some(why) = why {
+                app.message(why);
+            }
+        };
+        let yours = decision.yours.as_ref();
+        let follows_up = made == Made::Fix
+            && (matches!(decision.state, Decided::Fixing(_, Some(_)))
+                || yours.is_some_and(|yours| !yours.waiting.is_empty()));
+        let (op, note) = match &edits {
+            Edits::Comment { .. } if words.is_empty() => {
+                return match self.does(decision, Act::UndoDecision) {
+                    Ok(does) => self.act_on(decision, does),
+                    Err(why) => reopen(self, Some(&why)),
+                };
+            }
+            Edits::Reply(_) if words.is_empty() => {
+                return self.message("nothing written; nothing kept");
+            }
+            Edits::Comment { was, .. } if was.trim() == words => {
+                return self.message("nothing changed; nothing saved");
+            }
+            Edits::Comment { id, .. } => {
+                let change = Change {
+                    text: Some(words),
+                    ..Change::default()
+                };
+                let target = Target::Id(id.clone());
+                let op = Op::Set {
+                    target,
+                    change: Box::new(change),
+                };
+                (op, "your edit is saved".to_owned())
+            }
+            Edits::Reply(root) => {
+                // A fix's thread is the user's agent's, never posted.
+                let local = made == Made::Fix;
+                let reply = Comment {
+                    text: words,
+                    local_only: local,
+                    ..Comment::default()
+                };
+                let op = Op::Add {
+                    comment: Box::new(reply),
+                    reply_to: Some(Target::Id(root.clone())),
+                };
+                let sends = self.page_key(Act::SendFixes);
+                let note = match (local, sends) {
+                    (true, Some(key)) if follows_up => {
+                        format!("follow-up added · {key} sends it to {}", self.whom())
+                    }
+                    (true, _) => "your words are added to the fix".to_owned(),
+                    (false, _) => "reply saved · it posts with your review".to_owned(),
+                };
+                (op, note)
+            }
+        };
+        let mut ops = vec![op];
+        // What's resolved isn't handed over: a follow-up opens it again.
+        let resolved = follows_up && yours.is_some_and(|yours| yours.resolved);
+        if let (true, Edits::Reply(root)) = (resolved, &edits) {
+            ops.push(Op::Set {
+                target: Target::Id(root.clone()),
+                change: Box::new(Change {
+                    resolved: Some(false),
+                    ..Change::default()
+                }),
+            });
+        }
+        let note = if resolved {
+            format!("{note} · its thread is open again")
+        } else {
+            note
+        };
+        let Ok(ids) = self.write_comments(ops, &note) else {
+            return reopen(self, None);
+        };
+        let added = ids.into_iter().next().flatten();
+        if let Some(added) = added.filter(|_| follows_up) {
+            let keep = self.grouping.follow_up(decision, Some(&added));
+            self.keep_decision(keep);
+        }
+        self.dirty = true;
     }
 
     fn keep_decision(&mut self, keep: Option<Deciding>) {

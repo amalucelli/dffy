@@ -2,7 +2,7 @@
 
 Plugins and features marked experimental can still change between releases.
 
-## Unreleased
+## 0.8.0 (2026-12-16)
 
 ### Added
 

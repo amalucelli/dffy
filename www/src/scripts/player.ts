@@ -6,6 +6,7 @@ import type { Frame, Scene } from '../lib/mock';
 
 const scenes = new Map<string, Promise<Scene>>();
 const phone = matchMedia('(max-width: 640px)');
+const still = matchMedia('(prefers-reduced-motion: reduce)');
 
 const html = (frame: Frame) => linesHtml(frame.lines);
 
@@ -93,11 +94,21 @@ export function mount(root: HTMLElement) {
       return frames[0];
     };
     // Only the visible variant is redrawn; the other catches up on a resize.
-    if (phone.matches) small.innerHTML = html(pickPhone());
-    else wide.innerHTML = html(data!.wide.frames[i]);
+    const pre = phone.matches ? small : wide;
+    // A copy of the old frame fades out over the new one, so the cells that
+    // stay the same don't flicker.
+    if (!still.matches) {
+      pre.parentElement!.querySelectorAll('.ghost').forEach((g) => g.remove());
+      const ghost = pre.cloneNode(true) as HTMLElement;
+      ghost.classList.add('ghost');
+      ghost.addEventListener('animationend', () => ghost.remove());
+      pre.after(ghost);
+    }
+    pre.innerHTML = html(phone.matches ? pickPhone() : data!.wide.frames[i]);
     root.dataset.drawn = phone.matches ? 'phone' : 'wide';
     mark();
-    live.textContent = data!.wide.frames[i].caption;
+    // Playing by itself, the scene would announce a caption every few seconds.
+    if (!root.hasAttribute('data-playing')) live.textContent = data!.wide.frames[i].caption;
     if (key) {
       keycast.textContent = key;
       keycast.classList.add('on');
@@ -120,6 +131,33 @@ export function mount(root: HTMLElement) {
       },
       { rootMargin: '600px' },
     ).observe(root);
+  }
+
+  // The ring's animation is the clock: each lap moves to the next frame, and
+  // it only runs while playing and in view. Playing starts on its own except
+  // under reduced motion; a step, the next button or a key pauses it, and a
+  // click on the screen, which only focuses or enlarges it, doesn't.
+  const play = root.querySelector<HTMLButtonElement>('.controls .play');
+  if (play) {
+    const playing = (on: boolean) => {
+      root.toggleAttribute('data-playing', on);
+      play.setAttribute('aria-label', on ? 'Pause' : 'Play');
+    };
+    play.querySelector('.lap')!.addEventListener('animationiteration', () => {
+      const to = (index + 1) % count;
+      show(to, to ? buttons[to].textContent!.trim() : undefined);
+    });
+    play.addEventListener('click', () => playing(!root.hasAttribute('data-playing')));
+    play.parentElement!.addEventListener(
+      'click',
+      (e) => {
+        if (!play.contains(e.target as Node)) playing(false);
+      },
+      { capture: true },
+    );
+    win.addEventListener('keydown', () => playing(false), { capture: true });
+    new IntersectionObserver(([entry]) => root.toggleAttribute('data-inview', entry.isIntersecting)).observe(root);
+    playing(!still.matches);
   }
 
   mark();

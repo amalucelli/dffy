@@ -86,6 +86,14 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
   {
     steps !== 'none' && frames.length > 1 && (
       <figcaption class="controls">
+        <button type="button" class="play" aria-label="Play">
+          <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+            <circle class="track" cx="16" cy="16" r="13" />
+            <circle class="lap" cx="16" cy="16" r="13" pathLength="1" transform="rotate(-90 16 16)" />
+            <path class="pause" d="M13 11.5v9M19 11.5v9" />
+            <path class="resume" d="M13.5 11v10l8-5z" />
+          </svg>
+        </button>
         <ol class="steps" aria-label="Steps">
           {frames.map((frame, i) => (
             <li>
@@ -214,11 +222,15 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
   .window:focus-visible {
     box-shadow: 0 0 0 2px #6a6680;
   }
+  /* A grid, so the fading copy of the last frame stacks on the current one. */
   .screen {
+    display: grid;
     container-type: inline-size;
     padding: 8px 10px;
   }
   .screen pre {
+    grid-area: 1 / 1;
+    min-width: 0;
     overflow: hidden;
     height: calc(var(--rows) * 1.32em);
     padding: 0;
@@ -231,6 +243,16 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
     font-weight: 400;
     font-variant-ligatures: none;
     user-select: text;
+  }
+  .screen :global(.ghost) {
+    pointer-events: none;
+    user-select: none;
+    animation: fade-out 0.3s var(--ease) forwards;
+  }
+  @keyframes fade-out {
+    to {
+      opacity: 0;
+    }
   }
   .screen :global(.l) {
     display: block;
@@ -250,7 +272,7 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
       display: none;
     }
     .phone {
-      display: block;
+      display: grid;
     }
   }
   .keycast {
@@ -283,6 +305,61 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
     border: 1px solid var(--line);
     border-radius: 12px;
     background: var(--bg-raised);
+  }
+  .play {
+    display: grid;
+    flex: none;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    cursor: pointer;
+    transition: color 0.15s;
+  }
+  .play:hover {
+    color: var(--text);
+  }
+  .play circle {
+    fill: none;
+    stroke-width: 2.5;
+  }
+  .play .track {
+    stroke: var(--line-strong);
+  }
+  .play .lap {
+    stroke: var(--green);
+    stroke-linecap: round;
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: play-lap 3s linear infinite paused;
+  }
+  .term[data-playing][data-inview] .play .lap {
+    animation-play-state: running;
+  }
+  /* Pausing empties the ring, so playing again waits a whole lap. */
+  .term:not([data-playing]) .play .lap {
+    animation: none;
+  }
+  @keyframes play-lap {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  .play .pause {
+    stroke: currentColor;
+    stroke-width: 2.4;
+    stroke-linecap: round;
+  }
+  .play .resume {
+    fill: currentColor;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+  }
+  .term:not([data-playing]) .play .pause,
+  .term[data-playing] .play .resume {
+    display: none;
   }
   .steps {
     display: flex;

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="dffy">
+  <!-- The logo for tabs and search results. The shape touches every edge because
+       search engines crop the icon to a circle on white, where a margin shows. -->
+  <defs>
+    <clipPath id="squircle"><path d="M171 0H341C467 0 512 45 512 171V341C512 467 467 512 341 512H171C45 512 0 467 0 341V171C0 45 45 0 171 0Z"/></clipPath>
+    <clipPath id="old-side"><rect width="256" height="512"/></clipPath>
+    <clipPath id="new-side"><rect x="256" width="256" height="512"/></clipPath>
+    <linearGradient id="old-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e8685f"/>
+      <stop offset="1" stop-color="#b93439"/>
+    </linearGradient>
+    <linearGradient id="new-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4fbf78"/>
+      <stop offset="1" stop-color="#218a4e"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect width="256" height="512" fill="url(#old-fill)"/>
+    <rect x="256" width="256" height="512" fill="url(#new-fill)"/>
+    <g fill="none" stroke="#161616" stroke-width="48" stroke-linecap="round">
+      <path d="M124 262C164 356 348 356 388 262" clip-path="url(#old-side)"/>
+      <path d="M142 186H204"/>
+      <g clip-path="url(#new-side)">
+        <path d="M124 284C164 378 348 378 388 284"/>
+        <path d="M338 150V222M302 186H374"/>
+      </g>
+    </g>
+  </g>
+</svg>

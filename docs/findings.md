@@ -8,7 +8,9 @@ dffy findings main..                     # in other revisions
 dffy findings apply --as claude          # add some, read as JSON from stdin
 ```
 
-The revisions go last, after `apply --as <name>` too, but for [paths](#what-was-checked). `--json` prints findings as `apply` reads them.
+Findings are experimental: they can still change between releases.
+
+Put the revisions after the options, as in `dffy findings apply --as claude main..`. Only [paths](#what-was-checked) go after them. `--json` prints findings as `apply` reads them.
 
 Any review can give what it found. Ask your agent to run the one you like and put the result in dffy: `dffy agents show` tells it how ([agents.md](agents.md)). An agent without a shell uses [the MCP server](mcp.md#add_findings). To have dffy ask an agent itself, press `C` on the overview.
 

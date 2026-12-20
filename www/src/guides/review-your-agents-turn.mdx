@@ -36,6 +36,14 @@ When the change is a big one, start with what it is. <kbd>`</kbd> asks the sessi
 
 <Terminal scene="walkthrough" title="dffy --watch" steps="under" />
 
+## Have it checked
+
+<kbd>C</kbd> on the overview lists what to look for: what's wrong, unsafe, slow, untested or could be simpler. <kbd>enter</kbd> has an agent read the change and report, and it changes nothing. It also says what of your request isn't done. <kbd>s</kbd> hands the check to your session instead, which can run the tests.
+
+Each problem is in the list, with its code beside it. <kbd>f</kbd> then <kbd>enter</kbd> has it fixed, <kbd>a</kbd> accepts it as it is, and <kbd>S</kbd> sends the fixes to your session. It makes a problem happen before it fixes it, with a failing test where there are tests, and changes nothing when it can't.
+
+<Terminal scene="checking" title="dffy --watch" steps="under" />
+
 ## Comment on what should change
 
 <kbd>c</kbd> on a line leaves a comment. Select lines first to comment on all of them. Say what should change and why, as you would to a colleague: the agent reads the lines, the change near them and your words.

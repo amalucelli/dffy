@@ -29,7 +29,6 @@ After upgrading, run `claude plugin update dffy@dffy` and `dffy agents setup`, t
 ### Changed
 
 - `y` on the overview copies the walkthrough as Markdown, or the map when there's none.
-
 - Files marked viewed stay so until their code changes, also after closing dffy.
 - Places marked as looked at in 0.8.0 start unmarked.
 - `f` then `enter` on a decision has it fixed without typing anything.

@@ -14,13 +14,13 @@ import { vendors, type Vendor } from '../lib/vendors';
 const others: { icon: Vendor; how: string; href: string }[] = [
   { icon: 'pi', how: 'dffy agents setup installs the skill, and dffy-agent asks it on a thread.', href: '/docs/agents/' },
   { icon: 'amp', how: 'dffy agents setup installs the skill it reads.', href: '/docs/agents/' },
-  { icon: 'mcp', how: 'dffy mcp, for an agent without a shell: the same reads, replies and walkthroughs, as tools.', href: '/docs/mcp/' },
+  { icon: 'mcp', how: 'dffy mcp, for an agent without a shell: the same reads, replies, walkthroughs and findings, as tools.', href: '/docs/mcp/' },
 ];
 const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text: string; href: string }[] = [
   { name: 'dffy-render-markdown', kind: 'Renderer', glyph: 'M↓', text: 'Shows a Markdown file rendered, and diffs it block by block.', href: '/docs/plugins/#renderer-plugins' },
   { name: 'dffy-render-mermaid', kind: 'Renderer', glyph: '◇→', text: 'Draws Mermaid flowcharts and sequence diagrams in the terminal, in Markdown too.', href: '/docs/plugins/#the-mermaid-plugin' },
   { name: 'dffy-review-github', kind: 'Review', icon: 'github', text: 'dffy pr: a pull request with its threads, CI on the overview, and P to post.', href: '/docs/review-github/' },
-  { name: 'dffy-agent', kind: 'Agent', glyph: '✻', text: 'Runs Claude Code, Codex or Pi to answer a thread, fix it, explain a change or list decisions.', href: '/docs/plugins/' },
+  { name: 'dffy-agent', kind: 'Agent', glyph: '✻', text: 'Runs Claude Code, Codex or Pi to answer a thread, fix it, or explain a change and check it.', href: '/docs/plugins/' },
 ];
 ---
 
@@ -77,6 +77,19 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
       </div>
     </dl>
     <a class="more" href="/docs/walkthrough/">Walkthroughs →</a>
+  </div>
+  </section>
+
+  <section class="panel reveal" aria-labelledby="checking-title">
+  <div class="viewer page">
+    <p class="kicker">Is it right?</p>
+    <h2 id="checking-title">Then check it, and fix what's wrong</h2>
+    <p class="sub">
+      <kbd>C</kbd> has your coding agent look for what's wrong, unsafe, slow or untested, and for anything you asked for
+      that's missing. <kbd>f</kbd> has a problem fixed, and your agent makes it happen first, so you know it was real.
+    </p>
+    <Terminal scene="checking" title="dffy --watch" />
+    <a class="more" href="/docs/viewer/#checking-a-change">Checking a change →</a>
   </div>
   </section>
 

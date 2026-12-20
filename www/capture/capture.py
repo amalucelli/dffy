@@ -699,7 +699,7 @@ def fix_plans(r: Run) -> None:
     fixture.plans_fix(r.repo)
     thread = next(c for c in r.threads() if "misspelled" in str(c.get("text")))
     text = (
-        "Fixed, with a test. A file with `limt` for `limit` was taken before. Now `check` refuses a plan "
+        "Fixed, with a test. A file with `limits` for `limit` was taken before. Now `check` refuses a plan "
         "without a limit, so the plans from before stay and the log says why."
     )
     r.apply([{"op": "add", "comment": {"in_reply_to": thread["id"], "text": text}}], author="claude")
@@ -735,7 +735,7 @@ SCENES: dict[str, Scene] = {
                       "Telling customers apart"),
                 Frame("n reads on, into the part's next file.", "n", "caller.go"),
                 # The status bar would go on naming the file that n went to.
-                Do(lambda r: r.viewer.gone("next file") if r.viewer else None),
+                Do(lambda r: r.viewer.gone("now in") if r.viewer else None),
                 Frame("f goes to the next. Lines this part isn't about stay folded, and x shows them.", "f",
                       "func (b *Book) Find"),
                 Frame("Once you've seen all of the part, n says so.", "n", "that's all of it", again=True),
@@ -753,15 +753,20 @@ SCENES: dict[str, Scene] = {
             "checking",
             lambda r: ["--watch"],
             lambda v: [
-                Press((":", *("j",) * 7, "a", "g", "C"), "check the change for"),
-                Frame("start"),
-                Frame("enter", "enter", "3 problems", timeout=30),
-                Frame("j", "j", "The server takes it", again=True),
-                Frame("f", "f", "what should change?"),
-                Frame("enter", "enter", "2 problems"),
+                # With the check that dffy suggests turned down, the list opens on everything.
+                Press((":", *("j",) * 7, "a", "g", "j", "C"), "files for everything"),
+                Frame("C lists what to look for in the change."),
+                Frame("enter has your agent look for all of it. It reports what it finds, and changes nothing.", "enter",
+                      "3 problems", timeout=30),
+                Frame("Each problem says what happens because of it, and how it was found.", "j",
+                      "The server takes it", again=True),
+                Frame("f has it fixed. Say how, or leave the box empty.", "f", "what should change?"),
+                Frame("enter keeps the fix, and S sends it. The next problem shows.", "enter", "2 problems"),
                 Press(("S",)),
                 Do(fix_plans),
-                Frame("k", "k", "Fixed, with a test", again=True),
+                Frame("Once it's fixed the list says so, and whether a test shows it.", "j", "fixed, with a test"),
+                Press(("enter",), "plan.go"),
+                Frame("m goes to its thread: your agent's reply, with the fix under it.", "m", "Fixed, with a test"),
             ],
             setup=ask_for_plans,
             tree="plans",

@@ -52,7 +52,7 @@ func TestABadEditKeepsTheOldPlans(t *testing.T) {
 
 func TestAPlanNeedsALimit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plans.json")
-	write(t, path, `{"plans": {"free": {"limt": 100}}}`)
+	write(t, path, `{"plans": {"free": {"limits": 100}}}`)
 	if _, err := Open(path); err == nil {
 		t.Fatal("took a plan without a limit")
 	}

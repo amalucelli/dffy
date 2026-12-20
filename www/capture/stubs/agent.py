@@ -147,18 +147,21 @@ PAGES: list[dict[str, object]] = [
     },
 ]
 
-# What a check of the plans change finds, `lines` as in PAGES. Each is so: a
-# test shows it, or reading the code does.
+# What a check of the plans change finds, `lines` as in PAGES. Each is true of
+# the code there, and found by reading it, as a check that dffy asks for runs
+# nothing.
 FINDINGS: list[dict[str, object]] = [
     {
         "path": "plan/plan.go",
-        "lines": ("func (f file) check() error {", 11),
+        # The thread keeps its place only while two lines on each side of these
+        # stay as they are, which plans-fix/ leaves alone.
+        "lines": ("func (f file) check() error {", 2),
         "check": "wrong",
         "says": "A plan whose limit is misspelled turns away every customer on it.",
         "because": "The server takes it as a limit of 0. The list is read again every minute, so one typo "
         "locks those customers out while it runs, and nothing is logged.",
         "harm": "wrong",
-        "known": "ran",
+        "known": "traced",
     },
     {
         "path": "server/http.go",

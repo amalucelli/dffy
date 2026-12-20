@@ -6,7 +6,7 @@ export const groups: { title: string; glyph: string; docs: string[] }[] = [
   { title: 'Start here', glyph: '$_', docs: ['install', 'usage', 'troubleshooting'] },
   { title: 'The viewer', glyph: '▌▐', docs: ['viewer', 'keys', 'config', 'themes'] },
   { title: 'Git', glyph: '±', docs: ['git', 'watch'] },
-  { title: 'Reviewing', glyph: '¶', docs: ['walkthrough', 'comments','review-github', 'asked', 'plugins', 'plugin-protocols'] },
+  { title: 'Reviewing', glyph: '¶', docs: ['walkthrough', 'findings', 'comments', 'review-github', 'asked', 'plugins', 'plugin-protocols'] },
   { title: 'Agents and scripts', glyph: '{}', docs: ['agents', 'mcp', 'json', 'control', 'navigate'] },
   { title: 'Project', glyph: 'ms', docs: ['benchmarks'] },
   { title: 'Contributing', glyph: '◇→', docs: ['architecture', 'design'] },
@@ -25,6 +25,7 @@ export const blurbs: Record<string, string> = {
   git: "git's pager, add -p and difftool, staging, checkpoints and conflicts.",
   watch: 'Repaint as you edit, and the dffyd broker behind it.',
   walkthrough: 'A change in plain words, in parts to read in order.',
+  findings: 'Problems a review found, and how any review puts its own in dffy.',
   comments: 'The comments file, its threads, and writing to it from scripts.',
   'review-github': 'Open GitHub pull requests, review them and post.',
   asked: 'The prompts dffy keeps to show beside a change.',
@@ -41,7 +42,7 @@ export const blurbs: Record<string, string> = {
 };
 
 // Docs of features that their page or the changelog calls experimental.
-export const experimental = new Set(['walkthrough', 'comments', 'review-github', 'plugins', 'plugin-protocols']);
+export const experimental = new Set(['walkthrough', 'findings', 'comments', 'review-github', 'plugins', 'plugin-protocols']);
 
 // What each doc covers, from docs/README.md's list, for the docs index and
 // the pages' descriptions.

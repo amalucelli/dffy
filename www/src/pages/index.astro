@@ -12,26 +12,26 @@ import Base from '../layouts/Base.astro';
 import { vendors, type Vendor } from '../lib/vendors';
 
 const others: { icon: Vendor; how: string; href: string }[] = [
-  { icon: 'pi', how: 'dffy agents setup installs the skill, and dffy-agent asks it on a thread.', href: '/docs/agents/' },
-  { icon: 'amp', how: 'dffy agents setup installs the skill it reads.', href: '/docs/agents/' },
-  { icon: 'mcp', how: 'dffy mcp, for an agent without a shell: the same reads, replies, walkthroughs and findings, as tools.', href: '/docs/mcp/' },
+  { icon: 'pi', how: 'Reads diffs and answers threads, set up with dffy agents setup.', href: '/docs/agents/' },
+  { icon: 'amp', how: 'Reads diffs and answers threads, set up with dffy agents setup.', href: '/docs/agents/' },
+  { icon: 'mcp', how: 'For agents without a shell, dffy mcp serves the same as tools.', href: '/docs/mcp/' },
 ];
 const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text: string; href: string }[] = [
-  { name: 'dffy-render-markdown', kind: 'Renderer', glyph: 'M↓', text: 'Shows a Markdown file rendered, and diffs it block by block.', href: '/docs/plugins/#renderer-plugins' },
-  { name: 'dffy-render-mermaid', kind: 'Renderer', glyph: '◇→', text: 'Draws Mermaid flowcharts and sequence diagrams in the terminal, in Markdown too.', href: '/docs/plugins/#the-mermaid-plugin' },
-  { name: 'dffy-review-github', kind: 'Review', icon: 'github', text: 'dffy pr: a pull request with its threads, CI on the overview, and P to post.', href: '/docs/review-github/' },
-  { name: 'dffy-agent', kind: 'Agent', glyph: '✻', text: 'Runs Claude Code, Codex or Pi to answer a thread, fix it, or explain a change and check it.', href: '/docs/plugins/' },
+  { name: 'dffy-render-markdown', kind: 'Renderer', glyph: 'M↓', text: 'Shows Markdown files rendered, and what changed block by block.', href: '/docs/plugins/#renderer-plugins' },
+  { name: 'dffy-render-mermaid', kind: 'Renderer', glyph: '◇→', text: 'Draws Mermaid flowcharts and sequence diagrams in the terminal, inside Markdown too.', href: '/docs/plugins/#the-mermaid-plugin' },
+  { name: 'dffy-review-github', kind: 'Review', icon: 'github', text: 'dffy pr reviews a GitHub pull request, with its threads and CI. P posts your review.', href: '/docs/review-github/' },
+  { name: 'dffy-agent', kind: 'Agent', glyph: '✻', text: 'Runs Claude Code, Codex or Pi to answer a thread, fix code, or explain and check a change.', href: '/docs/plugins/' },
 ];
 ---
 
-<Base hero>
+<Base hero markdown="/index.md">
   <section class="hero">
     <div class="glow" aria-hidden="true"></div>
     <div class="page hero-inner">
       <div class="hero-text">
         <img class="logo" src="/favicon.svg" width="88" height="88" alt="" fetchpriority="high" />
         <h1>Read diffs fast.<br /><span>Review your agent's work.</span></h1>
-        <p class="lede">A fast terminal diff viewer for git, with a review loop for your coding agent.</p>
+        <p class="lede">dffy is a fast git diff viewer for the terminal, built for reviewing the code your agent writes.</p>
         <Install />
       </div>
     </div>
@@ -45,35 +45,28 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
 
   <section class="panel reveal" aria-labelledby="walkthrough-title">
   <div class="viewer page">
-    <p class="kicker">What's this?</p>
-    <h2 id="walkthrough-title">Your agent changed 6,000 lines. Start with two sentences.</h2>
+    <p class="kicker">Understand the change</p>
+    <h2 id="walkthrough-title">Your agent changed 6,000 lines. Where do you start?</h2>
     <p class="sub">
-      Press <kbd>:</kbd> for what's different now, in plain words, then the change in 3 to 7 parts, in the order to read
-      them. <kbd>enter</kbd> opens one part and folds everything else away. <kbd>n</kbd> goes on to what you haven't
-      seen, then to the next part.
+      A walkthrough sums up the change, then splits it into 3 to 7 parts to read in order. <kbd>:</kbd> shows it,
+      <kbd>enter</kbd> opens a part, <kbd>n</kbd> goes to what you haven't read.
     </p>
     <Terminal scene="walkthrough" title="dffy --watch" />
     <dl class="facts">
       <div>
         <dt>Who writes it</dt>
         <dd>
-          The agent that made the change, when you ask it to: in Claude Code, <kbd>`</kbd> asks for you. Or <kbd>R</kbd> has
-          an agent read the code and explain it.
+          The agent that made the change, since it knows why: press <kbd>`</kbd> in Claude Code. Or press <kbd>R</kbd>
+          and another agent reads the code and writes it.
         </dd>
       </div>
       <div>
-        <dt>What dffy adds</dt>
-        <dd>
-          What no part mentions, which dffy works out itself, line by line. And what it's sure of: tests removed, a new
-          host the code talks to, whether CI passes.
-        </dd>
+        <dt>What dffy checks itself</dt>
+        <dd>Code no part mentions, removed tests, new hosts the code connects to, and CI. No agent involved.</dd>
       </div>
       <div>
         <dt>What's left to read</dt>
-        <dd>
-          A part you've read gets a ✓, and keeps it when you close dffy or commit. When its code changes, it's unread
-          again.
-        </dd>
+        <dd>Parts you've read get a ✓ that lasts across restarts and commits, until their code changes.</dd>
       </div>
     </dl>
     <a class="more" href="/docs/walkthrough/">Walkthroughs →</a>
@@ -83,10 +76,10 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
   <section class="panel reveal" aria-labelledby="checking-title">
   <div class="viewer page">
     <p class="kicker">Is it right?</p>
-    <h2 id="checking-title">Then check it, and fix what's wrong</h2>
+    <h2 id="checking-title">Find the bugs before you merge</h2>
     <p class="sub">
-      <kbd>C</kbd> has your coding agent look for what's wrong, unsafe, slow or untested, and for anything you asked for
-      that's missing. <kbd>f</kbd> has a problem fixed, and your agent makes it happen first, so you know it was real.
+      <kbd>C</kbd> has your agent look for bugs, security issues, slow code, missing tests, and what you asked for but
+      didn't get. <kbd>f</kbd> fixes a problem after proving it with a failing test.
     </p>
     <Terminal scene="checking" title="dffy --watch" />
     <a class="more" href="/docs/viewer/#checking-a-change">Checking a change →</a>
@@ -97,12 +90,12 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
 
   <section class="panel reveal" aria-labelledby="viewer-title">
   <div class="viewer page">
-    <p class="kicker">The code</p>
-    <h2 id="viewer-title">Then read it like code</h2>
+    <p class="kicker">Read the code</p>
+    <h2 id="viewer-title">See functions, not just lines</h2>
     <p class="sub">
-      The outline lists each function and type a change adds, changes or removes, with what uses it. <kbd>3</kbd> hides
-      the tests, then the bodies of new functions too. Open a file whole at either version, find where a name is defined,
-      and search across the diff.
+      The outline lists the functions and types the change adds, changes or removes, and where they're used.
+      <kbd>3</kbd> hides the tests, then the bodies of new functions. Open any file whole, jump to a definition, or
+      search the diff.
     </p>
     <Terminal scene="reading" title="dffy main...feature/sliding-window" />
   </div>
@@ -118,8 +111,9 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     more={{ href: '/guides/review-your-agents-turn/', label: "Review your agent's turn" }}
   >
     <p>
-      With Claude Code and dffy open in the same working tree, <kbd>c</kbd> leaves a comment and <kbd>h</kbd> sends your
-      open threads to the running session. It makes each change and replies under your comment, as <code>claude</code>. <kbd>'</kbd> then shows only what changed since, and resolving is yours.
+      Review like a pull request. <kbd>c</kbd> comments on a line, and <kbd>h</kbd> sends your comments to the Claude
+      Code session in the same repository. Claude makes each change and replies in the thread. <kbd>'</kbd> shows only
+      what changed since.
     </p>
     <Terminal slot="mock" scene="claude" title="dffy --watch" />
   </Band>
@@ -129,14 +123,14 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     icon="codex"
     tint="#8ab4ff"
     kicker="Codex"
-    title="Ask Codex what's left to decide"
+    title="Ask Codex what you need to decide"
     setup={['dffy agents setup']}
     more={{ href: '/docs/viewer/#decisions-by-an-agent', label: 'Decisions by an agent' }}
   >
     <p>
-      <code>dffy agents setup</code> teaches Codex to read diffs and your threads with dffy instead of <code>git diff</code>. From the viewer, <kbd>R</kbd> on the overview has it explain the change and list what you
-      must decide before it goes in, and <kbd>a</kbd> asks it about a thread. For both it runs
-      read-only. <kbd>f</kbd> then <kbd>enter</kbd> on a decision has it fixed, with nothing to type.
+      <kbd>R</kbd> has Codex explain the change and list what you need to decide before merging. <kbd>a</kbd> asks it
+      about a thread. Both are read-only. To act on a decision, select it and press <kbd>f</kbd>, then
+      <kbd>enter</kbd>.
     </p>
     <Terminal slot="mock" scene="codex" title="dffy main...feature/sliding-window" />
   </Band>
@@ -171,9 +165,9 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     more={{ href: '/guides/dffy-in-rex/', label: 'dffy in Rex' }}
   >
     <p>
-      <code>Dffy: Toggle</code> floats a viewer over the window and follows you between tabs, one for each repository.
-      The other actions open a review in a split, take a checkpoint, or take you to a file or thread in the viewer that's
-      already running. Try it: type, use the arrows, and press enter.
+      Rex is a terminal with a command palette that programs can extend. <code>Dffy: Toggle</code> floats dffy over the
+      window, one per repository. Other actions open a review in a split, mark a checkpoint, or jump to a file or
+      thread. Try it: type, use the arrows, press enter.
     </p>
     <RexDemo slot="mock" />
   </Band>
@@ -185,8 +179,8 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     more={{ href: '/docs/plugins/', label: 'Plugins, and writing your own' }}
   >
     <p>
-      Every plugin is a program of its own, in a folder beside dffy or on your <code>PATH</code>, speaking JSON over its standard input and output.
-      Code-host logic lives only in them, so dffy itself never touches the network.
+      Plugins render file types, connect code hosts like GitHub, and run agents. Each is a separate program speaking JSON
+      over stdin and stdout, in any language. dffy itself never touches the network.
     </p>
     <div slot="mock" class="plugins">
       <ul class="cards">

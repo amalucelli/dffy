@@ -1,0 +1,102 @@
+{
+  "what": "Customers on a paid plan can now send more requests a minute before the server turns them away. Until now the limit was the same for everybody.",
+  "pages": [
+    {
+      "title": "Telling customers apart",
+      "line": "a key says who's asking, and no key means free",
+      "text": "Each customer sends a key with every request, and `callerOf` looks up whose it is. Without a key, a request counts as free. A key that nobody has is turned away, so a typo never passes for a free request.",
+      "changes": [
+        {"path": "server/http.go", "start": 15, "end": 19},
+        {"path": "server/caller.go"},
+        {"path": "plan/plan.go", "id": "method:Book:Find"},
+        {"path": "plan/plan.go", "id": "method:Book:Free"},
+        {"path": "server/http.go", "id": "function:clientKey"},
+        {"path": "server/http_test.go", "id": "function:TestAnUnknownKeyIsTurnedAway"}
+      ],
+      "diagram": {
+        "boxes": [
+          {"label": "A request", "path": "server/http.go", "start": 15, "end": 19},
+          {"label": "Whose key is it?", "path": "server/caller.go"},
+          {"label": "Their plan", "path": "plan/plan.go", "id": "method:Book:Find"},
+          {"label": "The free plan", "path": "plan/plan.go", "id": "method:Book:Free"}
+        ],
+        "arrows": [
+          ["A request", "Whose key is it?"],
+          ["Whose key is it?", "Their plan"],
+          ["Whose key is it?", "The free plan"]
+        ]
+      }
+    },
+    {
+      "title": "A limit for each plan",
+      "line": "100, 1,000 or 10,000 requests a minute",
+      "text": "One file lists the plans, and which customer is on which. The two customers in it are examples, to replace with your own before this runs for real.",
+      "changes": [
+        {"path": "plans.json"},
+        {"path": "plan/plan.go", "id": "outside"},
+        {"path": "plan/plan.go", "id": "constant:Free"},
+        {"path": "plan/plan.go", "id": "struct:Plan"},
+        {"path": "plan/plan.go", "id": "struct:Customer"},
+        {"path": "plan/plan.go", "id": "struct:file"},
+        {"path": "plan/plan.go", "id": "struct:Book"},
+        {"path": "plan/plan.go", "id": "function:Open"},
+        {"path": "plan/plan_test.go"}
+      ]
+    },
+    {
+      "title": "One count for each customer",
+      "line": "all of a customer's machines share one limit",
+      "text": "Requests were counted by the machine they came from, so ten machines had ten times the limit. `Take` counts them by customer. One with many machines can end up with less than before, whatever they pay.",
+      "changes": [
+        {"path": "limit/limiter.go", "id": "method:Limiter:Take"},
+        {"path": "limit/limiter.go", "id": "method:Limiter:Allow"},
+        {"path": "server/http.go", "start": 20, "end": 23},
+        {"path": "server/http_test.go", "id": "function:TestACustomersMachinesShareOneLimit"},
+        {"path": "limit/limiter_test.go"}
+      ]
+    },
+    {
+      "title": "Saying how many are left",
+      "line": "every answer has the limit and what's left of it",
+      "text": "`tellLeft` adds both numbers to each answer. The client library reads them, and can warn your app once under a tenth is left.",
+      "changes": [
+        {"path": "server/http.go", "id": "function:tellLeft"},
+        {"path": "client/src/client.ts"},
+        {"path": "client/src/client.test.ts"}
+      ],
+      "diagram": {
+        "boxes": [
+          {"label": "The answer", "path": "server/http.go", "id": "function:tellLeft"},
+          {"label": "Client library", "path": "client/src/client.ts", "id": "method:Client:get"},
+          {"label": "Your app's warning", "path": "client/src/client.ts", "id": "field:ClientOptions:onLow"}
+        ],
+        "arrows": [
+          ["The answer", "Client library"],
+          ["Client library", "Your app's warning"]
+        ]
+      }
+    },
+    {
+      "title": "Changing plans while it runs",
+      "line": "an edit counts within a minute, with no restart",
+      "text": "The server reads the list of plans again every minute. When an edit has a mistake in it, that's logged, and the plans stay as they were. Only the check for mistakes has a test.",
+      "changes": [
+        {"path": "plan/follow.go"},
+        {"path": "plan/plan.go", "id": "method:Book:Reload"},
+        {"path": "plan/plan.go", "id": "method:file:check"},
+        {"path": "plan/plan_test.go", "id": "function:TestABadEditKeepsTheOldPlans"}
+      ]
+    },
+    {
+      "title": "What stops working",
+      "line": "a server started with the old option won't start",
+      "text": "The `--limit` option is gone, and a server started with it stops with an error. Give its number to the free plan instead. Without a list of plans the server doesn't start either.",
+      "changes": [
+        {"path": "cmd/limiter/main.go"},
+        {"path": "limit/limiter.go", "id": "struct:Limiter"},
+        {"path": "limit/limiter.go", "id": "field:Limiter:Limit"},
+        {"path": "limit/limiter.go", "id": "function:New"}
+      ]
+    }
+  ]
+}

@@ -6,10 +6,12 @@
 //! from the file ([`model`]), the comments panel's list ([`listing`]), a
 //! thread or a selection as a prompt for a coding agent ([`prompt`]), a
 //! review session with a plugin ([`session`]), asking an agent about a
-//! thread ([`ask`]) and having one sort a diff's changes into groups or
-//! read the whole of it ([`groups`]). Nothing here knows about the viewer.
+//! thread ([`ask`]), the problems that reviewers find ([`finding`]) and
+//! having an agent sort a diff's changes into groups or read the whole of
+//! it ([`groups`]). Nothing here knows about the viewer.
 
 pub(crate) mod ask;
+pub(crate) mod finding;
 pub(crate) mod groups;
 pub(crate) mod listing;
 pub(crate) mod model;
@@ -31,6 +33,7 @@ use dffy_core::diff::{Hunk, LineKind};
 use dffy_core::git::{Head, Repo};
 use unicode_width::UnicodeWidthChar as _;
 
+use self::finding::Finding;
 use self::model::text::{lines, one_line};
 use crate::locked::{failed, lock, replace, sibling, try_lock};
 use crate::plugin::json::{self, Value};
@@ -152,14 +155,14 @@ pub(crate) struct Comment {
     /// each, which taking it back puts in place again. Kept here only, and
     /// cleared with `applied`.
     pub replaced: Option<String>,
-    /// On the first comment of a thread [`groups`] started, for something
-    /// an agent found: which diff it found it in, as [`groups::Subject`]
-    /// names one. Kept here only, and by a thread made yours too, so the
-    /// problem isn't added beside it.
-    pub problem: Option<String>,
     /// On the first comment of a thread the user started on a decision
-    /// ([`groups::decisions`]): what they started it for.
+    /// ([`groups::decisions`]): what they started it for. Of one with a
+    /// `finding`, what they last did about that in it. On their reply there
+    /// that asks for the fix, [`Purpose::Fix`].
     pub purpose: Option<Purpose>,
+    /// On the first comment of a thread a reviewer started for a problem it
+    /// found, what it says of that besides the text.
+    pub finding: Option<Finding>,
     /// Fields dffy doesn't know, in file order, written back as read: on a
     /// comment from a host, the integration's own.
     pub extra: Fields,
@@ -230,6 +233,9 @@ pub(crate) struct Change {
     /// Removing it removes `replaced` too, unless that's given.
     pub applied: Option<Option<String>>,
     pub replaced: Option<Option<String>>,
+    /// What the user did last about the decision or the finding it's of:
+    /// the viewer's to change, and no field of a `set`.
+    pub purpose: Option<Option<Purpose>>,
 }
 
 /// One of `dffy comments apply`'s operations.
@@ -1083,6 +1089,9 @@ impl Review {
         if let Some(replaced) = change.replaced {
             comment.replaced = replaced;
         }
+        if let Some(purpose) = change.purpose {
+            comment.purpose = purpose;
+        }
         comment.start = change.start.or(comment.start);
         comment.end = change.end.or(comment.end);
         if let Some(start_side) = change.start_side {
@@ -1268,12 +1277,13 @@ impl Review {
     /// Makes the thread with first comment `root` a decision's fix, all
     /// that's in it kept: a note of yours on it, whose thread is made as a
     /// fix's is, or a draft of yours not posted, which is kept local from
-    /// then on. `Err` when `root` is neither.
+    /// then on. `Err` when `root` is neither, nor a finding's.
     pub(crate) fn make_fix(&mut self, root: &str) -> Result<(), String> {
         let mut roots = self.comments.iter_mut();
         let first = roots.find(|c| {
             let draft = c.purpose.is_none() && c.author.is_empty() && c.reference.is_none();
-            c.id == root && c.in_reply_to.is_none() && (c.purpose == Some(Purpose::Note) || draft)
+            let may = c.purpose == Some(Purpose::Note) || draft || c.finding.is_some();
+            c.id == root && c.in_reply_to.is_none() && may
         });
         let first = first.ok_or("what you wrote isn't there any more")?;
         first.purpose = Some(Purpose::Fix);
@@ -1417,7 +1427,6 @@ impl Comment {
                 "moved_from" => c.moved_from = string(&key, value)?,
                 "applied" => c.applied = string(&key, value)?,
                 "replaced" => c.replaced = string(&key, value)?,
-                "problem" => c.problem = string(&key, value)?,
                 "purpose" => {
                     c.purpose = match string(&key, value)?.as_deref() {
                         None => None,
@@ -1425,6 +1434,12 @@ impl Comment {
                         Some("question") => Some(Purpose::Question),
                         Some("fix") => Some(Purpose::Fix),
                         Some(_) => return Err("`purpose` must be note, question or fix".to_owned()),
+                    };
+                }
+                "finding" => {
+                    c.finding = match value {
+                        Value::Null => None,
+                        value => Some(Finding::from_value(&value)?),
                     };
                 }
                 "host_resolved" => {
@@ -1527,8 +1542,12 @@ impl Comment {
         put(&mut f, "moved_from", self.moved_from.as_deref().map(text));
         put(&mut f, "applied", self.applied.as_deref().map(text));
         put(&mut f, "replaced", self.replaced.as_deref().map(text));
-        put(&mut f, "problem", self.problem.as_deref().map(text));
         put(&mut f, "purpose", self.purpose.map(|p| text(p.name())));
+        put(
+            &mut f,
+            "finding",
+            self.finding.as_ref().map(Finding::to_value),
+        );
         f.extend(self.extra.iter().cloned());
         f
     }

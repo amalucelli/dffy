@@ -22,6 +22,8 @@ git config --global interactive.diffFilter "dffy --color-only"
 
 Use `--color-only` here, not plain `dffy`. git needs the filter to give back exactly the lines it was given, and it stops with `mismatched output from interactive.diffFilter` if they don't match.
 
+After `git add -p`, the viewer stages and unstages more of the file as best as can be told, says when that's what it did, and discards nothing it can't tell for certain ([viewer.md](viewer.md#staging)).
+
 ## `git difftool`
 
 To use dffy as git's difftool:
@@ -94,4 +96,4 @@ dffy compares your files the way git would store them, after line-ending convers
 
 ## When dffy runs git
 
-dffy reads the repository with its own code. It runs `git` only to stage, unstage and discard (`git apply`), to mark a conflict resolved (`git add`), and to count new commits on a code host's review.
+dffy reads the repository with its own code. It runs `git` only to stage and unstage (`git apply`), to mark a conflict resolved (`git add`), and to count new commits on a code host's review.

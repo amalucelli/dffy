@@ -1,0 +1,11 @@
+---
+source: crates/dffy/src/render/tests.rs
+expression: "[row(false, 60, (6, false), None), row(false, 60, (6, false), Some(\"x\")),\nrow(false, 60, (1, false), Some(\"x\")), row(false, 60, (6, true), None),\nrow(false, 60, (6, true), Some(\"x\")), row(true, 100, (6, false), Some(\"x\")),\nrow(false, 30, (6, false), Some(\"x\")),].concat()"
+---
+        <dim>── 6 other changed lines ──</>
+        <hint>──</><dim> 6 other changed lines · x shows them </><hint>──</>
+        <hint>──</><dim> 1 other changed line · x shows it </><hint>──</>
+        <dim>── 6 other changed lines below ──</>
+        <hint>──</><dim> 6 other changed lines below · x folds them </><hint>──</>
+     <hint>──</><dim> 6 other changed lines · x shows them </><hint>──</>
+        <hint>──</><dim> 6 other changed li…</>

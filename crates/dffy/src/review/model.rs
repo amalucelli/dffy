@@ -594,6 +594,14 @@ impl Comments {
             .map(|c| c.text.as_str())
     }
 
+    /// The first comments of the threads for what reviewers found on the
+    /// files listed.
+    pub(crate) fn findings(&self) -> impl Iterator<Item = &Comment> {
+        let firsts = (self.review.comments.iter())
+            .filter(|c| c.finding.is_some() && c.in_reply_to.is_none());
+        firsts.filter(|c| self.located.contains_key(self.home(c).as_bytes()))
+    }
+
     /// The comments file.
     pub(crate) fn file(&self) -> &Path {
         &self.path

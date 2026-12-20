@@ -3,29 +3,29 @@ source: crates/dffy/src/tui/overview/page/board/tests.rs
 expression: text
 ---
 ▄▄▄▄▄▄▄▄
-  HOLD    4 decisions before this can go in                                                                                                                      CI ✓ passed · claude read all of it
+  HOLD    4 decisions before this can go in    f  has claude fix them all                                                                                        CI ✓ passed · claude read all of it
 ▀▀▀▀▀▀▀▀
 
-▸ Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+▸ WHAT'S THIS
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
   parcel is near.
 
-  Customer data   Cancelling one order deletes all of that           │    j  the 4 things to decide, one key on each
-                  customer's parcels                                 │
-                                                                     │ MAP                                                                                               + new  ~ changed  - removed
-  Existing users  Everyone with a saved address has to enter it      │   + Change copy crates/dffy/src/copy                  +482       new · Does what its folder, crates/dffy/src/copy, is for.
-                  again                                              │   ~ Secrets and frontends crates/dffy/src/secrets     +630 -398  1 edit · Does what its folder, crates/dffy/src/secrets, is …
-                                                                     │   ~ Agent plugin plugins/agent                        +593 -357  2 edits · Does what its folder, plugins/agent, is for.
-  Database        Nobody can order while the migration runs          │   ~ Review layer crates/dffy/src/review               +556 -316  3 edits · Does what its folder, crates/dffy/src/review, is …
-                                                                     │   ~ Overview page crates/dffy/src/tui/overview        +519 -275  4 edits · Does what its folder, crates/dffy/src/tui/overvie…
-  Cost            Every look at the basket asks the parcel company   │   ~ Core model crates/dffy-core                       +445 -193  1 edit · Does what its folder, crates/dffy-core, is for.
-                  for a price, which costs a cent each time          │   ~ Graph drawing crates/dffy-graph                   +408 -152  2 edits · Does what its folder, crates/dffy-graph, is for.
-                                                                     │   ~ Viewer keys crates/dffy/src/keys                  +371 -111  3 edits · Does what its folder, crates/dffy/src/keys, is fo…
-  SURE                                                               │   ~ Secrets and frontends 1 crates/dffy/src/secrets1  +630 -398  4 edits · Does what its folder, crates/dffy/src/secrets1, i…
-  Size  +26,217 -2,339 in 144 files                                  │   ~ Agent plugin 1 plugins/agent1                     +593 -357  5 edits · Does what its folder, plugins/agent1, is for.
-                                                                     │   ~ Review layer 1 crates/dffy/src/review1            +556 -316  1 edit · Does what its folder, crates/dffy/src/review1, is …
-  NOT KNOWN                                                          │   too many parts to draw here · m opens the map
-  whether it works, or is what you asked for                         │
+  ! Customer data   Cancelling one order deletes all of that         │    j  the 4 things to decide, one key on each
+                    customer's parcels                               │    f  have claude fix them all
                                                                      │
+    Existing users  Everyone with a saved address has to enter it    │ MAP                                                                                               + new  ~ changed  - removed
+                    again                                            │   + dffy/src/copy      +482       new
+                                                                     │   ~ dffy/src/secrets   +630 -398  1 edit
+    Database        Nobody can order while the migration runs        │   ~ plugins/agent      +593 -357  2 edits
+                                                                     │   ~ dffy/src/review    +556 -316  3 edits · now imports dffy/src/copy
+    Cost            Every look at the basket asks the parcel company │   ~ src/tui/overview   +519 -275  4 edits · now imports dffy/src/copy
+                    for a price, which costs a cent each time        │   ~ crates/dffy-core   +445 -193  1 edit
+                                                                     │   ~ crates/dffy-graph  +408 -152  2 edits
+  SURE                                                               │   ~ dffy/src/keys      +371 -111  3 edits
+  Size  +26,217 -2,339 in 144 files                                  │   ~ dffy/src/secrets1  +630 -398  4 edits
+                                                                     │   ~ plugins/agent1     +593 -357  5 edits
+  NOT KNOWN                                                          │   ~ dffy/src/review1   +556 -316  1 edit
+  whether it works, or is what you asked for                         │   too many parts to draw here · m opens the map
                                                                      │
                                                                      │
                                                                      │

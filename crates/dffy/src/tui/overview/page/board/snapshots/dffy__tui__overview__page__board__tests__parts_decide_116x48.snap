@@ -1,0 +1,52 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄
+  HOLD    4 decisions before this can go in    f  has claude fix them all        CI ✓ passed · claude read all of it
+▀▀▀▀▀▀▀▀
+
+  WHAT'S THIS
+  The shop sends its parcels with another company. Customers pick the day theirs comes, and get a message when
+  it's near.
+
+  IN 5 PARTS  some changed since    by claude │   1 Picking a delivery day
+▸ 1 Picking a delivery day  2 to decide       │
+    customers choose when it comes            │   At checkout there's now a list of days the parcel company can
+  2 Handing a parcel over                     │   come. The cheapest one is picked until the customer picks another.
+    each order is sent to the new company     │
+  3 Cancelling an order  1 to decide          │   8 changes in 3 files
+    takes its parcel back                     │
+  ✓ Orders made before  1 to decide           │   • Existing users: Everyone with a saved address has to enter it a…
+    moved over when it starts                 │   • Cost: Every look at the basket asks the parcel company for a pr…
+  5 Everything else it touches                │
+    renames and moved files                   │    enter  reads it    l  goes to its decisions
+                                              │    v  marks it read
+  NOT COVERED  1 to decide  2 code files · …  │
+                                              │
+  ! Customer data: Cancelling one order       │
+    deletes all of that customer's parcels    │
+                                              │
+    Existing users: Everyone with a saved     │
+    address has to enter it again             │
+                                              │
+    Database: Nobody can order while the      │
+    migration runs                            │
+                                              │
+    Cost: Every look at the basket asks the   │
+    parcel company for a price, which costs a │
+    cent each time                            │
+                                              │
+  SURE                                        │
+  1 table changed                             │
+  Dependencies  3 files                       │
+  Size          +26,217 -2,339 in 144 files   │
+                                              │
+  NOT KNOWN                                   │
+  whether it works, or is what you asked for  │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

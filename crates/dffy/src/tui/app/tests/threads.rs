@@ -933,12 +933,12 @@ fn the_comments_panel_acts_on_a_thread_not_in_the_diff() {
     assert!(find("m1").is_some(), "a move disarms d");
     key(&mut app, 'j');
     key(&mut app, 'd');
-    key(&mut app, 'd');
+    again(&mut app, 'd');
     assert!(find(&reply.id).is_none() && find("g1").is_some());
     key(&mut app, 'o');
     assert!(screen(&mut app).contains("this thread has no link"));
     key(&mut app, 'd');
-    key(&mut app, 'd');
+    again(&mut app, 'd');
     assert!(find("g1").is_none());
     assert!(!left(&mut app).contains("Gone"));
 
@@ -1378,8 +1378,11 @@ fn a_focused_thread_takes_its_keys_only_while_focused() {
     press(&mut app, Key::Esc);
     assert_eq!(find(&reply.id).map(|c| c.text), Some("Sure!".to_owned()));
     key(&mut app, 'd');
-    assert!(find(&reply.id).is_some(), "one d asks");
-    key(&mut app, 'd');
+    for _ in 0..3 {
+        press(&mut app, Key::Char('d'));
+        assert!(find(&reply.id).is_some(), "one d asks, held down too");
+    }
+    again(&mut app, 'd');
     assert!(find(&reply.id).is_none() && find("d1").is_some());
     key(&mut app, 'o');
     assert!(screen(&mut app).contains("this thread has no link"));
@@ -1763,7 +1766,7 @@ fn d_deletes_a_resolved_local_thread_whole() {
     app.follow_thread("l1");
     key(&mut app, 'd');
     assert!(status(&mut app).contains("deletes this thread, replies too"));
-    key(&mut app, 'd');
+    again(&mut app, 'd');
     let left: Vec<String> = (read_comments(&dir.path().join("comments.json")).comments)
         .into_iter()
         .map(|c| c.id)

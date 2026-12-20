@@ -2,25 +2,25 @@
 source: crates/dffy/src/tui/overview/page/board/tests.rs
 expression: "rows.join(\"\\n\")"
 ---
-  HOLD    3 decisions before this can go in                        CI ✓ passed
+  HOLD    3 decisions before this can go in    f  fixes all        CI ✓ passed
 
-▸ Sends the shop's parcels with another company: customers pick a delivery
+▸ WHAT'S THIS
+  Sends the shop's parcels with another company: customers pick a delivery
   day, and get a message when the parcel is near.
 
-  Customer data   Cancelling one order deletes all of that customer's parcels
-  Existing users  Everyone with a saved address has to enter it again
-  Database        Nobody can order while the migration runs
+  ! Customer data   Cancelling one order deletes all of that customer's
+                    parcels
+    Existing users  Everyone with a saved address has to enter it again
+    Database        Nobody can order while the migration runs
 
   ▸ 2 no longer apply: their code changed
 
-  SURE
-  1 table changed
-  Dependencies  3 files
-  Size          +26,217 -2,339 in 144 files
+  ▸ what dffy is sure of: 3 facts
 
-  NOT KNOWN
-  whether it works, or is what you asked for
+
+
 
 
    j  the 3 things to decide, one key on each
+   f  have claude fix them all
    l  the map

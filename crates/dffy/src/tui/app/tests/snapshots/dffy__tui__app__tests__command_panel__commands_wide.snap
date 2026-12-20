@@ -7,7 +7,6 @@ expression: panel_markup(&mut app)
 <dim>│</>   <dim>▼</> some/deeply/nested/module/      <dim>│</>  <dim>1</>  <dim>│</> line 1                                     <dim>│</> <dim>1</>  <dim>│</> line 1                                     <dim>┃</>
 <dim>│</>     M file.rs               +2   -2 <dim>│</>  <dim>2</>  <dim>│</> line 2                                     <dim>│</> <dim>2</>  <dim>│</> line 2                                     █
 <dim>│</>   M zz.rs                           <dim>│</>  <dim>3</>  <dim>│</> line 3                                     <dim>│</> <dim>3</>  <dim>│</> line 3                                     <dim>┃</>
-<dim>│</>                                     <dim>│</>  4 -<dim>│</> line 4                                     <dim>│</> 4 +<dim>│</> line four                                  <dim>┃</>
 <dim>│</>                       <dim>┌─</> commands <dim>──────────────────────────────────────────────────────────────────</> <dim>esc</> <dim>close</> <dim>─┐</>                        <dim>┃</>
 <dim>│</>                       <dim>│</>  Here  View  Files  Review  Git  Copy                                                   <dim>│</>                        <dim>┃</>
 <dim>│</>                       <dim>│</>                                                                                         <dim>│</>                        <dim>┃</>
@@ -22,6 +21,7 @@ expression: panel_markup(&mut app)
 <dim>│</>                       <dim>│</>                                                                                         <dim>│</>                        <dim>┃</>
 <dim>│</>                       <dim>│</> Diff                                                                                    <dim>│</>                        <dim>┃</>
 <dim>│</>                       <dim>│</> d    [ ] Syntax diff                                                                    <dim>│</>                        <dim>┃</>
+<dim>│</>                       <dim>│</> 3    What shows <dim>‹</> everything <dim>›</>                                                          <dim>│</>                        <dim>┃</>
 <dim>│</>                       <dim>│</> r    [ ] Rendered view                                                                  <dim>│</>                        <dim>┃</>
 <dim>│</>                       <dim>│</> I    [ ] Ignore whitespace                                                              <dim>│</>                        <dim>┃</>
 <dim>│</>                       <dim>│</>                                                                                         <dim>│</>                        <dim>┃</>

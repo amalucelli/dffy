@@ -681,7 +681,7 @@ fn a_failed_editor_keeps_what_it_wrote() {
 /// viewer quits right after, whoever has their files then.
 #[test]
 fn a_quick_quit_keeps_marks_and_what_was_written() {
-    let repo = repo_to_sort();
+    let repo = repo_to_read();
     let bin = tempfile::tempdir().expect("tempdir");
     let editor = bin.path().join("vim");
     std::fs::write(&editor, include_str!("fixtures/stubs/editor-appends.sh"))
@@ -696,7 +696,7 @@ fn a_quick_quit_keeps_marks_and_what_was_written() {
     let env = [("EDITOR", editor.as_str()), ("TMPDIR", &path(&tmp))];
     let dir = repo.path().join(".git/dffy");
     std::fs::create_dir_all(&dir).expect("mkdir");
-    let locks = ["looked.json.lock", "asked.json.lock"].map(|name| {
+    let locks = ["read.json.lock", "asked.json.lock"].map(|name| {
         let lock = std::fs::File::create(dir.join(name)).expect("create");
         lock.lock().expect("lock");
         lock
@@ -725,9 +725,9 @@ fn a_quick_quit_keeps_marks_and_what_was_written() {
     unlocks.join().expect("joins");
     let kept = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
     assert!(
-        kept("looked.json").contains("src/sum.rs"),
+        kept("read.json").contains("src/sum.rs"),
         "{}",
-        kept("looked.json")
+        kept("read.json")
     );
     assert!(
         kept("asked.json").contains("in vim"),
@@ -1271,6 +1271,8 @@ fn stopping_a_post_waits_for_its_end() {
     term.wait_for("the first quit", |t| {
         t.status().contains("q again stops it")
     });
+    // One sooner after the first may be that key held down.
+    std::thread::sleep(Duration::from_millis(250));
     term.send("q");
     assert!(term.wait_exit().success());
     assert!(
@@ -2928,7 +2930,7 @@ fn the_overview_opens_the_outline_on_a_part() {
     term.wait_for("the overview", |t| {
         t.row(0).starts_with("┌─ Overview ─")
             && t.contains("NOT READ YET")
-            && t.contains("has claude read it")
+            && t.contains(" R  has claude explain it and list what to decide")
             && t.contains("+ fresh")
     });
     assert!(!term.contains("Files · 3"));
@@ -3102,7 +3104,7 @@ fn a_phone_sized_terminal_works_with_letters_alone() {
     term.wait_for("3 ▌ More.", |t| t.contains("3 ▌ More."));
     term.send("n");
     term.wait_for("src/lib.rs", |t| {
-        t.status().contains("next file: src/lib.rs") && t.contains("▌ line 3")
+        t.status().contains("now in src/lib.rs") && t.contains("▌ line 3")
     });
     term.send("F");
     term.wait_for("README.md", |t| t.contains("More."));
@@ -3473,7 +3475,7 @@ fn a_long_piped_diff_opens_the_viewer() {
     term.send("n");
     term.send("n");
     term.wait_for("the second file", |t| {
-        t.status().contains(" 2/40 ") && t.status().contains("next file: dir1/f1.txt")
+        t.status().contains(" 2/40 ") && t.status().contains("now in dir1/f1.txt")
     });
     term.wait_for("the second diff", |t| t.contains("new 1"));
     term.send("f");
@@ -5184,13 +5186,12 @@ impl Agents {
         term
     }
 
-    /// Has the stub sort the outline, saying so to the question first. The
-    /// key is pressed whether or not the diff is listed to its end yet.
-    fn sort(&self, term: &mut Term) {
-        term.send("`");
-        term.wait_for("the question", |t| {
-            t.status().contains("sort? enter sends 2")
-        });
+    /// Has the stub read the change on the overview, saying so to the
+    /// question first. The key is pressed whether or not the diff is listed
+    /// to its end yet.
+    fn read_change(&self, term: &mut Term) {
+        term.send(":R");
+        term.wait_for("the question", |t| t.status().contains("enter sends"));
         assert_eq!(self.read("stdin"), "", "asked nothing yet");
         term.send("\r");
     }
@@ -5374,7 +5375,7 @@ fn quitting_stops_claude() {
 
 /// A repository with uncommitted changes to a Rust file, two functions and
 /// a line outside them, and to a README.
-fn repo_to_sort() -> tempfile::TempDir {
+fn repo_to_read() -> tempfile::TempDir {
     let repo = tempfile::tempdir().expect("tempdir");
     let d = repo.path();
     git(d, &["init", "-q", "-b", "main"]);
@@ -5395,65 +5396,168 @@ fn repo_to_sort() -> tempfile::TempDir {
     repo
 }
 
-/// `` ` `` asks, then has Claude Code sort the outline's changes through
-/// dffy-agent, reading only: the groups take the files' place, what it says of one is
-/// in a block at the top of the diff, and a problem it found is a thread
-/// `m` goes to. The next viewer has them as its outline opens, and asks
-/// nothing.
+/// `R` has Claude Code write the pages to read a change by, with the same two
+/// runs that list what to decide. They show as the run ends, in the outline
+/// too, and `dffy walkthrough` has them. The next viewer does as it opens, and
+/// asks nothing.
 #[test]
-fn the_outline_is_sorted_by_claude() {
-    let repo = repo_to_sort();
+fn a_change_is_explained_by_claude() {
+    let repo = repo_to_read();
     let agents = Agents::new();
     agents.answer(
-        r#"{"groups":[{"title":"Say so when a sum overflows","risk":"high","reason":"Its callers now get an `Option`, and one unwraps it.","explanation":"`sum` used to wrap silently. It returns **nothing** now when the total is too large:\n\n- check that each caller handles that\n- `twice` doesn't","items":[1,2]},{"title":"Words","risk":"low","reason":"Nothing runs it.","explanation":"The README says more.","items":[4]}],"problems":[{"path":"src/sum.rs","side":"new","line":8,"text":"This panics for a large `x`."}]}"#,
+        r#"{"summary":"A sum that overflows now says so.","decisions":[]}
+{"what":"Adding two large numbers now says when they don't fit."}
+{"page":{"title":"Sums that don't fit","line":"`sum` gives nothing then","text":"`sum` used to wrap silently.","changes":[{"path":"src/sum.rs"}]}}
+{"page":{"title":"Nowhere","line":"L.","text":"T.","changes":[{"path":"src/gone.rs"}]}}
+{"done":true}"#,
         false,
     );
     let mut term = agents.spawn(repo.path(), 120, 40);
     term.wait_for("the diffs", |t| t.contains("More."));
-    agents.sort(&mut term);
-    term.wait_for("the groups", |t| {
-        t.status()
-            .contains("claude sorted 3 of 4 changes · 1 problem found · m goes to them")
-            && t.row(0).starts_with("┌ Groups · 2")
+    agents.read_change(&mut term);
+    term.wait_for("the parts", |t| {
+        t.contains("Adding two large numbers now says when they don't fit.")
+            && t.contains("▸ 1 Sums that don't fit")
+            && t.contains("sum used to wrap silently.")
+            && t.contains("NOT COVERED  only docs")
+            && t.status().contains("1 part about nothing in the diff")
+            && t.contains(" enter  reads it")
     });
-    let rows = tree_rows(&term, 33);
-    let shows = |text: &str| rows.iter().any(|r| r.contains(text));
-    assert!(
-        shows("claude · just now") && shows("▶ low Words (1)") && shows("▶ Not sorted (1)"),
-        "{rows:?}"
-    );
-    let args = agents.read("args");
-    assert!(args.contains("\n--tools\nRead,Grep,Glob\n"), "{args}");
-    let prompt = agents.read("stdin");
-    assert!(prompt.contains("sum(x, x).unwrap()"), "{prompt}");
+    // It opens the part that's selected, and commits nothing.
+    let next = " enter  open a terminal here to commit it";
+    assert!(!term.contains(next));
+    term.send("k");
+    term.wait_for("what's next", |t| t.contains(next));
+    assert_eq!(agents.read("all-args").lines().count(), 2, "read twice");
+    term.send(":");
+    term.wait_for("the outline", |t| t.row(0).starts_with("┌ Walkthrough · 2"));
     term.send("gj");
-    term.wait_for("the first group's block", |t| {
-        t.contains("claude · high risk") && t.contains("It returns nothing now")
-    });
-    assert!(term.row(0).contains(" src/sum.rs"), "{}", term.row(0));
-    term.send("l");
-    term.send("jj");
-    term.wait_for("a change in it", |t| t.contains("A twice"));
-    assert!(term.contains("claude · high risk"));
-    term.send("m");
-    term.wait_for("the problem's thread", |t| {
-        t.contains("claude · just now") && t.contains("This panics for a large x.")
-    });
-    term.send("q");
-    assert!(term.wait_exit().success());
-
-    agents.forget("stdin");
-    let mut term = agents.spawn(repo.path(), 120, 40);
-    term.wait_for("the diffs", |t| t.contains("More."));
-    term.send("::");
-    term.wait_for("the groups kept", |t| {
-        tree_rows(t, 33).iter().any(|r| r.contains("▶ high Say so"))
+    term.wait_for("its page in the outline", |t| {
+        tree_rows(t, 33)
+            .iter()
+            .any(|r| r.contains("▶ 1 Sums that don't f"))
+            && t.contains("┌ claude ─")
     });
     term.send("`");
     term.wait_for("the files", |t| t.row(0).starts_with("┌ Outline · 2"));
     term.send("q");
     assert!(term.wait_exit().success());
+    let kept = common::dffy()
+        .current_dir(repo.path())
+        .args(["walkthrough", "show"])
+        .output();
+    let kept = String::from_utf8(kept.expect("dffy runs").stdout).expect("utf-8");
+    assert!(kept.contains("by claude, just now"), "{kept}");
+
+    agents.forget("stdin");
+    let mut term = agents.spawn(repo.path(), 120, 40);
+    term.wait_for("word of it", |t| {
+        t.status()
+            .contains("claude wrote a walkthrough of this change")
+    });
+    term.send(":");
+    term.wait_for("the parts", |t| t.contains("▸ 1 Sums that don't fit"));
+    term.send("qq");
+    assert!(term.wait_exit().success());
     assert_eq!(agents.read("stdin"), "", "asked nothing");
+}
+
+/// With a `dffy-agent` that can't be started, `R` asks all the same, and the
+/// run says why it failed.
+#[test]
+fn an_agent_that_cant_start_is_said() {
+    let repo = repo_to_read();
+    let agents = Agents::new();
+    let plugin = agents.bin.path().join("dffy-agent");
+    std::fs::remove_file(&plugin).expect("there");
+    let stub = include_str!("fixtures/stubs/cant-start.sh");
+    std::fs::write(&plugin, stub).expect("write");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&plugin, mode).expect("chmod");
+    let mut term = agents.spawn(repo.path(), 120, 40);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":R");
+    term.wait_for("the question", |t| t.status().contains("enter sends"));
+    term.send("\r");
+    term.wait_for("why not", |t| t.contains("can't run "));
+    term.send("qq");
+    assert!(term.wait_exit().success());
+}
+
+/// The answer of a check is paid for: a quit while it waits for the file it's
+/// written to waits too.
+#[test]
+fn a_quit_waits_for_what_a_check_found() {
+    let repo = repo_to_read();
+    let agents = Agents::new();
+    agents.answer(
+        r#"{"path":"src/sum.rs","start":8,"check":"slow","says":"It sums twice.","because":"It waits.","known":"ran"}"#,
+        false,
+    );
+    let dir = repo.path().join(".git/dffy");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let lock = std::fs::File::create(dir.join("comments.json.lock")).expect("create");
+    let mut term = agents.spawn(repo.path(), 90, 40);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":");
+    term.wait_for("the key", |t| {
+        t.contains(" C  has claude check it for problems")
+    });
+    lock.lock().expect("locks");
+    term.send("C");
+    term.wait_for("the list", |t| t.contains("check the change for"));
+    term.send("jjj");
+    term.wait_for("what's selected", |t| t.contains("2 files for slow: "));
+    term.send("\r");
+    term.wait_for("its answer", |t| {
+        t.contains("is checking it for slow · keeping what it found")
+    });
+    term.send("q");
+    term.wait_for("the diff", |t| t.contains("More."));
+    term.send("q");
+    std::thread::sleep(Duration::from_millis(300));
+    lock.unlock().expect("unlocks");
+    assert!(term.wait_exit().success());
+    let found = common::dffy()
+        .current_dir(repo.path())
+        .arg("findings")
+        .output();
+    let found = String::from_utf8(found.expect("dffy runs").stdout).expect("utf-8");
+    assert!(found.contains("It sums twice."), "{found}");
+}
+
+/// `tab` on a check that was typed writes it in the config file, as it is,
+/// and selects its row: that's what `enter` would check, and nothing is asked
+/// until then.
+#[test]
+fn a_typed_check_is_kept_in_the_config() {
+    let repo = repo_to_read();
+    let agents = Agents::new();
+    let mut term = agents.spawn(repo.path(), 120, 40);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":");
+    term.wait_for("the key", |t| t.contains(" C  has claude check it"));
+    term.send("C");
+    term.wait_for("the list", |t| t.contains("check the change for"));
+    term.send("jjjjjj");
+    term.wait_for("the last row", |t| {
+        t.contains("a skill, a command or a sentence")
+    });
+    term.send("dead code: /deadcode high");
+    term.send("\t");
+    term.wait_for("its row", |t| {
+        t.contains("dead code   /deadcode high")
+            && t.contains("files for dead code: ")
+            && t.status().contains("kept in your config as review-with")
+    });
+    let config = repo.path().join(".no-config/dffy/config");
+    let config = std::fs::read_to_string(config).expect("reads");
+    assert_eq!(config, "review-with = dead code: /deadcode high\n");
+    assert_eq!(agents.read("stdin"), "", "asked nothing");
+    term.send("\x1b");
+    term.wait_for("no list", |t| !t.contains("esc sends nothing"));
+    term.send("qq");
+    assert!(term.wait_exit().success());
 }
 
 /// On the overview `R` or `enter` asks, then has Claude Code read the
@@ -5462,7 +5566,7 @@ fn the_outline_is_sorted_by_claude() {
 /// as its overview opens, and asks nothing.
 #[test]
 fn a_change_is_decided_on_the_overview() {
-    let repo = repo_to_sort();
+    let repo = repo_to_read();
     let agents = Agents::new();
     let [users, api] = [
         r#"{"stake":"existing users","says":"A large number still ends the program","wrong":"it stops while someone uses it.","harm":4,"needs":"fix","proof":[{"path":"src/sum.rs","lines":"7-9"}]}"#,
@@ -5478,7 +5582,7 @@ fn a_change_is_decided_on_the_overview() {
     );
     agents.answer(
         &format!(
-            r#"{{"summary":"A sum that overflows now says so.","decisions":[{users},{api}],"parts":[]}}"#
+            r#"{{"summary":"A sum that overflows now says so.","decisions":[{users},{api}]}}"#
         ),
         false,
     );
@@ -5486,10 +5590,10 @@ fn a_change_is_decided_on_the_overview() {
     term.wait_for("the diffs", |t| t.contains("More."));
     term.send(":");
     term.wait_for("the overview", |t| {
-        t.contains("NOT READ YET") && t.contains(" R  has claude read it")
+        t.contains("NOT READ YET") && t.contains(" R  has claude explain it")
     });
     let asks = |t: &Term| {
-        let question = "enter: sends the change's 2 files twice to claude, in a few minutes";
+        let question = "send 2 files twice to claude · a few minutes · up to 3 agents? enter sends";
         t.status().contains(question)
     };
     // Held down, the `enter` that asks isn't the answer.
@@ -5538,7 +5642,7 @@ fn a_change_is_decided_on_the_overview() {
     });
     term.send("a");
     term.wait_for("none left", |t| {
-        t.contains("● to be fixed") && t.contains("✓ accepted") && t.contains("send the fix to ")
+        t.contains("○ A large") && t.contains("✓ Every caller") && t.contains("send the fix to ")
     });
     // Taken back, and accepted as it is.
     term.send("gjju");
@@ -5558,7 +5662,7 @@ fn a_change_is_decided_on_the_overview() {
     term.wait_for("all that was kept", |t| {
         t.contains("YOUR CALL")
             && t.contains("A sum that overflows now says so.")
-            && t.contains("✓ accepted")
+            && t.contains("API             ✓ Every caller")
     });
     assert!(!term.contains("changed since"));
     term.send("q");
@@ -5595,13 +5699,13 @@ fn a_large_change_is_read_in_pieces() {
     term.wait_for("the pieces", |t| {
         t.contains("2 PIECES")
             && t.contains("33,000 lines, too big to review as one")
-            && t.contains("1  core      17,000   not read yet")
-            && t.contains("2  web       16,000   not read yet")
+            && t.contains("1  core      17,000 lines   not read yet")
+            && t.contains("2  web       16,000 lines   not read yet")
     });
     term.send("R");
     term.wait_for("the question", |t| {
         t.status()
-            .contains("enter: sends piece 1 of 2, 1 file, twice to claude")
+            .contains("send piece 1 of 2, 1 file, twice to claude")
     });
     assert_eq!(agents.read("stdin"), "", "asked nothing yet");
     term.send("\r");
@@ -5618,13 +5722,13 @@ fn a_large_change_is_read_in_pieces() {
     // With the other piece not read, what's next is the list.
     term.send("ja");
     term.wait_for("none left", |t| {
-        t.contains("✓ accepted") && t.contains("back to the pieces, 1 other not ready")
+        t.contains("API  ✓ Every caller") && t.contains("back to the pieces, 1 other not ready")
     });
     assert!(!term.contains("commit it"), "the change isn't ready");
     term.send("\r");
     term.wait_for("the list", |t| {
-        t.contains("1  core      17,000   YOUR CALL")
-            && t.contains("web       16,000   not read yet")
+        t.contains("1  core      17,000 lines   YOUR CALL")
+            && t.contains("web       16,000 lines   not read yet")
     });
     term.send("q");
     term.send("q");
@@ -5637,11 +5741,11 @@ fn a_large_change_is_read_in_pieces() {
     term.wait_for("the diffs", |t| t.contains("pub fn g()"));
     term.send(":");
     term.wait_for("the list", |t| {
-        t.contains("1  core      17,001   changed since read")
+        t.contains("1  core      17,001 lines   changed since read")
     });
     term.send("\r");
     term.wait_for("what was decided", |t| {
-        t.contains("Adds functions.") && t.contains("✓ accepted")
+        t.contains("Adds functions.") && t.contains("API  ✓ Every caller")
     });
     term.send("\x1b");
     term.wait_for("the list", |t| t.contains("changed since read"));
@@ -5656,7 +5760,7 @@ fn a_large_change_is_read_in_pieces() {
 /// and in the next question.
 #[test]
 fn a_run_is_as_configured_and_says_what_it_took() {
-    let repo = repo_to_sort();
+    let repo = repo_to_read();
     let agents = Agents::new();
     let config = tempfile::tempdir().expect("tempdir");
     std::fs::create_dir(config.path().join("dffy")).expect("mkdir");
@@ -5682,10 +5786,10 @@ fn a_run_is_as_configured_and_says_what_it_took() {
     let mut term = Term::spawn(repo.path(), 120, 40, &env);
     term.wait_for("the diffs", |t| t.contains("More."));
     term.send(":");
-    term.wait_for("the agent", |t| t.contains(" R  has claude read it"));
+    term.wait_for("the agent", |t| t.contains(" R  has claude explain it"));
     term.send("R");
     term.wait_for("the question", |t| {
-        let question = "enter: sends 2 files twice to claude · sonnet · low · a few minutes";
+        let question = "send 2 files twice to claude · sonnet · low · a few minutes? enter sends";
         t.status().contains(question)
     });
     term.send("\r");
@@ -5741,9 +5845,9 @@ fn a_prs_readers_are_held_to_their_turns() {
     let mut term = Term::spawn_command(cmd, d, 120, 40, &env);
     term.wait_for("the PR's diff", |t| t.contains("PR #7"));
     term.send(":");
-    term.wait_for("the overview", |t| t.contains(" R  has claude read it"));
+    term.wait_for("the overview", |t| t.contains(" R  has claude explain it"));
     term.send("R");
-    term.wait_for("the question", |t| t.status().contains("enter: "));
+    term.wait_for("the question", |t| t.status().contains("enter sends"));
     term.send("\r");
     term.wait_for("two readers for each folder", |_| {
         agents.read("all-args").lines().count() == 6
@@ -5762,20 +5866,20 @@ fn a_prs_readers_are_held_to_their_turns() {
 /// and leaves the page there.
 #[test]
 fn x_on_the_overview_stops_claude() {
-    let repo = repo_to_sort();
+    let repo = repo_to_read();
     let agents = Agents::new();
     agents.touch("sleep", "");
     let mut term = agents.spawn(repo.path(), 120, 30);
     term.wait_for("the diffs", |t| t.contains("More."));
     term.send(":R");
-    term.wait_for("the question", |t| t.status().contains("enter: "));
+    term.wait_for("the question", |t| t.status().contains("enter sends"));
     term.send("\r");
     let pids = agents.running(&mut term);
     term.wait_for("the run", |t| {
-        t.contains("READING") && t.contains(" reading the change · ")
+        t.contains("READING") && t.contains("IN PARTS  claude is reading it · ")
     });
     term.wait_for("time going by", |t| {
-        (1..9).any(|s| t.contains(&format!(" reading the change · {s}s")))
+        (1..9).any(|s| t.contains(&format!(" then the parts · {s}s")))
     });
     term.send("x");
     term.wait_for("the stop", |t| t.status().contains("stopped asking claude"));
@@ -5786,18 +5890,145 @@ fn x_on_the_overview_stops_claude() {
     assert!(term.wait_exit().success());
 }
 
-/// `ctrl+x` in the outline stops Claude sorting it, and what it started.
+/// Writes a walkthrough of what's uncommitted in `d` as claude, each of its
+/// pages a title and the function of `a.rs` that it's about.
+fn explain(d: &Path, pages: &[(&str, &str)]) {
+    let given = d.join(".git/given.json");
+    let pages = pages.iter().map(|(title, id)| {
+        format!(
+            r#"{{"title":"{title}","line":"it counts","text":"It is {title}.","changes":[{{"path":"a.rs","id":"function:{id}"}}]}}"#
+        )
+    });
+    let pages = pages.collect::<Vec<_>>().join(",");
+    let words = format!(r#"{{"what":"It counts to two now.","pages":[{pages}]}}"#);
+    std::fs::write(&given, words).expect("write");
+    let applied = common::dffy()
+        .current_dir(d)
+        .args(["walkthrough", "apply", "--as", "claude"])
+        .stdin(std::fs::File::open(&given).expect("open"))
+        .status();
+    assert!(applied.expect("dffy runs").success());
+}
+
+/// In a lens, `D` and `A` with nothing selected take the lines of the hunk
+/// that show, both versions of an edit, and leave those folded in it as they
+/// are, on disk and in the index.
 #[test]
-fn ctrl_x_in_the_outline_stops_claude_sorting() {
-    let repo = repo_to_sort();
+fn a_lens_discards_and_stages_only_what_it_shows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path();
+    let text = |[a, b, c]: [u8; 3]| {
+        let body = |name: &str, n: u8| format!("fn {name}() {{\n    let n = {n};\n}}\n\n");
+        body("one", a) + &body("two", b) + &body("three", c)
+    };
+    let file = d.join("a.rs");
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::write(&file, text([1, 2, 3])).expect("write");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "base"]);
+    std::fs::write(&file, text([10, 20, 30])).expect("write");
+    let on_disk = || std::fs::read_to_string(&file).expect("read");
+    let index = || {
+        let shown = Command::new("git")
+            .current_dir(d)
+            .args(["show", ":a.rs"])
+            .output()
+            .expect("git runs");
+        String::from_utf8(shown.stdout).expect("utf-8")
+    };
+
+    explain(d, &[("Only one", "one"), ("Only two", "two")]);
+    let mut term = Term::spawn(d, 120, 30, &[]);
+    term.wait_for("the diff", |t| t.contains("let n = 30;"));
+    term.send("::");
+    term.wait_for("the pages", |t| t.contains("2 Only two (1)"));
+
+    term.send("gj\rj\r");
+    term.wait_for("the lens", |t| {
+        t.status().contains("1/1 in Only one") && t.contains("── 4 other changed lines")
+    });
+    term.send("D");
+    term.wait_for("the question", |t| {
+        t.status()
+            .contains("discard 2 lines at line 2 of a.rs? y/n")
+    });
+    term.send("y");
+    term.wait_for("the lens to end", |t| {
+        t.status().contains("Only one has no changes left") && t.contains("let n = 20;")
+    });
+    assert_eq!(on_disk(), text([1, 20, 30]));
+    assert_eq!(index(), text([1, 2, 3]));
+
+    term.send("\tgj\rj\r");
+    term.wait_for("the other lens", |t| {
+        t.status().contains("1/1 in Only two") && t.contains("── 2 other changed lines")
+    });
+    term.send("A");
+    term.wait_for("the lines staged", |t| {
+        t.status().contains("staged 2 lines")
+    });
+    assert_eq!(on_disk(), text([1, 20, 30]));
+    assert_eq!(index(), text([1, 20, 3]));
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// A walkthrough written while the viewer is open is said in the status bar.
+/// The overview opens on its first part, `enter` reads that in the diff, its
+/// other changes folded, and `esc` comes back to the part.
+#[test]
+fn a_walkthrough_written_meanwhile_opens_on_the_overview() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = dir.path();
+    let text = |n: u8| format!("fn one() {{\n    {n};\n}}\n\nfn two() {{\n    {n};\n}}\n");
+    git(d, &["init", "-q", "-b", "main"]);
+    std::fs::write(d.join("a.rs"), text(1)).expect("write");
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "base"]);
+    std::fs::write(d.join("a.rs"), text(2)).expect("write");
+    let mut term = Term::spawn(d, 120, 40, &[]);
+    term.wait_for("the diff", |t| t.contains("fn two()"));
+
+    explain(d, &[("First", "one"), ("Second", "two")]);
+    term.wait_for("word of it", |t| {
+        t.status()
+            .contains("claude wrote a walkthrough of this change · : shows it")
+    });
+    term.send(":");
+    term.wait_for("its parts", |t| {
+        t.contains("It counts to two now.")
+            && t.contains("▸ 1 First")
+            && t.contains("It is First.")
+            && t.contains("NOT COVERED  nothing")
+    });
+    term.send("j\r");
+    term.wait_for("the part", |t| {
+        t.status().contains("1 change in Second")
+            && t.contains("It is Second.")
+            && t.contains("── 2 other changed lines")
+    });
+    term.send("\x1b");
+    term.wait_for("the overview", |t| t.contains("▸ 2 Second"));
+    term.send("q");
+    term.wait_for("the diff", |t| t.contains("fn one()"));
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// Away from the overview the status bar says that Claude reads the change,
+/// and `ctrl+x` in the outline stops it, and what it started.
+#[test]
+fn ctrl_x_in_the_outline_stops_claude_reading() {
+    let repo = repo_to_read();
     let agents = Agents::new();
     agents.touch("sleep", "");
     let mut term = agents.spawn(repo.path(), 120, 30);
     term.wait_for("the diffs", |t| t.contains("More."));
-    agents.sort(&mut term);
+    agents.read_change(&mut term);
     let pids = agents.running(&mut term);
+    term.send(":");
     term.wait_for("the run", |t| {
-        t.status().contains("sorting: asking claude…")
+        t.status().contains("reading") && t.status().contains("ctrl+x stops it")
     });
     term.send("\x18");
     term.wait_for("the stop", |t| t.status().contains("stopped asking claude"));
@@ -6199,6 +6430,20 @@ impl Drop for Listening {
 }
 
 impl Listening {
+    /// `child`, whose stdout is piped.
+    fn of(mut child: std::process::Child) -> Self {
+        let out = std::io::BufReader::new(child.stdout.take().expect("stdout"));
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&lines);
+        std::thread::spawn(move || {
+            use std::io::BufRead as _;
+            for line in out.lines().map_while(Result::ok) {
+                sink.lock().expect("lock").push(line);
+            }
+        });
+        Self { child, lines }
+    }
+
     fn lines(&self) -> Vec<String> {
         self.lines.lock().expect("lock").clone()
     }
@@ -6275,22 +6520,18 @@ impl Sessions {
 
     /// A session in `dir` that gave its name and key.
     fn listen(&self, dir: &Path, name: &str) -> Listening {
-        let mut child = self
-            .dffy(dir, &["comments", "listen", "--as", name, "--key", name])
+        self.listen_to(dir, name, &[])
+    }
+
+    /// [`Sessions::listen`] with `more` options.
+    fn listen_to(&self, dir: &Path, name: &str, more: &[&str]) -> Listening {
+        let args = ["comments", "listen", "--as", name, "--key", name];
+        let child = self
+            .dffy(dir, &[&args[..], more].concat())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("dffy comments listen runs");
-        let out = std::io::BufReader::new(child.stdout.take().expect("stdout"));
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&lines);
-        std::thread::spawn(move || {
-            use std::io::BufRead as _;
-            for line in out.lines().map_while(Result::ok) {
-                sink.lock().expect("lock").push(line);
-            }
-        });
-        Listening { child, lines }
+            .spawn();
+        Listening::of(child.expect("dffy comments listen runs"))
     }
 
     /// The session listening as `name` edited a file.
@@ -6365,13 +6606,151 @@ fn every_key_hands_over_to_a_listening_session() {
     status_shows(&mut term, "sent 1 thread to claude · ' shows its turn");
     assert_eq!(checkpoints(), 2);
     term.send("h");
-    status_shows(
-        &mut term,
-        "send 1 thread to claude? enter sends · esc keeps",
-    );
+    status_shows(&mut term, "send 1 thread to claude? enter sends · esc: no");
     term.send("\r");
     assert_eq!(claude.line(3), claude.lines()[1]);
     assert!(!sessions.started(), "an agent started");
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// `` ` `` asks the session that edited here to explain its change, in a line
+/// with the command that writes it. What that writes shows as it comes, said
+/// to be from who wrote the change, which its key proves once: anybody else's
+/// command, or the same one again, doesn't say so.
+#[test]
+fn the_session_that_made_a_change_explains_it() {
+    use std::io::Write as _;
+    let repo = repo();
+    let dir = repo.path();
+    let sessions = Sessions::new();
+    let takes = ["--takes", "walkthrough"];
+    let claude = sessions.listen_to(dir, "claude", &takes);
+    let idle = sessions.listen_to(dir, "codex", &takes);
+    let mut term = sessions.view(dir, &[]);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":");
+    // It's known to have edited once it listens.
+    term.wait_for("who explains it", |t| {
+        sessions.edited(dir, "claude");
+        t.contains(" `  has claude, who edited here, explain it")
+    });
+    term.send("`");
+    status_shows(&mut term, "ask claude to explain this change? enter asks");
+    term.send("\r");
+    let line = claude.line(1);
+    assert!(
+        line.starts_with("Explain the change dffy shows to whoever reviews it: "),
+        "{line}"
+    );
+    let (_, command) = line.rsplit_once("stdin: dffy ").expect("a command");
+    let command: Vec<&str> = command.split(' ').collect();
+    assert_eq!(command[command.len() - 2..], ["--as", "claude"]);
+    term.wait_for("the wait", |t| {
+        t.contains("waiting for claude's walkthrough · ")
+    });
+    let given = r#"{"what":"The README says more.","pages":[
+        {"title":"Words","line":"L.","text":"T.","changes":[{"path":"README.md"}]}]}"#;
+    let apply = |args: &[&str]| {
+        let mut child = sessions
+            .dffy(dir, args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("dffy walkthrough apply runs");
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(given.as_bytes()).expect("write");
+        drop(stdin);
+        let out = child.wait_with_output().expect("waits");
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).expect("utf-8")
+    };
+    let wrote = "kept the walkthrough by claude, who wrote the change: 1 page";
+    let first = apply(&command);
+    assert!(first.starts_with(wrote), "{first}");
+    term.wait_for("what it wrote", |t| {
+        t.contains("The README says more.")
+            && t.contains("by claude, who wrote the change")
+            && t.status().contains("claude explained this change")
+    });
+    assert!(!term.contains("waiting for"));
+    for args in [&command[..], &["walkthrough", "apply", "--as", "claude"]] {
+        let again = apply(args);
+        assert!(
+            again.starts_with("kept the walkthrough by claude: "),
+            "{again}"
+        );
+    }
+    assert_eq!(idle.lines(), Vec::<String>::new());
+    // The agent plugin said what it has, and ran nothing.
+    let calls = std::fs::read_to_string(sessions.bin.path().join("calls")).unwrap_or_default();
+    let ran = |call: &str| !call.starts_with("shutdown") && !call.starts_with("exit");
+    assert!(!calls.lines().any(ran), "{calls}");
+    assert!(!sessions.bin.path().join("prompt").exists());
+    term.send("qq");
+    assert!(term.wait_exit().success());
+}
+
+/// The Claude Code plugin's monitor listens for both: run as it's written, its
+/// session can be asked for a walkthrough.
+#[test]
+fn the_claude_code_plugins_monitor_takes_a_walkthrough() {
+    let monitors = include_str!("../../../integrations/claude-code/monitors/monitors.json");
+    let (_, command) = monitors.split_once("\"command\": \"").expect("a command");
+    let (command, _) = command.split_once('"').expect("its end");
+    let repo = repo();
+    let dir = repo.path();
+    let sessions = Sessions::new();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_dffy"), sessions.bin.path().join("dffy"))
+        .expect("link");
+    let mut sh = Command::new("sh");
+    // The environment of a dffy that isn't the user's, and what it runs.
+    sh.envs((sessions.dffy(dir, &[]).get_envs()).filter_map(|(key, value)| Some((key, value?))));
+    sh.args(["-c", command])
+        .env("PATH", format!("{}:{TOOLS}", path(&sessions.bin)))
+        .current_dir(dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let claude = Listening::of(sh.spawn().expect("sh runs"));
+    let mut term = sessions.view(dir, &[]);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    term.send(":");
+    let key = std::process::id().to_string();
+    term.wait_for("who explains it", |t| {
+        sessions.edited(dir, &key);
+        t.contains(" `  has claude, who edited here, explain it")
+    });
+    assert_eq!(claude.lines(), Vec::<String>::new());
+    term.send("qq");
+    assert!(term.wait_exit().success());
+}
+
+/// A session whose listener doesn't take it is never sent the question: the
+/// key says that its plugin is an older one.
+#[test]
+fn a_session_of_an_older_plugin_isnt_asked_to_explain() {
+    let repo = repo();
+    let dir = repo.path();
+    let sessions = Sessions::new();
+    let claude = sessions.listen(dir, "claude");
+    let mut term = sessions.view(dir, &[]);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    // It's known to have edited once it listens.
+    for _ in 0..100 {
+        sessions.edited(dir, "claude");
+        term.send("`");
+        term.wait_for("an answer", |t| {
+            t.status().contains(" explain it") || t.status().contains("update claude's")
+        });
+        if term.status().contains("update claude's") {
+            break;
+        }
+    }
+    status_shows(
+        &mut term,
+        "update claude's dffy plugin and start claude again",
+    );
+    assert_eq!(claude.lines(), Vec::<String>::new());
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -6810,6 +7189,48 @@ fn a_reply_through_mcp_asks_no_agent() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(agents.read("args"), "", "nothing asked");
     assert!(!term.status().contains("asking"));
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// A walkthrough that an agent writes with MCP's `write_walkthrough` shows in
+/// the viewer open then, by the client's name.
+#[test]
+fn a_walkthrough_through_mcp_shows_in_the_viewer() {
+    let repo = repo();
+    let mut term = Term::spawn(repo.path(), 120, 30, &[]);
+    term.wait_for("the diffs", |t| t.contains("More."));
+    let mut mcp = common::dffy()
+        .arg("mcp")
+        .current_dir(repo.path())
+        .env("XDG_CONFIG_HOME", repo.path().join(".no-config"))
+        .env("XDG_RUNTIME_DIR", &term.runtime)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("dffy mcp");
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"write_walkthrough","arguments":{"what":"The words say more.","pages":[{"title":"Saying more","line":"L.","text":"T.","changes":[{"path":"README.md"}]}]}}}"#,
+        "",
+    ];
+    mcp.stdin
+        .take()
+        .expect("stdin")
+        .write_all(requests.join("\n").as_bytes())
+        .expect("send");
+    let out = mcp.wait_with_output().expect("dffy mcp");
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert!(out.contains(r#""isError":false"#), "{out}");
+    term.wait_for("word of it", |t| {
+        t.status()
+            .contains("claude-code wrote a walkthrough of this change")
+    });
+    term.send(":");
+    term.wait_for("its part", |t| {
+        t.contains("by claude-code") && t.contains("Saying more")
+    });
+    term.send("q");
     term.send("q");
     assert!(term.wait_exit().success());
 }

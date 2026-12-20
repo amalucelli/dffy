@@ -20,11 +20,13 @@ use dffy_core::overview::{self, Arrow, Kind, Link, Overview};
 use super::decisions::marks::Marks;
 use super::decisions::settle::{Basis, Settled};
 use super::decisions::{self, Around, Reads, Sheet, is_read};
+use super::findings::Others;
+use super::findings::checks::Checked;
 use super::kept;
-use super::looked::Looked;
 use super::summary::split::{self, MOST_LINES};
 use super::summary::{Now, Summary};
 use super::took::{Pace, Takes, Took};
+use super::walkthrough::Walkthrough;
 use super::{Subject, hash};
 use crate::plugin::json::Value;
 
@@ -293,12 +295,12 @@ fn folders(files: &[usize], code: &HashSet<usize>, overview: &Overview, path: &B
     let mut names: Vec<String> = Vec::new();
     for &file in files.iter().filter(|file| code.contains(file)) {
         let of = overview.files()[file].path.as_bstr();
-        let inside = (of.strip_prefix(path.as_bytes()))
-            .filter(|_| !path.is_empty())
-            .map_or_else(
-                || of.as_bytes(),
-                |rest| rest.strip_prefix(b"/").unwrap_or(rest),
-            );
+        let inside = match of.strip_prefix(path.as_bytes()) {
+            Some([b'/', rest @ ..]) if !path.is_empty() => rest,
+            // The file beside the folder, as `groups.rs` is `groups/`'s.
+            Some(_) if !path.is_empty() => &of[of.rfind_byte(b'/').map_or(0, |at| at + 1)..],
+            _ => of,
+        };
         let first = inside.split(|&b| b == b'/').next().unwrap_or_default();
         let stem = first.find_byte(b'.').map_or(first, |at| &first[..at]);
         let name = stem.to_str_lossy().into_owned();
@@ -315,6 +317,18 @@ fn folders(files: &[usize], code: &HashSet<usize>, overview: &Overview, path: &B
     out
 }
 
+/// What the key of a piece has after its change's: which `files` are in it.
+fn with(files: &[BString]) -> String {
+    let mut sorted: Vec<&BString> = files.iter().collect();
+    sorted.sort();
+    let mut all = Vec::new();
+    for path in sorted {
+        all.extend_from_slice(path);
+        all.push(0);
+    }
+    format!(" piece {:016x}", hash(&all))
+}
+
 impl Subject {
     /// The piece of it that has `files`, a diff of its own. What's kept of
     /// it is the same while it has the same files, whatever else changes:
@@ -325,18 +339,16 @@ impl Subject {
     /// mostly another's that was read takes what's kept of that
     /// ([`kept`]).
     pub(crate) fn piece(&self, files: &[BString]) -> Self {
-        let mut sorted: Vec<&BString> = files.iter().collect();
-        sorted.sort();
-        let mut all = Vec::new();
-        for path in sorted {
-            all.extend_from_slice(path);
-            all.push(0);
-        }
         Self {
-            key: format!("{} piece {:016x}", self.lineage, hash(&all)),
+            key: format!("{}{}", self.lineage, with(files)),
             change: Some(self.lineage.clone()),
             ..self.clone()
         }
+    }
+
+    /// Whether it's the piece of its change that has `files`.
+    pub(crate) fn is_piece_with(&self, files: &[BString]) -> bool {
+        self.is_piece() && self.key.ends_with(&with(files))
     }
 
     /// The pieces of it that were read, the last read last. It reads a
@@ -358,8 +370,8 @@ impl Subject {
 
     /// Has what's kept of the piece `from` read before be this piece's,
     /// which has `files`, so that it's found as this one's from now on:
-    /// the reading, what the user decided of it and what they looked at.
-    /// What was dffy's is still. It waits for the files' locks, so it's
+    /// the reading, what the user decided of it, the pages to read it by and
+    /// which checks were made. What was dffy's is still. It waits for the files' locks, so it's
     /// work for another thread than one that draws.
     fn take_from(&self, from: &str, files: &[BString]) -> Result<(), String> {
         let Some(dir) = self.store.as_deref() else {
@@ -373,7 +385,8 @@ impl Subject {
         let kinds = [
             (<Summary as kept::Kept>::FILE, Some(paths.as_slice())),
             (<Marks as kept::Kept>::FILE, None),
-            (<Looked as kept::Kept>::FILE, None),
+            (<Walkthrough as kept::Kept>::FILE, None),
+            (<Checked as kept::Kept>::FILE, None),
         ];
         for (file, piece) in kinds {
             let moved = kept::move_to(&dir.join(file), (from, &self.key), piece)?;
@@ -519,8 +532,10 @@ impl Made {
 impl Made {
     /// What's shown of what's to decide on it, while it's `reading` or not.
     pub(crate) fn sheet(&self, around: &Around, reading: bool) -> Sheet {
+        let others = around.others.map(|others| others.only(&self.piece.files));
         let around = Around {
             settled: self.settled.as_ref(),
+            others: others.as_ref(),
             ..*around
         };
         let review = self.subject.is_review();
@@ -592,7 +607,7 @@ pub(crate) fn kept(
             };
             let settled = summary
                 .as_ref()
-                .map(|said| Settled::read(&basis, Some(said)));
+                .map(|said| Settled::read(&basis, Some(said), &Others::default()));
             let had = |earlier: &Earlier| earlier.files.iter().any(|path| files.contains(path));
             let moved = summary.is_none() && earlier.iter().any(had);
             Made {

@@ -1,0 +1,20 @@
+---
+source: crates/dffy/src/review/groups/walkthrough/tests.rs
+expression: problems.words(&titles)
+---
+  `what` is 399 characters, at most 300
+  8 pages, at most 7: join some
+  page 2, "One":
+    two boxes are called "A"
+    box "B" names b.rs, which isn't in the page's `changes`: add it there
+    an arrow names "C", which is no box
+    an arrow is two labels: ["from","to"]
+    another page has this title
+  page 3, "":
+    `title` is missing
+    `text` is missing
+    {"path":"a.rs","item":"x"} has `item`, which says nothing
+    {"path":"a.rs","start":3}: `start` and `end` are the first line and the last, from 1
+    a.rs is there twice
+  page 4, "Four":
+    `risk` says nothing: the fields are title, line, text, changes, diagram

@@ -52,6 +52,11 @@ impl Dialog {
         }
     }
 
+    /// Whether `enter` posts the review, and isn't the summary's.
+    pub(super) fn enter_posts(&self) -> bool {
+        !self.writing
+    }
+
     /// Picks the event that approves, if the plugin has one by that name:
     /// the protocol has no other word for it.
     pub(super) fn approve(&mut self) {
@@ -169,7 +174,7 @@ impl App {
         if let Some((selected, _)) = &mut self.selected {
             selected.clone_from(&range.revisions);
         }
-        self.check_groups();
+        self.check_kept();
         range.revisions
     }
 
@@ -253,6 +258,7 @@ impl App {
         let (form, effects) = self.reviewing.open_post(self.comments.as_ref());
         if let Some(form) = form {
             self.posting = Some(Dialog::new(form));
+            self.comes_up();
         }
         self.review_effects(effects)
     }

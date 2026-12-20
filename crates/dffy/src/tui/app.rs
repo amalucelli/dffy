@@ -16,25 +16,32 @@
 
 mod all_files;
 mod checkpoint;
+mod checks;
 mod command_panel;
 mod conflict;
 mod control;
 mod deciding;
 mod draw;
+mod explain;
 mod groups;
 mod jumps;
+mod lens;
 mod listeners;
+mod marks;
 mod mouse;
 mod opening;
 mod outline;
 mod overview;
 mod peek;
+mod press;
 mod review;
 mod search;
+mod skim;
 mod staging;
 mod threads;
+mod walk;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
@@ -48,21 +55,24 @@ use dffy_core::conflict::Choices;
 use dffy_core::diff::Whitespace;
 use dffy_core::document::{File, Missing, Needle, Pos, Render, Side, Source, State};
 use dffy_core::git::{
-    Checkpoint, Edit, FileChange, FileDiff, Picked, Revisions, Snapshot, Status, Update,
+    Checkpoint, Edit, EditPlan, FileChange, FileDiff, Picked, Revisions, Snapshot, Status, Update,
 };
 use dffy_core::highlight::Language;
 use dffy_core::watch::Notice;
 
 pub(crate) use deciding::{Errand, Found as FoundAsked, Relation, Wrote, new_commits, relation};
-pub(crate) use groups::{Kept, Sorting, Then};
+pub(crate) use groups::{Kept, RunWork, Then};
 pub(crate) use listeners::{HandTo, Listening};
+pub(crate) use marks::{Done as MarkKept, Known};
 pub(crate) use opening::Found;
+use press::{Again, Pressed, Presses};
 
 use super::chrome::{self};
 use super::commands::Commands;
 use super::comments::{self, Panel, Writes};
 use super::help::Help;
 use super::menu::Menu;
+use super::overview::page::board::{self, walk::Walk};
 use super::picker::{Paths, Pick, Picker};
 use super::piped;
 use super::tree::{self, Item, Tree};
@@ -81,8 +91,10 @@ use crate::plugin::review::Naming;
 use crate::plugin::{self, Program, Renderers};
 use crate::print;
 use crate::render::{Layout, escape, thousands};
+use crate::review::Purpose;
 use crate::review::ask::Asking;
 use crate::review::groups::Grouping;
+use crate::review::groups::request::Diff as ToRead;
 use crate::review::model::compose::Compose;
 use crate::review::model::{self, Comments, Hint, Part};
 use crate::review::prompt;
@@ -102,6 +114,8 @@ const REMEMBER_DELAY: Duration = Duration::from_millis(500);
 const WHEEL_ROWS: isize = 3;
 /// Said to a git operation asked for while another runs.
 const STILL_EDITING: &str = "still applying; wait";
+/// Said when folded lines stop a selection.
+const AT_FOLD: &str = "the selection ends at folded lines";
 
 /// Why a piped diff has no file view.
 const NO_FILE_VIEW: &str = "a piped diff has only its hunks; file view needs whole files";
@@ -112,9 +126,6 @@ const POSTING: &str = "posting; edit once it's done";
 const SIDE_TREE_WIDTH: usize = 100;
 /// How long after the background query a light reply still switches tints.
 const BACKGROUND_REPLY: Duration = Duration::from_millis(200);
-/// An `enter` so soon after another may be that one, held down: longer than
-/// keyboards take to repeat a key, unless they're set to be very slow.
-const HELD: Duration = Duration::from_secs(1);
 /// Columns one horizontal scroll moves the code.
 const SCROLL_COLUMNS: usize = 8;
 /// Columns one `+` or `-` widens or narrows the tree by, and the narrowest
@@ -186,13 +197,23 @@ pub(crate) enum Action {
         comments: Option<PathBuf>,
         moved: Option<(String, String)>,
     },
-    /// Stage, unstage or discard `picked` lines of `diff`, as shown; what
-    /// came of it arrives as [`Event::Edited`].
+    /// Stage or unstage `picked` lines of `diff`, as shown; what came of it
+    /// arrives as [`Event::Edited`].
     EditLines {
         diff: Arc<FileDiff>,
         picked: Picked,
         edit: Edit,
     },
+    /// Have the index as it was before lines of the file at `path` were
+    /// staged or unstaged that were only likely meant, as `edit` does; what
+    /// came of it arrives as [`Event::Edited`].
+    TakeBack {
+        path: BString,
+        edit: Edit,
+    },
+    /// Discard what the question named; what came of it arrives as
+    /// [`Event::Edited`].
+    Discard(Box<EditPlan>),
     /// Work out what discarding `picked` lines of `diff` takes, for the
     /// question before it; that arrives as [`Event::Planned`].
     PlanDiscard {
@@ -231,19 +252,56 @@ pub(crate) struct Suggestion {
     pub comment: String,
 }
 
+/// What a key does when it's pressed again, until another input comes.
+#[derive(Default)]
+struct Armed {
+    /// `n`, at the end of a page.
+    ending: Option<lens::Ending>,
+    /// `d` on the focused thread.
+    deleting: Option<Again>,
+    /// `A`, `U` or `D`, once what was folded of what it takes shows.
+    unfolded: Option<staging::Unfolded>,
+    /// `U`, or `A`, once the other staged or unstaged what was only likely
+    /// meant, with the file it was of.
+    back: Option<(Edit, BString)>,
+}
+
+impl Armed {
+    fn deadline(&self) -> Option<Instant> {
+        let all = [
+            self.ending.as_ref().map(|of| &of.again),
+            self.deleting.as_ref(),
+            self.unfolded.as_ref().map(|of| &of.again),
+        ];
+        all.into_iter().flatten().find_map(Again::deadline)
+    }
+}
+
 /// What `y` to a question in the status bar does.
 enum Confirmed {
     /// The loop runs it.
     Run(Action),
     /// Delete what clearing the resolved threads found when it asked.
     Clear(model::Cleared),
-    /// Send the open threads, `count` of them when it asked, to `to`:
-    /// `enter`'s to answer, once the question showed in a frame after
-    /// `frame`.
-    Send { to: To, count: usize, frame: u64 },
-    /// Have an agent sort the outline's changes, or sum them up: `enter`'s
-    /// to answer, as [`Confirmed::Send`]'s.
-    Sort { asked: groups::Asked, frame: u64 },
+    /// Send the open threads, `count` of them when it asked, to `to`.
+    Send { to: To, count: usize },
+    /// Have an agent read the change.
+    Read(groups::Asked),
+    /// Ask a session to explain its change.
+    Explain(explain::Session),
+    /// Have all that's left to decide fixed, each by its id and what it
+    /// said.
+    FixAll(Vec<(String, String)>),
+}
+
+impl Confirmed {
+    /// The key that does it.
+    fn yes(&self) -> Key {
+        match self {
+            Self::Send { .. } | Self::Read(_) | Self::Explain(_) | Self::FixAll(_) => Key::Enter,
+            Self::Run(_) | Self::Clear(_) => Key::Char('y'),
+        }
+    }
 }
 
 /// A suggestion being applied: what's said of it once it is, and the
@@ -280,6 +338,8 @@ pub(crate) enum Handed {
     /// Every open thread of yours in one comments file, by its first
     /// comment; `left` more of yours are in the other one the viewer reads.
     Open { roots: Vec<String>, left: usize },
+    /// A check of the change, in these words.
+    Check(String),
 }
 
 impl Handed {
@@ -288,6 +348,7 @@ impl Handed {
         match self {
             Self::Thread(root) => vec![root.clone()],
             Self::Threads(roots) | Self::Open { roots, .. } => roots.clone(),
+            Self::Check(_) => Vec::new(),
         }
     }
 }
@@ -455,6 +516,22 @@ enum Seek {
     Saved(String),
 }
 
+/// What shows, as far as a note in the status bar can be about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Whereabouts {
+    /// The overview, while that's what shows.
+    page: Option<board::Whereabouts>,
+    pane: Pane,
+    /// The thread selected in the comments panel.
+    panel: Option<String>,
+    file: usize,
+    lens: Option<tree::LensOf>,
+    row: Option<Item>,
+    thread: Option<String>,
+    /// How many marks were made.
+    marked: u64,
+}
+
 /// Where keys go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pane {
@@ -513,6 +590,8 @@ pub(crate) struct App {
     remembered_at: Option<Instant>,
     commands: Option<Commands>,
     menu: Option<Menu>,
+    /// The walkthrough's row that the menu is of.
+    menu_row: Option<tree::PagesHeld>,
     search: Option<Search>,
     /// The last search id handed out. Kept across cleared searches, so a
     /// scan for one that's gone never reports as the next one's.
@@ -556,6 +635,9 @@ pub(crate) struct App {
     asked: Option<Instant>,
     /// The tree is asked for (`T`, `tab`).
     tree_shown: bool,
+    /// The tree isn't shown for want of width alone, and is once the screen
+    /// is wide.
+    tree_awaits_width: bool,
     pane: Pane,
     /// The count pass should be (re)started for the current list.
     count_pass: bool,
@@ -602,16 +684,27 @@ pub(crate) struct App {
     /// The files to read for the outline behind all else are others, for the
     /// loop to hand to the pool.
     outline_pass: bool,
+    /// Files, at their versions, whose outlines are of other text than what
+    /// shows or than what's on disk, to read again.
+    outline_again: Vec<(usize, u64)>,
     /// The overview, from when it opens until the tree is the files again.
     overview: Option<Box<overview::Overview>>,
     /// Where dffy keeps what it remembers.
     state: Option<PathBuf>,
+    /// Who has a reported problem to fix is to make it happen first.
+    prove_fixes: bool,
+    checks: checks::Checks,
     /// Work for the overview's page for the loop to take once a frame is
     /// out.
     errands: Vec<Errand>,
-    /// A file outside the diff tapped in the all-files tree, by its place
-    /// in the version's list, to open as the tap ends.
-    tree_tap: Option<usize>,
+    /// A file outside the diff tapped in the all-files tree, or code that a
+    /// page names beside the change, to open as the tap ends.
+    tree_tap: Option<Item>,
+    /// Where to go in a file opened outside the diff, once it's found: its
+    /// path and the lines.
+    land_outside: Option<(BString, Range<usize>)>,
+    /// Where code that a part names beside its change was opened from.
+    beside: Option<lens::Beside>,
     /// The all-files tree filter's score a worker is to do, and its last.
     tree_score: Option<all_files::TreeScore>,
     tree_last: Option<all_files::TreeLast>,
@@ -641,8 +734,6 @@ pub(crate) struct App {
     handed: Option<(String, Writes)>,
     /// A box's text whose thread is gone, for the loop to keep in a file.
     orphaned: Option<String>,
-    /// `d` was pressed once on the focused thread; another deletes.
-    deleting: bool,
     /// Replying to an outdated thread said once the plugin's warning.
     warned_outdated: bool,
     /// A file gone to for a thread before its threads were placed, and
@@ -655,20 +746,33 @@ pub(crate) struct App {
     reviewing: Reviewing,
     /// The threads asked about an agent, and what they wait on.
     asking: Asking,
-    /// What agents made of the diff, the outline's changes in groups and a
-    /// summary, and the run making more.
+    /// What agents made of the diff, and the run making more.
     grouping: Grouping,
-    /// The outline shows those groups, when there are any, in place of its
-    /// files.
-    by_group: bool,
-    /// Work for the groups for the loop to take once a frame is out.
-    sorting: Vec<Sorting>,
-    /// Why the last run failed, until a key or a click comes.
-    sort_unseen: Option<String>,
-    /// A run was asked for, with [`App::inputs`] then: the question before
-    /// it waits for the list, and is dropped once another input comes.
-    sort_wanted: Option<(Then, u64)>,
-    /// Bumped whenever the diff shown may be another than the groups are
+    /// What the user read of the change.
+    marks: marks::Marks,
+    /// The outline shows the walkthrough's pages, when there's one, in place
+    /// of its files.
+    by_page: bool,
+    /// What the overview says of the walkthrough kept, if there's one, and
+    /// why the last one couldn't be read.
+    walk: Option<Arc<Walk>>,
+    walk_failed: Option<String>,
+    /// Whether there's one was read since the viewer opened.
+    walk_looked_for: bool,
+    /// Whether `n` read on in a part, which the status bar offers until then.
+    read_on: bool,
+    /// What's known of asking for one.
+    explaining: explain::Explaining,
+    /// Work for the runs for the loop to take once a frame is out.
+    run_work: Vec<RunWork>,
+    /// What failed last, until a key or a click comes.
+    failure: Option<String>,
+    /// [`App::inputs`] when a run was asked for: the question before it
+    /// waits for the list, and is dropped once another input comes.
+    run_wanted: Option<u64>,
+    /// The agent plugin was asked for its agents, and answered or couldn't.
+    agents_listed: bool,
+    /// Bumped whenever the diff shown may be another than what's kept is
     /// of.
     diffs: u64,
     /// The lists the loop was asked for in place of the one shown that
@@ -694,6 +798,11 @@ pub(crate) struct App {
     /// A thread to hand to the user's coding agent, for the loop to take
     /// once a frame is out.
     handoff: Option<Handoff>,
+    /// The decisions being fixed all at once, or that last were.
+    fixing_all: Option<deciding::FixingAll>,
+    /// The change of each thing the user decided that's still to be kept, in
+    /// order.
+    decided_of: VecDeque<Arc<ToRead>>,
     /// The suggestion being applied.
     applying: Option<Applying>,
     /// The reviews to pick from.
@@ -714,7 +823,7 @@ pub(crate) struct App {
     /// said, so arriving in one says them once.
     conflicts_said: Option<usize>,
     /// A quit was asked for while a post runs; the next one stops it.
-    quit_armed: bool,
+    quit_armed: Option<Again>,
     /// The viewer is stopping: what's being written is saved, even while a
     /// post runs.
     leaving: bool,
@@ -724,8 +833,15 @@ pub(crate) struct App {
     /// Inputs a person made so far: keys, pastes, presses and wheel steps,
     /// not a release or a drag ending a press already counted.
     inputs: u64,
-    /// When `enter` was pressed, if that's the last key that was.
-    entered: Option<Instant>,
+    /// The presses of `enter`, while that's the last key that was.
+    enters: Presses,
+    /// The frame that was last drawn as a question came up, or something
+    /// else that `enter` goes on from: a key answers one that shows since.
+    asked_at: u64,
+    /// What the next key does if it's the last one again, and as that was
+    /// for the input that's dealt with.
+    armed: Armed,
+    was_armed: Armed,
     /// [`App::inputs`] when `D` asked the loop for its discard's plan: the
     /// plan asks its question only if nothing came since.
     discard_asked: Option<u64>,
@@ -755,8 +871,14 @@ pub(crate) struct App {
     tree_button: Option<(usize, usize)>,
     /// The status bar's note and when it goes away.
     message: Option<(String, Instant)>,
+    /// What showed as a key or a click had the note said, which is about
+    /// that; `None` for one that came of something else.
+    said_at: Option<Whereabouts>,
     /// The note is the first-run tip, which any key dismisses.
     tip: bool,
+    /// The note says which file a move went to, or what the next key takes
+    /// back, which isn't so after that.
+    says_where: bool,
     enumerating: bool,
     /// The tree's totals, with the document's counts version and
     /// `enumerating` they're of: summing them on each frame is a pass over
@@ -827,6 +949,10 @@ pub(crate) struct App {
     listeners: listeners::Listeners,
     /// Go to definition: the navigators, the lookup and the peek's state.
     navigation: peek::Navigation,
+    /// The changes shown alone, if some are.
+    lens: Option<lens::Lens>,
+    lens_lines: lens::LensLines,
+    skims: skim::Skims,
 }
 
 impl App {
@@ -857,6 +983,7 @@ impl App {
             hunk_headers: config.hunk_headers,
             modified_lines: config.modified_lines == ModifiedLines::Changed,
             read_alone: false,
+            others: false,
         };
         let mut doc = Doc::new(placeholder, height);
         let share = config.keys.thread_chords(Act::Adopt).next();
@@ -913,6 +1040,7 @@ impl App {
             remembered_at: None,
             commands: None,
             menu: None,
+            menu_row: None,
             search: None,
             search_id: 0,
             live_search: Arc::new(AtomicU64::new(u64::MAX)),
@@ -937,6 +1065,7 @@ impl App {
             // it there; see `App::start_tree`.
             tree_shown: config.tree == TreeMode::Show
                 || (config.tree == TreeMode::Auto && width >= SIDE_TREE_WIDTH),
+            tree_awaits_width: config.tree == TreeMode::Auto && width < SIDE_TREE_WIDTH,
             pane: Pane::Diff,
             count_pass: false,
             count_scroll: None,
@@ -957,10 +1086,15 @@ impl App {
             all_parked: None,
             outline_over: None,
             outline_pass: false,
+            outline_again: Vec::new(),
             overview: None,
             state: None,
+            prove_fixes: config.prove_fixes,
+            checks: checks::Checks::new(config.review_with.clone()),
             errands: Vec::new(),
             tree_tap: None,
+            land_outside: None,
+            beside: None,
             tree_score: None,
             tree_last: None,
             reveal: None,
@@ -973,17 +1107,23 @@ impl App {
             composing: None,
             handed: None,
             orphaned: None,
-            deleting: false,
             warned_outdated: false,
             thread_pending: None,
             annotations_changed: false,
             reviewing: Reviewing::default(),
             asking: Asking::default(),
             grouping: Grouping::default(),
-            by_group: true,
-            sorting: Vec::new(),
-            sort_unseen: None,
-            sort_wanted: None,
+            marks: marks::Marks::default(),
+            by_page: true,
+            walk: None,
+            walk_failed: None,
+            walk_looked_for: false,
+            read_on: false,
+            explaining: explain::Explaining::default(),
+            run_work: Vec::new(),
+            failure: None,
+            run_wanted: None,
+            agents_listed: false,
             diffs: 0,
             relisting: 0,
             unlisted: false,
@@ -994,6 +1134,8 @@ impl App {
             held_agents: Vec::new(),
             on_save: OnSave::Nothing,
             handoff: None,
+            fixing_all: None,
+            decided_of: VecDeque::new(),
             applying: None,
             reviews: None,
             posting: None,
@@ -1002,11 +1144,14 @@ impl App {
             agent_found: false,
             find_agent: || plugin::agent::find().is_some(),
             conflicts_said: None,
-            quit_armed: false,
+            quit_armed: None,
             leaving: false,
             last_input: Instant::now(),
             inputs: 0,
-            entered: None,
+            enters: Presses::default(),
+            asked_at: 0,
+            armed: Armed::default(),
+            was_armed: Armed::default(),
             discard_asked: None,
             branch: None,
             head: None,
@@ -1017,7 +1162,9 @@ impl App {
             switcher: None,
             tree_button: None,
             message: None,
+            said_at: None,
             tip: false,
+            says_where: false,
             enumerating: true,
             totals: None,
             unseen: None,
@@ -1040,6 +1187,9 @@ impl App {
             watch: Watch::Off,
             focus: None,
             frame: 0,
+            lens: None,
+            lens_lines: lens::LensLines::default(),
+            skims: skim::Skims::new(config.shows),
             visible: 0..1,
             dirty: true,
             kept: false,
@@ -1306,6 +1456,7 @@ impl App {
         }
         if remembered {
             self.show_tree(false);
+            self.tree_awaits_width = true;
         } else {
             self.pane = Pane::Tree;
         }
@@ -1346,6 +1497,7 @@ impl App {
             hunk_headers: self.hunk_headers,
             modified_lines: self.modified_lines == ModifiedLines::Changed,
             read_alone: false,
+            others: false,
         };
         // Its rows may change under the selection, which holds them.
         let old = self.doc.layout;
@@ -1365,7 +1517,10 @@ impl App {
         self.screen.resize(width, height);
         // A panel that became an overlay would cover the diff unasked.
         if !self.side_tree() && self.pane == Pane::Diff {
+            self.tree_awaits_width |= self.tree_shown;
             self.tree_shown = false;
+        } else if self.side_tree() && std::mem::take(&mut self.tree_awaits_width) {
+            self.show_tree(true);
         }
         self.relayout();
     }
@@ -1422,13 +1577,42 @@ impl App {
     pub(crate) fn message(&mut self, text: impl Into<String>) {
         let text = escape(text.into().as_bytes());
         self.message = Some((text, Instant::now() + MESSAGE_TIME));
-        self.tip = false;
+        self.said_at = None;
+        (self.tip, self.says_where) = (false, false);
         self.dirty = true;
     }
 
-    /// A failure's note, which the terminal also hears about: the note is
-    /// gone in seconds, and the user may be in another tab.
+    /// After a key or a click: its note is about what shows now, and one that
+    /// was there `before` goes once that's something else.
+    fn settle_message(&mut self, before: Option<Instant>) {
+        let Some((_, until)) = &self.message else {
+            self.said_at = None;
+            return;
+        };
+        let shown = self.overview_shown();
+        let now = Whereabouts {
+            page: (self.overview.as_mut().filter(|_| shown))
+                .map(|overview| overview.page().whereabouts()),
+            pane: self.pane,
+            panel: (self.panel.as_ref())
+                .map(|panel| panel.selected().unwrap_or_default().to_owned()),
+            file: self.doc.document.pos.file,
+            lens: self.lens_of(),
+            row: self.tree.item(),
+            thread: self.doc.focused().map(|thread| thread.root.clone()),
+            marked: self.marks.made,
+        };
+        if Some(*until) != before {
+            self.said_at = Some(now);
+        } else if self.said_at.as_ref().is_some_and(|then| *then != now) {
+            (self.message, self.said_at, self.dirty) = (None, None, true);
+        }
+    }
+
+    /// A failure's note, which stays until a key or a click comes. The terminal
+    /// also hears about it: the user may be in another tab.
     fn failed(&mut self, text: String) {
+        self.failure = Some(text.clone());
         self.unseen = Some(term::Status {
             state: term::State::Error,
             message: Some(text.clone()),
@@ -1458,6 +1642,9 @@ impl App {
             .chain(self.navigation_deadline())
             .chain(self.ticking_deadline())
             .chain(self.quiet_deadline())
+            .chain(self.enters.deadline())
+            .chain(self.armed.deadline())
+            .chain(self.quit_armed.as_ref().and_then(Again::deadline))
             .min()
     }
 
@@ -1475,6 +1662,9 @@ impl App {
             )
         {
             self.inputs += 1;
+            if std::mem::take(&mut self.says_where) {
+                (self.message, self.dirty) = (None, true);
+            }
         }
         if matches!(event, Event::Input(_)) {
             self.last_input = Instant::now();
@@ -1488,19 +1678,23 @@ impl App {
             Input::Release { .. } | Input::Background { .. }
         ));
         let before = (self.doc.landings(), self.doc.document.pos);
+        let said = self.message.as_ref().map(|(_, until)| *until);
         let mut action = self.handle(event);
         if let Some(Action::Retarget {
             revisions: Some(_), ..
         }) = &action
         {
             self.relisting += 1;
-            self.check_groups();
+            self.forget_explained();
+            self.check_kept();
         }
         self.release_held_agents();
         if matches!(
             action,
             Some(
                 Action::EditLines { .. }
+                    | Action::TakeBack { .. }
+                    | Action::Discard(_)
                     | Action::PlanDiscard { .. }
                     | Action::WriteResolution { .. }
                     | Action::GitAdd(_)
@@ -1517,11 +1711,18 @@ impl App {
                 }
             }
         }
+        if self.lens.is_some() && !self.tree.paged() {
+            self.lens_sorted();
+        }
+        if self.doc.document.pos.file != before.1.file {
+            self.tighten_lens();
+        }
         self.sync_threads();
-        self.sync_group();
+        self.sync_page();
         self.arrive_conflicts();
         self.control_settle();
         self.listeners_settle();
+        self.explain_settle();
         self.peek_settle();
         self.jump_settle();
         self.peek_sync();
@@ -1532,17 +1733,32 @@ impl App {
         self.kept = kept && self.scrolled;
         // Stopping a post halfway leaves the review half sent until the
         // next post, so the first quit asks again.
-        let reading = self.grouping.is_asking();
+        let reading = self.grouping.is_asking() || self.check_asks();
         if !self.posting_now() && !reading {
-            self.quit_armed = false;
-        } else if action == Some(Action::Quit) && !std::mem::replace(&mut self.quit_armed, true) {
+            self.quit_armed = None;
+        } else if action.is_none() && self.quit_armed.as_mut().is_some_and(Again::settles) {
+            action = Some(Action::Quit);
+        } else if action == Some(Action::Quit) && !self.quits() {
             match self.reviewing.still_posting() {
                 Some(note) => self.message(self.say(&note)),
                 None => self.say_still_asking(),
             }
             action = None;
         }
+        if keyed || pointer {
+            self.settle_message(said);
+        }
         action
+    }
+
+    /// Whether a quit that asks first was asked for again.
+    fn quits(&mut self) -> bool {
+        let frame = self.frame;
+        if let Some(again) = &mut self.quit_armed {
+            return again.press(frame);
+        }
+        self.quit_armed = Some(Again::new(frame));
+        false
     }
 
     /// The viewer is stopping, a post it waited for over or given up on:
@@ -1607,7 +1823,7 @@ impl App {
             self.dirty = true;
         }
         self.drop_idle_navigators();
-        self.review_tick()
+        self.press_settles().or_else(|| self.review_tick())
     }
 
     #[expect(
@@ -1697,7 +1913,10 @@ impl App {
                 self.dirty |= self.doc.document.files().is_empty();
             }
             Event::Watch(event) => self.watch_event(event),
-            event @ (Event::Edited(_) | Event::Planned { .. } | Event::Resolved { .. }) => {
+            event @ (Event::Edited(_)
+            | Event::Likely { .. }
+            | Event::Planned(_)
+            | Event::Resolved { .. }) => {
                 self.edit_done(event);
             }
             Event::Comments => {
@@ -1706,11 +1925,34 @@ impl App {
                     self.review_effects(effects);
                 }
             }
+            Event::WalkthroughFile => {
+                self.read_walkthrough();
+                self.read_awaited();
+                self.read_checked();
+            }
+            Event::Checked { subject, kept } => self.checked_read(subject, kept),
+            Event::CheckTaken { id, taken } => self.check_taken(id, taken),
+            Event::Walkthrough { diff, kept, read } => {
+                self.marks_kept(diff, read);
+                self.walkthrough_read(diff, kept.map(|kept| kept.map(|kept| *kept)));
+            }
+            Event::ChangesRead(files) => self.changes_read(files),
             Event::Branch(branch) => {
                 self.branch_moved(branch);
-                self.check_groups();
+                self.check_kept();
             }
-            Event::Head { commit, tree } => (self.head, self.head_tree) = (commit, tree),
+            Event::Head { commit, tree } => {
+                let was = std::mem::replace(&mut self.head, commit);
+                self.head_tree = tree;
+                // What's kept is the commit's on no branch, and a review's is
+                // what's checked out's while it's that.
+                let moved = self.review_shown().is_some_and(|of| {
+                    of.is_checked_out(was.as_deref()) != of.is_checked_out(self.head.as_deref())
+                });
+                if self.branch.is_none() || moved {
+                    self.check_kept();
+                }
+            }
             Event::Related { of, relation } => self.related(&of, relation),
             Event::NewerCounted { of, count } => self.newer_counted(&of, count),
             Event::Checkpoint(latest) => self.checkpoint_read(latest),
@@ -1720,7 +1962,8 @@ impl App {
                 let before = self.reviewing.reviewed();
                 let action = self.review_event(id, said);
                 if self.reviewing.reviewed() != before {
-                    self.check_groups();
+                    self.forget_explained();
+                    self.check_kept();
                 }
                 return action;
             }
@@ -1736,26 +1979,36 @@ impl App {
             }
             Event::Agent { id, said } => self.agent_said(id, said),
             Event::AgentHeard { id, heard } => self.agent_heard(id, heard),
-            Event::GroupsKept {
+            Event::Kept {
                 diff,
                 subject,
                 kept,
                 then,
-            } => self.groups_kept((diff, subject), kept, then),
-            Event::SortPrepared { id, prepared } => {
-                self.sort_prepared(id, prepared.map(|prepared| *prepared));
+            } => self.kept_read((diff, subject), kept, then),
+            Event::RunPrepared { id, prepared } => {
+                let prepared = prepared.map(|prepared| *prepared);
+                if self.checks_ask(id) {
+                    self.check_prepared(id, prepared);
+                } else {
+                    self.run_prepared(id, prepared);
+                }
             }
-            Event::SortTaken { id, taken } => {
-                self.groups_taken(id, taken.map(|taken| *taken));
+            Event::RunTaken { id, taken } => {
+                self.run_taken(id, taken.map(|taken| *taken));
+            }
+            Event::CheckTurnedDown(kept) => {
+                if let Err(why) = kept {
+                    self.failed(format!("it's suggested again next time: {why}"));
+                }
             }
             Event::Asked { diff, found, wrote } => self.asked_read(diff, found, wrote),
             Event::AgentLookedFor(found) => self.agent_looked_for(found),
-            Event::Marked(kept) => self.marked(kept),
+            Event::Marked(kept) => self.marked(kept.map(|kept| *kept)),
             Event::Decided(done) => self.decided(done),
             Event::Agents(agents) => {
                 let effects = self.asking.listed(agents);
                 self.review_effects(effects);
-                self.ask_anew();
+                self.agents_came();
             }
             Event::Control(inbound) => return self.control(inbound),
             Event::OpeningFailed(why) => self.failed(why),
@@ -1845,6 +2098,7 @@ impl App {
         self.count_pass = true;
         self.overview_stale();
         self.read_uses();
+        self.sync_viewed();
         self.dirty = true;
     }
 
@@ -1883,17 +2137,24 @@ impl App {
         {
             search.resume = Some((file, hit));
         }
+        let before = self.lens_diff(file);
+        let shown = self.doc.document.pos.file == file;
+        let top = (before.is_some() && shown).then(|| self.top_line());
         let entry = &self.doc.document.files()[file];
         let chosen = entry.choices().is_some();
         let first = matches!(entry.state(), State::Pending);
         if self.doc.load(file, result) {
+            if let Some(before) = before {
+                self.lens_reloaded(file, &before, top.flatten());
+            }
+            self.outline_matches(file);
             self.placed(file, placed);
             self.doc.document.evict(CACHE_BYTES, &self.visible);
             self.doc.normalize();
             self.conflict_loaded(file, chosen);
             self.peek_diffed(file);
             if first {
-                self.group_diffed(file);
+                self.page_diffed(file);
             }
             self.dirty = true;
         }
@@ -2034,7 +2295,14 @@ impl App {
             Done::Rendered { .. } => {}
             Done::Outline { file, result, .. } => self.outline_read(file, result),
             Done::Uses { id, answers } => self.uses_said(id, answers),
-            Done::Sorted { id, sorted } => self.groups_sorted(id, sorted),
+            Done::Sorted { id, sorted } => self.pages_sorted(id, sorted),
+            Done::Lens {
+                file,
+                entries,
+                lines,
+                ..
+            } => self.lens_told(file, entries, lines.as_deref()),
+            Done::Skim { file, skimmed, .. } => self.skimmed(file, skimmed),
             Done::Overview { id, model } => self.overview_made(id, *model),
             Done::Purpose { id, purpose } => self.purpose_read(id, purpose),
             Done::Proof { id, excerpts } => self.proof_read(id, excerpts),
@@ -2120,6 +2388,7 @@ impl App {
     fn show_tree(&mut self, shown: bool) {
         let listing = shown && !self.tree_shown && self.all_files.is_some();
         self.tree_shown = shown;
+        self.tree_awaits_width &= !self.side_tree();
         if shown {
             self.count_pass = true;
         } else {
@@ -2152,6 +2421,7 @@ impl App {
         if self.all_files.is_none() {
             self.follow_rebuilt(kept);
         }
+        self.lens_sorted();
     }
 
     /// Rebuilds the changed-files tree, which came to sort the same list
@@ -2198,44 +2468,88 @@ impl App {
     /// it says so, does what it asked about, and anything else keeps things
     /// as they are.
     fn answer(&mut self, input: &Input, then: Confirmed, declined: &str) -> Option<Action> {
-        let yes = match then {
-            // An `enter` typed before the question showed isn't its answer.
-            Confirmed::Send { frame, .. } | Confirmed::Sort { frame, .. }
-                if frame == self.frame =>
-            {
-                None
-            }
-            Confirmed::Send { .. } | Confirmed::Sort { .. } => Some(Key::Enter),
-            Confirmed::Run(_) | Confirmed::Clear(_) => Some(Key::Char('y')),
-        };
-        if yes.is_none_or(|yes| *input != Input::Key(yes, Mods::NONE)) {
+        if *input != Input::Key(then.yes(), Mods::NONE) {
             self.message(declined);
             return None;
         }
         match then {
             Confirmed::Run(action) => return Some(action),
             Confirmed::Clear(cleared) => self.cleared(cleared),
-            Confirmed::Send { to, count, .. } => self.send_asked(&to, count),
-            Confirmed::Sort { asked, .. } => self.sort_asked(asked),
+            Confirmed::Send { to, count } => self.send_asked(&to, count),
+            Confirmed::Read(asked) => self.run_asked(asked),
+            Confirmed::Explain(session) => self.ask_session(session),
+            Confirmed::FixAll(asked) => self.fix_all(&asked),
         }
         None
     }
 
-    /// Whether `input` is an `enter` that may be the last one, held down.
-    fn enter_held(&mut self, input: &Input) -> bool {
-        let Input::Key(key, _) = input else {
-            return false;
-        };
-        let now = (*key == Key::Enter).then(Instant::now);
-        let last = std::mem::replace(&mut self.entered, now);
-        now.zip(last)
-            .is_some_and(|(now, last)| now.duration_since(last) < HELD)
+    /// Asks `question` in the status bar, whose key does `then`, any other
+    /// having it say `declined`.
+    fn ask_user(&mut self, question: String, then: Confirmed, declined: &'static str) {
+        self.message = None;
+        self.confirm = Some((question, then, declined));
+        self.comes_up();
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the layers input passes through, in the order they take it"
-    )]
+    /// A question came up, or something that `enter` goes on from: no press
+    /// made until it shows is for it.
+    fn comes_up(&mut self) {
+        self.asked_at = self.frame;
+        self.enters.unsettle();
+        self.dirty = true;
+    }
+
+    /// Whether `enter` is for what came up: a question that it answers, the
+    /// dialog that posts a review, or the list of sessions.
+    fn enter_goes_on(&self) -> bool {
+        (self.confirm.as_ref()).is_some_and(|(_, then, _)| then.yes() == Key::Enter)
+            || self.listeners.picking.is_some()
+            || self.checks.picker.is_some()
+            || (self.posting.as_ref()).is_some_and(review::Dialog::enter_posts)
+    }
+
+    /// Whether what came up is left as it is by `input`: a key typed before
+    /// it showed isn't its answer, nor is the `enter` that had it come up,
+    /// held down. One that may be that goes on once it's known not to be
+    /// ([`App::press_settles`]).
+    fn question_waits(&mut self, input: &Input) -> bool {
+        let Input::Key(key, mods) = input else {
+            return false;
+        };
+        let unseen = self.asked_at == self.frame;
+        if *key != Key::Enter {
+            self.enters = Presses::default();
+            let yes = self.confirm.as_ref().map(|(_, then, _)| then.yes());
+            return unseen && yes == Some(*key);
+        }
+        let press = self.enters.press();
+        if unseen || !self.enter_goes_on() {
+            self.enters.unsettle();
+        }
+        self.enter_goes_on() && (unseen || *mods == Mods::NONE && press != Pressed::Own)
+    }
+
+    /// A key that may have been held down turns out to have been pressed
+    /// again: does what that does.
+    fn press_settles(&mut self) -> Option<Action> {
+        if let Some(ending) = (self.armed.ending).take_if(|of| of.again.settles())
+            && !self.turn_page(ending)
+        {
+            return self.dispatch(Act::NextChange);
+        }
+        if self.armed.deleting.as_mut().is_some_and(Again::settles) {
+            self.armed.deleting = None;
+            self.delete_draft();
+        }
+        if let Some(unfolded) = (self.armed.unfolded).take_if(|of| of.again.settles()) {
+            return self.edit_unfolded(unfolded);
+        }
+        let goes_on = self.enters.settles() && self.enter_goes_on();
+        goes_on
+            .then(|| self.take_input(Input::Key(Key::Enter, Mods::NONE)))
+            .flatten()
+    }
+
     fn input(&mut self, input: Input) -> Option<Action> {
         if let Input::Background { rgb } = input {
             // A late reply is ignored: switching tints well after the
@@ -2262,15 +2576,25 @@ impl App {
             input => input,
         };
         let input = self.peek_or_click(input);
-        let held = self.enter_held(&input);
-        // That would be what opened the question answering it.
-        if held && matches!(self.confirm, Some((_, Confirmed::Sort { .. }, _))) {
+        if self.question_waits(&input) {
             return None;
+        }
+        self.take_input(input)
+    }
+
+    /// [`App::input`] once it's known to be meant for what shows.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the layers input passes through, in the order they take it"
+    )]
+    fn take_input(&mut self, input: Input) -> Option<Action> {
+        if !matches!(input, Input::Release { .. }) {
+            self.was_armed = std::mem::take(&mut self.armed);
         }
         self.dirty = true;
         self.focus = None;
         self.unseen = None;
-        self.sort_unseen = None;
+        self.failure = None;
         if std::mem::take(&mut self.tip) {
             self.message = None;
         }
@@ -2291,6 +2615,9 @@ impl App {
         }
         if self.listeners.picking.is_some() {
             return self.sessions_input(&input);
+        }
+        if self.checks.picker.is_some() {
+            return self.checks_input(&input);
         }
         if let ControlFlow::Break(done) = self.review_input(&input) {
             return done;
@@ -2313,10 +2640,12 @@ impl App {
         if self.overview_shown() {
             return self.overview_input(&input);
         }
-        let pending = self.doc.document.pending_land.take();
-        // Armed for the key right after `d` alone: a click or a paste
-        // between them disarms it, as the click may focus another thread.
-        let deleting = std::mem::take(&mut self.deleting);
+        // The end of a tap leaves alone where it went.
+        let moves = !matches!(input, Input::Release { .. });
+        let pending = (self.doc.document.pending_land).take_if(|_| moves);
+        if moves {
+            self.forget_going();
+        }
         let (key, mods) = match input {
             Input::Key(key, mods) => (key, mods),
             Input::Paste(text) => {
@@ -2333,7 +2662,7 @@ impl App {
             self.search_key(key, mods);
             return None;
         }
-        if let ControlFlow::Break(done) = self.panel_key(key, mods, deleting) {
+        if let ControlFlow::Break(done) = self.panel_key(key, mods) {
             return done;
         }
         // A thread scrolled off screen loses the focus: its keys would act
@@ -2350,7 +2679,7 @@ impl App {
         if self.pane == Pane::Diff
             && self.doc.selection.is_none()
             && self.doc.focused().is_some()
-            && let Ok(done) = self.thread_key(key, mods, deleting)
+            && let Ok(done) = self.thread_key(key, mods)
         {
             return done;
         }
@@ -2369,10 +2698,12 @@ impl App {
         let mut action = self.keys.action(self.pane == Pane::Tree, key, mods)?;
         // `esc` backs out one layer at a time: overlays (above), then the
         // search or the tree's filter, the selection, the focused thread,
-        // the tree's focus; with nothing left, it says how to quit, or
-        // does what it's bound to (`keybind = esc=quit`).
-        let layered =
-            self.pane == Pane::Tree || self.search.is_some() || self.doc.selection.is_some();
+        // the tree's focus, the lens; with nothing left, it says how to
+        // quit, or does what it's bound to (`keybind = esc=quit`).
+        let layered = self.pane == Pane::Tree
+            || self.search.is_some()
+            || self.doc.selection.is_some()
+            || self.lens.is_some();
         if key == Key::Esc && layered {
             action = Act::Cancel;
         }
@@ -2397,19 +2728,6 @@ impl App {
             self.doc.document.pending_land = pending;
             self.message("waiting for this file's diff");
             return None;
-        }
-        // A run costs money: not for an `l` that opens what's below.
-        if action == Act::Open
-            && key != Key::Enter
-            && self.pane == Pane::Tree
-            && self.tree.item() == Some(Item::Sorter)
-        {
-            self.message("enter asks again");
-            return None;
-        }
-        // Armed by this key's last press, for `act` to find.
-        if action == Act::DeleteDraft {
-            self.deleting = deleting;
         }
         self.dispatch(action)
     }
@@ -2446,7 +2764,7 @@ impl App {
                 .for_each(|c| self.search_key(Key::Char(c), Mods::NONE));
         } else if self.panel.as_ref().is_some_and(|p| p.editing) {
             line.chars().for_each(|c| {
-                drop(self.panel_key(Key::Char(c), Mods::NONE, false));
+                drop(self.panel_key(Key::Char(c), Mods::NONE));
             });
         }
     }
@@ -2556,14 +2874,14 @@ impl App {
     fn selecting(&mut self, action: Act) -> Result<Option<Action>, ()> {
         let height = isize::try_from(self.doc.height.max(1)).unwrap_or(isize::MAX);
         match action {
-            Act::ScrollDown => self.doc.select_by(1),
-            Act::ScrollUp => self.doc.select_by(-1),
-            Act::PageDown => self.doc.select_by(height),
-            Act::PageUp => self.doc.select_by(-height),
-            Act::HalfPageDown => self.doc.select_by((height / 2).max(1)),
-            Act::HalfPageUp => self.doc.select_by(-(height / 2).max(1)),
-            Act::Top => self.doc.select_by(isize::MIN + 1),
-            Act::Bottom => self.doc.select_by(isize::MAX),
+            Act::ScrollDown => self.select_by(1),
+            Act::ScrollUp => self.select_by(-1),
+            Act::PageDown => self.select_by(height),
+            Act::PageUp => self.select_by(-height),
+            Act::HalfPageDown => self.select_by((height / 2).max(1)),
+            Act::HalfPageUp => self.select_by(-(height / 2).max(1)),
+            Act::Top => self.select_by(isize::MIN + 1),
+            Act::Bottom => self.select_by(isize::MAX),
             Act::Copy => {
                 let done = self.copy();
                 // Refused as too large, it stays for trimming.
@@ -2614,6 +2932,14 @@ impl App {
         Ok(None)
     }
 
+    /// Moves the selection's end by `lines` (see [`Doc::select_by`]), saying
+    /// so when a fold ends it.
+    pub(super) fn select_by(&mut self, lines: isize) {
+        if self.doc.select_by(lines) {
+            self.message(AT_FOLD);
+        }
+    }
+
     /// Whether `action` can do anything in this view, wherever the keys
     /// are; the command panel and the menu leave out those that can't, and
     /// their keys say why when pressed.
@@ -2630,10 +2956,11 @@ impl App {
             | Act::CycleOverview
             | Act::ShowOverview
             | Act::ShowOutline
-            | Act::SortOutline => !self.piped,
+            | Act::ExplainChange => !self.piped,
             Act::CopyMap
             | Act::ShowMap
             | Act::ReadChange
+            | Act::CheckChange
             | Act::AcceptDecision
             | Act::CommentDecision
             | Act::AskAboutDecision
@@ -2698,10 +3025,11 @@ impl App {
             Act::CycleOverview => self.cycle_overview(),
             Act::ShowOverview => self.toggle_overview(),
             Act::ShowOutline => self.toggle_outline(),
-            Act::SortOutline => self.sort_outline(),
+            Act::ExplainChange => self.explain_change(),
             Act::CopyMap => return self.copy_map(),
             Act::ShowMap => self.show_map(),
             Act::ReadChange => self.read_change(),
+            Act::CheckChange => self.check_change(),
             Act::AcceptDecision
             | Act::CommentDecision
             | Act::AskAboutDecision
@@ -2751,15 +3079,22 @@ impl App {
                     self.focus_tree();
                 }
                 self.tree.select_parent();
+                self.rose_in_pages();
             }
             Act::NextChange | Act::PrevChange => {
-                let before = self.doc.document.pos.file;
-                self.change(action == Act::NextChange);
+                let (before, next) = (self.doc.document.pos.file, action == Act::NextChange);
+                self.change(next);
                 // On past files the tree's filter hides.
                 if self.doc.document.pos.file != before
                     && !self.tree.in_scope(self.doc.document.pos.file)
                 {
-                    self.step_file(action == Act::NextChange);
+                    self.step_file(next);
+                    let now = self.doc.document.pos.file;
+                    if self.tree.in_scope(now) {
+                        self.note_file(if next { "→" } else { "←" }, before, now);
+                    } else {
+                        self.doc.goto_file(before);
+                    }
                 }
             }
             Act::NextFile | Act::PrevFile => self.step_file(action == Act::NextFile),
@@ -2772,6 +3107,7 @@ impl App {
             | Act::ToggleRendered
             | Act::CycleIndicators
             | Act::CycleModifiedLines
+            | Act::CycleShows
             | Act::CycleTheme
             | Act::ToggleHighlight
             | Act::ToggleWhitespace
@@ -2784,6 +3120,11 @@ impl App {
                 let on = self.watch == Watch::Off;
                 self.watch = if on { Watch::Starting } else { Watch::Off };
                 self.remember("watch", on.to_string());
+                self.message(if on {
+                    "watch on: changes show as files do"
+                } else {
+                    "watch off: changes don't show until it's on"
+                });
                 return Some(Action::Watch(on));
             }
             Act::ToggleMouse => return Some(self.toggle_mouse()),
@@ -2823,16 +3164,13 @@ impl App {
             | Act::Resolve
             | Act::Adopt
             | Act::ApplySuggestion
-            | Act::OpenOnHost => {
-                let deleting = std::mem::take(&mut self.deleting);
-                match self.thread_act(action, deleting) {
-                    Ok(done) => return done,
-                    Err(()) if self.target_thread().is_none() => {
-                        self.message("no thread here; m goes to the next");
-                    }
-                    Err(()) => {}
+            | Act::OpenOnHost => match self.thread_act(action) {
+                Ok(done) => return done,
+                Err(()) if self.target_thread().is_none() => {
+                    self.message("no thread here; m goes to the next");
                 }
-            }
+                Err(()) => {}
+            },
             Act::ClearResolved => self.clear_resolved(),
             Act::ReviewPull => return self.update_review(),
             Act::ReviewPost => return self.open_post(),
@@ -2842,6 +3180,7 @@ impl App {
             Act::TakeCheckpoint if self.piped => self.message("a piped diff has no working tree"),
             Act::TakeCheckpoint => return Some(Action::TakeCheckpoint),
             Act::WholeReview => return self.toggle_whole_review(),
+            Act::Help if self.overview_shown() => self.help = Some(Help::over_page()),
             Act::Help => self.help = Some(Help::default()),
             Act::ScrollRight | Act::ScrollLeft | Act::ScrollReset => self.scroll_code(action),
             Act::Select => self.start_selection(),
@@ -2906,6 +3245,11 @@ impl App {
                 self.wrap = !self.wrap;
                 self.remember("wrap", self.wrap.to_string());
                 self.relayout();
+                self.message(if self.wrap {
+                    "long lines wrap now"
+                } else {
+                    "long lines are cut: < and > scroll sideways"
+                });
             }
             Act::ToggleSyntax => {
                 self.doc.selection = None;
@@ -2937,6 +3281,7 @@ impl App {
                 self.remember("modified-lines", config::choice_name(&self.modified_lines));
                 self.relayout();
             }
+            Act::CycleShows => self.cycle_shows(),
             Act::CycleTheme => self.step_theme(false),
             Act::ToggleHighlight | Act::ToggleWhitespace => return self.rediff(action),
             Act::ToggleLineNumbers => {
@@ -3118,25 +3463,25 @@ impl App {
     /// every file without one. Stays put when there's none.
     fn step_file(&mut self, forward: bool) {
         let start = self.doc.document.pos;
+        self.tighten_lens();
         loop {
             let before = self.doc.document.pos.file;
-            if forward {
-                self.doc.next_file();
-            } else {
-                self.doc.prev_file();
-            }
+            self.doc.step_file(forward);
             let now = self.doc.document.pos.file;
             if now == before {
                 if !self.tree.in_scope(now) {
                     self.doc.goto_file(start.file);
                     self.message("no more files the tree's filter keeps");
+                } else if start.file == now {
+                    self.say_lens_edge(forward, "file");
                 }
-                return;
+                break;
             }
             if self.tree.in_scope(now) {
-                return;
+                break;
             }
         }
+        self.go_on_in_lens();
     }
 
     /// Typing into the tree's filter: `enter` keeps it as the scope of
@@ -3170,6 +3515,7 @@ impl App {
     fn toggle_tree(&mut self) {
         if self.tree_shown {
             self.show_tree(false);
+            self.tree_awaits_width = false;
         } else if self.side_tree() {
             self.show_tree(true);
         } else {
@@ -3288,8 +3634,14 @@ impl App {
         } else if full {
             let before = self.doc.document.full;
             self.doc.toggle_full();
-            if self.doc.document.full != before {
-                self.remember("context", self.context_name(self.doc.document.full));
+            let full = self.doc.document.full;
+            if full != before {
+                self.remember("context", self.context_name(full));
+                self.message(if full {
+                    "whole files"
+                } else {
+                    "changes only, with the lines around them"
+                });
             }
         } else if !self.doc.expand_target() {
             self.message("no hidden lines here");
@@ -3391,6 +3743,9 @@ impl App {
     /// matches were found on other lines, so it starts over.
     fn read(&mut self, side: Option<Side>) {
         self.doc.set_reading(side);
+        if side.is_some() {
+            self.leave_words();
+        }
         // Rows of the side read before: another line is on them now.
         self.tapped = None;
         self.anchor = None;
@@ -3409,8 +3764,11 @@ impl App {
             Act::PageUp => self.scroll_diff(-height),
             Act::Top => self.doc.document.top(),
             Act::Bottom => self.doc.bottom(),
-            // A peek without the keys is the last layer.
+            // A peek without the keys is the last layer but for the lens.
             Act::Cancel if self.doc.def_peek().is_some() => self.close_peek(),
+            Act::Cancel if self.lens.is_some() => self.leave_lens(),
+            Act::Cancel if self.is_beside() => self.back_to_part(),
+            Act::Cancel if self.esc_leads_back() && self.back_to_overview() => {}
             // Nothing left to back out of.
             Act::Cancel => {
                 let quit = self
@@ -3426,18 +3784,26 @@ impl App {
     /// another file.
     fn change(&mut self, next: bool) {
         let from = self.doc.document.pos.file;
-        if next {
-            if let Some(file) = self.doc.next_change() {
-                self.note_file("→", "next file", from, file);
-            }
-        } else if let Some(file) = self.doc.prev_change() {
-            self.note_file("←", "previous file", from, file);
+        if next && self.ends_page() {
+            return;
+        }
+        let gone = match (&self.lens, next) {
+            (Some(_), _) => self.read_lens(next),
+            (None, true) => self.doc.next_change(),
+            (None, false) => self.doc.prev_change(),
+        };
+        let arrow = if next { "→" } else { "←" };
+        match gone {
+            Ok(Some(file)) => self.note_file(arrow, from, file),
+            Ok(None) => {}
+            Err(()) if next && self.say_page_end() => {}
+            Err(()) => self.say_lens_edge(next, "change"),
         }
     }
 
     /// Says which file `n` or `N` moved to, or which commit when it moved
-    /// into another.
-    fn note_file(&mut self, arrow: &str, what: &str, from: usize, file: usize) {
+    /// into another, until the next key or click.
+    fn note_file(&mut self, arrow: &str, from: usize, file: usize) {
         let commit = self.doc.document.commit_of(file);
         if commit != self.doc.document.commit_of(from)
             && let Some(c) = commit
@@ -3446,10 +3812,11 @@ impl App {
             let label = escape(&document.files()[document.commits()[c]].change().path);
             let total = self.doc.document.commits().len();
             self.message(format!("{arrow} commit {}/{total}: {label}", c + 1));
-            return;
+        } else {
+            let path = escape(&self.doc.document.files()[file].change().path);
+            self.message(format!("{arrow} now in {path}"));
         }
-        let path = escape(&self.doc.document.files()[file].change().path);
-        self.message(format!("{arrow} {what}: {path}"));
+        self.says_where = true;
     }
 
     /// `<`, `>` and `0`: the code scrolls sideways, as far as the widest
@@ -3664,7 +4031,12 @@ impl App {
             && (self.checkout())
                 .zip(self.head.as_ref())
                 .is_some_and(|(checkout, head)| *head != checkout.head);
-        let made = prompt::thread(&list, at, diff.map(|d| &**d), definitions, elsewhere);
+        let fixes = list[0].purpose == Some(Purpose::Fix);
+        let says = prompt::Says {
+            elsewhere,
+            prove: fixes.then_some(self.prove_fixes),
+        };
+        let made = prompt::thread(&list, at, diff.map(|d| &**d), definitions, says);
         Some(Ok((made, "a thread")))
     }
 
@@ -3726,16 +4098,19 @@ impl App {
             Act::PageUp => self.tree.page(false),
             Act::Top => self.tree.step(isize::MIN),
             Act::Bottom => self.tree.step(isize::MAX),
+            Act::Open if self.open_lens() => None,
             Act::Open => {
                 match self.tree.item() {
                     Some(Item::File(file)) => self.open_file_row(file),
                     Some(Item::Under { file, at }) => self.open_under(file, at),
                     Some(Item::Path(i)) => return self.open_all_path(i),
                     Some(
-                        Item::Dir { open } | Item::Commit { open, .. } | Item::Group { open, .. },
+                        Item::Dir { open } | Item::Commit { open, .. } | Item::Page { open, .. },
                     ) => self.tree.set_open(!open),
-                    Some(Item::Sorter) => self.sort_again(),
-                    None if self.tree.grouped() => self.message("no change here to go to"),
+                    // The overview says the rest of who wrote it.
+                    Some(Item::Author) => self.show_page(),
+                    Some(Item::Beside) => return self.open_beside(false),
+                    None if self.tree.paged() => self.message("no change here to go to"),
                     None => {}
                 }
                 None
@@ -3745,20 +4120,17 @@ impl App {
                     Some(
                         Item::Dir { open: true }
                         | Item::Commit { open: true, .. }
-                        | Item::Group { open: true, .. },
+                        | Item::Page { open: true, .. },
                     ) => self.tree.set_open(false),
                     _ if self.tree.close_fold() || self.tree.close_file() => {}
-                    _ => self.tree.select_parent(),
+                    _ => {
+                        self.tree.select_parent();
+                        self.rose_in_pages();
+                    }
                 }
                 None
             }
-            Act::MarkViewed => {
-                if let Some(Item::File(file) | Item::Under { file, .. }) = self.tree.item() {
-                    let viewed = self.doc.document.files()[file].viewed();
-                    self.doc.document.set_viewed(file, !viewed);
-                }
-                None
-            }
+            Act::MarkViewed => self.mark_row(),
             Act::Cancel if !self.tree.filter().is_empty() || self.tree.limited() => {
                 self.tree.set_commented(None);
                 self.tree.set_filter("");
@@ -3766,6 +4138,7 @@ impl App {
                 self.message("tree filter cleared");
                 None
             }
+            Act::Cancel if self.esc_leads_back() && self.back_to_overview() => None,
             Act::Cancel if !self.side_tree() => {
                 self.show_tree(false);
                 None
@@ -3796,6 +4169,7 @@ impl App {
 
     /// [`App::open`] with the jump, if it's one, kept already.
     fn show_entry(&mut self, file: usize) {
+        self.leave_lens_for(file);
         self.doc.goto_file(file);
         self.leave_panel();
     }
@@ -4030,7 +4404,15 @@ impl App {
         let first = jobs.iter().position(on_screen).unwrap_or(0);
         let after = first + jobs[first..].iter().take_while(|j| on_screen(j)).count();
         let at = if self.picker.is_some() { 0 } else { after };
-        jobs.splice(at..at, self.opening_jobs());
+        let end = self.doc.document.files().len();
+        let near = self.visible.start.saturating_sub(PREFETCH_BEHIND)
+            ..(self.visible.end + PREFETCH_AHEAD).min(end);
+        jobs.splice(
+            at..at,
+            (self.skim_jobs(near).into_iter())
+                .chain(self.lens_jobs())
+                .chain(self.opening_jobs()),
+        );
         if self.tree.outlined() {
             jobs.extend(self.overview_jobs());
             jobs.extend(self.outline_jobs());

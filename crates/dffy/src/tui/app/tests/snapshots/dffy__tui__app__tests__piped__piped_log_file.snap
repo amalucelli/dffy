@@ -1,6 +1,5 @@
 ---
-source: crates/dffy/src/tui/app.rs
-assertion_line: 4428
+source: crates/dffy/src/tui/app/tests/piped.rs
 expression: screen(&mut app)
 ---
 ┌ Files · 8 +8 -6 ──────────────┬─ modified · notes.txt · +1 -0 ───────────────────────────────────── @@ -1,2 +1,3 @@ ─┐
@@ -26,4 +25,4 @@ expression: screen(&mut app)
 │                               │                                                                                      │
 │                               │                                                                                      │
 │                               │                                                                                      │
-└«─  commit 1/2  ───────────────┴─ 1/1 · 1/1 hunk  → next file: notes.txt ────── / search · tab tree · space commands ─┘
+└«─  commit 1/2  ───────────────┴─ 1/1 · 1/1 hunk  → now in notes.txt ────────── / search · tab tree · space commands ─┘

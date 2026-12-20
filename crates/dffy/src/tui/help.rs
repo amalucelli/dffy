@@ -47,6 +47,8 @@ pub(super) struct Help {
     filter: String,
     /// Keys go to the filter.
     editing: bool,
+    /// It's over the overview, whose own keys come first.
+    over_page: bool,
     /// Rows the list showed last, for paging.
     page: usize,
     /// The screen row the tab titles were drawn on last, and the columns of
@@ -104,6 +106,23 @@ struct Row {
 }
 
 impl Row {
+    /// What its keys do, in a few words: on the overview, in that one's.
+    fn label(&self) -> &'static str {
+        match (self.section, self.action) {
+            (Section::Overview, Action::Open) => "open what's selected",
+            (Section::Overview, Action::Collapse) => "back out of it",
+            (Section::Overview, Action::MarkViewed) => "mark the part read",
+            (Section::Overview, Action::EditDraft) => "edit what you wrote",
+            (Section::Overview, Action::FixWithAgent) => "have it fixed, or all",
+            (Section::Overview, Action::AcceptDecision) => "accept it",
+            (Section::Overview, Action::UndoDecision) => "undo what you decided",
+            (Section::Overview, Action::CommentDecision) => "comment on it",
+            (Section::Overview, Action::AskAboutDecision) => "ask your agent of it",
+            (Section::Overview, Action::ShowDetails) => "details, and back",
+            _ => self.action.short(),
+        }
+    }
+
     fn keys(&self) -> String {
         match &self.alias {
             Some(alias) => format!("{} {alias}", self.key),
@@ -219,7 +238,7 @@ impl Line<'_> {
                 let label_end = fuzzy::put_marked(
                     grid,
                     (x + key_w + GAP, y, end),
-                    row.action.short(),
+                    row.label(),
                     label_hits,
                     (Style::PLAIN, hit),
                 );
@@ -242,8 +261,13 @@ impl Line<'_> {
 /// Tab `tab`'s lines, in a left and a right column when `two`: the titled
 /// groups on the right when the tab has some, else half each, split
 /// between groups where it has several. The diff's
-/// keys go under their groups' titles when the tab has more than one.
-fn columns(rows: &[Row], tab: usize, two: bool) -> (Vec<Line<'_>>, Vec<Line<'_>>) {
+/// keys go under their groups' titles when the tab has more than one. Over the
+/// overview, `over_page`, the titled groups come before them.
+fn columns(
+    rows: &[Row],
+    tab: usize,
+    (two, over_page): (bool, bool),
+) -> (Vec<Line<'_>>, Vec<Line<'_>>) {
     let kept = |section: Section| {
         rows.iter()
             .filter(move |r| r.tab == tab && r.section == section)
@@ -282,6 +306,9 @@ fn columns(rows: &[Row], tab: usize, two: bool) -> (Vec<Line<'_>>, Vec<Line<'_>>
         titled.push(Line::Title(section.title()));
         titled.extend(lines);
     }
+    if over_page {
+        std::mem::swap(&mut main, &mut titled);
+    }
     if two && !main.is_empty() && !titled.is_empty() {
         return (main, titled);
     }
@@ -304,6 +331,15 @@ fn columns(rows: &[Row], tab: usize, two: bool) -> (Vec<Line<'_>>, Vec<Line<'_>>
 }
 
 impl Help {
+    /// Open on the overview's own keys.
+    pub(super) fn over_page() -> Self {
+        Self {
+            tab: tab(Tab::General),
+            over_page: true,
+            ..Self::default()
+        }
+    }
+
     /// Returns false when the key closes the overlay.
     pub(super) fn key(&mut self, keys: &Keys, key: Key, mods: Mods) -> bool {
         if self.editing {
@@ -413,7 +449,7 @@ impl Help {
                 } else {
                     on(&row.keys())
                 };
-                let label = on(row.action.short());
+                let label = on(row.label());
                 let name = on(row.action.name());
                 let best = [&key, &label, &name]
                     .iter()
@@ -469,7 +505,7 @@ impl Help {
         let titles = (&TABS.map(Tab::title)[..], (self.tab, !searching));
         self.titles = (y0 + 1, tab_strip(grid, theme, (x, y0 + 1, right), titles));
         let (left, right_column) = if self.filter.is_empty() {
-            columns(&rows, self.tab, two)
+            columns(&rows, self.tab, (two, self.over_page))
         } else {
             (self.hits(&rows), Vec::new())
         };
@@ -569,7 +605,7 @@ pub(super) fn area(keys: &Keys, size: (usize, usize)) -> Area {
 
 fn layout(rows: &[Row], keys: &Keys, (gw, gh): (usize, usize)) -> Layout {
     let widest = |f: &dyn Fn(&Row) -> usize| rows.iter().map(f).max().unwrap_or(0);
-    let label_w = widest(&|r| r.action.short().width());
+    let label_w = widest(&|r| r.label().width());
     let pair = widest(&|r| r.keys().width()) + GAP + label_w;
     let leader = keys.chords(false, Action::Leader).next().map(Chord::name);
     let more = match &leader {
@@ -597,7 +633,7 @@ fn layout(rows: &[Row], keys: &Keys, (gw, gh): (usize, usize)) -> Layout {
     // Sized for the longest tab, so switching doesn't resize the box.
     let content = (0..TABS.len())
         .map(|t| {
-            let (left, right) = columns(rows, t, two);
+            let (left, right) = columns(rows, t, (two, false));
             left.len().max(right.len())
         })
         .max()
@@ -825,6 +861,20 @@ mod tests {
         insta::assert_snapshot!(text);
         let first = text.lines().find(|l| l.contains("Layout"));
         assert!(first.is_some_and(|l| l.contains("Diff")), "{text}");
+    }
+
+    /// Over the overview its own keys come first, each in words for what it
+    /// does there.
+    #[test]
+    fn over_the_overview_its_keys_come_first() {
+        let keys = Keys::default();
+        for size in [(120, 40), (60, 20)] {
+            let text = shown(&mut Help::over_page(), &keys, size.0, size.1);
+            let own = text.find("on the overview").expect("their title");
+            let others = text.find("command panel").unwrap_or(usize::MAX);
+            assert!(own < others, "{text}");
+            assert!(text.contains("mark the part read"), "{text}");
+        }
     }
 
     /// When the tabs don't all fit, the strip starts late enough to show

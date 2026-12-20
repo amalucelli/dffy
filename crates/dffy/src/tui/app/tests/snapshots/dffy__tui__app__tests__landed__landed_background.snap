@@ -25,4 +25,4 @@ expression: "shown.join(\"\\n\")"
 │                          │  53 53 │ line 53                                                      ┃
 │                          │  54 54 │ line 54                                                      ┃
 │                          │  55 55 │ line 55                                                      │
-└«─  working tree  ────────┴─ 1/2 · 1/2 hunk  unified full ─ / search · tab tree · space commands ─┘
+└«─  working tree  ────────┴─ 1/2 · 1/2 hunk  whole files ── / search · tab tree · space commands ─┘

@@ -9,7 +9,6 @@
 
 use std::path::Path;
 
-use super::{Group, Groups, Put, Risk, To};
 use crate::listed::{self, VERSION, unusable};
 use crate::plugin::json::{self, Value};
 use crate::review;
@@ -85,6 +84,20 @@ pub(super) fn update<T: Kept>(
     let result = change(find(path, &results, key)?);
     let text = write(path, results, (key, whole), &result)?;
     Ok((result, text))
+}
+
+/// Removes the diff `key`'s; false when there's none.
+pub(super) fn remove(path: &Path, key: &str) -> Result<bool, String> {
+    let _lock = review::lock(path)?;
+    let mut results = results(path)?;
+    let before = results.len();
+    results.retain(|r| !names(r, key));
+    if results.len() == before {
+        return Ok(false);
+    }
+    let out = document(&results, |_| Ok(()))?;
+    review::replace(path, out.as_bytes())?;
+    Ok(true)
 }
 
 /// Writes `results` with `result` as the diff `key`'s, the last, and gives
@@ -278,72 +291,4 @@ pub(super) fn answered(
 
 pub(super) fn dropped(value: &Value) -> Option<Vec<String>> {
     list(value, "dropped", |d| d.as_str().map(str::to_owned))
-}
-
-impl Kept for Groups {
-    const FILE: &str = "dffy/groups.json";
-
-    fn fields(&self) -> Vec<(&'static str, Value)> {
-        let listed = (self.listed.iter()).map(|group| {
-            object(vec![
-                ("title", string(&group.title)),
-                ("risk", string(group.risk.name())),
-                ("reason", string(&group.reason)),
-                ("explanation", string(&group.explanation)),
-            ])
-        });
-        let changes = (self.put.iter()).map(|put| {
-            let to = match put.to {
-                To::Group(at) => review::number(at),
-                To::LeftOut => string("left_out"),
-                To::NotSent => string("not_sent"),
-            };
-            let mut fields = vec![
-                ("path", string(&put.path)),
-                ("id", string(&put.id)),
-                ("hash", hash(put.hash)),
-            ];
-            fields.extend(put.file.map(|file| ("file", hash(file))));
-            fields.push(("to", to));
-            object(fields)
-        });
-        let mut fields = answered(&self.agent, self.mark.as_deref(), &self.at, &self.dropped);
-        fields.extend([
-            ("groups", Value::Array(listed.collect())),
-            ("changes", Value::Array(changes.collect())),
-        ]);
-        fields
-    }
-
-    fn decode(value: &Value) -> Option<Self> {
-        Some(Self {
-            agent: text(value, "agent")?,
-            mark: text(value, "mark"),
-            at: text(value, "at")?,
-            dropped: dropped(value)?,
-            listed: list(value, "groups", |group| {
-                Some(Group {
-                    title: text(group, "title")?,
-                    risk: Risk::named(group.get("risk")?.as_str()?)?,
-                    reason: text(group, "reason")?,
-                    explanation: text(group, "explanation")?,
-                })
-            })?,
-            put: list(value, "changes", |change| {
-                let to = change.get("to")?;
-                Some(Put {
-                    path: text(change, "path")?,
-                    id: text(change, "id")?,
-                    hash: read_hash(change)?,
-                    file: (change.get("file").and_then(Value::as_str))
-                        .and_then(|file| u64::from_str_radix(file, 16).ok()),
-                    to: match (to.as_str(), to.as_usize()) {
-                        (Some("not_sent"), _) => To::NotSent,
-                        (_, Some(at)) => To::Group(at),
-                        _ => To::LeftOut,
-                    },
-                })
-            })?,
-        })
-    }
 }

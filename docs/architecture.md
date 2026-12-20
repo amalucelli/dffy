@@ -95,14 +95,14 @@ Layer 1 is the exception: `highlight` and `structural` store results through `ca
 | `git::changes` | A diff's file list kept current for watch mode. |
 | `git::checkpoint` | The working tree written as a commit under `refs/worktree/dffy/checkpoints/<n>`, the last 5 kept. Taking one never touches the index, `HEAD` or the working tree. |
 | `git::conflict` | A conflicted file as the index and working tree have it, and writing a resolution. |
-| `git::stage` | Staging, unstaging and discarding lines. dffy builds the patch and `git apply` writes it. |
+| `git::stage` | Staging, unstaging and discarding lines. It works out all of what's written first, and writes it only while the index and the file are what it was worked out on. `git apply` writes the index. |
 | `git::suggestion` | Replacing lines on disk for a review suggestion, never the index. |
 | `git::worktree` | Working-tree files as git reads them, after its conversions and filters. |
 | `git::paths` | Two files or folders compared outside git, behind the same `Repo` handle. Results come back in path order. |
 | `git::stats` | Line counts kept in the disk cache (`StatStore`). |
 | `watch` | The file watcher: inotify and FSEvents backends, coalescing, ignore rules, polling. |
 | `cache` | The content-addressed disk cache every dffy process shares. |
-| `document` | A diff as a frontend shows it, one file at a time. `document::blocks` is rows a host inserts among a file's rows. |
+| `document` | A diff as a frontend shows it, one file at a time. `document::blocks` is rows a host inserts among a file's rows. `document::folds` is the part of a diff a host chooses to show, with the rest folded. |
 | `annotation` | Line ranges something outside the diff holds on to, such as comments, and where they land on a version of the file. |
 | `navigate` | Go-to-definition at one side of a diff, by matching names. |
 | `navigate::imports` | Each language's imports mapped onto the side's paths. |
@@ -129,6 +129,7 @@ Layer 1 is the exception: `highlight` and `structural` store results through `ca
 | `overview::touches` | Dependencies and files that hold credentials, by the names tools give them. |
 | `overview::places` | The at most 10 places to look at. |
 | `overview::sure` | Facts plain from a change, such as tests removed or warnings silenced. |
+| `overview::suggest` | The table of what those facts make a change worth checking for. |
 | `suggest` | Closest-name suggestions for "did you mean" hints. |
 
 ### Contracts with the host
@@ -136,14 +137,15 @@ Layer 1 is the exception: `highlight` and `structural` store results through `ca
 - `File::prepare` is the per-file work, split per file, hunk and gap so a host runs only what it draws. It reads no files but the cache's and starts no threads. A move that needs the host's screen returns a `Settle` the host finishes.
 - `Document` evicts the least recently shown diffs. `Document::show_unchanged` adds a file the diff doesn't list, such as one with comments, until a refreshed list has its path.
 - Blocks are rows of the row model, so positions, movement, `Document::missing` and revealing count them. The host gives their heights through `Arrange::measure`, and they're kept per block and width until it calls `Document::remeasure`.
+- A host can show part of a diff, as an ordered list of places (`Document::set_places`), and can set lines of a file aside, in kinds (`Document::set_aside`), in places or without any. Core folds what doesn't show into rows that count it, each of one kind, and moving by file follows the order. `Document::next_unseen` goes through the places by what the host says is on screen, so nothing is passed over unseen. The one fold that moving stops at is that of a file with nothing else. The host gives the places again when a file's line numbers change, and files whose lines are the same stay as they are. `Lines::split` keeps both versions of an edit together. Core works out folds only for the files that show, and knows nothing of why lines were chosen.
+- A part inside a fold that starts above it has no rows, so a host takes a file's last row from `Document::bottom`. What acts on a hunk takes `Document::taken_lines`: what's set aside goes along, and lines in no place don't, but for the rest of a block that replaced lines. It also gives those that are folded, which a host shows before it acts on them (`Document::open_folds`).
 - `AnnotationSet` stamps each path with the generation its annotations last changed at, so a change to one path re-places that path alone. Placement reads only the diff's two sides, so the host runs it off its main thread.
 - `git::worktree_file` is the check a path from outside git, such as a comment's, passes before dffy reads or writes it.
 - A `Navigator`'s index is built a chunk at a time on the host's threads, one chunk per symbol cache pack, so a build resumes where it stopped. Lookups and reference searches cancel between files. The working tree's changed files are never cached. `Navigator::refit` decides whether a navigator still answers after a reload, and every host uses it.
-- `Outline::of` keeps only what it lists, so the host can drop the diff. Its definitions are never cached. A file with conflicts, a side over 512KB or a parse over 2s has no items and says why. `Mentions::of` needs no parse and no other file, so it runs in the outline's job.
+- `Outline::of` keeps only what it lists, so the host can drop the diff. Its definitions are never cached. A file with conflicts, a side over 512KB or a parse over 2s has no items and says why. `Mentions::of` needs no parse and no other file, so it runs in the outline's job. A file may change between two reads, so a host that uses an outline with a diff read apart from it asks `Outline::is_of` first.
 - `Codebase::read` reads every code file at the new side, and isn't done on a side of over 4,000 files or 32MB of code.
 - `Overview` decides no words or colors. Its size and parts come from the file list before any file is read. The rest comes from `Reading::of`, `Imports::of` and `Evidence::of`, which a host runs per file on its threads in any order. Arrows come from `navigate`'s imports resolved to files, never from matched names.
 - A kind of fact is a fact only in the languages `overview::sure::proof` lists. Elsewhere it goes to `Sure::look`.
-- Each place carries a digest of its code, so a host's mark that the user looked lapses when that code changes.
 - Test files are told by where their test tool looks (`navigate::is_test`) and by their framework's marks (`highlight::tested`). No kind of file is told by a word in a path, except the few exceptions `navigate::is_test` lists.
 
 ## `dffy`
@@ -154,7 +156,7 @@ Layer 1 is the exception: `highlight` and `structural` store results through `ca
 | `theme` | Roles, themes and tints. The added, removed, moved and modified hues share one OKLCH lightness and chroma, so their tints read equally strong on any background. |
 | `output`, `print`, `render`, `columns` | Terminal facts and stdout or a pager; printed output, streamed file by file; the core's rows turned into cells, shared by printing and the viewer; how many columns text takes, which everything that places or cuts text measures by. |
 | `encode`, `json` | The one JSON form of the model, for `--json`, MCP and the control API ([json.md](json.md)), and `--json` as JSON Lines. |
-| `mcp` | `dffy mcp` ([mcp.md](mcp.md)). Its viewer tools go through `control::client`. |
+| `mcp` | `dffy mcp` ([mcp.md](mcp.md)). Its viewer tools go through `control::client`, and those for a walkthrough through what `dffy walkthrough` runs. |
 | `control` | The control API ([control.md](control.md)): dffyd's side (`server`), a viewer's registration (`viewer`), the side `dffy ctl` and MCP use (`client`), and `dffy comments listen` (`listen`). |
 | `no_index` | When two arguments are paths to compare rather than revisions. |
 | `pager` | Pager mode, and `--color-only`. |
@@ -177,11 +179,16 @@ Layer 1 is the exception: `highlight` and `structural` store results through `ca
 - `plugin::review` runs one review plugin per repository and applies the comment operations it sends back. `plugin::agent` runs one agent plugin per viewer.
 - `review::model` builds threads from the comments file and where the core placed them. `review::listing` is the comments panel's list, and `review::prompt` turns a thread into the prompt a coding agent answers.
 - `review::session` is the session with a review plugin, as a state machine. It takes intents and plugin messages and returns effects for the frontend to carry out. `review::ask` keeps the asks to a coding agent through the same effects.
-- `review::groups` has agents sort or read a diff. It keeps `dffy/groups.json`, `summaries.json`, `looked.json` and `decided.json` in the shared git directory, outside the cache because they cost an agent run. `Sorted` is the only way to read a grouping.
-  - `request` and `answer` make the prompt and read the JSON that comes back. `kept` and `looked` store results and the places the user looked at.
-  - `summary` is what agents that read a diff say of it, split among readers (`readers`, `took`) and merged. A change is read twice by agents that know nothing of each other.
+- `review::groups` has agents read a diff. It keeps `dffy/summaries.json` and `decided.json` in the shared git directory, outside the cache because they cost an agent run.
+  - `walkthrough` is a change's walkthrough ([walkthrough.md](walkthrough.md)), from `dffy walkthrough apply` or from a run, in `dffy/walkthrough.json` there: `given` is its JSON, `files` checks what's given against the diff, `found` says where what a page names is in a file, and `Of` which changes it's of.
+  - `sorted::Sorted` puts every change of a diff on its pages or in what's not covered. It's the only way to read a walkthrough's pages.
+  - `owners` is the one rule for which change each changed line is, for a lens.
+  - `read` is what the user read of a change, in `dffy/read.json` there, by the walkthrough's key. A mark is on a change or on lines of one, with a hash of its code, never on a page or a file. Whether those are read follows from it.
+  - `request` reads a diff for a run, and `answer` finds the JSON in what comes back. `kept` stores results.
+  - `summary` is what agents that read a diff say of it, split among readers (`readers`, `took`) and merged. A change is read twice by agents that know nothing of each other. `summary::pages` has the pages that the first read writes.
   - `pieces` reviews a change too large for one run in pieces. A piece whose files didn't change keeps what was decided.
-  - `decisions` is what's to decide on a diff, with `raised`, `settle`, `marks` and `checks`. `Grouping::sheet` is the one place that says whether a change can go in.
+  - `findings` is what reviewers found ([findings.md](findings.md)): `request` is the one request for a check, whoever gets it, `checks` runs one and keeps in `dffy/checked.json` there what was checked, and `command` is `dffy findings`. A finding is a comment thread, and `review::finding` is its JSON.
+  - `decisions` is what's to decide on a diff, with `raised`, `settle`, `marks` and `checks`. A problem and something that was asked for are decisions of another `Kind`, so their keys, fixes and marks are the same code. `Grouping::sheet` is the one place that says whether a change can go in.
 
 The viewer's submodules, under `tui`:
 
@@ -190,7 +197,7 @@ The viewer's submodules, under `tui`:
 | `app` | State and event handling. Input reaches the overlays, the panels and the key tables in a fixed order. |
 | `view` | The screen layer over `Document`. It reports what `Document::missing` names for the rows drawn last frame. Threads, the text box and the peek are core blocks. |
 | `worker` | The change-set thread, and the pool that runs diffs, placements, renderings, `File::prepare` steps and outlines off the UI thread. |
-| `tree` | The file tree. `tree::outline` is the change outline's rows, `tree::groups` an agent's groups. |
+| `tree` | The file tree. `tree::outline` is the change outline's rows, `tree::pages` a walkthrough's pages. |
 | `picker`, `commands`, `help`, `menu` | The file picker, command panel, key list and right-click menu. |
 | `comments`, `textbox` | Thread boxes, the comments panel and the comment text box. |
 | `uses`, `overview` | The outline's uses and the overview page, put together by a worker so `Uses` and `Overview` never run on the UI thread. |
@@ -208,13 +215,21 @@ The `app` submodules:
 | `review` | Review mode over `review::session`, whose effects it carries out. |
 | `control` | The control API's commands, which arrive as `Event::Control`. |
 | `outline`, `overview` | The change outline and the overview, which share each file's read. |
-| `deciding`, `groups` | What the overview has one decide by, and an agent's groups and reading of the change. |
+| `deciding`, `groups` | What the overview has one decide by, and the run that has an agent read the change. |
+| `walk` | The walkthrough: reading it once a frame is out and when its file changes, and what the overview says of it. |
+| `explain` | Asking the session that made the change for a walkthrough, and what the overview says until there's one. |
+| `lens` | A page's changes shown alone: which lines they are, kept so over edits and refreshes, and where the view is among them. |
+| `skim` | How much of the code shows: which files' tests and new bodies to have found, and what's set aside of each. `tui::skim` finds them, in a worker. |
+| `marks` | What the user read: setting marks from the tree, the overview and the diff, keeping them one at a time off the UI thread, and what that makes of files and places. |
+| `press` | Whether a key came from a press of its own or from one held down. |
 | `listeners` | The sessions listening for threads in the view's working tree. |
 | `peek` | Go to definition: a navigator per version of the diff, and the lookup, which the next one cancels. |
 
 Rules the viewer keeps:
 
 - Outlines are read after every other job, leaving one worker free where the pool has several.
+- The lines of a lens's changes are told apart by a job per file, asked for only while one is on. Until a file's come it shows whole, and nothing in it is staged without a selection.
+- What skimming folds of a file is found by a job too, of the files near the one shown, and at no level but those that fold something.
 - The definitions index is built in the navigator helper, not on the pool. `app::peek` drops its navigators ten minutes after the last peek.
 - What the overview's decisions need from a file or a process goes to the loop as an `Errand`, on a thread of its own.
 - Control requests arrive as `Event::Control` and are answered through a writer thread, so the loop never waits on the socket.

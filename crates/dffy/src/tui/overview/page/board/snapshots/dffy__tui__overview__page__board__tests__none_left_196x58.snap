@@ -6,32 +6,32 @@ expression: "shown(page, size).join(\"\\n\")"
   YOUR CALL    Nothing left to decide: approve the review
 ▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-▸ Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+▸ WHAT'S THIS
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
   parcel is near.
 
-  Customer data   ✓ accepted · Cancelling one order deletes all of … │   dffy can't say that it's ready: nothing was checked.
-  Existing users  ✓ accepted · Everyone with a saved address has to… │
-  Database        ✓ accepted · Nobody can order while the migration… │    enter  approve the review
-  Cost            ✓ accepted · Every look at the basket asks the pa… │
-                                                                     │ MAP                                                                       A ──▶ B: A imports B    + new  ~ changed  - removed
-  SURE                                                               │   ┌───────────────────────┐  ┌──────────────────────┐
-  1 table changed                                                    │   │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
-  Dependencies  3 files                                              │   └─────┬───────────┬─────┘  └───────────┬──────────┘
-  Size          +26,217 -2,339 in 144 files                          │         │           │                    │
-                                                                     │         └──────┐    └────┐           ┌───┘
-  NOT KNOWN                                                          │                │         │          new
-  whether it works, or is what you asked for                         │                │         ▼           ▼
-                                                                     │                │  ┌─────────────────────────┐
+  ! Customer data   ✓ Cancelling one order deletes all of that       │   dffy can't say that it's ready: nothing was checked.
+                      customer's parcels                             │
+    Existing users  ✓ Everyone with a saved address has to enter it  │    enter  approve the review
+                      again                                          │
+    Database        ✓ Nobody can order while the migration runs      │ MAP                                                                       A ──▶ B: A imports B    + new  ~ changed  - removed
+    Cost            ✓ Every look at the basket asks the parcel       │   ┌───────────────────────┐  ┌──────────────────────┐
+                      company for a price, which costs a cent each   │   │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
+                      time                                           │   └─────┬───────────┬─────┘  └───────────┬──────────┘
+                                                                     │         │           │                    │
+  SURE                                                               │         └──────┐    └────┐           ┌───┘
+  1 table changed                                                    │                │         │          new
+  Dependencies  3 files                                              │                │         ▼           ▼
+  Size          +26,217 -2,339 in 144 files                          │                │  ┌─────────────────────────┐
                                                                      │                │  │ ~ dffy-core +2,760 -114 │
-                                                                     │                │  └────────────┬────────────┘
-                                                                     │                │               │
+  NOT KNOWN                                                          │                │  └────────────┬────────────┘
+  whether it works, or is what you asked for                         │                │               │
                                                                      │                └─┐           ┌─┘
                                                                      │                  ▼           ▼
                                                                      │            ┌───────────────────────┐
                                                                      │            │ + core/outline +2,378 │
                                                                      │            └───────────────────────┘
                                                                      │   Select a part to see what it imports and what imports it.
-                                                                     │
                                                                      │
                                                                      │
                                                                      │

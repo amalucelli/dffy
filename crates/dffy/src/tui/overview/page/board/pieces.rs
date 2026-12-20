@@ -38,6 +38,70 @@ pub(in crate::tui) struct Listing {
     pub under: String,
 }
 
+impl Listed {
+    /// The rows of each piece in `width` columns, and those under them:
+    /// what else changes, and what the keys do.
+    pub(super) fn rows(&self, width: usize) -> (Vec<Vec<Row>>, Vec<Row>) {
+        let number = self.pieces.len().to_string().len();
+        let lines = |of: &Listing| format!("{} lines", thousands(of.lines));
+        let wide = self.pieces.iter().map(|of| lines(of).width()).max();
+        let wide = wide.unwrap_or(0);
+        let states = (self.pieces.iter()).map(|of| of.state.0.width() + of.more.width() + 2);
+        let room = width.saturating_sub(MARKED + number + 2 + wide + 3);
+        let longest = self.pieces.iter().map(|of| of.name.width()).max();
+        let named = (room.saturating_sub(states.max().unwrap_or(0) + 3))
+            .min(longest.unwrap_or(0))
+            .max(8);
+        let pieces = self.pieces.iter().enumerate().map(|(i, of)| {
+            let name = fit_right(&of.name, named);
+            let pad = |text: &str, to: usize| " ".repeat(to.saturating_sub(text.width()));
+            let (word, role) = &of.state;
+            let mut pieces: Vec<Piece> = vec![
+                piece(format!("{:>number$}  ", i + 1), Role::Dim),
+                piece(format!("{name}{}  ", pad(&name, named)), Role::Plain),
+                piece(
+                    format!("{}{}   ", pad(&lines(of), wide), lines(of)),
+                    Role::Plain,
+                ),
+                bold(word.clone()),
+            ];
+            pieces[3].role = *role;
+            if !of.more.is_empty() {
+                pieces.push(piece(format!("  {}", of.more), Role::Dim));
+            }
+            let mut rows = vec![row(MARKED, pieces)];
+            if !of.under.is_empty() {
+                let inside = MARKED + number + 2;
+                let under = fit_right(&of.under, width.saturating_sub(inside));
+                rows.push(row(inside, vec![piece(under, Role::Dim)]));
+            }
+            rows
+        });
+        let pieces = pieces.collect();
+        let mut rows: Vec<Row> = Vec::new();
+        if let Some(rest) = &self.rest {
+            rows.push(Row::new());
+            let lines = cut(rest, width.saturating_sub(MARKED), 2).into_iter();
+            rows.extend(lines.map(|line| row(MARKED, vec![piece(line, Role::Dim)])));
+        }
+        if !self.next.is_empty() {
+            rows.push(Row::new());
+            let mut keys = Vec::new();
+            for (i, step) in self.next.iter().enumerate() {
+                if i > 0 {
+                    keys.push(piece(" · ", Role::Dim));
+                }
+                keys.extend([
+                    cap(&step.key),
+                    piece(format!(" {}", step.says), Role::Plain),
+                ]);
+            }
+            rows.push(row(MARKED, keys));
+        }
+        (pieces, rows)
+    }
+}
+
 impl Page {
     /// Lists the pieces, or with `None`, what there's to decide.
     /// Whether it lists a change's pieces.
@@ -54,9 +118,15 @@ impl Page {
         board.pieces = listed;
     }
 
-    /// The piece selected, by its place in the list.
-    pub(in crate::tui) fn piece(&self) -> usize {
-        self.board.piece
+    /// The piece selected, by its place in the list, if one is.
+    pub(in crate::tui) fn piece(&self) -> Option<usize> {
+        if self.board.pieced() {
+            return Some(self.board.piece);
+        }
+        match self.board.item() {
+            Some(super::Item::Piece(at)) => Some(at),
+            _ => None,
+        }
     }
 
     /// Selects the piece `by` further, as far as there are any.
@@ -96,87 +166,40 @@ impl Page {
         let end = x + width;
         let bottom = y + height;
         let high = height >= super::HIGH;
-        let mut at = Self::headline(grid, &listed.headline, (x, y, end), high, theme).0 + 1;
-        let number = listed.pieces.len().to_string().len();
-        let lines = |of: &Listing| thousands(of.lines);
-        let wide = listed
-            .pieces
-            .iter()
-            .map(|of| lines(of).width())
-            .max()
-            .unwrap_or(0);
-        let states = listed
-            .pieces
-            .iter()
-            .map(|of| of.state.0.width() + of.more.width() + 2);
-        let room = width.saturating_sub(MARKED + number + 2 + wide + 3);
-        let longest = listed.pieces.iter().map(|of| of.name.width()).max();
-        let named = (room.saturating_sub(states.max().unwrap_or(0) + 3))
-            .min(longest.unwrap_or(0))
-            .max(8);
+        let headline = (&listed.headline, None);
+        let mut at = Self::headline(grid, headline, (x, y, end), high, theme).0 + 1;
+        let (mut asks, does) = self.asks_for_walk(width.saturating_sub(MARKED));
+        asks.extend(does);
+        if !asks.is_empty() {
+            asks.push(Row::new());
+        }
+        for line in &asks {
+            if at < bottom {
+                put(grid, (x + MARKED, at, end), line, theme);
+                at += 1;
+            }
+        }
+        let (pieces, keys) = listed.rows(width);
         let mut placed = Vec::new();
-        for (i, of) in listed.pieces.iter().enumerate() {
+        for (i, rows) in pieces.iter().enumerate() {
             if at >= bottom {
                 break;
             }
-            let name = fit_right(&of.name, named);
-            let pad = |text: &str, to: usize| " ".repeat(to.saturating_sub(text.width()));
-            let (word, role) = &of.state;
-            let mut pieces: Vec<Piece> = vec![
-                piece(format!("{:>number$}  ", i + 1), Role::Dim),
-                piece(format!("{name}{}  ", pad(&name, named)), Role::Plain),
-                piece(
-                    format!("{}{}   ", pad(&lines(of), wide), lines(of)),
-                    Role::Plain,
-                ),
-                bold(word.clone()),
-            ];
-            pieces[3].role = *role;
-            if !of.more.is_empty() {
-                pieces.push(piece(format!("  {}", of.more), Role::Dim));
-            }
-            put(grid, (x + MARKED, at, end), &row(0, pieces), theme);
             let top = at;
-            at += 1;
-            if !of.under.is_empty() && at < bottom {
-                let inside = MARKED + number + 2;
-                let under = fit_right(&of.under, width.saturating_sub(inside));
-                put(
-                    grid,
-                    (x + inside, at, end),
-                    &row(0, vec![piece(under, Role::Dim)]),
-                    theme,
-                );
-                at += 1;
+            for line in rows {
+                if at < bottom {
+                    put(grid, (x, at, end), line, theme);
+                    at += 1;
+                }
             }
             if i == self.board.piece {
                 mark(grid, (x + 1, top, end), at, theme);
             }
-            placed.push((top - y..at - y, super::Item::Decision(i)));
+            placed.push((top - y..at - y, super::Item::Piece(i)));
         }
-        let mut rows: Vec<Row> = Vec::new();
-        if let Some(rest) = &listed.rest {
-            rows.push(Row::new());
-            let lines = cut(rest, width.saturating_sub(MARKED), 2).into_iter();
-            rows.extend(lines.map(|line| row(0, vec![piece(line, Role::Dim)])));
-        }
-        if !listed.next.is_empty() {
-            rows.push(Row::new());
-            let mut keys = Vec::new();
-            for (i, step) in listed.next.iter().enumerate() {
-                if i > 0 {
-                    keys.push(piece(" · ", Role::Dim));
-                }
-                keys.extend([
-                    cap(&step.key),
-                    piece(format!(" {}", step.says), Role::Plain),
-                ]);
-            }
-            rows.push(row(0, keys));
-        }
-        for line in &rows {
+        for line in &keys {
             if at < bottom {
-                put(grid, (x + MARKED, at, end), line, theme);
+                put(grid, (x, at, end), line, theme);
                 at += 1;
             }
         }

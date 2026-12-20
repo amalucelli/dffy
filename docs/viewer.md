@@ -22,15 +22,34 @@ These keys change what the diff shows:
 |---|---|
 | `s` | Cycles the layout: split, unified, auto. In file view, flips the version read |
 | `W` | Wraps long lines |
-| `x` | Shows 20 more lines of the highlighted `⋯ N unchanged lines` gap. In file view, opens a change in place, or closes it |
+| `x` | Opens the first fold on screen, whose row says so ([skimming](#skimming)). With none, shows 20 more lines of the highlighted `⋯ N unchanged lines` gap. In file view, opens a change in place, or closes it |
 | `X` | Shows every file whole, or changes only |
 | `l` | Turns [file view](#file-view) on or off |
 | `d` | Turns the syntax diff on or off |
+| `3` | Shows less of it, for [skimming](#skimming) |
 | `r` | Switches a file with a renderer plugin to its rendered view (experimental, [plugins.md](plugins.md)) |
 
 The top edge names the file and the definitions around the top line on screen, such as `impl Error › fn fatal`. The bottom edge is the status bar; `status-bar = top` moves it to the top. Colors come from the theme, which you pick in the command panel's Theme row ([themes.md](themes.md)).
 
 With watch mode (`--watch` or `w`), the view refreshes as files, the index or refs change ([watch.md](watch.md)).
+
+### Skimming
+
+`3` goes through how much of the code shows:
+
+| Level | What folds |
+|---|---|
+| Everything | Nothing |
+| No tests | Tests. A test in a file of code folds to a row, and a file of tests folds whole |
+| Declarations | The bodies of new functions too. Their signatures and comments stay |
+
+Edits to a function that was there always show, and so does a new body of under five lines. Where a language's grammar doesn't tell a function's body apart, the function shows whole.
+
+A row says what's folded, such as `── 59 lines · x shows them ──` or `── 24 test lines ──`. A click opens it, and again folds it. `x` does the same to the first one on screen, whose row has the key. `n` goes past such a row, except the one that stands for a whole file.
+
+The status bar names the level unless it's everything. dffy remembers the level, and `shows` sets it in the [config](config.md). A piped diff shows everything, since it has only its hunks.
+
+With a [part of a walkthrough](#a-walkthrough) open, the part says which lines show, its tests among them. `3` folds the bodies of new functions in it, but not the lines the part names one by one.
 
 ### Where a file opens
 
@@ -53,6 +72,7 @@ In file view:
 - Search, comments, suggestions and copies use the version you're reading. Matches in hidden lines are counted but skipped.
 - `A`, `U` and `D` with nothing selected act on the whole hunk. To stage selected lines, open the change with `x` first.
 - An added or deleted file shows the version it exists in.
+- With a [part of a walkthrough](#a-walkthrough) open, it starts at the part's first change in the file, and the bars of changes in other parts are dim.
 - A piped diff has no file view, since it holds only hunks.
 
 ### Modified lines
@@ -161,7 +181,7 @@ dffy can hand a thread to a coding agent in three ways:
 
 Asking and starting a new agent go through the agent plugin, `dffy-agent`, which comes with dffy ([plugins.md](plugins.md#agent-plugins)). Without the plugin, `a` and `f` say so. The `agent` setting picks which agent.
 
-`ctrl+x` stops the agent at work: on a thread, its ask; else a run that reads the change or sorts the outline; else every ask running. Quitting stops them too.
+`ctrl+x` stops the agent at work: on a thread, its ask; else a run that reads the change; else every ask running. While you wait for a session's [walkthrough](#a-walkthrough), it stops the wait. Quitting stops them too.
 
 ### Asking an agent
 
@@ -223,17 +243,32 @@ Only sessions in the viewer's own working tree count, since one in another workt
 
 ## Understanding a large change
 
-See the shape of a change before its lines. The overview says what dffy is sure of: tests removed, a new host the code talks to, whether CI passes. The outline lists each function and type a change adds, changes or removes, with what uses it.
+Find out what a change is before you read its lines. A [walkthrough](#a-walkthrough) explains it in plain words and splits it into parts, which you read one at a time with the rest folded away.
+
+[The overview](#the-overview) opens on that. It also says what there's to decide before the change can go in, and what dffy is sure of: tests removed, a new host the code talks to, whether CI passes. [The outline](#the-outline) lists each function and type the change adds, changes or removes, with what uses it.
 
 ### The overview
 
 `:` shows the change as a whole, for you to decide whether it can go in. Press `:` again for [the outline](#the-outline), and again for the files.
+
+Under `WHAT'S THIS` is what the change is, and whose words those are: a [walkthrough's](#a-walkthrough), or an agent's that [read the change](#decisions-by-an-agent), or else its authors', from the review's title and description or the commits' messages. When nobody described the change, it says so. The row under it has the key that gets the change explained, and `enter` there does the same.
+
+While an agent is at it, `IN PARTS` stands there instead. It says what's still to come, for how long the agent has been at it, about how long such a run takes, and the key that stops it:
+
+```
+IN PARTS  decisions, then parts · 48s of about 4m   x  stops it
+```
+
+What the change is comes first, the decisions as they're found, and the parts at the end. The row stays selected, and the first part is once it's in, unless you moved on meanwhile. Elsewhere in the viewer the status bar says that an agent reads, and when it's done.
+
+A run you stop, or quit, keeps what it said. The page then says `stopped before the parts were written`, with the key that reads the change again.
 
 At the top is whether it can go in, in a word:
 
 | It says | When |
 |---|---|
 | `NOT READ YET` | No agent read the change. `R` has one read it |
+| `NOT REVIEWED YET` | It has a walkthrough, but no agent said what there's to decide. `R` has one do that |
 | `READING` | [An agent reads it](#decisions-by-an-agent) |
 | `HOLD` | Something is left to decide |
 | `FAILING` | A check of the review's CI fails |
@@ -245,6 +280,7 @@ At the top is whether it can go in, in a word:
 
 - An agent had in its prompt or opened every file but docs, lock files and binary ones.
 - Nothing is left to decide, to fix or to be answered.
+- No problem that's `wrong` or `unsafe` is open, and nothing you asked for is missing. [Other problems](#checking-a-change) don't hold it.
 - The review's CI passes.
 - Its host doesn't say it can't be merged, unless all it waits for is your approval.
 
@@ -264,13 +300,72 @@ Each fact comes from what the files say, their syntax and the rules of the langu
 - The files to look at yourself.
 - What could break.
 - The size.
-- A map of the parts that change. `y` copies it as Markdown for a pull request's description.
+- A map of the parts that change. `y` copies the [walkthrough](#a-walkthrough) as Markdown for a pull request's description, or without one the map.
 
-`j` and `k` go through the list, `enter` opens the code of what's selected in the diff, and `R` has an agent read the change. [keys.md](keys.md#on-the-overview) has the rest of the overview's keys. A piped diff has no overview and no outline.
+`j` and `k` go through the list, and `n` and `N` through the places of the fact or decision selected, or on a part to the next one and the one before. `enter` opens the code of what's selected in the diff, where `esc` goes back to the overview. `R` has an agent read the change. [keys.md](keys.md#on-the-overview) has the rest of the overview's keys. A piped diff has no overview and no outline.
+
+### A walkthrough
+
+A [walkthrough](walkthrough.md) explains the change in parts, to read in order. Two keys on the overview get one ([walkthrough.md](walkthrough.md#getting-one)):
+
+| Key | Does |
+|---|---|
+| `` ` `` | Asks the session that made the change to explain it. In the diff too |
+| `R` | Has an agent that didn't make it read the change, explain it, and list [what to decide](#decisions-by-an-agent) |
+
+With one, the overview lists its parts before anything there is to decide. Beside the list is the part selected: what it says, its diagram, and how much it's about. On a narrow screen that's under the list. On one that's short too, `l` shows it in the list's place.
+
+| Key | Does |
+|---|---|
+| `enter` | Opens the part in the diff, with everything else folded away |
+| `v` | Marks the part read, or takes the mark back |
+| `n` `N` | In the diff, `n` goes on to the part's next changed lines you haven't seen, and `N` back through where you were, up to the part's words. At its end, `n` again goes on to the next part |
+| `esc` | In the diff, goes back to the overview, on the part that's open |
+| `l` | Goes into the part's diagram, where the arrow keys move and `enter` opens the change a box is of. Below it is what there's to decide in the part |
+
+In the diff, what the walkthrough says of a part is at the top of its first file. A row such as `── 44 other changed lines · x shows them ──` is what's folded: a click or `x` opens it, and again folds it. Going to a comment thread in a file that the part has nothing of shows the whole diff again, and says so.
+
+`NOT COVERED` counts the files with changes in no part, code first, and opens like a part. dffy works it out, line by line. Until every file is read it says how far it is. Where only imports and blank lines are left, it's `COVERED`, `everything but imports in 3 files`.
+
+The outline lists the parts in the files' place, and `` ` `` there goes between the parts and the files. A part opens like a folder:
+
+| Key | Does |
+|---|---|
+| `enter`, `l` or a click on a part | Opens it to its changes, and folds every other change away in the diff, which shows what the walkthrough says of it. Again folds the row, and the diff stays |
+| A click on `▶` or `▼` | Opens or folds that row, and neither the selection nor the diff moves |
+| `j` `k` | Go through its changes, each showing in the diff. Back on the part's row, the diff shows what's said of it |
+| `enter`, `l` or a click on a change | Goes into the diff at it |
+| `enter` on `unchanged` code | Shows those lines whole. `esc` goes back to the part |
+| A right click on a row | Opens the menu for that row, and nothing else moves |
+| `v` | Marks the part or the change selected read, or takes the mark back. From a part it goes on to the next one that isn't read |
+| `esc` in the panel | Goes to the diff, the other changes still folded |
+| `esc` in the diff | Shows the whole diff again |
+
+#### Marking what you read
+
+Read a whole walkthrough with `n` alone. Each press shows changed lines you haven't seen since the part opened, about a screen of them, with the last two rows kept at the top where a change goes on. Lines you scrolled over count as seen, and what you passed over comes before the end. The status bar says which change that is and how far into it, as `1/3 · 40%`.
+
+Once all of the part's lines were on screen, `n` stays, and the status bar says what's next:
+
+```
+that's all of it · n again marks it read and opens 3 Turning plugins off
+```
+
+When you [skim](#skimming) the part, that says how much stayed folded too, as `6 bodies folded`. The mark is the same.
+
+Press `n` again to do that. Any other key forgets it, and holding `n` down stops there. After the last part it goes back to the overview.
+
+Nothing is marked by only being shown. Once you mark something, the list says how many parts are left, as `IN 6 PARTS  3 left`. What you read has a `✓` in place of its number and is dimmed. `NOT COVERED` isn't one of the parts, and has a `✓` of its own.
+
+After an edit, a part with other code than you read isn't read any more. It says so, as `1 changed since you read it`, and opens on the line that changed. With nothing marked yet, the list says when the code is newer than the words, as `some changed since claude wrote this`, and each part says how much of it is.
+
+When all parts are read and `NOT COVERED` isn't, the list says `all 6 read · not covered left`. When nothing is left, it says `all read`, and beside it what's still open, such as `not reviewed yet`: marks never count towards `READY`. The part you read last stays selected, and `enter` opens it again.
+
+The same marks are on files in [the tree](#the-file-tree) and on the files to look at. A file is viewed once every change in it is read. For a change that's read in pieces, the list says how many of each piece's files you read. [walkthrough.md](walkthrough.md#what-you-read) has how long a mark lasts.
 
 ### Decisions by an agent
 
-Experimental. `R` on the overview has a coding agent read the whole change and say what a person must decide before it goes in, at most seven things. It goes through the agent plugin, as [asking an agent](#asking-an-agent) does. The `agent` setting picks the agent, which runs read-only.
+Experimental. `R` on the overview has a coding agent read the whole change and say what a person must decide before it goes in, at most seven things. It writes a [walkthrough](#a-walkthrough) too, unless the change has one that your agent gave. It goes through the agent plugin, as [asking an agent](#asking-an-agent) does. The `agent` setting picks the agent, which runs read-only.
 
 A run costs what the agent charges and sends it your code, so it asks first and says what leaves your machine. The change is read twice, by agents that know nothing of each other, so a run costs about twice what one read would.
 
@@ -280,25 +375,81 @@ With the code go ([what it's sent](plugins.md#summing-up-a-change)):
 - What you asked for.
 - The project's `AGENTS.md` or `CLAUDE.md`.
 
-Files a tool keeps credentials in, such as `.npmrc` or an SSH key, aren't in the copy the agent reads. Where the agent reads your working tree, it's asked not to open them.
+Files a tool keeps credentials in, such as `.npmrc` or an SSH key, aren't in the copy the agent reads. Where the agent reads your working tree, it's asked not to open them. Be careful: that doesn't stop it ([what stays possible](plugins.md#the-agents-and-their-recipes)).
 
 To use a model that's faster or costs less, set `agent-model` or `agent-effort` in the [config](config.md).
 
-Decisions show as the agent finds them, and you decide each one:
+Decisions show as the agent finds them. Select one to see, in this order:
+
+- What happens, and what's at stake.
+- Whether the agent found it in both of its readings or in one, and whether its code changed since.
+- What goes wrong if it goes in as it is. `with no way back` means that the harm can't be reversed once the change is out, such as deleted data or money spent. You can still change what you decided. The list marks such a decision with `!`.
+- `WHERE IT SHOWS`: the code, with a sentence on what each place does. `n` and `N` go through the places. It's the code the agent read. When that changed since, dffy says `its code changed since` and shows where it is now.
+
+You decide each one:
 
 | Key | Does |
 |---|---|
 | `a` | Accepts it |
-| `f` | Makes it a fix: a thread on its code, kept local, with what you want your agent to do. Fixes go to your agent once you're done here, or when `S` sends them |
-| `c` | On a review, drafts your question to the author, which posts with your review. On your own work, or a review that's yours as its plugin says, keeps a comment |
-| `A` | Asks your agent about it, in a thread on its code. It answers there and edits nothing |
-| `u` | Undoes what you decided about it |
+| `f` | Makes it a fix: a thread on its code, kept local. `enter` at once has it fixed as the decision says, or type what you want your agent to do first. Fixes go to your agent once you're done here, or when `S` sends them |
+| `c` | On a review, drafts your question to the author, which posts with your review. On your own work, or a review that's yours as its plugin says, keeps a comment. Once you commented, it adds another to the same thread |
+| `A` | Asks your agent about it, in a thread on its code. It answers there and edits nothing. The start of the answer shows with the decision, with the key that opens the thread |
+| `u` | Undoes what you decided about it. Of several comments, it takes back the last. A comment from before a fix stays when the fix is taken back |
+
+What you decided has a mark: `○` when it waits for you to send or post it, `●` once it's sent.
+
+With no decision selected, as at the top of the page, `f` has all that's left fixed. It asks once, as `have claude fix all 5? enter sends · esc: no`, and they go to your agent together, with the fixes that wait. What you accepted, commented on or asked about stays as it is. `u` right after takes back the ones that weren't handed over yet. On a review that isn't checked out, `f` says why it can't.
+
+On a page with [a walkthrough](#a-walkthrough), a part with something to decide in its changes says so after its title, as `1 to decide, 2 problems`, or as `3 issues` where there's less room, until you settle them. `NOT COVERED` does too. A decision that's about two parts is counted in both. Select the part to see its decisions beside the list. `l` goes to them, and so does a click. With a decision selected, its part is marked with `▹`.
 
 When nothing is left, `enter` at the top of the page does what's next: it sends what's to fix to [a session that listens or your agent](#sending-to-a-running-session), posts your questions, or opens the dialog that posts a review.
 
-`x` stops a run and keeps what it found until then. Leaving the page lets it go on.
+`x` stops a run and keeps what it found until then. Leaving the page lets it go on. Quitting stops it too, so dffy asks for a second `q`.
 
 The answers for the last 20 diffs are kept in the repository's git directory (`dffy/summaries.json`), and what you decided beside them (`dffy/decided.json`).
+
+### Checking a change
+
+Experimental. `R` says what a person must decide. `C` on the overview has an agent look for problems instead, and opens a list of what to look for:
+
+| Check | Looks for |
+|---|---|
+| `everything` | All of the below |
+| `wrong` | Whether it does what was asked, in every case that can happen |
+| `unsafe` | What someone can reach, change or lose that they shouldn't |
+| `slow` | Work that grows with the data, or a wait that needn't be there |
+| `untested` | What could break with no test noticing |
+| `simpler` | What can go |
+
+Under them are your own, from `review-with` in the [config](config.md): a skill, a command or a sentence, sent to your agent as it is. `something else…` takes one for this once, and `tab` there keeps it. One named `everything`, or as one of the checks, is used in its place.
+
+| Key | Does |
+|---|---|
+| `enter` | Has the agent read the change, with what you asked for, and report. It's read-only, and works on a review that isn't checked out |
+| `s` | Hands the check to a session that listens, or your agent in a new tab, which can run things. The change has to be checked out |
+| `p` | With a part of the [walkthrough](#a-walkthrough) selected, checks only that part, or all of the change again |
+| `esc` | Sends nothing |
+
+While you type one, `s` and `p` are `ctrl+s` and `ctrl+p`. Under the list is what `enter` would check, for what, and how long that took last time. After a check, the same one again reads only the files that changed since, or that it didn't read, as when an agent that was to read some of them failed. The page says how many of each there are. Docs, lock files, binary files and files that may hold credentials aren't given to the agent: the page says how many of them were left out.
+
+While it runs, the page says who checks what, and `x` stops it. Then each problem is in the list under `PROBLEMS`, as a [comment thread](comments.md) on its lines, with who found it and how they know: they `ran it`, `traced it` through the code, or only `suspected` it. Problems are for you to settle as [decisions](#decisions-by-an-agent) are: `a` accepts one, `f` has it fixed, `c` notes something in its thread, and `f` with nothing selected has all of them fixed with the decisions.
+
+An agent that's to fix one makes it happen first, with a failing test where there are tests, and changes nothing when it can't. Its reply says which, and so does the list. `prove-fixes = false` asks for the fix alone.
+
+When dffy knows what the change was asked to do, the agent says what of it is done, under `YOU ASKED FOR`:
+
+| Mark | Means |
+|---|---|
+| `✗ not found` | Nothing in the change does it |
+| `~ in part` | Some of it is missing, and it says what |
+| `+ not asked` | Something large that nobody asked for |
+| `✓` | It's done |
+
+A check of one part, or of a piece of a larger change, doesn't say this. It's from [your prompts](asked.md) and what the session that wrote the walkthrough says you asked. Without either it's held to what its description or its commits say, under `IT SET OUT TO`.
+
+Once every file is read, dffy suggests a check by what it's sure of, such as `new host it talks to, no test calls some of it · check: unsafe`. The list opens on that one. `a` on the row turns it down until there's another reason. No agent is asked for this.
+
+Other reviewers can put what they found here too: [findings.md](findings.md).
 
 ### The outline
 
@@ -321,20 +472,6 @@ A row also says how much of the changed code uses the definition, as in `A early
 
 Moving onto a row shows it in the diff, and `K` lists the lines using it in the whole repository.
 
-### Groups by an agent
-
-Experimental. `` ` ``, or the command panel's Sort outline with AI, has a coding agent sort the outline's changes into groups, order the groups by risk, explain each, and say what problems it found. It goes through the agent plugin, the agent runs read-only, and nothing is edited.
-
-It asks first. The agent is sent the code of the changes, at most 4 KiB of each and 256 KiB in all, with the commits' messages and a review's description.
-
-Of a file that [may hold secrets](plugins.md#summing-up-a-change), such as `.env`, `*.pem` or one with a private key in it, only the path goes, and the agent is told not to open it.
-
-Be careful: telling the agent not to open a file doesn't stop it. An agent can read any file you can ([what stays possible](plugins.md#the-agents-and-their-recipes)).
-
-Once it answers, the groups take the files' place, the riskiest first, and `` ` `` goes between the groups and the files. Each problem becomes a thread by the agent on its line, kept [private](comments.md#drafts) until `A` makes it yours.
-
-The groups of the last 20 diffs sorted are kept in the repository's git directory (`dffy/groups.json`).
-
 ## Staging
 
 On uncommitted changes, you can stage, unstage and discard lines from the viewer, as `git add -p`, `git reset -p` and `git checkout -p` do.
@@ -347,9 +484,19 @@ On uncommitted changes, you can stage, unstage and discard lines from the viewer
 
 They act on the selection's lines. With nothing selected, they act on the hunk of the line last tapped, else the first hunk on screen. In a split, `s` while selecting picks the side.
 
-Be careful with `D`. It asks first, and `y` discards the lines' unstaged changes. Discarding an untracked file deletes it. A discard never takes working-tree lines edited after the diff was shown.
+Each changes only the lines you picked, also where the file has others that read the same. `U` takes back what `A` staged, and a second press of the same key finds nothing left to do.
 
-Renamed, binary and conflicted files, a file whose mode or type changed, symbolic links and submodules can't be staged by line. Use `git add -p` or `git add` for those. `git apply` writes the change, so git must be on `PATH`.
+dffy remembers which lines it staged until you quit. Of what git or another dffy staged it has only the text, where a `}` or a blank line may be one or another. When that makes a difference to the lines you picked, `D` does nothing and says so. `A` and `U` take what's likeliest and say it, as `staged 12 lines, as best as can be told · U takes them back`: the other key right after puts what's staged back exactly as it was. Lines edited since they were staged go only with the whole change around them.
+
+With a [part of a walkthrough](#a-walkthrough) open, they take the part's lines of the hunk and leave the rest. Where lines replaced others and the part has any of them, they take all of those, so nothing goes in without what it replaced going out.
+
+None of the three takes a line you can't see. When some are folded, by [skimming](#skimming) or as they're in no part that's open, the first press unfolds them and says so, as `13 more lines go with this, shown now · A again stages all 24`. Press the key again to go on. A selection ends at folded lines, so it has none.
+
+Be careful with `D`. It asks first, and `y` discards the lines' unstaged changes. Discarding an untracked file deletes it, with what's in other parts, which shows first. A discard never takes working-tree lines edited after the diff was shown, and `y` takes just what the question said: when the file or what's staged of it changed in between, it does nothing.
+
+`D` also leaves a file alone when git wouldn't write it back as it is on disk, as with a filter that strips a notebook's output, or line endings that are mixed. Edit such a file directly.
+
+Renamed, binary and conflicted files, a file whose mode or type changed, symbolic links and submodules can't be staged by line. Use `git add -p` or `git add` for those. `git apply` writes the index, so git must be on `PATH`.
 
 ## Merge conflicts
 
@@ -420,7 +567,7 @@ A right click opens a menu of what the keys do to what was clicked, each entry w
 
 ### The file tree
 
-In the tree, `enter` or `l` opens, `h` collapses, and `u` goes to the parent folder. `v` marks a file viewed, which dims it, `c` keeps only the files with comments, and `+`/`-` resize the tree.
+In the tree, `enter` or `l` opens, `h` collapses, and `u` goes to the parent folder. `v` marks a file viewed, which dims it until its code changes ([what that does](#marking-what-you-read)), `c` keeps only the files with comments, and `+`/`-` resize the tree.
 
 ### All files
 

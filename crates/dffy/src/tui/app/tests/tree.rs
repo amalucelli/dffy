@@ -83,6 +83,25 @@ fn tree_show_opens_it_over_a_narrow_screen_unless_remembered() {
     assert_eq!(start(TreeMode::Auto, false), (false, Pane::Diff));
 }
 
+/// A tree that a narrower screen hid is back on a wide one, unless it was
+/// opened and closed with `t` meanwhile.
+#[test]
+fn a_tree_closed_on_a_narrow_screen_stays_closed() {
+    for closes in [false, true] {
+        let mut app = app(120, 10);
+        assert!(app.tree_shown);
+        app.resize(50, 10);
+        assert!(!app.tree_shown);
+        if closes {
+            key(&mut app, 't');
+            assert!(app.tree_shown);
+            key(&mut app, 't');
+        }
+        app.resize(120, 10);
+        assert_eq!(app.tree_shown, !closes);
+    }
+}
+
 /// Without files, a tree over the diff still says why the list is
 /// empty.
 #[test]

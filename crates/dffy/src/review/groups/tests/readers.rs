@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use dffy_core::git::Stat;
 use dffy_core::overview::{self, Overview};
 
@@ -110,17 +112,12 @@ fn a_large_change_is_split() {
     let reads = Reads::of(overview.files());
     assert_eq!(reads.readers, 3);
     // Each twice, and one that puts in order what they raise.
-    let words = "sends the change's 10 files twice to claude, as up to 7 agents";
-    assert_eq!(reads.words("claude", None, true), words);
-    let words = "sends piece 2 of 3, 10 files, twice to claude, as up to 7 agents";
-    assert_eq!(reads.words("claude", Some("piece 2 of 3"), true), words);
+    assert_eq!((reads.files, reads.agents()), (10, 7));
     let one = Reads {
         readers: 1,
         ..reads
     };
     assert_eq!(one.agents(), 3);
-    let words = "sends the change's 10 files twice to claude";
-    assert_eq!(one.words("claude", None, true), words);
 }
 
 /// What's said before a run is what leaves the machine: no credential file
@@ -131,10 +128,8 @@ fn the_question_says_which_files_are_sent() {
     let reads =
         Reads::of(overview(&[("src/a.rs", 10), (".npmrc", 1), ("deploy/id_ed25519", 1)]).files());
     assert_eq!((reads.files, reads.credentials), (1, 2));
-    let words = "sends the change's 1 file twice to claude, apart from 2 credential files";
-    assert_eq!(reads.words("claude", None, true), words);
-    let words = "sends the change's 1 file twice to claude, asked not to open 2 credential files";
-    assert_eq!(reads.words("claude", None, false), words);
+    assert_eq!(reads.apart(true), ", apart from 2 credential files");
+    assert_eq!(reads.apart(false), ", asked not to open 2 credential files");
 }
 
 /// Of more code than the most readers take, each reads more, as much as its
@@ -275,12 +270,10 @@ fn how_a_change_is_split() {
     };
     let stop = Arc::new(AtomicBool::new(false));
     let start = Instant::now();
-    let prepared = Reading::new(Job::Summary, stop, None).prepare(&repo, diff);
+    let prepared = Reading::new(stop, None, None).prepare(&repo, diff);
     let prepared = prepared.unwrap_or_else(|why| panic!("{why}"));
     let took = start.elapsed();
-    let Asked::Summary(described) = &prepared.asked else {
-        panic!("a summary's");
-    };
+    let described = &prepared.described;
     println!(
         "{} readers, {} files too many, in {took:?}",
         prepared.prompts.len(),
@@ -301,7 +294,7 @@ fn how_a_change_is_split() {
         println!(
             "{} files, {edited} edited, {total} lines, {} KiB, {} to open ({open_lines} lines) {}",
             files.len(),
-            prompt.len() >> 10,
+            prompt[0].len() >> 10,
             open.len(),
             named.join(", "),
         );
@@ -325,7 +318,7 @@ fn raises(folder: &str, stake: &str, line: usize) -> String {
 
 impl Fixture {
     /// With a change that takes `n` readers.
-    fn large(n: usize) -> Self {
+    pub(super) fn large(n: usize) -> Self {
         let f = Self::new();
         for folder in &FOLDERS[..n] {
             fs::create_dir(f.0.path().join(folder)).expect("mkdir");
@@ -337,13 +330,13 @@ impl Fixture {
     }
 
     /// Has the file in `folder` be this many lines.
-    fn call(&self, folder: &str, lines: usize) {
+    pub(super) fn call(&self, folder: &str, lines: usize) {
         let path = self.0.path().join(folder).join("mod.rs");
         fs::write(path, calls(lines)).expect("write");
     }
 
     /// Run `id`, up to what's asked first: of each share, its first read.
-    fn readers(&self, grouping: &mut Grouping, id: u64) -> Vec<Ask> {
+    pub(super) fn readers(&self, grouping: &mut Grouping, id: u64) -> Vec<Ask> {
         let first = self.summarize(grouping, id);
         grouping.said(first.id, claude());
         let mut asks = vec![first];
@@ -360,7 +353,7 @@ fn firsts(asks: Vec<Ask>) -> Vec<Ask> {
 }
 
 /// The folder whose file the reader of `ask` is given.
-fn folder(ask: &Ask) -> &'static str {
+pub(super) fn folder(ask: &Ask) -> &'static str {
     let (_, files) = prompt_of(ask).split_once("\nTo read:\n").expect("a list");
     let mut folders = FOLDERS.iter().filter(|of| {
         let path = format!(" {of}/mod.rs, new +");
@@ -372,7 +365,7 @@ fn folder(ask: &Ask) -> &'static str {
 }
 
 /// Ends `ask` and its [`twin`] with these lines said, and what it opened.
-fn ends(grouping: &mut Grouping, ask: &Ask, lines: &[&str]) -> Option<Taking> {
+pub(super) fn ends(grouping: &mut Grouping, ask: &Ask, lines: &[&str]) -> Option<Taking> {
     let mut taking = None;
     for id in [ask.id, twin(ask.id)] {
         grouping.opened(id, vec![format!("{}/mod.rs", folder(ask))]);
@@ -462,8 +455,8 @@ fn several_read_a_large_change() {
     assert_eq!(folders, FOLDERS);
     let taking = taking.expect("they all ended");
     assert!(grouping.take_asks().is_empty(), "nothing to put in order");
-    let said = grouping.taken(asks[7].id, taking.take(), None);
-    assert_eq!(said[0], Effect::Say("claude read the change".to_owned()));
+    let said = grouping.taken(asks[7].id, taking.take());
+    assert_eq!(said[0], Effect::Say(READ_IT.to_owned()));
     // Of as much harm, in the order of the files they're of.
     let sheet = f.sheet(&f.opens());
     assert_eq!(stakes(&sheet), ["API", "customer data"]);
@@ -531,7 +524,7 @@ fn a_reader_opens_only_what_no_prompt_holds() {
     assert_eq!(asks.len(), 4, "a prompt holds one file of these");
     assert_eq!(to_open.len(), 1, "{to_open:?}");
     assert!(to_open[0].contains("d/long.rs"), "{to_open:?}");
-    grouping.taken(1, taking.expect("all").take(), None);
+    grouping.taken(1, taking.expect("all").take());
     let sheet = f.sheet(&grouping);
     assert_eq!(*sheet.unread, ["d/long.rs"], "{sheet:?}");
     // Each had its own in the prompt, and none opened the one that wasn't.
@@ -565,7 +558,7 @@ fn a_run_says_what_it_took() {
             }
             taking = ends(&mut grouping, ask, &[SAYS, raised, DONE]);
         }
-        grouping.taken(1, taking.expect("all").take(), None);
+        grouping.taken(1, taking.expect("all").take());
         let took = |grouping: &Grouping| grouping.summary().expect("there").took;
         assert_eq!(took(&grouping), took(&f.opens()), "kept");
         took(&grouping).expect("known")
@@ -607,7 +600,7 @@ fn a_run_took_the_agents_that_were_asked() {
         grouping.stop()
     };
     let (id, taking) = taking.expect("what it said");
-    grouping.taken(id, taking.take(), None);
+    grouping.taken(id, taking.take());
     let took = grouping.summary().and_then(|summary| summary.took);
     let took = took.expect("known");
     assert_eq!((took.agents, took.first), (6, None), "with none raised");
@@ -632,7 +625,7 @@ fn a_run_took_the_agents_that_were_asked() {
     };
     grouping.used(order.id, spent);
     let taking = unordered(&mut grouping, &order).expect("all the same");
-    grouping.taken(1, taking.take(), None);
+    grouping.taken(1, taking.take());
     let took = grouping.summary().and_then(|summary| summary.took);
     let took = took.expect("known");
     let cost = took.cost.expect("of one");
@@ -658,7 +651,7 @@ fn several_read_through_the_plugin() {
         says(DONE),
     ];
     let (_, taking, _) = f.through_the_plugin(&mut grouping, &asks, &events, |_| ());
-    grouping.taken(1, taking.expect("they all ended").take(), None);
+    grouping.taken(1, taking.expect("they all ended").take());
     let sheet = f.sheet(&grouping);
     assert_eq!(stakes(&sheet), ["API"], "the same of each");
     assert_eq!(sheet.read.expect("known").words(), "3 files in the prompt");
@@ -713,7 +706,7 @@ fn one_reader_that_fails_is_said() {
     );
     ends(&mut grouping, first, &[SAYS, &api, DONE]);
     let taking = ends(&mut grouping, second, &[&data, DONE]);
-    grouping.taken(1, taking.expect("all").take(), None);
+    grouping.taken(1, taking.expect("all").take());
     assert_eq!(stakes(&f.sheet(&grouping)), ["API", "customer data"]);
 
     // All of it again, as all of it changed.
@@ -724,7 +717,7 @@ fn one_reader_that_fails_is_said() {
     let asks = f.readers(&mut again, 2);
     ends(&mut again, &asks[0], &[SAYS, DONE]);
     let taking = fails(&mut again, &asks[1]).expect("the other's");
-    let said = again.taken(2, taking.take(), None);
+    let said = again.taken(2, taking.take());
     let words = "claude read some of the change · 2 of 4 readers failed: it has no time left";
     assert_eq!(said, [Effect::Say(words.to_owned()), Effect::Redraw]);
     assert!(matches!(again.summary_state(), State::Done(_)));
@@ -774,7 +767,7 @@ fn reads_of_other_shares_dont_agree() {
         let (said, _) = grouping.said(id, answered(&lines.join("\n")));
         taking = taking.or(said);
     }
-    grouping.taken(1, taking.expect("all").take(), None);
+    grouping.taken(1, taking.expect("all").take());
     let sheet = f.sheet(&grouping);
     let reads: Vec<Agreement> = sheet.decisions.iter().map(|of| of.reads.clone()).collect();
     assert_eq!(reads, [Agreement::One], "{sheet:?}");
@@ -810,7 +803,7 @@ fn a_reader_out_of_turns_keeps_what_it_said() {
         grouping.opened(id, Vec::new());
         taking = grouping.said(id, answered("")).0;
     }
-    grouping.taken(1, taking.expect("all").take(), None);
+    grouping.taken(1, taking.expect("all").take());
     let sheet = f.sheet(&grouping);
     assert_eq!(stakes(&sheet), ["API", "customer data"]);
     assert!(sheet.partial, "{sheet:?}");
@@ -845,7 +838,7 @@ fn one_stop_stops_all_readers() {
     assert_eq!(stopped, going);
     assert!(grouping.take_asks().is_empty());
     let (id, taking) = taking.expect("what it said");
-    grouping.taken(id, taking.take(), None);
+    grouping.taken(id, taking.take());
     let sheet = f.sheet(&grouping);
     assert!(sheet.partial && sheet.sentence.is_some());
 }
@@ -863,7 +856,7 @@ fn a_run_again_reads_what_changed() {
         let raised = raises(folder(ask), stake, 3);
         taking = ends(&mut grouping, ask, &[SAYS, &raised, DONE]);
     }
-    grouping.taken(1, taking.expect("all").take(), None);
+    grouping.taken(1, taking.expect("all").take());
     let sheet = f.sheet(&grouping);
     let accepted = sheet.decisions.iter().find(|of| of.stake == "API");
     f.accept(&mut grouping, accepted.expect("there"));
@@ -871,6 +864,8 @@ fn a_run_again_reads_what_changed() {
     let edited = folder(&asks[1]);
     f.call(edited, 4990);
     let mut grouping = f.opens();
+    // It writes no pages, which would be of what changed alone.
+    grouping.walk(Some(of_file("src/sum.rs")));
     let first = f.summarize(&mut grouping, 2);
     grouping.said(first.id, claude());
     assert!(firsts(grouping.take_asks()).is_empty(), "one share is that");
@@ -888,7 +883,7 @@ fn a_run_again_reads_what_changed() {
         grouping.opened(id, vec![format!("{edited}/mod.rs")]);
     }
     let cost = raises(edited, "cost", 9);
-    let said = taken(&mut grouping, 2, &format!("{cost}\n{DONE}"), None);
+    let said = taken(&mut grouping, 2, &format!("{cost}\n{DONE}"));
     assert_eq!(said[0], Effect::Say("claude read the change".to_owned()));
     for grouping in [&grouping, &f.opens()] {
         let sheet = f.sheet(grouping);
@@ -945,12 +940,12 @@ fn what_several_raise_is_put_in_order() {
     assert!(!prompt.contains("call();"), "no code: {prompt}");
     assert_eq!(
         grouping.summary_state(),
-        State::Asking("claude puts 10 decisions in order…".to_owned())
+        State::Asking("claude is putting 10 decisions in order…".to_owned())
     );
     // Those on the same line are one; the others aren't, whatever it says.
     let text = r#"Here: {"order":[[10],2,[99],[2],[5,4],[9,8]],"leave":[1,3,10]}"#;
     let (taking, _) = grouping.said(order.id, answered(text));
-    grouping.taken(order.id, taking.expect("all").take(), None);
+    grouping.taken(order.id, taking.expect("all").take());
     let sheet = f.sheet(&grouping);
     assert_eq!(
         stakes(&sheet),
@@ -965,7 +960,7 @@ fn what_several_raise_is_put_in_order() {
     fs::remove_file(f.0.path().join(".git/dffy/summaries.json")).expect("rm");
     let (mut grouping, order) = run(2);
     let taking = unordered(&mut grouping, &order).expect("all the same");
-    let said = grouping.taken(2, taking.take(), None);
+    let said = grouping.taken(2, taking.take());
     assert!(
         !said.iter().any(|of| matches!(of, Effect::Fail(_))),
         "{said:?}"

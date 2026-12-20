@@ -238,12 +238,12 @@ impl Asking {
         ]
     }
 
-    /// The plugin initialized, listing its agents, or couldn't.
+    /// The plugin initialized, listing its agents, or hasn't: what it listed
+    /// before stays.
     pub(crate) fn listed(&mut self, ready: Result<Ready, String>) -> Vec<Effect> {
-        let (agents, outdated) = ready
-            .map(|of| (Some(of.agents), of.outdated))
-            .unwrap_or_default();
-        (self.agents, self.outdated) = (agents, outdated);
+        if let Ok(of) = ready {
+            (self.agents, self.outdated) = (Some(of.agents), of.outdated);
+        }
         vec![Effect::Redraw]
     }
 

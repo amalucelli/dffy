@@ -218,7 +218,9 @@ impl Frame {
                 }),
                 Errand::Relate(_)
                 | Errand::Count(_)
+                | Errand::Walk(_)
                 | Errand::Mark(_)
+                | Errand::Changes(_)
                 | Errand::Decide(..)
                 | Errand::Told
                 | Errand::ListAgents
@@ -247,25 +249,25 @@ impl Frame {
         self.app.resize(width, height);
     }
 
-    /// [`Frame::with_outline`] with every file read and its changes in
-    /// `groups` groups, the first unfolded and selected.
+    /// [`Frame::with_outline`] with every file read and its changes on
+    /// `pages` pages of a walkthrough, the first unfolded and selected.
     ///
     /// # Panics
     ///
     /// When reading a file does.
     #[must_use]
-    pub fn with_groups(
+    pub fn with_pages(
         repo: &Repo,
         changes: Vec<FileChange>,
         diff: FileDiff,
         size: (usize, usize),
-        groups: usize,
+        pages: usize,
     ) -> Self {
         let mut frame = Self::with_outline(repo, changes, diff, size, 0);
-        // Groups, of any changes, have the files the uses aren't of read too.
-        frame.app.deal_groups(groups);
+        // Pages, of any changes, have the files the uses aren't of read too.
+        frame.app.deal_pages(pages);
         frame.read_pass(repo);
-        frame.app.deal_groups(groups);
+        frame.app.deal_pages(pages);
         frame.read_outlines(repo);
         for key in ['g', 'j', 'l'] {
             frame.press(key);
@@ -274,7 +276,7 @@ impl Frame {
         frame
     }
 
-    /// Puts the changes read in `groups` new groups, as a worker does, for
+    /// Puts the changes read on `pages` new pages, as a worker does, for
     /// [`Frame::take_sorted`].
     ///
     /// # Panics
@@ -285,18 +287,18 @@ impl Frame {
         clippy::expect_used,
         reason = "benchmark setup: without the answer there is nothing to measure"
     )]
-    pub fn sort(&mut self, groups: usize) -> SortedGroups {
-        self.app.deal_groups(groups);
+    pub fn sort(&mut self, pages: usize) -> SortedPages {
+        self.app.deal_pages(pages);
         self.app.invalidate();
         self.draw();
         let job = (self.app.jobs().into_iter())
             .find(|job| matches!(job, Job::Sort(_)))
             .expect("asked for");
-        SortedGroups(crate::tui::worker::run(job, None, &outline_settings()))
+        SortedPages(crate::tui::worker::run(job, None, &outline_settings()))
     }
 
     /// Takes what [`Frame::sort`] gave.
-    pub fn take_sorted(&mut self, sorted: SortedGroups) {
+    pub fn take_sorted(&mut self, sorted: SortedPages) {
         self.app.event(Event::Diffed(sorted.0));
     }
 
@@ -322,6 +324,7 @@ impl Frame {
                 file: *file,
                 version: *version,
                 change: change.clone(),
+                diff: None,
                 sides: sides.clone(),
             });
             jobs.map(|job| crate::tui::worker::run(job, Some(repo), &outline_settings()))
@@ -545,7 +548,7 @@ impl Frame {
 }
 
 /// The outline's changes in groups, as a worker put them there.
-pub struct SortedGroups(Done);
+pub struct SortedPages(Done);
 
 /// How the benchmarks read files for the outline.
 fn outline_settings() -> Settings {

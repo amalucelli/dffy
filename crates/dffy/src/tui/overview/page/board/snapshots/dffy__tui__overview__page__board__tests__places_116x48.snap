@@ -6,23 +6,24 @@ expression: "rows.join(\"\\n\")"
   HOLD    1 decision before this can go in                                       CI ✓ passed · claude read all of it
 ▀▀▀▀▀▀▀▀
 
+  WHAT'S THIS
   Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
   parcel is near.
 
-▸ Security: A file with a password written in │   Security: A file with a password written in its code is left out
-  its code is left out of the message, then … │   of the message, then the agent is told to open it
-                                              │
-  SURE                                        │   raised by one read · can't be undone
-  1 table changed                             │   Key file listed to open; only the prompt is checked
+▸ ! Security: A file with a password written  │   Security: A file with a password written in its code is left out
+    in its code is left out of the message,   │   of the message, then the agent is told to open it
+    then the agent is told to open it         │
+                                              │   found in one of two readings
+  SURE                                        │
+  1 table changed                             │   If it goes in as is: the key goes to the model provider.
   Dependencies  3 files                       │
-  Size          +26,217 -2,339 in 144 files   │   If it goes in as is: the key goes to the model provider.
+  Size          +26,217 -2,339 in 144 files   │   c asks: Is the key file meant to be opened?
                                               │
-  NOT KNOWN                                   │   c asks: Is the key file meant to be opened?
+  NOT KNOWN                                   │    a  accept   f  fix it   c  ask the author   esc  map
   whether it works, or is what you asked for  │
-                                              │    a  accept   f  fix it   c  ask the author   esc  map
-                                              │
-                                              │   place 1 of 3 · n next · N previous
+                                              │   WHERE IT SHOWS   1 of 3 · n next · N previous
                                               │   ▾ checkout/address.ts:21
+                                              │     The key file is among those to open.
                                               │    18 +│ line 18
                                               │    19 +│ line 19
                                               │    20 +│ line 20
@@ -33,7 +34,6 @@ expression: "rows.join(\"\\n\")"
                                               │    25 +│ line 25
                                               │   ▸ checkout/address.ts:61
                                               │   ▸ checkout/address.ts:101
-                                              │
                                               │
                                               │
                                               │

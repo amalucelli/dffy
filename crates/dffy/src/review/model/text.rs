@@ -162,6 +162,14 @@ pub(crate) fn one_line(text: &str) -> String {
     out
 }
 
+/// `text` on one line without the backticks around code in it, for where
+/// code isn't drawn apart. One that nothing closes stays.
+pub(crate) fn unmarked(text: &str) -> String {
+    let text = one_line(text);
+    let pairs = text.matches('`').count() / 2;
+    text.replacen('`', "", 2 * pairs)
+}
+
 /// The lines of `text`, each [`one_line`], for an agent to read: indented
 /// under its author's name, none passes for a heading.
 pub(crate) fn lines(text: &str) -> impl Iterator<Item = String> {

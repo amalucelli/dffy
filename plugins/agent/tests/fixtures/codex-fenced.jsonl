@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"t1"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Here are the pages:\n\n```json\n{\"what\":\"Sums no longer wrap.\",\"pages\":[{\"of\":[1],\"title\":\"Checked sums\",\"line\":\"Every total goes through it.\",\"text\":\"It panics on overflow.\\n```suggestion\\nx.wrapping_add(y)\\n```\"}]}\n```\n"}}
+{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}

@@ -15,3 +15,7 @@ python3 -I capture/capture.py --check       # capture each twice, say where they
 ```
 
 `--show` prints each frame's text as it's kept. Each scene builds the fixture repository (`fixture.py`, files in `fixture/`) afresh in a temporary directory, with fixed authors and dates, so every run has the same commits.
+
+The walkthrough scene's words are in `fixture/plans-walkthrough.json`, about the change in `fixture/plans/`. `dffy walkthrough apply` refuses one that names code the change doesn't have, and the run then stops with what's wrong.
+
+The checking scene's problems are in `stubs/agent.py`, about the same change, and `fixture/plans-fix/` fixes the first. They have to be true of that code, so read them again when it changes.

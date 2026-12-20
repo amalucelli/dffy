@@ -3,8 +3,9 @@
 //! tree or the control API. A place is a file by its path, the diff's own
 //! entry or one opened whole at a version, the snapshot its lines are
 //! from, and the line at the top of the screen, so it outlives the list
-//! being read again and entries opened or closed around it. Places are
-//! taken on those moves only.
+//! being read again and entries opened or closed around it. With it goes
+//! the lens that was on, or that none was. Places are taken on those moves
+//! only.
 
 use std::collections::HashMap;
 
@@ -14,6 +15,7 @@ use dffy_core::git::Snapshot;
 
 use super::{App, Pane};
 use crate::render::escape;
+use crate::tui::tree::LensOf;
 
 /// The most places kept to go back to.
 const KEPT: usize = 100;
@@ -59,12 +61,15 @@ pub(super) struct Place {
     /// again on coming back; else the top line is. Not part of where the
     /// place is.
     mark: Option<(Side, usize)>,
+    /// What the lens that was on is of: it's on again with the place.
+    lens: Option<LensOf>,
 }
 
 impl PartialEq for Place {
     fn eq(&self, other: &Self) -> bool {
         (&self.path, self.whole, self.line, self.at, self.shift)
             == (&other.path, other.whole, other.line, other.at, other.shift)
+            && self.lens == other.lens
     }
 }
 
@@ -180,9 +185,14 @@ impl App {
         }
     }
 
-    /// The tree shows `file` as its selection moves onto it. The first of
-    /// these moves keeps the place it leaves.
+    /// The tree shows `file` as its selection moves onto it.
     pub(super) fn browse(&mut self, file: usize) {
+        self.browse_by(|app| app.doc.goto_file(file));
+    }
+
+    /// The tree's selection moves, which shows what `go` does. The first of
+    /// these moves keeps the place it leaves.
+    pub(super) fn browse_by(&mut self, go: impl FnOnce(&mut Self)) {
         let Some(shown) = self.entry_key(self.doc.document.pos.file) else {
             return;
         };
@@ -193,7 +203,7 @@ impl App {
                 at: shown,
             });
         }
-        self.doc.goto_file(file);
+        go(self);
         let now = self.entry_key(self.doc.document.pos.file);
         if let (Some(browsed), Some(now)) = (&mut self.jumps.browsed, now) {
             browsed.at = now;
@@ -261,16 +271,21 @@ impl App {
         }
         self.message(words);
         self.doc.selection = None;
+        self.restore_lens(place.lens.clone());
         self.doc.goto_file(file);
         self.leave_panel();
         self.jumps.landing = Some(place);
         self.jump_settle();
     }
 
-    /// Shows `place` as it was, if it's still there, as no jump.
-    pub(super) fn go_to_place(&mut self, place: Place) {
-        if self.place().as_ref() == Some(&place) || !self.holds(&place) {
-            return;
+    /// Shows `place` as it was, as no jump. False when it isn't there any
+    /// more.
+    pub(super) fn go_to_place(&mut self, place: Place) -> bool {
+        if !self.holds(&place) {
+            return false;
+        }
+        if self.place().as_ref() == Some(&place) {
+            return true;
         }
         let (listed, whole) = by_path(self.doc.document.files());
         let path: &BStr = place.path.as_ref();
@@ -279,13 +294,15 @@ impl App {
             Some(_) => whole.get(path),
         };
         let Some(&file) = file else {
-            return;
+            return false;
         };
         self.doc.selection = None;
+        self.restore_lens(place.lens.clone());
         self.doc.goto_file(file);
         self.jumps.landing = Some(place);
         self.jump_settle();
         self.doc.clear_landed();
+        true
     }
 
     /// After each event: the tree's moves are settled once it loses the
@@ -305,6 +322,8 @@ impl App {
         match self.doc.document.files()[file].state() {
             State::Pending => self.jumps.landing = Some(place),
             State::Failed(_) => {}
+            // What's around it is still to fold.
+            State::Loaded(_) if self.lens_unsure(file) => self.jumps.landing = Some(place),
             State::Loaded(_) => {
                 if let Some((side, line)) = place.line {
                     if self.doc.line_to_top(file, side, line) {
@@ -362,9 +381,17 @@ impl App {
             at: None,
             shift,
             mark,
+            lens: self.lens_of(),
         };
         place.at = self.snapshot(place.side()).ok();
         Some(place)
+    }
+
+    /// The line at the top of the screen, and the rows from there to it, as
+    /// [`Place::shift`] has them.
+    pub(super) fn top_line(&mut self) -> Option<((Side, usize), isize)> {
+        let place = self.place()?;
+        Some((place.line?, place.shift))
     }
 
     /// The version a file opened outside the diff shows; one opened for

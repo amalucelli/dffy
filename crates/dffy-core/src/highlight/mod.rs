@@ -12,6 +12,7 @@
 //! table, plus a per-grammar floor (12ms for SQL with an empty query), so
 //! dropping patterns dffy doesn't draw saves little.
 
+mod imported;
 mod lang;
 mod locals;
 mod scope;
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant};
 use rustc_hash::FxHashMap;
 use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
+pub use imported::import_lines;
 pub use lang::{Grammar, Language, LanguageSource, Registry, SNIFF_BYTES, Words, reads_as_cpp};
 pub use locals::{Call, Local, Receiver};
 pub use scope::Scopes;

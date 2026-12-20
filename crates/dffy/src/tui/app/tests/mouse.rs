@@ -284,7 +284,7 @@ fn the_menu_of_a_panel_row_acts_on_its_thread() {
     app.composed(None);
     right_click(&mut app, "Gone");
     choose(&mut app, "Delete draft");
-    key(&mut app, 'd');
+    again(&mut app, 'd');
     assert!(!read_comments(&path).comments.iter().any(|c| c.id == "g1"));
 }
 
@@ -536,7 +536,7 @@ fn the_menu_of_a_thread_runs_its_focused_keys() {
     esc(&mut app);
     choose_again(&mut app, "Why two?", "Delete draft");
     assert!(status(&mut app).contains("d again deletes your draft reply"));
-    key(&mut app, 'd');
+    again(&mut app, 'd');
     assert_eq!(read_comments(&path).comments.len(), 6);
     choose_again(&mut app, "Why two?", "Fold");
     assert!(app.doc.fold().collapsed("d1"));

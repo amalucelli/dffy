@@ -3,11 +3,13 @@ source: crates/dffy/src/tui/overview/page/board/tests.rs
 expression: "shown(page, size).join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄▄▄▄
-  READING    claude is reading the change · 3m 12s             nothing heard for 2m · x stops it
+  READING
 ▀▀▀▀▀▀▀▀▀▀▀
 
-▸ Uncommitted changes
+  WHAT'S THIS
+  Uncommitted changes
 
+▸ IN PARTS  2 decisions, then parts · 3m 12s of a few minutes   x  stops it
 
   SURE
   1 table changed

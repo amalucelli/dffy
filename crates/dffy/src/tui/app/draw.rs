@@ -19,7 +19,7 @@ use crate::theme::{Role, Style, Theme};
 use crate::tui::chrome::{self, Chrome, Cut, Heading, Switcher, Title};
 use crate::tui::picker::{self, Picker};
 use crate::tui::piped;
-use crate::tui::tree::Totals;
+use crate::tui::tree::{Item, Totals};
 use crate::tui::view::{self, Doc};
 use crate::{print, term};
 
@@ -120,6 +120,7 @@ impl App {
     fn chrome(&mut self) -> Chrome {
         let narrow = !self.side_tree();
         let note = note(self);
+        let lens = self.lens_status();
         let doc = &self.doc;
         let extra = doc
             .document
@@ -140,7 +141,7 @@ impl App {
                 .document
                 .hunk_position()
                 .map(|(i, n)| format!("{i}/{n} hunk")),
-            middle: note.clone().or_else(|| Some(modes(self))),
+            middle: (note.clone()).or_else(|| lens.is_none().then(|| modes(self))),
             note: note.is_some(),
             asks: self.confirm.is_some(),
             review: review_status(self, note.as_deref()),
@@ -150,13 +151,23 @@ impl App {
                     .then(|| "filter".to_owned()),
                 // While the conflict's keys come first.
                 self.has_conflicts().then(|| "conflicts".to_owned()),
+                self.skim_status(),
             ]
             .into_iter()
             .flatten()
             .reduce(|a, b| format!("{a} {b}")),
             extra,
-            hints: hints(self, narrow),
-            keeps_hint: way_back(self).is_some(),
+            lens,
+            // A question says what its keys are.
+            hints: if self.confirm.is_some() {
+                [None, None, None]
+            } else {
+                hints(self, narrow)
+            },
+            keeps_hint: self.confirm.is_none()
+                && (way_back(self).is_some()
+                    || ends_lens(self)
+                    || (self.message.is_none() && opens_row(self).is_some())),
         };
         // The picker covers the tree, which isn't drawn under it.
         let tree = self.picker.is_none();
@@ -217,11 +228,12 @@ impl App {
             || self.commands.is_some()
             || self.reviews.is_some()
             || self.listeners.picking.is_some()
+            || self.checks.picker.is_some()
             || self.posting.is_some()
             || self.menu.is_some()
             || self.navigation.names().is_some();
         self.sync_threads();
-        self.sync_group();
+        self.sync_page();
         self.doc.now = model::text::now();
         let sending = (self.posting.as_ref())
             .map(|d| (self.sending(d.with_local()), self.reviewing.checked()));
@@ -253,6 +265,9 @@ impl App {
         } else {
             let place = (x, width, 1);
             (self.visible, scrolled) = (self.doc).draw(grid, last, place, &self.theme, self.frame);
+            if self.lens.is_some() {
+                self.doc.see_places();
+            }
         }
         // The picker covers the tree, and refreshing it costs a pass over
         // every file while the picker reads a long input.
@@ -277,8 +292,9 @@ impl App {
             } else {
                 let files = self.doc.document.files();
                 // The all-files tree doesn't follow: it revealed the file
-                // once.
-                if self.pane == Pane::Diff && !files.is_empty() && self.all_files.is_none() {
+                // once. A lens's row is followed already.
+                let follows = self.all_files.is_none() && self.lens.is_none();
+                if self.pane == Pane::Diff && !files.is_empty() && follows {
                     self.tree.follow(self.doc.document.pos.file, false);
                 }
                 self.tree.set_trail(self.overview.is_some());
@@ -302,8 +318,11 @@ impl App {
                     joined,
                     &self.theme,
                 );
-                self.tree.ask_uses();
+                self.tree.ask_uses(files);
             }
+        }
+        if self.lens.is_some() || page && self.walk.is_some() {
+            self.tree.ask_sort(self.doc.document.files());
         }
         // After the tree, so an empty one over the diff says why.
         if let Some(text) = empty {
@@ -362,6 +381,9 @@ impl App {
             names.draw(grid, &self.theme);
         }
         if let Some(picker) = &mut self.listeners.picking {
+            picker.draw(grid, &self.theme);
+        }
+        if let Some(picker) = &mut self.checks.picker {
             picker.draw(grid, &self.theme);
         }
         self.kept = !overlays && !chrome.overlay && !page;
@@ -562,9 +584,13 @@ fn position(app: &App) -> Option<String> {
     })
 }
 
-/// The narrow switcher's position: the file of how many, under commits
-/// the file within its commit, and on a commit the commit of how many.
+/// The narrow switcher's position: the file of how many, of a lens's while
+/// it's one of those, under commits the file within its commit, and on a
+/// commit the commit of how many.
 fn switcher_position(app: &App) -> String {
+    if let Some(position) = app.lens_position() {
+        return position;
+    }
     let doc = &app.doc;
     let growing = if app.enumerating { "+" } else { "" };
     let file = doc.document.pos.file;
@@ -591,6 +617,12 @@ fn heading(app: &App) -> Option<Heading> {
     let entry = doc.document.files().get(doc.document.pos.file)?;
     let commit = entry.is_commit();
     let counts = entry.counts().filter(|_| !commit && !entry.is_unchanged());
+    // With some folded, the lines that show of those there are.
+    let folds = app.lens.is_some() || app.skims.is_on();
+    let shown = (folds.then(|| doc.document.shown_counts(doc.document.pos.file)))
+        .flatten()
+        .filter(|shown| Some(*shown) != counts);
+    let [counts, shown] = [counts, shown].map(|n| n.map(|n| (n.added, n.removed)));
     let staging = entry
         .change()
         .staging
@@ -611,7 +643,8 @@ fn heading(app: &App) -> Option<Heading> {
         return Some(Heading::Switcher(Switcher {
             position: switcher_position(app),
             name: if commit { path } else { name },
-            counts: counts.map(|n| (n.added, n.removed)),
+            counts,
+            shown,
             staging,
         }));
     }
@@ -662,12 +695,12 @@ fn heading(app: &App) -> Option<Heading> {
         Status::Renamed { from, .. } => format!("{} → {dir}", escape(from)),
         _ => dir,
     };
-    let tail = counts.map_or_else(Vec::new, |n| {
-        vec![
-            dim(" · "),
-            (format!("+{}", n.added), Role::Added),
-            (format!(" -{}", n.removed), Role::Removed),
-        ]
+    let tail = counts.map_or_else(Vec::new, |counts| {
+        (std::iter::once(dim(" · ")))
+            .chain(shown.map(chrome::counted).into_iter().flatten())
+            .chain(shown.map(|_| dim(" of ")))
+            .chain(chrome::counted(counts))
+            .collect()
     });
     Some(Heading::File(Title {
         head,
@@ -726,7 +759,7 @@ fn file_title(app: &App, entry: &view::Entry, dir: String, name: String) -> Titl
 }
 
 /// A note for the status bar, in place of the mode words: the question
-/// waiting for `y`, the message, why an agent couldn't sort the outline, or
+/// waiting for `y`, the message, why an agent couldn't read the change, or
 /// the keys of the text box or of the thread focused or selected in the
 /// comments panel, or what its ask is doing, or while lines are selected,
 /// how many, or what's known of the uses of the definition selected in the
@@ -739,9 +772,11 @@ pub(super) fn note(app: &mut App) -> Option<String> {
     let app = &*app;
     let asking = app.confirm.as_ref().map(|(prompt, ..)| prompt.clone());
     asking
-        .or_else(|| app.sort_waits())
+        .or_else(|| app.run_waits())
+        .or_else(|| app.page_ends())
+        .or_else(|| app.unfolded_says())
         .or_else(|| app.message.as_ref().map(|(text, _)| text.clone()))
-        .or_else(|| app.sorting_failed())
+        .or_else(|| app.failed_unseen())
         // The rest is of what the page is over.
         .or_else(|| app.overview_shown().then(String::new))
         .or_else(|| {
@@ -823,7 +858,7 @@ pub(super) fn note(app: &mut App) -> Option<String> {
         .or_else(|| {
             let uses = app.uses_note().filter(|_| app.pane == Pane::Tree)?;
             // First, as a narrow status bar cuts the end.
-            Some(match app.sorting_brief().zip(app.stops_it()) {
+            Some(match app.at_work().zip(app.stops_it()) {
                 Some((doing, stops)) => format!("{doing} · {stops} · {uses}"),
                 None => uses,
             })
@@ -842,41 +877,43 @@ fn stops(app: &App) -> Option<String> {
         return Some(format!("{key} stops all asks"));
     }
     // The status first: this runs every frame, and the key's name allocates.
-    let sorting = app.sorting_status()?;
+    let doing = app.run_status().or_else(|| app.explaining_status())?;
     let stops = app.stops_it()?;
     let tree = app.pane == Pane::Tree && app.panel.is_none();
     (diff || tree).then(|| {
         // A narrow status bar cuts the end.
         if app.side_tree() {
-            format!("{sorting} · {stops}")
+            format!("{doing} · {stops}")
         } else {
-            format!("{stops} · {sorting}")
+            format!("{stops} · {doing}")
         }
     })
 }
 
-/// What the status bar says of an agent sorting the outline, unless the
-/// `note` does: how far it is, and the key that stops it. A question or a
-/// text box takes the keys for its own.
-fn sorting_status(app: &App, note: Option<&str>) -> Option<String> {
+/// What the status bar says of an agent that reads the change or a session
+/// asked to explain it, unless the `note` does: how far it is, and the key
+/// that stops it. A question or a text box takes the keys for its own.
+fn run_status(app: &App, note: Option<&str>) -> Option<String> {
     let note = note.unwrap_or_default();
-    let sorting = app
-        .sorting_status()
+    let doing = app
+        .run_status()
+        .or_else(|| app.explaining_status())
         .filter(|words| !note.contains(words.as_str()))?;
     let taken = app.confirm.is_some() || app.doc.writing().is_some();
     let stops = app
         .stops_it()
         .filter(|stops| !taken && !note.contains(stops.as_str()));
     Some(match stops {
-        Some(stops) => format!("{sorting} · {stops}"),
-        None => sorting,
+        Some(stops) => format!("{doing} · {stops}"),
+        None => doing,
     })
 }
 
 /// The review's part of the status bar: `PR #7 · 18 threads · 2 drafts`, and
-/// with fixes waiting, `2 drafts post with your review · 1 fix · S sends`;
+/// with fixes waiting, `2 drafts post with your review · 1 fix to send on
+/// the overview`, the fixes only away from it, as its headline has them;
 /// the review in review mode and the counts when the comments file has
-/// threads, an agent sorting the outline and an ask running before the
+/// threads, an agent reading the change and an ask running before the
 /// counts, as `asking claude… thinking…`, unless the `note` says so.
 fn review_status(app: &App, note: Option<&str>) -> Option<String> {
     let (threads, drafts) = app.comments.as_ref().map_or((0, 0), Comments::counts);
@@ -892,13 +929,14 @@ fn review_status(app: &App, note: Option<&str>) -> Option<String> {
         if drafts > 0 {
             let _ = write!(text, " · {}{posts}", session::plural(drafts, "draft"));
         }
-        if let Some(fixes) = fixes {
+        // Beside the overview's headline they're said there.
+        if let Some(fixes) = fixes.filter(|_| !app.overview_shown()) {
             let _ = write!(text, " · {fixes}");
         }
         text
     });
     let running = [
-        sorting_status(app, note),
+        run_status(app, note),
         app.asking.status_besides(noted_ask(app)),
         counts,
     ];
@@ -936,8 +974,35 @@ fn noted_ask(app: &App) -> Option<&str> {
 /// then the menu alone. Each key is the first one that runs its action
 /// where the focus is, and a part whose action has none is left out. On a
 /// narrow screen `space` shows as `␣`. While there's an overview to go back
-/// to, the way there comes first in each ([`way_back`]).
+/// to, the way there comes first in each ([`way_back`]). In a lens, only
+/// how to leave it, once `esc` does, and what reads on until that was used.
 fn hints(app: &App, narrow: bool) -> [Option<String>; 3] {
+    if app.is_beside() && app.pane == Pane::Diff && nothing_nearer(app) {
+        let esc = if app.beside_page() {
+            "esc overview"
+        } else {
+            "esc part"
+        };
+        let esc = Some(esc.to_owned());
+        return [esc.clone(), esc.clone(), esc];
+    }
+    let code = app.esc_leads_back() && nothing_nearer(app);
+    if ends_lens(app) || code {
+        let leads = code || app.lens_leads_back();
+        let esc = if leads {
+            "esc overview"
+        } else {
+            "esc shows all"
+        };
+        let next = app.key_for(false, Act::NextChange);
+        let reads = match next.filter(|_| app.lens.is_some() && !app.read_on) {
+            Some(key) => format!("{key} reads on · {esc}"),
+            None => esc.to_owned(),
+        };
+        let back = way_back(app).filter(|_| !leads);
+        let long = back.map_or_else(|| reads.clone(), |back| format!("{reads} · {back}"));
+        return [Some(long), Some(reads), Some(esc.to_owned())];
+    }
     let tree = app.pane == Pane::Tree;
     let key = |action| {
         app.keys
@@ -967,6 +1032,18 @@ fn hints(app: &App, narrow: bool) -> [Option<String>; 3] {
         (!parts.is_empty()).then(|| parts.join(" · "))
     };
     let back = way_back(app);
+    if let Some(enter) = key(Act::Open).zip(opens_row(app)) {
+        let enter = Some(format!("{} {}", enter.0, enter.1));
+        // A lens ends in the diff, which `esc` goes to first.
+        let esc = app.lens.is_some().then(|| "esc diff".to_owned());
+        let switch = esc.or(switch);
+        let short = join(&[&enter, &switch]);
+        return [
+            join(&[&enter, &back, &find, &switch, &menu]),
+            join(&[&enter, &switch, &menu]),
+            if narrow { enter } else { short },
+        ];
+    }
     if back.is_some() {
         return [
             join(&[&back, &find, &switch, &menu]),
@@ -975,6 +1052,37 @@ fn hints(app: &App, narrow: bool) -> [Option<String>; 3] {
         ];
     }
     [join(&[&find, &switch, &menu]), join(&[&find, &menu]), menu]
+}
+
+/// What `enter` does on the row of the pages selected, while the panel has
+/// the keys.
+fn opens_row(app: &App) -> Option<&'static str> {
+    let on = app.pane == Pane::Tree && app.panel.is_none() && app.tree.paged();
+    Some(match app.tree.item().filter(|_| on)? {
+        Item::Page { open, .. } | Item::Dir { open } if open && app.on_lens() => "folds it",
+        Item::Page { .. } | Item::Dir { .. } => "opens it",
+        Item::Author => "shows the overview",
+        _ => "reads it",
+    })
+}
+
+/// Whether the next `esc` ends the lens: nothing nearer is left to back out
+/// of.
+fn ends_lens(app: &App) -> bool {
+    app.lens.is_some() && app.pane == Pane::Diff && nothing_nearer(app)
+}
+
+/// Whether `esc` has nothing in the diff, or over it, to back out of first.
+fn nothing_nearer(app: &App) -> bool {
+    let tree = app.tree.filter().is_empty() && !app.tree.limited() && app.panel.is_none();
+    (app.pane == Pane::Diff || tree)
+        && app.search.is_none()
+        && app.doc.selection.is_none()
+        && app.doc.comment_selection.is_none()
+        && app.doc.focused().is_none()
+        && app.doc.def_peek().is_none()
+        && app.doc.writing().is_none()
+        && app.confirm.is_none()
 }
 
 /// The hint of the key that goes back, and where to, while there's an
@@ -1010,13 +1118,18 @@ fn overview_hints(app: &App, narrow: bool) -> [Option<String>; 3] {
     }
     let own = |action| (app.keys.overview_chords(action).next()).map(crate::keys::Chord::name);
     let overview: Option<&Overview> = app.overview.as_deref();
-    let opens = own(Act::Open).map(|k| {
-        let what = match overview.map(|o| (o.opens_part(), o.shows_decisions())) {
-            Some((true, _)) => " its files",
-            Some((_, true)) => " it in the diff",
-            _ => "",
-        };
-        format!("{k} opens{what}")
+    let explains = overview.is_some_and(Overview::explains);
+    let going = app.grouping.busy() || app.awaits_walkthrough();
+    let checks = overview.is_some_and(Overview::checks);
+    let waits = explains && going || checks && app.is_checking();
+    let opens = own(Act::Open).filter(|_| !waits).map(|k| {
+        if checks {
+            return format!("{k} picks what to check");
+        }
+        if explains {
+            return format!("{k} has it explained");
+        }
+        format!("{k} opens{}", overview.map_or("", Overview::opens))
     });
     let decisions = overview.is_some_and(Overview::shows_decisions);
     let opens = opens.filter(|_| !decisions || overview.is_some_and(Overview::opens_something));
@@ -1025,13 +1138,10 @@ fn overview_hints(app: &App, narrow: bool) -> [Option<String>; 3] {
         format!("{k} {other}")
     });
     let on = (app.key_for(true, Act::CycleOverview)).map(|k| format!("{k} outline"));
-    let stops = app.summing_up().then(|| app.stops_it()).flatten();
-    let back = if overview.is_some_and(Overview::esc_shows_map) {
-        "esc map"
-    } else {
-        "esc back"
-    };
-    let back = Some(back.to_owned());
+    let stops = app.is_reading() || app.explaining_shown() || app.is_checking();
+    let stops = stops.then(|| app.stops_it());
+    let stops = stops.flatten();
+    let back = overview.map(Overview::esc_goes);
     let menu = (app.key_for(true, Act::Leader)).map(|k| commands_hint(k, narrow));
     let join = |parts: &[&Option<String>]| {
         let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_deref()).collect();

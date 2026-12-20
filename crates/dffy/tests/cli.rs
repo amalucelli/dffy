@@ -2924,7 +2924,7 @@ fn agents_setup_status_and_remove_in_the_home_directory() {
     assert!(stub.starts_with("---\nname: dffy\ndescription: "), "{stub}");
     for line in [
         "allowed-tools: Bash(dffy *)",
-        "metadata:\n  dffy-skill: \"1\"\n---\n",
+        "metadata:\n  dffy-skill: \"2\"\n---\n",
         MARKER,
         "dffy agents show",
     ] {
@@ -2939,7 +2939,7 @@ fn agents_setup_status_and_remove_in_the_home_directory() {
 
     std::fs::write(
         &agents,
-        stub.replace("dffy-skill: \"1\"", "dffy-skill: \"0\""),
+        stub.replace("dffy-skill: \"2\"", "dffy-skill: \"1\""),
     )
     .expect("edit");
     insta::assert_snapshot!(status(&[]), @r"

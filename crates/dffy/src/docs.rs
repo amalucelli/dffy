@@ -221,6 +221,7 @@ fn values(key: &str) -> String {
         "tree" => choices::<config::TreeMode>(),
         "status-bar" => choices::<config::StatusBar>(),
         "modified-lines" => choices::<config::ModifiedLines>(),
+        "shows" => choices::<config::Shows>(),
         "wrap"
         | "file-view"
         | "all-files"
@@ -231,6 +232,7 @@ fn values(key: &str) -> String {
         | "syntax-diff"
         | "rendered"
         | "keep-prompts"
+        | "prove-fixes"
         | "watch"
         | "line-numbers"
         | "hunk-headers"
@@ -247,6 +249,7 @@ fn values(key: &str) -> String {
         "agent" => "`claude`, `codex`, `pi`, a command, or empty".to_owned(),
         "agent-model" => "a model's name, or empty".to_owned(),
         "agent-effort" => "a word, or empty".to_owned(),
+        "review-with" => "a skill, a command or a sentence, a line each".to_owned(),
         "split-min-width" => "columns".to_owned(),
         "tab-width" => "columns, at least 1".to_owned(),
         "context" => "lines, or `full`".to_owned(),

@@ -62,6 +62,7 @@ fn layout(split: bool, wrap: bool) -> Layout {
         hunk_headers: true,
         modified_lines: true,
         read_alone: false,
+        others: false,
     }
 }
 
@@ -313,9 +314,9 @@ fn an_empty_document_ignores_moves_and_draws_nothing() {
     let mut doc = Doc::new(layout(false, false), 5);
     doc.scroll(3);
     doc.bottom();
-    doc.next_change();
-    doc.prev_change();
-    doc.prev_file();
+    assert_eq!(doc.next_change(), Err(()));
+    assert_eq!(doc.prev_change(), Err(()));
+    doc.step_file(false);
     doc.expand_target();
     doc.toggle_full();
     doc.normalize();
@@ -332,16 +333,16 @@ fn an_empty_document_ignores_moves_and_draws_nothing() {
 fn change_and_file_jumps() {
     let mut doc = doc(layout(false, false), 3);
     doc.document.push(diff().change, Source::Repo);
-    doc.next_change();
+    assert_eq!(doc.next_change(), Ok(None));
     let (_, rows) = grid_rows(&mut doc, &Theme::default_theme());
     assert!(rows[0].contains("-│     let total"), "{rows:?}");
-    doc.next_change();
+    assert_eq!(doc.next_change(), Ok(None));
     let (_, rows) = grid_rows(&mut doc, &Theme::default_theme());
     assert!(rows[0].contains("+│     eprintln"), "{rows:?}");
-    assert_eq!(doc.next_change(), None);
+    assert_eq!(doc.next_change(), Ok(None));
     // Past the last change, the next file opens; it isn't diffed yet, so
     // at its top until it is.
-    assert_eq!(doc.next_change(), Some(1));
+    assert_eq!(doc.next_change(), Ok(Some(1)));
     assert_eq!(
         (
             doc.document.pos.file,
@@ -351,13 +352,13 @@ fn change_and_file_jumps() {
         (1, 0, 0)
     );
     // Back, the previous file opens at its last change.
-    assert_eq!(doc.prev_change(), Some(0));
+    assert_eq!(doc.prev_change(), Ok(Some(0)));
     let (_, rows) = grid_rows(&mut doc, &Theme::default_theme());
     assert!(rows[0].contains("// a comment"), "{rows:?}");
     // Each file keeps its place.
-    doc.next_file();
+    doc.step_file(true);
     assert_eq!(doc.document.pos.file, 1);
-    doc.prev_file();
+    doc.step_file(false);
     let (_, rows) = grid_rows(&mut doc, &Theme::default_theme());
     assert!(rows[0].contains("// a comment"), "{rows:?}");
     doc.document.top();
@@ -388,8 +389,8 @@ fn shift_n_into_a_file_not_diffed_yet_lands_on_its_last_change_when_it_arrives()
     };
     load(&mut doc, 1);
     doc.goto_file(1);
-    assert_eq!(doc.next_change(), None);
-    assert_eq!(doc.prev_change(), Some(0));
+    assert_eq!(doc.next_change(), Ok(None));
+    assert_eq!(doc.prev_change(), Ok(Some(0)));
     assert_eq!(
         (
             doc.document.pos.file,
@@ -401,7 +402,7 @@ fn shift_n_into_a_file_not_diffed_yet_lands_on_its_last_change_when_it_arrives()
     load(&mut doc, 0);
     let (_, rows) = grid_rows(&mut doc, &Theme::default_theme());
     assert!(rows[0].contains("-│ // a comment"), "{rows:?}");
-    assert_eq!(doc.prev_change(), None);
+    assert_eq!(doc.prev_change(), Ok(None));
     let (_, rows) = grid_rows(&mut doc, &Theme::default_theme());
     assert!(rows[0].contains("+│     eprintln"), "{rows:?}");
 }
@@ -616,8 +617,8 @@ fn full_text_shows_every_line_in_both_layouts_and_toggles_back() {
         let rows = screen(&mut doc);
         assert!(rows.contains("line 1") && rows.contains("line 2"), "{rows}");
         // `n` lands exactly on the changed lines.
-        doc.next_change();
-        doc.next_change();
+        assert_eq!(doc.next_change(), Ok(None));
+        assert_eq!(doc.next_change(), Ok(None));
         let (_, rows) = grid_rows(&mut doc, &Theme::default_theme());
         assert!(rows[0].contains("line 60"), "{rows:#?}");
         if split {
@@ -752,12 +753,12 @@ fn a_file_opens_at_its_first_change_and_keeps_its_place_after() {
         assert!(rows[0].starts_with("397 397"), "{rows:#?}");
         assert!(rows[3].contains("-│ line 400"), "{rows:#?}");
         // `n` goes on to the next change, not the one in view.
-        assert_eq!(doc.next_change(), None);
+        assert_eq!(doc.next_change(), Ok(None));
         assert_eq!(doc.line_at_top(), 450);
         doc.scroll(30);
         let left = doc.document.pos;
-        doc.prev_file();
-        doc.next_file();
+        doc.step_file(false);
+        doc.step_file(true);
         assert_eq!(doc.document.pos, left, "restored");
         // A reload (a refresh, the cache cap) doesn't move it either.
         doc.document.restale();
@@ -1478,6 +1479,157 @@ fn threads_hang_under_their_lines() {
         ..layout(false, false)
     };
     insta::assert_snapshot!("threads_narrow", all_rows(narrow).join("\n"));
+}
+
+/// `n` words, and a page that says them.
+fn page_of(n: usize) -> (Arc<Walkthrough>, Arc<Page>) {
+    let text = (0..n).map(|i| format!("word{i}")).collect::<Vec<_>>();
+    let page = Arc::new(Page {
+        title: "Words".to_owned(),
+        line: "L.".to_owned(),
+        text: text.join(" "),
+        changes: Vec::new(),
+        diagram: None,
+    });
+    let of = Walkthrough {
+        agent: "claude".to_owned(),
+        at: "2026-11-17T10:00:00Z".to_owned(),
+        wrote: false,
+        run: false,
+        what: "W.".to_owned(),
+        asked: Vec::new(),
+        pages: vec![Arc::clone(&page)],
+    };
+    (Arc::new(of), page)
+}
+
+/// A file of `n` lines whose last changes.
+fn changed_last(n: usize) -> FileDiff {
+    let kept = "line\n".repeat(n - 1);
+    file_diff("src/main.rs", &format!("{kept}a\n"), &format!("{kept}b\n"))
+}
+
+proptest! {
+    /// Reading a place on has every screen row of its lines on screen, those
+    /// of a line that wraps over more than the screen too, and ends; so does
+    /// reading it back from its end.
+    #[test]
+    fn reading_on_shows_every_row(
+        words in proptest::collection::vec(1..60_usize, 1..24),
+        (width, height, split) in (24..80_usize, 4..20_usize, any::<bool>()),
+    ) {
+        let new: String = (words.iter()).map(|&n| vec!["word"; n].join(" ") + "\n").collect();
+        let layout = Layout { width: Some(width), ..layout(split, true) };
+        let mut doc = Doc::new(layout, height);
+        doc.document.push(diff().change, Source::Repo);
+        load(&mut doc, 0, file_diff("src/main.rs", "kept\n", &format!("{new}kept\n")));
+        doc.set_places(vec![Place { file: 0, lines: None }]);
+        doc.document.top();
+        doc.normalize();
+        let layout = doc.file_layout(0);
+        let mut from = None;
+        for forward in [true, false] {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut moves = 0;
+            loop {
+                let mut pos = doc.document.pos;
+                for _ in 0..height {
+                    seen.insert(pos);
+                    if pos.offset + 1 < doc.height(pos, &layout) {
+                        pos.offset += 1;
+                    } else if !doc.next_row(&mut pos, &layout) {
+                        break;
+                    }
+                }
+                if doc.read_on(from, forward).is_err() {
+                    break;
+                }
+                from = Some(0);
+                moves += 1;
+                prop_assert!(moves < 2000, "there's no end to it, {forward}");
+            }
+            let mut pos = Pos { part: 1, ..Pos::default() };
+            loop {
+                let lines = doc.document.row_lines(pos, arrange(&layout, &doc.boxes));
+                for offset in 0..doc.height(pos, &layout) {
+                    let added = matches!(lines, [None, Some(_)]);
+                    prop_assert!(!added || seen.contains(&Pos { offset, ..pos }), "{lines:?} {offset} {forward}");
+                }
+                if !doc.next_row(&mut pos, &layout) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// A box takes as many rows as it's drawn on, whatever changes its width
+    /// or its words: its file's diff loading, whose line numbers may be
+    /// wider, the screen resized, the layout split, or what it says.
+    #[test]
+    fn a_box_is_drawn_whole_whatever_changes(
+        steps in proptest::collection::vec((0..6_u8, 1..90_usize), 1..12),
+        thread in 1..60_usize,
+    ) {
+        // Both boxes and the code are on one screen, at a word a row too.
+        let mut doc = Doc::new(layout(false, false), 400);
+        doc.now = NOW;
+        doc.document.push(diff().change, Source::Repo);
+        let words = |n: usize| vec!["word"; n].join(" ");
+        doc.set_threads(0, vec![Thread {
+            root: "f".to_owned(),
+            at: At::File,
+            look: Look::Draft,
+            resolved: false,
+            outdated: false,
+            url: None,
+            comments: vec![thread_comment("f", "", "11:59", &words(thread), true)],
+            lines: Vec::new(),
+            snippet: None,
+            local: false,
+            branch: None,
+        }].into());
+        let (walk, page) = page_of(40);
+        doc.set_page_box(Some((&walk, &page)));
+        tall_rows(&mut doc);
+        for (step, n) in steps {
+            match step {
+                0 | 1 => {
+                    doc.document.restale();
+                    load(&mut doc, 0, changed_last(if step == 0 { n } else { 1000 + n }));
+                }
+                2 => doc.layout.width = Some(30 + n),
+                3 => doc.layout.split = !doc.layout.split,
+                4 => doc.layout.line_numbers = !doc.layout.line_numbers,
+                _ => {
+                    let (walk, page) = page_of(n);
+                    doc.set_page_box(Some((&walk, &page)));
+                }
+            }
+            doc.normalize();
+            doc.document.top();
+            let rows = tall_rows(&mut doc);
+            let at = |c: char| -> Vec<usize> {
+                let rows = rows.iter().enumerate();
+                rows.filter(|(_, row)| row.contains(c)).map(|(y, _)| y).collect()
+            };
+            let (tops, ends) = (at('┌'), at('└'));
+            prop_assert!(
+                tops.len() == 1 && ends.len() == 1,
+                "{step} {n}: the page's box isn't whole:\n{}", rows.join("\n")
+            );
+            let layout = doc.file_layout(0);
+            let measured = doc.boxes.height(Block::Page, &layout);
+            prop_assert_eq!(ends[0] + 1 - tops[0], measured, "{}", rows.join("\n"));
+            let whole = doc.document.file(0).is_none() || rows.iter().any(|row| row.contains("+│ b"));
+            prop_assert!(whole, "what's after it:\n{}", rows.join("\n"));
+            let (thread, last) = (at('╭'), at('╰'));
+            prop_assert!(thread.len() == 1 && last.len() == 1, "{}", rows.join("\n"));
+            // Under each is what comes next: the file's first row, its code.
+            let follows = |end: usize| rows.get(end + 1).is_some_and(|row| !row.trim().is_empty());
+            let loaded = doc.document.file(0).is_some();
+            prop_assert!(!loaded || follows(ends[0]) && follows(last[0]), "{}", rows.join("\n"));
+        }
+    }
 }
 
 /// Threads whose lines weren't found, with the code they were on: one by
@@ -2936,7 +3088,7 @@ fn a_selection_keeps_its_lines_when_a_box_above_it_folds() {
     let pos = doc.row_at(y).expect("drawn");
     assert!(doc.select(Some((pos, document::Side::New))));
     doc.toggle_fold("n");
-    let (_, picked) = doc.edit_target(None).expect("its lines");
+    let (_, picked, _) = doc.edit_target(None).expect("its lines");
     assert_eq!(picked.new, [2]);
 }
 
@@ -3024,13 +3176,13 @@ fn an_old_side_selection_on_context_lines_keeps_them_when_boxes_arrive_above() {
     let pos = doc.row_at(y).expect("drawn");
     assert!(doc.select(Some((pos, document::Side::Old))));
     doc.select_by(1);
-    let (_, before) = doc.edit_target(None).expect("its lines");
+    let (_, before, _) = doc.edit_target(None).expect("its lines");
     assert_eq!(
         (&before.old[..], &before.new[..]),
         (&[2, 3][..], &[2, 3, 4][..])
     );
     doc.set_threads(0, threads());
-    let (_, after) = doc.edit_target(None).expect("its lines");
+    let (_, after, _) = doc.edit_target(None).expect("its lines");
     assert_eq!(after, before);
 }
 

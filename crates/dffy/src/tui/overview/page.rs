@@ -19,13 +19,12 @@ use std::sync::Arc;
 
 use dffy_core::bstr::BString;
 use dffy_core::outline::{Id, Place};
-use dffy_core::overview;
+use dffy_core::overview::{self, At, Cause, Check};
 use dffy_core::view::{Attributes, Side, Syntax};
 use dffy_graph::Drawing;
 
 use super::{Asked, Model, Purpose, Summed};
 use crate::columns::Columns as _;
-use crate::review::groups::looked::Looked;
 use crate::term::Grid;
 use crate::theme::{Ink, Role, Style, Theme};
 
@@ -60,6 +59,10 @@ pub(in crate::tui) enum Spot {
     Fact(board::facts::Under, String),
     /// One of a fact's places listed by name: its path and line, from 1.
     Place(BString, usize),
+    /// A box of a part's diagram, by which of the part's changes it's of.
+    Box(usize),
+    /// A decision in a part, by its id.
+    Decision(String),
     /// All that there's no room for.
     Rest,
 }
@@ -85,6 +88,15 @@ pub(in crate::tui) enum Goes {
         side: Side,
         line: usize,
     },
+    /// The walkthrough's page at this place, at the change it names there,
+    /// or what none of them names.
+    Page(Option<usize>, Option<usize>),
+    /// The decision with this id, in the list.
+    Decision(String),
+    /// Asks for a walkthrough, as the key beside it does.
+    Explain,
+    /// Opens the list of what to check the change for.
+    Check,
     /// What's said of the change, whole ([`Page::words`]).
     Words,
     /// The whole outline.
@@ -116,7 +128,8 @@ pub(in crate::tui) struct Page {
     /// What an agent makes of the change.
     summed: Summed,
     asked: Option<Asked>,
-    looked: Looked,
+    /// Which of the places to look at were.
+    looked: Vec<At>,
     /// The code changed since the places were found, and they're found
     /// again.
     unsettled: bool,
@@ -206,6 +219,10 @@ struct Block {
     map: Option<Map>,
     /// [`Laid::notice`].
     notice: Option<Range<usize>>,
+    /// The rows that say what the keys do to what it's of.
+    keys: Range<usize>,
+    /// There's more of it than there was room for.
+    cut: bool,
 }
 
 /// A row: what's on it, each from its column on.
@@ -218,6 +235,8 @@ struct Piece {
     bold: bool,
     /// Inline code, colored as a comment's is.
     code: bool,
+    /// On a plate of its color.
+    plate: bool,
 }
 
 impl Piece {
@@ -233,6 +252,9 @@ impl Piece {
         };
         if self.bold {
             style.attributes |= Attributes::BOLD;
+        }
+        if self.plate {
+            style.attributes |= Attributes::REVERSE;
         }
         style
     }
@@ -256,6 +278,7 @@ fn piece(text: impl Into<String>, role: Role) -> Piece {
         role,
         bold: false,
         code: false,
+        plate: false,
     }
 }
 
@@ -299,16 +322,25 @@ impl Page {
         if model.told.is_none() && self.model.told.is_some() {
             return;
         }
-        // And what takes the longest, until that's there again. What's sure
-        // isn't that: it's of the code as it is.
+        // And what takes the longest, until that's there again: the facts that
+        // all the code says would go and come back.
         if let (Some(now), Some(before)) = (&mut model.told, &mut self.model.told)
             && now.places.is_none()
         {
             now.places = before.places.take();
+            now.suggests = before.suggests.take();
+            if before.sure.whole && !now.sure.whole {
+                now.sure = std::mem::take(&mut before.sure);
+            }
         }
         (self.model, self.counted) = (model, counted);
         self.plan = None;
         self.remake();
+    }
+
+    /// What the change shown is worth checking for, by what's plain from it.
+    pub(in crate::tui) fn suggests(&self) -> Option<&(Check, Vec<Cause>)> {
+        self.model.told.as_ref()?.suggests.as_ref()
     }
 
     pub(in crate::tui) fn set_purpose(&mut self, purpose: Purpose) {
@@ -350,7 +382,8 @@ impl Page {
         self.laid.as_ref().map_or(1, |laid| laid.size.1)
     }
 
-    pub(in crate::tui) fn set_looked(&mut self, looked: Looked) {
+    /// The places to look at that were are `looked`.
+    pub(in crate::tui) fn set_looked(&mut self, looked: Vec<At>) {
         if self.looked != looked {
             self.looked = looked;
             self.remake();
@@ -384,34 +417,43 @@ impl Page {
         }
     }
 
-    pub(in crate::tui) fn looked(&self) -> &Looked {
-        &self.looked
+    /// The places to look at.
+    pub(in crate::tui) fn places(&self) -> impl Iterator<Item = &overview::Spot> {
+        let told = self.model.told.iter();
+        let places = told.filter_map(|told| told.places.as_ref()).flatten();
+        places.map(|place| &place.spot)
     }
 
     /// The place to look at that's selected.
     pub(in crate::tui) fn place(&self) -> Option<&overview::Spot> {
         let (section, selected) = self.selected.as_ref()?;
-        let places = self.model.told.as_ref()?.places.as_ref()?;
-        let place = places.iter().map(|place| &place.spot);
-        (place.filter(|_| *section == Kind::Look)).find(|spot| at(&spot.at) == *selected)
+        (self.places().filter(|_| *section == Kind::Look)).find(|spot| at(&spot.at) == *selected)
     }
 
-    /// Takes `looked`, in which the place selected is marked: the next one
-    /// still to look at is selected, if there's one.
-    pub(in crate::tui) fn set_marked(&mut self, looked: Looked) {
-        let left = |page: &Self| -> Vec<Spot> {
-            let places = page.model.told.iter().flat_map(|told| &told.places);
-            let places = places.flatten().map(|place| &place.spot);
-            let left = places.filter(|spot| !page.looked.at(spot));
-            left.map(|spot| at(&spot.at)).collect()
-        };
-        let before = left(self);
-        let spot = self.selected.as_ref().map(|(_, spot)| spot.clone());
-        let was = before.iter().position(|of| Some(of) == spot.as_ref());
-        self.set_looked(looked);
-        let now = left(self);
-        if let (Some(was), Some(last)) = (was, now.len().checked_sub(1)) {
-            self.selected = Some((Kind::Look, now[was.min(last)].clone()));
+    /// The files of the part of the change at `path`.
+    pub(in crate::tui) fn part_files(&self, path: &BString) -> Option<Arc<HashSet<BString>>> {
+        let mut parts = self.model.parts.iter();
+        Some(Arc::clone(&parts.find(|part| part.path == *path)?.paths))
+    }
+
+    /// Those still to look at.
+    fn left_to_look(&self) -> Vec<Spot> {
+        let left = self.places().filter(|spot| !self.looked.contains(&spot.at));
+        left.map(|spot| at(&spot.at)).collect()
+    }
+
+    /// Which of the places still to look at is selected.
+    pub(in crate::tui) fn place_left(&self) -> Option<usize> {
+        let (_, spot) = self.selected.as_ref()?;
+        self.left_to_look().iter().position(|of| of == spot)
+    }
+
+    /// Selects the one of the places still to look at that's at `was` now,
+    /// once the one that was there isn't one of them, if any is left.
+    pub(in crate::tui) fn select_left(&mut self, was: usize) {
+        let left = self.left_to_look();
+        if let Some(last) = left.len().checked_sub(1) {
+            self.selected = Some((Kind::Look, left[was.min(last)].clone()));
         }
         self.chosen = true;
         self.to_selected = true;
@@ -830,14 +872,14 @@ fn toward(entries: &[Entry], from: usize, way: Way) -> Option<usize> {
 }
 
 /// What the entry of the place at `of` is of.
-fn at(of: &overview::At) -> Spot {
+fn at(of: &At) -> Spot {
     match of {
-        overview::At::Definition { path, id, .. } => Spot::Definition {
+        At::Definition { path, id, .. } => Spot::Definition {
             path: path.clone(),
             id: id.clone(),
         },
-        overview::At::File(path) => Spot::File(path.clone()),
-        overview::At::Part(path) => Spot::Part(path.clone()),
+        At::File(path) => Spot::File(path.clone()),
+        At::Part(path) => Spot::Part(path.clone()),
     }
 }
 

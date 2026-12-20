@@ -514,6 +514,7 @@ impl App {
             self.leave_panel();
         }
         self.doc.selection = None;
+        self.leave_lens_for(file);
         self.doc.goto_file(file);
         self.sync_threads();
         let focused = self.doc.go_to_thread(&root);

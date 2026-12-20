@@ -5,12 +5,13 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use dffy_core::annotation::Anchor;
 use dffy_core::bstr::BString;
-use dffy_core::diff::{Emphasis, Hunk, LineKind, Options, Whitespace, pair};
+use dffy_core::diff::{Emphasis, Hunk, Line, LineKind, Options, Whitespace, pair};
 use dffy_core::document::{self, File, Side, diff_line, file_header, hunk_header};
 use dffy_core::git::{FileChange, FileDiff, Repo};
 use dffy_core::highlight::{HunkSyntax, Registry};
-use dffy_core::view::{self, Attributes, Heading, LineState};
+use dffy_core::view::{self, Attributes, LineState};
 
 use crate::columns::Columns as _;
 use crate::render::{Canvas, Layout, escape};
@@ -25,17 +26,28 @@ const AROUND: usize = 3;
 /// The most lines shown of a run of them: the file itself has the rest.
 const MOST: usize = 80;
 
+/// The most columns of a note, which is read and not looked over.
+const MOST_NOTE: usize = 90;
+
+/// What's said of a place whose lines aren't in its file any more.
+const SINCE: &str = "Its code changed since: this is what's there now.";
+
 /// The columns left of the code, which has the mark of a line that matters.
 pub(crate) const MARK: usize = 2;
 
 /// Lines of a file that show what a decision is about.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Place {
     /// The file's on that side.
     pub path: BString,
     pub side: Side,
     /// 0-based; `None` for what changes first in the file.
     pub lines: Option<Range<usize>>,
+    /// What the code there does, escaped.
+    pub note: Option<String>,
+    /// What those lines said as they were read, to find them again in a file
+    /// that changed since.
+    pub was: Option<Anchor>,
 }
 
 /// A place to read, with its file's change when the diff has it.
@@ -50,6 +62,8 @@ pub(crate) struct Wanted {
 pub(crate) struct Excerpt {
     /// Escaped.
     path: String,
+    /// Those of the places that it's of.
+    notes: Vec<String>,
     /// What's shown of it, or why nothing is.
     shown: Result<Shown, String>,
 }
@@ -65,10 +79,13 @@ struct Shown {
     /// The first of those, 1-based, and the side it's on.
     line: usize,
     side: Side,
-    /// The function they're in, escaped.
+    /// The definitions that's in, as the diff's title has those of its top
+    /// line, escaped: empty in none, or where that isn't known.
     heading: String,
     /// How many more matter than are shown.
     left: usize,
+    /// [`Place::note`] of those that start there.
+    notes: Vec<String>,
 }
 
 impl Excerpt {
@@ -95,20 +112,26 @@ impl Excerpt {
             .flat_map(|(one, places)| {
                 let read = Shown::read(one.change.as_ref(), &places, repo, whitespace);
                 let grammars = highlight.then_some(grammars);
-                Self::all(&one.place.path, read, grammars)
+                Self::all(&one.place.path, &places, read, grammars)
             })
             .collect()
     }
 
-    /// What was `read` of the file at `path`, highlighted with `grammars`.
+    /// What was `read` of the file at `path`, where `places` are, highlighted
+    /// with `grammars`.
     fn all(
         path: &BString,
+        places: &[&Place],
         read: Result<Vec<Shown>, String>,
         grammars: Option<&Registry>,
     ) -> Vec<Self> {
         let path = escape(path);
-        let of = |shown| Self {
+        let of = |mut shown: Result<Shown, String>| Self {
             path: path.clone(),
+            notes: match &mut shown {
+                Ok(shown) => std::mem::take(&mut shown.notes),
+                Err(_) => places.iter().filter_map(|of| of.note.clone()).collect(),
+            },
             shown,
         };
         match read {
@@ -127,8 +150,9 @@ impl Excerpt {
     pub(crate) fn of(diff: FileDiff, places: &[Place]) -> Vec<Self> {
         let path = diff.change.path.clone();
         let whole = diff.hunks[0].clone();
-        let shown = Shown::of(&Arc::new(diff), &whole, &places.iter().collect::<Vec<_>>());
-        Self::all(&path, Ok(shown), Some(crate::grammars()))
+        let places: Vec<&Place> = places.iter().collect();
+        let shown = Shown::of(&Arc::new(diff), &whole, &places);
+        Self::all(&path, &places, Ok(shown), Some(crate::grammars()))
     }
 }
 
@@ -160,6 +184,8 @@ impl Shown {
     fn of(diff: &Arc<FileDiff>, whole: &Hunk, places: &[&Place]) -> Vec<Self> {
         let lines = &whole.lines;
         let mut matters = vec![false; lines.len()];
+        // Where each note's place starts.
+        let mut notes: Vec<(usize, &str)> = Vec::new();
         for place in places {
             let Some(range) = &place.lines else {
                 let changed = lines.iter().position(|l| l.kind != LineKind::Context);
@@ -168,17 +194,32 @@ impl Shown {
                 let run = run.take_while(|l| changed.is_none() || l.kind != LineKind::Context);
                 let end = first + run.count();
                 matters[first..end].fill(true);
+                notes.extend(place.note.as_deref().map(|note| (first, note)));
                 continue;
             };
+            let text = match place.side {
+                Side::Old => &diff.old,
+                Side::New => &diff.new,
+            };
+            let found = (place.was.as_ref()).map(|was| was.place(text, range.start));
+            let since = found == Some(None);
+            let range = &found.flatten().unwrap_or_else(|| {
+                let start = range.start.min(text.len().saturating_sub(1));
+                start..start + range.len()
+            });
+            let within = |line: &Line| {
+                range.contains(match place.side {
+                    Side::Old => &line.old,
+                    Side::New => &line.new,
+                })
+            };
             for (line, matters) in lines.iter().zip(&mut matters) {
-                let at = match place.side {
-                    Side::Old => line.old,
-                    Side::New => line.new,
-                };
-                *matters |= range.contains(&at);
+                *matters |= within(line);
             }
+            let at = lines.iter().position(within);
+            notes.extend(at.filter(|_| since).map(|at| (at, SINCE)));
+            notes.extend(at.zip(place.note.as_deref()));
         }
-        let mut heading = Heading::default();
         runs(&matters)
             .into_iter()
             .map(|run| {
@@ -202,7 +243,11 @@ impl Shown {
                     side,
                     line: line + 1,
                     left: matters[shown.end..run.end].iter().filter(|&&m| m).count(),
-                    heading: escape(heading.find(&diff.old, hunk.old_start)),
+                    notes: (notes.iter())
+                        .filter(|(at, _)| run.contains(at))
+                        .map(|(_, note)| (*note).to_owned())
+                        .collect(),
+                    heading: String::new(),
                     emphasis: Vec::new(),
                     syntax: HunkSyntax::default(),
                     diff: Arc::clone(diff),
@@ -219,7 +264,8 @@ impl Shown {
         self
     }
 
-    /// Highlights `all`, which are of one file.
+    /// Highlights `all`, which are of one file, and finds the definitions
+    /// they're in.
     fn highlight(all: &mut [Self], grammars: &Registry) {
         let Some(first) = all.first() else { return };
         let diff = Arc::clone(&first.diff);
@@ -227,7 +273,11 @@ impl Shown {
         if syntax.is_empty() {
             return;
         }
+        syntax.find_scopes(&diff.old, &diff.new);
+        let scopes = syntax.scopes().unwrap_or_default();
         for shown in all {
+            let around = scopes[shown.side.index()].map(|of| of.at(shown.line - 1));
+            shown.heading = escape(around.unwrap_or_default().join(" › ").as_bytes());
             shown.syntax = syntax.hunk(&diff.old, &diff.new, &shown.hunk);
             shown.emphasis = shown.syntax.emphasis(&diff.old, &diff.new, &shown.hunk);
         }
@@ -274,8 +324,8 @@ struct Laid {
     canvas: Canvas,
     /// Which of its rows are of a line that matters.
     marked: Vec<bool>,
-    /// The rows that say where what follows is.
-    heads: Vec<usize>,
+    /// The rows that say where what follows is and what it does.
+    heads: Vec<Range<usize>>,
     /// Of each row, the line of its file it's of, by path, side and number
     /// from 1.
     lines: Vec<Option<(String, Side, usize)>>,
@@ -331,7 +381,6 @@ impl Proof {
                 if i > 0 {
                     laid.canvas.end_line();
                 }
-                laid.heads.push(laid.canvas.len());
                 excerpt.lay(&layout, &mut laid, open.map(|_| "▾ "));
                 laid.marked.resize(laid.canvas.len(), false);
                 laid.lines.resize(laid.canvas.len(), None);
@@ -349,7 +398,25 @@ impl Proof {
         let first = marked.skip(before).take_while(|marked| **marked).count();
         (before + first)
             .saturating_sub(height)
-            .min(before.saturating_sub(1))
+            .min(before.saturating_sub(self.head()))
+    }
+
+    /// How many rows say where the first place laid out is, and what its
+    /// code does.
+    pub(crate) fn head(&self) -> usize {
+        let laid = self.laid.as_ref();
+        laid.and_then(|(.., laid)| laid.heads.first())
+            .map_or(0, ExactSizeIterator::len)
+    }
+
+    /// The rows there are from `top` on: those of the head of what's there
+    /// always, so that `top` counts the ones after them.
+    fn rows(laid: &Laid, top: usize) -> impl Iterator<Item = usize> {
+        let first = laid.heads.first().map_or(0, ExactSizeIterator::len);
+        let top = top + first.saturating_sub(1);
+        let head = laid.heads.iter().rev().find(|head| head.start <= top);
+        let head = head.cloned().unwrap_or(0..0);
+        (0..laid.canvas.len()).filter(move |row| head.contains(row) || *row > top)
     }
 
     /// Where excerpt `at` is: its file's path on its side, the side and the
@@ -369,9 +436,7 @@ impl Proof {
     /// that says where the code is.
     pub(crate) fn line_at(&self, top: usize, nth: usize) -> Option<(&str, Side, usize)> {
         let (.., laid) = self.laid.as_ref()?;
-        let head = laid.heads.iter().rev().find(|head| **head <= top);
-        let mut rows = (0..laid.canvas.len()).filter(|i| head == Some(i) || *i > top);
-        let row = rows.nth(nth)?;
+        let row = Self::rows(laid, top).nth(nth)?;
         let (path, side, line) = laid.lines.get(row)?.as_ref()?;
         Some((path, *side, *line))
     }
@@ -387,10 +452,10 @@ impl Proof {
         theme: &Theme,
     ) {
         let Some((.., laid)) = &self.laid else { return };
-        let head = laid.heads.iter().rev().find(|head| **head <= top);
+        let drawn: Vec<usize> = Self::rows(laid, top).take(height).collect();
         let rows = laid.canvas.rows().enumerate();
-        let rows = rows.filter(|(i, _)| head == Some(i) || *i > top);
-        for (at, (i, row)) in rows.take(height).enumerate() {
+        let rows = rows.filter(|(i, _)| drawn.binary_search(i).is_ok());
+        for (at, (i, row)) in rows.enumerate() {
             let line = y + at;
             if laid.marked[i] {
                 grid.put_str(x, line, end, "▌", theme.style(Role::Hint));
@@ -412,11 +477,24 @@ impl Excerpt {
         }
     }
 
-    /// Lays it out: after `sign`, where it has one, its path and line, and
-    /// its code.
+    /// What its code does, in lines of `width` columns under its path.
+    fn lay_notes(&self, c: &mut Canvas, width: usize, sign: &str) {
+        let at = " ".repeat(sign.width());
+        let room = width.saturating_sub(sign.width()).clamp(1, MOST_NOTE);
+        for note in &self.notes {
+            for line in dffy_graph::wrap(note, room) {
+                c.line(Role::Plain, &format!("{at}{line}"));
+            }
+        }
+    }
+
+    /// Lays it out: after `sign`, where it has one, its path and line, what
+    /// its code does, and that code.
     fn lay(&self, layout: &Layout, out: &mut Laid, sign: Option<&str>) {
         let c = &mut out.canvas;
+        let head = c.len();
         let width = layout.width.unwrap_or(80);
+        let all = width;
         let name = Ink {
             attributes: Attributes::BOLD,
             ..Role::FileHeader.into()
@@ -429,6 +507,8 @@ impl Excerpt {
             Err(why) => {
                 c.push_ink(name, &fit_left(&self.path, width));
                 c.end_line();
+                self.lay_notes(c, all, sign);
+                out.heads.push(head..c.len());
                 c.line(Role::Dim, &fit_right(&escape(why.as_bytes()), width));
                 return;
             }
@@ -439,10 +519,12 @@ impl Excerpt {
         c.push_ink(name, &path);
         c.push(Role::FileHeader, &line);
         if !shown.heading.is_empty() && width > used + 8 {
-            let heading = fit_right(shown.heading.trim(), width - used - 2);
+            let heading = fit_left(&shown.heading, width - used - 2);
             c.push(Role::Dim, &format!("  {heading}"));
         }
         c.end_line();
+        self.lay_notes(c, all, sign);
+        out.heads.push(head..c.len());
         let status = file_header(&shown.diff.change, None).status;
         let lines = shown.diff.old.len().max(shown.diff.new.len());
         let layout = layout.for_file(status, lines);

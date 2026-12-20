@@ -6,29 +6,31 @@ expression: "rows.join(\"\\n\")"
   HOLD    3 decisions before this can go in                                      CI ✓ passed · claude read all of it
 ▀▀▀▀▀▀▀▀
 
+  WHAT'S THIS
   Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
   parcel is near.
 
-  Customer data: Cancelling one order deletes │   Existing users: Everyone with a saved address has to enter it
-  all of that customer's parcels              │   again
+  ! Customer data: Cancelling one order       │   Existing users: Everyone with a saved address has to enter it
+    deletes all of that customer's parcels    │   again
                                               │   your question to the author: Can the saved addresses be moved over
-▸ Existing users  ● asked the author · Every… │   before this goes in, so that nobody who ordered before has to type
-                                              │   theirs again at checkout?
-  Database: Nobody can order while the        │   your question to claude: Is there a migration?
-  migration runs                              │
-                                              │   If it goes in as is: people give up at checkout on the first day.
-  Cost: Every look at the basket asks the     │
-  parcel company for a price, which costs a … │   ● asked the author · draft, not posted yet
-                                              │    c  edit your question   u  undo
-  SURE                                        │    f needs PR #8's head checked out   esc  map
-  1 table changed                             │
-  Dependencies  3 files                       │   checkout/address.ts:21
-  Size          +26,217 -2,339 in 144 files   │ ▌  21 +│ line 21
-                                              │ ▌  22 +│ line 22
-  NOT KNOWN                                   │ ▌  23 +│ line 23
-  whether it works, or is what you asked for  │ ▌  24 +│ line 24
-                                              │ ▌  25 +│ line 25
-                                              │ ▌  26 +│ line 26
+▸   Existing users  ● Everyone with a saved   │   before this goes in, so that nobody who ordered before has to type
+                      address has to enter it │   theirs again at checkout?
+                      again                   │   your question to claude: Is there a migration?
+                                              │
+    Database: Nobody can order while the      │   If it goes in as is: people give up at checkout on the first day.
+    migration runs                            │
+                                              │   ● asked the author · draft, not posted yet
+    Cost: Every look at the basket asks the   │    c  edit your question   u  undo
+    parcel company for a price, which costs a │    f needs PR #8's head checked out   esc  map
+    cent each time                            │
+                                              │   WHERE IT SHOWS
+  SURE                                        │   checkout/address.ts:21
+  1 table changed                             │ ▌  21 +│ line 21
+  Dependencies  3 files                       │ ▌  22 +│ line 22
+  Size          +26,217 -2,339 in 144 files   │ ▌  23 +│ line 23
+                                              │ ▌  24 +│ line 24
+  NOT KNOWN                                   │ ▌  25 +│ line 25
+  whether it works, or is what you asked for  │ ▌  26 +│ line 26
                                               │ ▌  27 +│ line 27
                                               │ ▌  28 +│ line 28
                                               │ ▌  29 +│ line 29
@@ -47,6 +49,4 @@ expression: "rows.join(\"\\n\")"
                                               │ ▌  42 +│ line 42
                                               │ ▌  43 +│ line 43
                                               │ ▌  44 +│ line 44
-                                              │ ▌  45 +│ line 45
-                                              │ ▌  46 +│ line 46
-                                              │   ↓ 27 more rows · J and K scroll
+                                              │   ↓ 29 more rows · J and K scroll

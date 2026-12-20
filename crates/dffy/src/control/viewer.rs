@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use dffy_core::document::Side;
 
 use super::listen::BACKOFF;
-use super::{Fault, VERSION, answer, line, notification, number, object, text};
+use super::{Fault, VERSION, WALKTHROUGH, answer, line, notification, number, object, text};
 use crate::encode;
 use crate::plugin::json::Value;
 
@@ -70,6 +70,18 @@ pub(crate) struct Listens {
     /// What it's called, as it says.
     pub client: Option<String>,
     pub facts: Facts,
+    pub takes: Takes,
+}
+
+/// What a session takes besides threads, as it said when it connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    /// Nothing.
+    Threads,
+    /// A question for a walkthrough of its change.
+    Walkthrough,
+    /// dffyd is one that doesn't pass it on.
+    Unknown,
 }
 
 /// When a listening session did things, in seconds since 1970.
@@ -100,6 +112,13 @@ impl Listens {
                 .ok_or_else(|| Fault::invalid("listener is needed"))?,
             client: client.map(str::to_owned),
             facts: Facts::parse(params)?,
+            takes: match params.and_then(|p| p.get("takes")).map(Value::as_array) {
+                None => Takes::Unknown,
+                Some(Some(takes)) if takes.iter().any(|of| of.as_str() == Some(WALKTHROUGH)) => {
+                    Takes::Walkthrough
+                }
+                Some(_) => Takes::Threads,
+            },
         })
     }
 }
@@ -717,7 +736,7 @@ mod tests {
         };
         assert_eq!(
             listens(
-                r#"{"worktree":"/w","key":"7","listener":3,"started":100,"edited":120,"prompted":null}"#
+                r#"{"worktree":"/w","key":"7","listener":3,"takes":["walkthrough"],"started":100,"edited":120,"prompted":null}"#
             ),
             Ok(Listens {
                 request: 9,
@@ -728,8 +747,17 @@ mod tests {
                     edited: Some(120),
                     prompted: None,
                 },
+                takes: Takes::Walkthrough,
             })
         );
+        for (takes, says) in [
+            (r#","takes":[]"#, Takes::Threads),
+            (r#","takes":["lunch"]"#, Takes::Threads),
+            ("", Takes::Unknown),
+        ] {
+            let listens = listens(&format!(r#"{{"listener":3,"started":100{takes}}}"#));
+            assert_eq!(listens.map(|of| of.takes), Ok(says), "{takes}");
+        }
         let fault = listens(r#"{"started":100}"#).expect_err("no listener");
         assert_eq!(fault.code, "invalid_params");
     }

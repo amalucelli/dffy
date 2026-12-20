@@ -108,6 +108,13 @@
   border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
+  /* Unlike anywhere, it doesn't let a column get narrower than its words. Code
+     may have to break, since a path or a JSON example can be wider than a phone. */
+  overflow-wrap: break-word;
+}
+
+.prose td code {
+  overflow-wrap: anywhere;
 }
 
 .prose th {

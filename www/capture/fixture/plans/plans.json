@@ -1,0 +1,11 @@
+{
+  "plans": {
+    "free": { "limit": 100 },
+    "team": { "limit": 1000 },
+    "business": { "limit": 10000 }
+  },
+  "customers": {
+    "demo-key-acme": { "name": "Acme", "plan": "business" },
+    "demo-key-corner-shop": { "name": "Corner Shop", "plan": "team" }
+  }
+}

@@ -27,6 +27,7 @@ const UNIFIED: Layout = Layout {
     hunk_headers: true,
     modified_lines: true,
     read_alone: false,
+    others: false,
 };
 
 const SPLIT: Layout = Layout {
@@ -45,6 +46,7 @@ const SPLIT: Layout = Layout {
     hunk_headers: true,
     modified_lines: true,
     read_alone: false,
+    others: false,
 };
 
 /// Renders `input` and returns the role markup plus how many times the

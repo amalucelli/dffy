@@ -49,8 +49,8 @@ keybind = leader:z=toggle_wrap
 | `half_page_up` | `ctrl+u` |  | Scroll up half a screen |
 | `top` | `g` `home` |  | Top of the file |
 | `bottom` | `G` `end` |  | Bottom of the file |
-| `next_change` | `n` `}` |  | Next change, on into the next file |
-| `prev_change` | `N` `{` |  | Previous change, back into the previous file |
+| `next_change` | `n` `}` |  | Next change, on into the next file; in a walkthrough's part, on to what wasn't on screen yet, and at its end, twice marks it read and opens the next |
+| `prev_change` | `N` `{` |  | Previous change, back into the previous file; in a walkthrough's part, back to what's before the screen |
 | `scroll_right` | `>` `L` |  | Scroll the code right, without wrapping |
 | `scroll_left` | `<` `H` |  | Scroll the code left |
 | `scroll_reset` | `0` |  | Scroll the code back to its first column |
@@ -77,18 +77,19 @@ keybind = leader:z=toggle_wrap
 | Action | Keys | Command panel | Description |
 |---|---|---|---|
 | `read_change` | `R` on the overview |  | On the overview: have an agent read the change, asking first (experimental, see agent) |
+| `check_change` | `C` on the overview |  | On the overview: pick what to have an agent check the change for, or the part selected (experimental, see agent) |
 | `accept_decision` | `a` on the overview |  | On the overview: accept the decision selected until its code changes |
 | `comment_decision` | `c` on the overview |  | On the overview: comment on the decision selected |
 | `ask_about_decision` | `A` on the overview |  | On the overview: ask your agent about the decision selected (experimental, see agent) |
 | `suggest_fix` | `F` on the overview |  | On the overview of a review not checked out: your agent drafts a fix for the decision |
-| `undo_decision` | `u` on the overview |  | On the overview: undo what you did about the decision selected |
+| `undo_decision` | `u` on the overview |  | On the overview: undo what you did about the decision selected, or having them all fixed |
 | `send_fixes` | `S` on the overview |  | On the overview: hand every fix not yet handed over to a coding agent |
 | `show_details` | `tab` on the overview |  | On the overview: show its details, or what's to decide again |
 | `scroll_proof_down` | `J` on the overview |  | On the overview: scroll the code of the decision selected down |
 | `scroll_proof_up` | `K` on the overview |  | On the overview: scroll the code of the decision selected up |
 | `next_proof` | `n` `}` on the overview |  | On the overview: open the next place of the code of the decision selected |
 | `prev_proof` | `N` `{` on the overview |  | On the overview: open the previous place of the code of the decision selected |
-| `copy_map` | `y` on the overview |  | On the overview: copy the map as Markdown with a Mermaid flowchart |
+| `copy_map` | `y` on the overview |  | On the overview: copy the walkthrough as Markdown, for a pull request, or without one the map, with Mermaid flowcharts |
 | `show_map` | `m` on the overview |  | On the overview: draw the map across the whole page; esc goes back |
 
 ### Files/tree
@@ -102,10 +103,10 @@ keybind = leader:z=toggle_wrap
 | `open_picker` | `o` | `o` | Find a file: type part of its path, enter opens it |
 | `search` | `/` |  | Search the diff's text; n/N then go between matches, esc clears |
 | `filter_tree` | `/` in the tree | `\|` | Filter the file tree, fuzzily; f/F and n/N keep to the files it keeps, esc clears |
-| `open` | `enter` `l` `right` in the tree; `enter` in a peek; `enter` `l` on the overview |  | Open a file, or open or close a folder, in the tree; in a peek, the definition's file |
+| `open` | `enter` `l` `right` in the tree; `enter` in a peek; `enter` `l` on the overview |  | Open a file, or open or close a folder, in the tree; enter on a walkthrough's part shows its changes alone; in a peek, the definition's file |
 | `collapse` | `h` `left` in the tree; `h` on the overview |  | Collapse a folder in the tree |
 | `parent_folder` | `u` |  | Go to the folder holding the file, in the tree |
-| `mark_viewed` | `v` in the tree; `v` on the overview |  | Mark a file in the tree, or a place on the overview, viewed until its code changes |
+| `mark_viewed` | `v` in the tree; `v` on the overview |  | Mark what's selected read until its code changes: a file or change in the tree, a part or place on the overview |
 | `close_file` | `x` in the tree | `)` | Close a file opened from find file; one with comments stays |
 | `show_overview` |  | `2` | The change's overview, from anywhere, or the files again from it |
 | `show_outline` | `1` | `1` | The change's outline, from anywhere, or the files again from it |
@@ -117,7 +118,7 @@ keybind = leader:z=toggle_wrap
 
 | Action | Keys | Command panel | Description |
 |---|---|---|---|
-| `expand` | `x` | `x` | Show more of the highlighted ⋯ gap |
+| `expand` | `x` | `x` | Show more of the highlighted ⋯ gap, or the changed lines folded there, or fold them again |
 | `toggle_full` | `X` | `X` | Whole files or changes only, for every file |
 | `toggle_file_view` | `l` | `_` | Show every file whole in one version, or the diff again; s then flips the version |
 | `toggle_all_files` | `a` in the tree | `=` | List every file of the repository in the tree, or only the diff's files again |
@@ -133,6 +134,7 @@ keybind = leader:z=toggle_wrap
 | Action | Keys | Command panel | Description |
 |---|---|---|---|
 | `toggle_syntax` | `d` | `d` | Diff by lines or by syntax |
+| `cycle_shows` | `3` | `3` | What shows of the changes: everything, all but tests, or declarations only, which folds the bodies of new functions too |
 | `toggle_rendered` | `r` | `r` | Files with a renderer plugin rendered, or as lines (experimental, see render) |
 | `toggle_whitespace` |  | `I` | Ignore whitespace (-w) or not, diffing again |
 
@@ -156,7 +158,7 @@ keybind = leader:z=toggle_wrap
 | `copy_path` | `Y` | `Y` | Copy the file's path |
 | `copy_absolute_path` |  |  | Copy where the file is on disk, from the filesystem's root |
 | `copy_prompt` | `y` on a thread | `"` | Copy the focused thread, else the selected lines, as a prompt for a coding agent |
-| `cancel` | `esc` |  | End the selection; in the tree, clear the filter |
+| `cancel` | `esc` |  | End the selection, then show the whole diff again when a walkthrough's part shows alone; in the tree, clear the filter |
 | `toggle_mouse` |  | `$` | Take mouse input, or leave it to the terminal's own selection |
 | `toggle_copy_decorations` |  | `J` | Copies include line numbers and +/- signs, or only the code |
 
@@ -164,9 +166,9 @@ keybind = leader:z=toggle_wrap
 
 | Action | Keys | Command panel | Description |
 |---|---|---|---|
-| `stage` | `A` | `A` | Stage the selected lines, else the current hunk (uncommitted changes only) |
-| `unstage` | `U` | `U` | Unstage the selected lines, else the current hunk (uncommitted changes only) |
-| `discard` | `D` | `D` | Discard the selected lines' or hunk's unstaged changes after a y/n; an untracked file is deleted |
+| `stage` | `A` | `A` | Stage the selected lines, else what shows of the current hunk (uncommitted changes only) |
+| `unstage` | `U` | `U` | Unstage the selected lines, else what shows of the current hunk (uncommitted changes only) |
+| `discard` | `D` | `D` | Discard the unstaged changes of the selected lines, else what shows of the current hunk, after a y/n; an untracked file is deleted |
 | `next_conflict` | `n` in a conflicted file |  | In a conflicted file, the next conflict |
 | `prev_conflict` | `N` in a conflicted file |  | In a conflicted file, the previous conflict |
 | `keep_current` | `o` in a conflicted file |  | Resolve the conflict to the current side (ours); again takes the choice back |
@@ -210,10 +212,10 @@ keybind = leader:z=toggle_wrap
 |---|---|---|---|
 | `open_terminal` |  | `.` | Open a terminal tab at the working tree's root, or copy a cd there where dffy can't |
 | `ask_agent` | `a`; `a` on a thread | `a` | Ask a coding agent about the focused thread or selected lines (experimental, see agent) |
-| `fix_with_agent` | `f` on a thread; `f` on the overview | `&` | Hand the thread or selected lines to a coding agent to fix; on the overview, the decision |
+| `fix_with_agent` | `f` on a thread; `f` on the overview | `&` | Hand the thread or selected lines to a coding agent to fix; on the overview, the decision, or with none selected all that's left |
 | `send_open_threads` |  | `^` | Take a checkpoint, then hand every open thread of yours to a coding agent to fix |
 | `confirm_send_open_threads` | `h` |  | Send open threads, asking first and naming where they go |
-| `sort_outline` | `` ` `` | `` ` `` | Have a coding agent sort the outline by risk, asking first (experimental, see agent) |
+| `explain_change` | `` ` `` | `` ` `` | Have the session that made the change write a walkthrough of it, asking first; in the outline with one, show its parts or the files |
 | `stop_agent` | `ctrl+x`; `x` on the overview |  | Stop the agent at work, the focused thread's first (experimental, see agent) |
 
 ### Review
@@ -242,9 +244,9 @@ While the file tree has focus, these keys come first.
 | Keys | Action | Description |
 |---|---|---|
 | `/` | `filter_tree` | Filter the file tree, fuzzily; f/F and n/N keep to the files it keeps, esc clears |
-| `enter` `l` `right` | `open` | Open a file, or open or close a folder, in the tree; in a peek, the definition's file |
+| `enter` `l` `right` | `open` | Open a file, or open or close a folder, in the tree; enter on a walkthrough's part shows its changes alone; in a peek, the definition's file |
 | `h` `left` | `collapse` | Collapse a folder in the tree |
-| `v` | `mark_viewed` | Mark a file in the tree, or a place on the overview, viewed until its code changes |
+| `v` | `mark_viewed` | Mark what's selected read until its code changes: a file or change in the tree, a part or place on the overview |
 | `x` | `close_file` | Close a file opened from find file; one with comments stays |
 | `a` | `toggle_all_files` | List every file of the repository in the tree, or only the diff's files again |
 | `+` | `tree_wider` | Widen the tree |
@@ -265,7 +267,7 @@ While a comment thread is focused, or selected in the comments panel, these keys
 | `x` | `resolve` | On a thread: resolve it, or reopen it |
 | `A` | `adopt` | On a thread: make others' unposted comments, such as an agent's, your drafts |
 | `s` | `apply_suggestion` | On a thread: apply its suggestion to the working tree, or undo one applied |
-| `f` | `fix_with_agent` | Hand the thread or selected lines to a coding agent to fix; on the overview, the decision |
+| `f` | `fix_with_agent` | Hand the thread or selected lines to a coding agent to fix; on the overview, the decision, or with none selected all that's left |
 | `o` | `open_on_host` | On a thread: open it on its code host, in the browser |
 
 ## In a conflicted file
@@ -290,7 +292,7 @@ While a go-to-definition peek has the keys, these keys come before every other t
 |---|---|---|
 | `j` `down` | `scroll_down` | Scroll down a line; in the tree, move down; in a peek, the next definition |
 | `k` `up` | `scroll_up` | Scroll up a line; in the tree, move up; in a peek, the definition before |
-| `enter` | `open` | Open a file, or open or close a folder, in the tree; in a peek, the definition's file |
+| `enter` | `open` | Open a file, or open or close a folder, in the tree; enter on a walkthrough's part shows its changes alone; in a peek, the definition's file |
 | `d` | `show_in_diff` | In a peek: the definition's lines in the diff, where the diff changes its file |
 | `s` | `other_version` | In a peek: the name's definitions in the diff's other version |
 | `r` | `references` | In a peek: jump between the name's definitions and the lines using it |
@@ -305,25 +307,26 @@ On the [overview](viewer.md#the-overview)'s page these keys come first. Most oth
 
 | Keys | Action | Description |
 |---|---|---|
-| `enter` `l` | `open` | Open a file, or open or close a folder, in the tree; in a peek, the definition's file |
+| `enter` `l` | `open` | Open a file, or open or close a folder, in the tree; enter on a walkthrough's part shows its changes alone; in a peek, the definition's file |
 | `h` | `collapse` | Collapse a folder in the tree |
-| `v` | `mark_viewed` | Mark a file in the tree, or a place on the overview, viewed until its code changes |
+| `v` | `mark_viewed` | Mark what's selected read until its code changes: a file or change in the tree, a part or place on the overview |
 | `e` | `edit_draft` | On a thread: edit your last draft; on the overview, what you wrote on the decision |
-| `f` | `fix_with_agent` | Hand the thread or selected lines to a coding agent to fix; on the overview, the decision |
+| `f` | `fix_with_agent` | Hand the thread or selected lines to a coding agent to fix; on the overview, the decision, or with none selected all that's left |
 | `x` | `stop_agent` | Stop the agent at work, the focused thread's first (experimental, see agent) |
 | `R` | `read_change` | On the overview: have an agent read the change, asking first (experimental, see agent) |
+| `C` | `check_change` | On the overview: pick what to have an agent check the change for, or the part selected (experimental, see agent) |
 | `a` | `accept_decision` | On the overview: accept the decision selected until its code changes |
 | `c` | `comment_decision` | On the overview: comment on the decision selected |
 | `A` | `ask_about_decision` | On the overview: ask your agent about the decision selected (experimental, see agent) |
 | `F` | `suggest_fix` | On the overview of a review not checked out: your agent drafts a fix for the decision |
-| `u` | `undo_decision` | On the overview: undo what you did about the decision selected |
+| `u` | `undo_decision` | On the overview: undo what you did about the decision selected, or having them all fixed |
 | `S` | `send_fixes` | On the overview: hand every fix not yet handed over to a coding agent |
 | `tab` | `show_details` | On the overview: show its details, or what's to decide again |
 | `J` | `scroll_proof_down` | On the overview: scroll the code of the decision selected down |
 | `K` | `scroll_proof_up` | On the overview: scroll the code of the decision selected up |
 | `n` `}` | `next_proof` | On the overview: open the next place of the code of the decision selected |
 | `N` `{` | `prev_proof` | On the overview: open the previous place of the code of the decision selected |
-| `y` | `copy_map` | On the overview: copy the map as Markdown with a Mermaid flowchart |
+| `y` | `copy_map` | On the overview: copy the walkthrough as Markdown, for a pull request, or without one the map, with Mermaid flowcharts |
 | `m` | `show_map` | On the overview: draw the map across the whole page; esc goes back |
 
 ## Command panel
@@ -345,6 +348,7 @@ On the [overview](viewer.md#the-overview)'s page these keys come first. Most oth
 | `2` | Overview | `show_overview` |
 | `1` | Outline | `show_outline` |
 | `d` | Syntax diff | `toggle_syntax` |
+| `3` | What shows | `cycle_shows` |
 | `r` | Rendered view | `toggle_rendered` |
 | `I` | Ignore whitespace | `toggle_whitespace` |
 | `*` | Syntax highlighting | `toggle_highlight` |
@@ -379,7 +383,7 @@ On the [overview](viewer.md#the-overview)'s page these keys come first. Most oth
 | `a` | Ask agent | `ask_agent` |
 | `&` | Fix with agent | `fix_with_agent` |
 | `^` | Send open threads to agent | `send_open_threads` |
-| `` ` `` | Sort outline with AI | `sort_outline` |
+| `` ` `` | Have the change explained | `explain_change` |
 | `-` | Delete resolved threads… | `clear_resolved` |
 | `.` | Open terminal here | `open_terminal` |
 | `S` | Suggest change | `suggest_change` |

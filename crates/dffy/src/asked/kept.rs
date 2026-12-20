@@ -30,7 +30,7 @@ pub(super) struct Entry {
 }
 
 /// What a working tree has checked out.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(super) struct Place {
     /// `None` on a detached HEAD.
     pub branch: Option<String>,

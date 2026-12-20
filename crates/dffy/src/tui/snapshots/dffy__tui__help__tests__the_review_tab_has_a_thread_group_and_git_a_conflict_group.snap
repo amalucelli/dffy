@@ -5,7 +5,6 @@ expression: "shown(&mut help, &keys, 100, 30)"
 
      ┌─ keybinds ──────────────────────────────────────────────────────────────── esc close ─┐
      │  Move  Files  View  Git  Copy  Review  General                                        │
-     │                                                                                       │
      │ Comments                                    on a thread                               │
      │ c                 comment on lines          y                 copy as prompt          │
      │ S                 suggest change            a                 ask agent               │
@@ -17,7 +16,7 @@ expression: "shown(&mut help, &keys, 100, 30)"
      │ Agents                                      s                 apply suggestion        │
      │ a                 ask agent                 f                 fix with agent          │
      │ h                 send open threads…        o                 open thread on host     │
-     │ `                 sort outline with AI                                                │
+     │ `                 explain change                                                      │
      │ ctrl+x            stop agent                                                          │
      │                                                                                       │
      │ Review                                                                                │

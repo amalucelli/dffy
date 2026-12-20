@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use dffy_core::overview::{Lines, Link, State, Touch};
-use dffy_graph::canvas::Stroke;
+use dffy_graph::canvas::{Line, Stroke};
 use dffy_graph::{Direction, Drawing, Edge, Graph, Head, Node, Part as Of, Role as Change, Shape};
 
 use super::board::facts::{self, Under};
@@ -28,9 +28,6 @@ use crate::theme::Role;
 use crate::tui::overview::proof::Place;
 use crate::tui::overview::{Broken, MOST_BREAKS, Part, Text, Told, mermaid};
 use crate::tui::tree::{fit_left, fit_right};
-
-/// A page this wide has room for a part's folder beside its name.
-const WITH_FOLDERS: usize = 100;
 
 /// What tells the arrows of the part selected from the others.
 const LIT: Change = Change::Changed;
@@ -145,7 +142,11 @@ impl Page {
         let facts = self.board.plain(under);
         let mut block = Block::of(vec![heading(under.title(), "", width)]);
         for (fact, rows) in facts.clone().zip(facts::lines(facts, width)) {
-            let Some(Place { path, side, lines }) = fact.places.first() else {
+            let place = fact.places.first();
+            let Some(Place {
+                path, side, lines, ..
+            }) = place
+            else {
                 continue;
             };
             let goes = Goes::Line {
@@ -293,12 +294,11 @@ impl Page {
     }
 
     /// Whether the map says something of the change: a part or an arrow of
-    /// it is new or gone, an agent says what a part is, or it shows which
-    /// parts are a piece's.
+    /// it is new or gone, or it shows which parts are a piece's.
     pub(super) fn maps(&self) -> bool {
         let parts = &self.model.parts;
         let mut arrows = self.model.told.iter().flat_map(|told| &told.arrows);
-        let says = |part: &Part| part.state != State::Changed || part.words.is_some();
+        let says = |part: &Part| part.state != State::Changed;
         self.counted
             && parts.len() >= FEWEST_PARTS
             && (parts.iter().any(says)
@@ -313,15 +313,15 @@ impl Page {
             () if self.maps() => return None,
             () if !self.counted => "The map comes once the lines are counted.",
             () if parts == 0 => return Some(format!("No map: {}.", self.no_code()).into()),
-            () if parts < FEWEST_PARTS => "No map: all of the change's code is in one part.",
+            () if parts < FEWEST_PARTS => "All of its code is in one part: no map to show.",
             () if self.model.told.is_none() => {
-                "No part of the change is new or gone. Whether an import between its parts is, which a map would show, is known once every file is read."
+                "The map, if there's one, comes once every file is read."
             }
             () if self.model.told.as_ref().is_some_and(|told| !told.linked) => {
-                "No map: no part of the change is new or gone, and which part imports which isn't known here."
+                "Every part of the code was there before: no map to show."
             }
             () => {
-                "No map: no part of the change is new or gone, and no import between its parts is, so a map would say nothing of it. tab has its size and what could break."
+                "Every part of the code was there before, and none uses another it didn't: no map to show."
             }
         }))
     }
@@ -405,7 +405,7 @@ impl Page {
         let nodes = parts.iter().enumerate().map(|(i, part)| {
             let (lines, _) = self.changed(i);
             Node {
-                label: format!("{} {} {lines}", sign(part.state).0, called(part)),
+                label: format!("{} {} {lines}", sign(part.state).0, part.name),
                 shape: Shape::Rect,
                 group: None,
                 role: match part.state {
@@ -476,6 +476,7 @@ impl Page {
         let told = self.model.told.as_ref();
         let imports = match told {
             Some(told) if !told.linked => "which import which isn't known",
+            Some(told) if told.arrows.is_empty() => "",
             _ => "A ──▶ B: A imports B",
         };
         let removed = told.is_some_and(|told| told.arrows.iter().any(|a| a.link == Link::Removed));
@@ -486,12 +487,15 @@ impl Page {
         };
         let legend = |imports: &str, removed: bool| {
             let removed = if removed { "┄ import removed" } else { "" };
-            let arrows: Vec<&str> = [imports, removed]
+            let mut arrows: Vec<&str> = [imports, removed]
                 .into_iter()
                 .filter(|of| !of.is_empty())
                 .collect();
+            if !arrows.is_empty() {
+                arrows.push("  ");
+            }
             let arrows = arrows.join("  ");
-            format!("{arrows}    + new  ~ changed  - removed{pieces}")
+            format!("{arrows}+ new  ~ changed  - removed{pieces}")
         };
         // Where there's no room for all of it, what a dotted arrow is goes
         // first: what an arrow is, the map can't be read without.
@@ -529,27 +533,8 @@ impl Page {
 
     /// The rows of the map, drawn as `drawing`.
     fn lines(&self, drawing: &Drawing) -> Vec<Row> {
-        (drawing.lines.iter().enumerate())
-            .map(|(y, line)| {
-                let spans = line.iter().map(|span| (span.text.clone(), span.style));
-                let mut pieces = row(
-                    INDENT,
-                    spans
-                        .map(|(text, style)| {
-                            let (role, bold) = match (style.part, style.role) {
-                                (Of::Text | Of::Border, Change::New) => (Role::Added, false),
-                                (Of::Text | Of::Border, Change::Removed) => (Role::Removed, false),
-                                (Of::Text, _) => (Role::Plain, false),
-                                (Of::Edge | Of::EdgeLabel, LIT) => (Role::Plain, true),
-                                _ => (Role::Dim, false),
-                            };
-                            Piece {
-                                bold,
-                                ..piece(text, role)
-                            }
-                        })
-                        .collect(),
-                );
+        (drawn_rows(drawing).into_iter().enumerate())
+            .map(|(y, mut pieces)| {
                 for (part, at) in self.model.parts.iter().zip(&drawing.boxes) {
                     if !(at.y..at.y + at.height).contains(&y) || !self.pieced() {
                         continue;
@@ -582,10 +567,9 @@ impl Page {
         most.unwrap_or(0).max(1)
     }
 
-    /// What's said under the map of part `i`, in `width` columns: its
-    /// folder where an agent named it, what else changes of it and how much
-    /// of it agents read, what an agent says the change does there, what it
-    /// imports and what imports it, and what `enter` does.
+    /// What's said under the map of part `i`, in `width` columns: what else
+    /// changes of it and how much of it agents read, what it imports and
+    /// what imports it, and what `enter` does.
     fn under(&self, i: usize, width: usize) -> Vec<Row> {
         let part = &self.model.parts[i];
         let width = width.saturating_sub(INDENT).min(PROSE);
@@ -594,9 +578,8 @@ impl Page {
                 .map(|line| row(INDENT, vec![piece(line, role)]))
                 .collect()
         };
-        let folder = part.words.as_ref().map(|_| part.name.clone());
         let (_, what) = self.changed(i);
-        let facts: Vec<String> = [folder, what, self.board.read(part)]
+        let facts: Vec<String> = [what, self.board.read(part)]
             .into_iter()
             .flatten()
             .collect();
@@ -604,8 +587,6 @@ impl Page {
         if !facts.is_empty() {
             out = lines(&facts.join(" · "), Role::Dim);
         }
-        let does = part.words.as_ref().map(|words| words.does.as_str());
-        out.extend(does.map_or_else(Vec::new, |does| lines(does, Role::Plain)));
         let opens = "enter opens its files";
         let told = self.model.told.as_ref().filter(|told| told.linked);
         let words = match told {
@@ -629,7 +610,7 @@ impl Page {
                     } else {
                         ""
                     };
-                    format!("{}{new}", called(&parts[part]))
+                    format!("{}{new}", parts[part].name)
                 })
                 .collect();
             (!names.is_empty()).then(|| names.join(", "))
@@ -695,14 +676,7 @@ impl Page {
         // Those new or gone are what it's there for.
         let mut order: Vec<usize> = (0..parts.len()).collect();
         order.sort_by_key(|&i| parts[i].state == State::Changed);
-        let folder = |part: &Part| {
-            if part.words.is_some() && width >= WITH_FOLDERS {
-                format!(" {}", part.name)
-            } else {
-                String::new()
-            }
-        };
-        let names = (parts.iter()).map(|part| called(part).width() + folder(part).width());
+        let names = parts.iter().map(|part| part.name.width());
         let names = names.max().unwrap_or(0).min(width / 2);
         let changed: Vec<_> = (0..parts.len()).map(|i| self.changed(i)).collect();
         let long = changed.iter().map(|(lines, _)| lines.len()).max();
@@ -712,18 +686,11 @@ impl Page {
             let part = &parts[i];
             let (sign, role) = sign(part.state);
             let (lines, what) = changed[i].clone();
-            let does = part.words.as_ref().map(|words| words.does.clone());
             let says = self.board.read(part).into_iter().chain(what);
-            let says: Vec<String> = match does {
-                Some(does) => says.chain([does]).collect(),
-                None => says.chain(self.relinked(i)).collect(),
-            };
+            let says: Vec<String> = says.chain(self.relinked(i)).collect();
             let says = fit_right(&says.join(" · "), width.saturating_sub(after));
-            let name = fit_left(called(part), names);
-            let room = names - name.width();
-            let folder = fit_right(&folder(part), room);
-            let mut line = vec![(INDENT, piece(sign, role))];
-            line.extend(row(INDENT + 2, vec![bold(name), piece(folder, Role::Dim)]));
+            let name = fit_left(&part.name, names);
+            let mut line = vec![(INDENT, piece(sign, role)), (INDENT + 2, bold(name))];
             line.extend([
                 (at, piece(lines, Role::Plain)),
                 (after, piece(says, Role::Dim)),
@@ -761,12 +728,33 @@ impl Page {
             .filter_map(|(link, does)| {
                 let names: Vec<&str> = (told.arrows.iter())
                     .filter(|arrow| arrow.from == i && arrow.link == link)
-                    .map(|arrow| called(&parts[arrow.to]))
+                    .map(|arrow| parts[arrow.to].name.as_str())
                     .collect();
                 (!names.is_empty()).then(|| format!("{does} {}", names.join(", ")))
             })
             .collect()
     }
+}
+
+/// The rows of a graph drawn as `drawing`.
+pub(super) fn drawn_rows(drawing: &Drawing) -> Vec<Row> {
+    let pieces = |line: &Line<dffy_graph::Style>| {
+        let spans = line.iter().map(|span| {
+            let (role, bold) = match (span.style.part, span.style.role) {
+                (Of::Text | Of::Border, Change::New) => (Role::Added, false),
+                (Of::Text | Of::Border, Change::Removed) => (Role::Removed, false),
+                (Of::Text, _) => (Role::Plain, false),
+                (Of::Edge | Of::EdgeLabel, LIT) => (Role::Plain, true),
+                _ => (Role::Dim, false),
+            };
+            Piece {
+                bold,
+                ..piece(span.text.clone(), role)
+            }
+        });
+        row(INDENT, spans.collect())
+    };
+    drawing.lines.iter().map(pieces).collect()
 }
 
 /// The most places of a fact that are listed by name under it.
@@ -808,11 +796,6 @@ fn touched(what: Touch, files: usize) -> String {
         Touch::Dependencies => "package manifest or lock file",
     };
     plural(files, kind)
-}
-
-/// What `part` is called: by an agent, or else by its folder.
-fn called(part: &Part) -> &str {
-    (part.words.as_ref()).map_or(&part.name, |words| &words.name)
 }
 
 /// `groups` with dots between them, on as few rows of `width` columns as

@@ -6,13 +6,14 @@
 //! syntax-diffs the files on screen when that view is on. It also makes go
 //! to definition's requests to the navigator helper, the process that holds
 //! the index and builds it, and reads the outlines of the files the change
-//! outline shows. When it has nothing else to do,
-//! the pool compiles the highlight queries of the languages in the list,
+//! outline shows, and tells apart the lines of each change of those a lens
+//! shows. When it has nothing else to do, the pool compiles the highlight queries of the languages in the list,
 //! so a language's first file doesn't wait for its query, then counts
 //! every file's lines for the file tree, then with the outline on reads
 //! the rest of the diff's outlines. Results come back as [`Event`]s.
 
-use std::collections::{HashSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::ops::{ControlFlow, Range};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -21,11 +22,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use dffy_core::annotation::{Annotated, AnnotationSet};
-use dffy_core::bstr::BString;
+use dffy_core::bstr::{BStr, BString};
 use dffy_core::cache::Cache;
 use dffy_core::conflict::Choices;
 use dffy_core::diff::{Emphasis, Options, Text};
-use dffy_core::document::{self, BlockId, Counts, File, Matches, Needle, Prepare, SyntaxSlot};
+use dffy_core::document::{
+    self, BlockId, Counts, File, Lines, Matches, Needle, Prepare, Shows, SyntaxSlot,
+};
 use dffy_core::git::{
     ChangeSet, FileChange, FileDiff, Repo, Revisions, Side, Snapshot, StatStore, Status, Update,
     WhichCheckpoint,
@@ -42,14 +45,20 @@ use super::overview::proof::{Excerpt, Wanted};
 use super::overview::{Facts, Gather, Model, Purpose, Sides, Whole};
 use super::picker::Paths;
 use super::piped::PipedFile;
+use super::skim::{SkimJob, Skimmed};
+use super::tree::Placing;
 use super::uses::{Answer, Ask, Links};
 use super::view;
 use crate::navigator::client::{self, Cancel, Helper, Helpers, Opened, Pushed, Refused};
 use crate::plugin::{self, Program};
 use crate::print;
-use crate::review::groups::Subject;
+use crate::review::groups::findings::Others;
+use crate::review::groups::owners::lines_of;
+pub(crate) use crate::review::groups::sorted::Changed;
+use crate::review::groups::sorted::Sorted;
 use crate::review::groups::summary::Summary;
-use crate::review::groups::{Entry, Groups, Sorted, entries};
+use crate::review::groups::walkthrough::{Found, NamesIn, Walkthrough, Which};
+use crate::review::groups::{Entry, Subject, entries};
 use crate::review::model::{self, Thread};
 
 /// What to bring the file list up to date with.
@@ -309,20 +318,26 @@ pub(crate) enum Job {
     /// The next files of a search for a name's uses, for about 50ms, so
     /// what it finds streams in and other work comes between.
     References(ReferencesJob),
-    /// The definitions the file's changes are of and the names they use. It
-    /// diffs the file itself and lets the diff go, so the ones kept to show
-    /// stay.
+    /// The definitions the file's changes are of and the names they use.
     Outline {
         file: usize,
         version: u64,
         change: FileChange,
+        /// The line diff shown, if it's at hand: the file may be another by
+        /// now. Without, it's diffed here and let go, so the ones kept to
+        /// show stay.
+        diff: Option<Arc<FileDiff>>,
         /// It's for the overview too, which takes more of it.
         sides: Option<Arc<Sides>>,
     },
     /// What the outline's rows say of uses.
     Uses(UsesJob),
-    /// The outline's changes in an agent's groups.
+    /// The outline's changes on a walkthrough's pages.
     Sort(SortJob),
+    /// The lines of each of a file's changes, for a lens.
+    Lens(LensJob),
+    /// The lines of a file that may fold.
+    Skim(SkimJob),
     /// What the overview says of the change.
     Overview(OverviewJob),
     /// What the commits of `revisions` say the change is for, as `id`.
@@ -342,17 +357,26 @@ pub(crate) enum Job {
 pub(crate) enum Within {
     /// None of it: a sheet has only its threads.
     Nothing,
-    /// This diff, read alone as the reading says.
+    /// This diff, as the reading says it's read.
     Diff(Arc<FileDiff>, Option<document::Reading>),
-    /// The diff of this change, read first, and the side it's read alone on.
-    Change(FileChange, Option<Arc<PipedFile>>, Option<document::Side>),
+    /// The diff of this change, read first, and what of it.
+    Change(FileChange, Option<Arc<PipedFile>>, Part),
+}
+
+/// What shows of a file that's still to diff.
+pub(crate) enum Part {
+    All,
+    /// This side, read alone.
+    Side(document::Side),
+    /// These of its changed lines.
+    Some(Shows),
 }
 
 /// A file read for the outline.
 pub(crate) struct Read {
     pub outline: Outline,
     pub mentions: Mentions,
-    /// Its changes, as an agent's groups have them.
+    /// Its changes, as a walkthrough's pages hold them.
     pub entries: Vec<Entry>,
     /// What the overview takes of it, when it's for that too.
     pub facts: Option<Box<Facts>>,
@@ -377,23 +401,113 @@ pub(crate) struct OverviewJob {
     pub subject: Option<Subject>,
     /// The files of the piece shown, if one is.
     pub only: Option<Arc<HashSet<BString>>>,
+    /// What else there is to settle.
+    pub others: Arc<Others>,
 }
 
-/// Sorts the changes of `files` as `groups` has them, as `id`.
+/// Finds the changes of `files` on the pages of `by`, as `id`.
 #[derive(Clone)]
 pub(crate) struct SortJob {
     pub id: u64,
-    pub groups: Arc<Groups>,
+    pub by: Arc<Walkthrough>,
+    pub names: Arc<NamesIn>,
     pub files: Arc<Vec<Changed>>,
+    /// By their place among `files`, those that the pages name something in.
+    pub named: Arc<HashMap<usize, FileChange>>,
+    /// The line diffs of those, where they're at hand.
+    pub diffs: HashMap<usize, Arc<FileDiff>>,
+    pub found: Arc<FoundIn>,
+    /// The diff's new side, for the code that pages name beside the change.
+    pub side: Option<Snapshot>,
 }
 
-/// A file whose changes to sort.
-pub(crate) struct Changed {
-    /// Where the list had it.
+/// What the pages of a walkthrough name in each file, by its path, with the
+/// changes it was found among: each is looked through once as it's read.
+pub(crate) type FoundIn = Mutex<HashMap<BString, (Arc<[Entry]>, Arc<Found>)>>;
+
+impl SortJob {
+    /// Where they are, or the files that aren't what their outlines were read
+    /// from any more, whose lines those say nothing of.
+    fn run(&self, repo: Option<&Repo>, settings: &Settings) -> Result<Placing, Vec<BString>> {
+        let changed = RefCell::new(Vec::new());
+        let mut sorted = Sorted::new(&self.by, &self.files, |k| {
+            let change = self.named.get(&k)?;
+            let file = &self.files[k];
+            let found = || self.found.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((entries, found)) = found().get(&change.path)
+                && Arc::ptr_eq(entries, &file.entries)
+            {
+                return Some(Arc::clone(found));
+            }
+            let diff = self.diffs.get(&k).cloned().or_else(|| {
+                let diff = repo?.file_diff(change.clone(), &settings.options);
+                Some(Arc::new(diff.ok()?))
+            });
+            let outline = file.outline.as_ref().zip(diff.as_ref());
+            if outline.is_some_and(|(outline, diff)| !outline.is_of(diff)) {
+                changed.borrow_mut().push(change.path.clone());
+                return None;
+            }
+            let made = Arc::new(self.by.find(&self.names, file, diff.as_deref()));
+            let kept = (Arc::clone(&file.entries), Arc::clone(&made));
+            found().insert(change.path.clone(), kept);
+            Some(made)
+        });
+        let changed = changed.into_inner();
+        if !changed.is_empty() {
+            return Err(changed);
+        }
+        sorted.find_beside(&self.files, |name| {
+            let Which::Unchanged { lines, anchor } = &name.which else {
+                return None;
+            };
+            let (repo, path) = (repo?, BStr::new(&name.path));
+            let side = repo.side_at(self.side?, path).ok()??;
+            let text = Text::new(repo.load(path, &side).ok()?);
+            Some(anchor.place(&text, lines.start)?.start)
+        });
+        Ok(Placing::new(Arc::clone(&self.files), sorted))
+    }
+}
+
+/// Tells apart the lines of `entries`, all that changes in a file as its
+/// `outline` has it.
+pub(crate) struct LensJob {
     pub file: usize,
+    pub version: u64,
+    pub change: FileChange,
+    /// Its line diff, if that's at hand.
+    pub diff: Option<Arc<FileDiff>>,
+    pub outline: Arc<Outline>,
     pub entries: Arc<[Entry]>,
-    /// What they're of, unless it couldn't be read.
-    pub outline: Option<Arc<Outline>>,
+}
+
+impl LensJob {
+    /// The lines of each of its changes, `None` for the whole file, as
+    /// everything is of a file that can't be diffed. None at all when the
+    /// file isn't what its outline was read from any more.
+    fn run(self, repo: Option<&Repo>, settings: &Settings) -> Done {
+        let read = || {
+            let change = self.change.clone();
+            repo?
+                .file_diff(change, &settings.options)
+                .map(Arc::new)
+                .ok()
+        };
+        let diff = self.diff.clone().or_else(read);
+        Done::Lens {
+            file: self.file,
+            version: self.version,
+            lines: match diff {
+                None => Some(self.entries.iter().map(|_| None).collect()),
+                Some(diff) if self.outline.is_of(&diff) => {
+                    Some(lines_of(&diff, &self.outline, &self.entries))
+                }
+                Some(_) => None,
+            },
+            entries: self.entries,
+        }
+    }
 }
 
 /// Asks `links` what it knows of the uses of the files of `asks`, as `id`.
@@ -575,6 +689,8 @@ enum Of {
     GapSyntax(usize, document::Side),
     Scopes,
     Outline,
+    Lens,
+    Skim,
     /// With the search's id: a running scan for an older search doesn't
     /// hold back one for the new.
     Search(u64),
@@ -618,6 +734,8 @@ impl Job {
             } => (file, version, Of::GapSyntax(*gap, *side)),
             Self::Scopes { file, version, .. } => (file, version, Of::Scopes),
             Self::Outline { file, version, .. } => (file, version, Of::Outline),
+            Self::Lens(job) => (&job.file, &job.version, Of::Lens),
+            Self::Skim(job) => (&job.file, &job.version, Of::Skim),
             Self::Search {
                 file, version, id, ..
             } => (file, version, Of::Search(*id)),
@@ -701,8 +819,25 @@ pub(crate) enum Done {
     },
     /// What the outline's rows say of uses, as ask `id` wanted it.
     Uses { id: u64, answers: Vec<Answer> },
-    /// The outline's changes in the groups, as sort `id` wanted them.
-    Sorted { id: u64, sorted: Sorted },
+    /// The outline's changes on their pages, as sort `id` wanted them and
+    /// [`SortJob::run`] says.
+    Sorted {
+        id: u64,
+        sorted: Result<Box<Placing>, Vec<BString>>,
+    },
+    /// The lines of each of the file's `entries`, as [`LensJob::run`] says.
+    Lens {
+        file: usize,
+        version: u64,
+        entries: Arc<[Entry]>,
+        lines: Option<Arc<[Option<Lines>]>>,
+    },
+    /// What may fold of the file, as [`SkimJob::run`] says.
+    Skim {
+        file: usize,
+        version: u64,
+        skimmed: Option<Skimmed>,
+    },
     /// What the overview says, as ask `id` wanted it.
     Overview { id: u64, model: Box<Model> },
     /// What ask `id` found the change is for.
@@ -808,6 +943,8 @@ impl Done {
             } => (file, version, Of::GapSyntax(gap, side)),
             Self::Scopes { file, version } => (file, version, Of::Scopes),
             Self::Outline { file, version, .. } => (file, version, Of::Outline),
+            Self::Lens { file, version, .. } => (file, version, Of::Lens),
+            Self::Skim { file, version, .. } => (file, version, Of::Skim),
             Self::Search {
                 file, version, id, ..
             } => (file, version, Of::Search(id)),
@@ -963,6 +1100,7 @@ impl Queue {
             file,
             version,
             change,
+            diff: None,
             sides,
         })
     }
@@ -1409,21 +1547,27 @@ pub(crate) fn run_pushing(
             let stop = || live.load(Ordering::Relaxed) != id;
             let find = |diff: &FileDiff, reading: Option<&document::Reading>| {
                 // Read alone, a file shows whole: nothing is hidden.
-                let hidden = reading.map(|_| &[][..]);
+                let hidden = reading.and_then(|r| r.side).map(|_| &[][..]);
                 document::find(diff, hidden, reading, &blocks, &needle, stop)
             };
             let found = match within {
                 Within::Nothing => document::find_blocks(&blocks, &needle, stop),
                 Within::Diff(diff, reading) => find(&diff, reading.as_ref()),
-                Within::Change(change, piped, side) => {
-                    // Which hunks show otherwise is of the diff shown.
-                    let reading = side.map(|side| document::Reading {
-                        side,
-                        opened: Vec::new(),
-                        structural: None,
-                    });
-                    (diff(repo, settings, change, piped, None, false).ok())
-                        .and_then(|read| find(read.diff(), reading.as_ref()))
+                Within::Change(change, piped, part) => {
+                    (diff(repo, settings, change, piped, None, false).ok()).and_then(|read| {
+                        let reading = match part {
+                            Part::All => None,
+                            // Which hunks show otherwise is of the diff shown.
+                            Part::Side(side) => Some(document::Reading {
+                                side: Some(side),
+                                opened: Vec::new(),
+                                folded: Arc::default(),
+                                structural: None,
+                            }),
+                            Part::Some(shows) => read.reading(shows),
+                        };
+                        find(read.diff(), reading.as_ref())
+                    })
                 }
             };
             Done::Search {
@@ -1543,11 +1687,12 @@ pub(crate) fn run_pushing(
             file,
             version,
             change,
+            diff,
             sides,
         } => Done::Outline {
             file,
             version,
-            result: outline(repo, settings, change, sides.as_deref()),
+            result: outline(repo, settings, (change, diff), sides.as_deref()),
         },
         Job::Uses(job) => Done::Uses {
             id: job.id,
@@ -1555,8 +1700,10 @@ pub(crate) fn run_pushing(
         },
         Job::Sort(job) => Done::Sorted {
             id: job.id,
-            sorted: Sorted::new(&job.groups, job.files.iter().flat_map(|f| f.entries.iter())),
+            sorted: job.run(repo, settings).map(Box::new),
         },
+        Job::Lens(job) => job.run(repo, settings),
+        Job::Skim(job) => job.run(repo, &settings.options),
         Job::Overview(job) => {
             let whole = job.whole.as_deref().map(|sides| Whole {
                 sides,
@@ -1564,6 +1711,7 @@ pub(crate) fn run_pushing(
                 places: job.places,
                 subject: job.subject.as_ref(),
                 only: job.only.as_deref(),
+                others: &job.others,
             });
             let said = (job.summary.as_deref(), &job.now[..]);
             let gather = job.gather;
@@ -1593,12 +1741,15 @@ pub(crate) fn run_pushing(
 fn outline(
     repo: Option<&Repo>,
     settings: &Settings,
-    change: FileChange,
+    (change, diff): (FileChange, Option<Arc<FileDiff>>),
     sides: Option<&Sides>,
 ) -> Result<Read, String> {
     let repo = repo.ok_or("there's no repository to read this file from")?;
     let (options, grammars) = (&settings.options, settings.grammars);
-    let mut diff = (repo.file_diff(change, options)).map_err(|e| e.to_string())?;
+    let mut diff = match diff {
+        Some(diff) => Arc::unwrap_or_clone(diff),
+        None => (repo.file_diff(change, options)).map_err(|e| e.to_string())?,
+    };
     repo.identify(&mut diff);
     let Some(sides) = sides else {
         return Read::of(&diff, grammars);
@@ -2147,6 +2298,7 @@ mod tests {
             file: 0,
             version: 0,
             change: diff.change.clone(),
+            diff: None,
             sides: None,
         };
         let shared = Arc::new(Shared::new(Queue {
@@ -2193,6 +2345,7 @@ mod tests {
                 file: 1,
                 version: 0,
                 change: diff.change.clone(),
+                diff: None,
                 sides: None,
             }]),
             counting: VecDeque::from([file(0)]),
@@ -2346,6 +2499,7 @@ mod tests {
                 file: 0,
                 version: 0,
                 change: change.clone(),
+                diff: None,
                 sides: None,
             };
             let Done::Outline { result, .. } = run(job, Some(&repo), &settings) else {
@@ -2402,12 +2556,13 @@ mod tests {
         let read = Arc::clone(read.expect("diffs").diff());
         let side = document::Side::New;
         let reading = document::Reading {
-            side,
+            side: Some(side),
             opened: vec![0],
+            folded: Arc::default(),
             structural: None,
         };
         let shown = Within::Diff(read, Some(reading));
-        let anew = Within::Change(change, None, Some(side));
+        let anew = Within::Change(change, None, Part::Side(side));
         for (within, found) in [(shown, 3), (anew, 2)] {
             let job = Job::Search {
                 file: 0,

@@ -4,23 +4,23 @@ expression: "rows.join(\"\\n\")"
 ---
   HOLD    3 decisions before this can go in                        CI ✓ passed
 
+  WHAT'S THIS
   Sends the shop's parcels with another company: customers pick a delivery
   day, and get a message when the parcel is near.
 
-  Customer data   Cancelling one order deletes all of that customer's parcels
-  Existing users  Everyone with a saved address has to enter it again
-  Database        Nobody can order while the migration runs
+  ! Customer data   Cancelling one order deletes all of that customer's
+                    parcels
+    Existing users  Everyone with a saved address has to enter it again
+    Database        Nobody can order while the migration runs
 
   ▾ 2 no longer apply: their code changed
-  Security        A file with a password written in its code is left out of
-                  the message, then the agent is told to open it
-  Cost            Every look at the basket asks the parcel company for a
-                  price, which costs a cent each time
+    Security        A file with a password written in its code is left out of
+                    the message, then the agent is told to open it
+    Cost            Every look at the basket asks the parcel company for a
+                    price, which costs a cent each time
 
   ▸ what dffy is sure of: 3 facts
 
 
 
-
-   j  the 3 things to decide, one key on each
    l  closes them

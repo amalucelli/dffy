@@ -1,0 +1,52 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "rows.join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄
+  HOLD    2 decisions before this can go in                                      CI ✓ passed · claude read all of it
+▀▀▀▀▀▀▀▀
+
+  WHAT'S THIS
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+▸ ! Existing users: Everyone with a saved     │   Existing users: Everyone with a saved address has to enter it
+    address has to enter it again             │   again
+                                              │
+    Database: Nobody can order while the      │   found in both readings
+    migration runs                            │   Its code changed since claude read it.
+                                              │   also raised as:
+  SURE                                        │   Data: Saved addresses are lost
+  1 table changed                             │
+  Dependencies  3 files                       │   If it goes in as is, with no way back: people give up at checkout
+  Size          +26,217 -2,339 in 144 files   │   on the first day.
+                                              │
+  NOT KNOWN                                   │   c asks: Can the saved addresses be moved over?
+  whether it works, or is what you asked for  │
+                                              │    a  accept   f  fix it   c  ask the author   esc  map
+                                              │
+                                              │   WHERE IT SHOWS   1 of 3 · n next · N previous
+                                              │   ▾ checkout/address.ts:21
+                                              │     The form asks for the address again.
+                                              │    18 +│ line 18
+                                              │    19 +│ line 19
+                                              │    20 +│ line 20
+                                              │ ▌  21 +│ line 21
+                                              │ ▌  22 +│ line 22
+                                              │    23 +│ line 23
+                                              │    24 +│ line 24
+                                              │    25 +│ line 25
+                                              │   ▸ checkout/address.ts:61
+                                              │   ▸ checkout/address.ts:101
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

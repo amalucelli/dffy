@@ -7,7 +7,6 @@ fn part(name: &str, state: State, added: usize, removed: usize) -> Part {
     Part {
         path: name.into(),
         name: name.to_owned(),
-        words: None,
         state,
         added,
         removed,

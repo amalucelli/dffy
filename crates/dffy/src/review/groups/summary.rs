@@ -1,9 +1,9 @@
 //! What an agent that read a diff says of it: what the change is, in a
-//! sentence or a few, for each part of its overview's map a name and what
-//! the change does there, and what's to decide before it goes in
-//! ([`super::decisions`]). It's asked for in one run ([`request`]), in which
-//! agents read the change themselves ([`place`]), one or several side by
-//! side ([`split`]), whose words are put together ([`merge`], [`order`]).
+//! sentence or a few, what's to decide before it goes in
+//! ([`super::decisions`]), and the pages to read it by ([`pages`]). It's
+//! asked for in one run ([`request`]), in which agents read the change
+//! themselves ([`place`]), one or several side by side ([`split`]), whose
+//! words are put together ([`merge`], [`order`]).
 //!
 //! The words are the agent's: plain text that may hold anything, terminal
 //! escapes included, so whoever draws it escapes it.
@@ -11,11 +11,13 @@
 mod mend;
 mod merge;
 pub(super) mod order;
+pub(super) mod pages;
 mod place;
 pub(super) mod request;
 pub(super) mod split;
 mod telling;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -26,27 +28,25 @@ use dffy_core::diff::Text;
 use dffy_core::document::Side;
 use dffy_core::git::{FileDiff, Repo, Snapshot};
 use dffy_core::outline::Outline;
-use dffy_core::overview;
 
+use self::pages::Paging;
 use self::place::Place;
 pub(super) use self::telling::Telling;
 use super::decisions::raised::{self, Carried, Pinned, Raised, Within};
 use super::decisions::settle::{self, Code};
-use super::decisions::{Decision, Read};
+use super::decisions::{Decision, LeftOut, Read};
 use super::kept::{self, Kept};
 use super::readers::Reader;
-use super::request::Reading;
+use super::sorted::Changed;
 use super::took::Took;
-use super::{Entry, Grouping, Job, State, Subject, What, answer, having};
+use super::{Entry, Grouping, State, Subject, What, answer, having};
 use crate::plugin::json::Value;
 use crate::review;
-use crate::review::model::Comments;
-use crate::review::session::{Effect, plural};
+use crate::review::session::plural;
 
-/// The most that's kept of an answer's words, in characters.
+/// The most that's kept of what an answer says the change is, in
+/// characters.
 const MAX_SUMMARY: usize = 1000;
-const MAX_NAME: usize = 48;
-const MAX_DOES: usize = 200;
 
 /// The most of what was asked for that an agent is sent, in bytes.
 pub(crate) const MAX_ASKED: usize = request::MAX_ASKED_BYTES;
@@ -79,8 +79,6 @@ pub(crate) struct Summary {
     /// What the change is: a sentence or a few on one line. Empty for one
     /// that doesn't say so yet.
     pub text: String,
-    /// By the part's name.
-    parts: HashMap<Option<String>, Words>,
     /// By path, a hash of the file's changes as it was told of them.
     files: HashMap<String, u64>,
     /// What's to decide, most at stake first; `None` for one that wasn't
@@ -133,15 +131,6 @@ fn is_uncounted(said: &str) -> bool {
             ))
 }
 
-/// What an agent says of a part, each on one line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Words {
-    /// A few words to call it by.
-    pub name: String,
-    /// What the change does there, a sentence.
-    pub does: String,
-}
-
 /// A change of the diff as it is now.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Now<'a> {
@@ -167,12 +156,13 @@ impl<'a> Now<'a> {
 /// What an agent was asked to read.
 #[derive(Default)]
 pub(super) struct Described {
-    /// The names of the parts, which the prompt numbers from 1.
-    pub parts: Vec<Option<String>>,
     /// As [`Summary`] has them.
     pub files: HashMap<String, u64>,
     pub to_read: Vec<String>,
     pub left_out: Vec<String>,
+    /// The files that no agent is to read, by path, those that may hold
+    /// secrets too.
+    pub withheld: HashMap<String, LeftOut>,
     /// The changed lines of the files given to the readers.
     pub lines: usize,
     /// By reader, the files it's given, by path, and those of them that its
@@ -189,6 +179,10 @@ pub(super) struct Described {
     pub sides: Option<(Repo, [Snapshot; 2])>,
     /// Where it's read.
     pub place: Option<Place>,
+    /// With what its readers were asked for pages too, if they were.
+    pub paging: Option<Paging>,
+    /// What was asked for and what the authors say, as a prompt has it.
+    pub about: String,
 }
 
 impl Described {
@@ -292,6 +286,8 @@ pub(super) struct Held {
     files: Vec<FileDiff>,
     /// By path, each of its definitions that change.
     changes: HashMap<BString, Vec<Changing>>,
+    /// What changes in each, those without a diff too.
+    listed: Vec<Changed>,
 }
 
 /// A definition that changes.
@@ -303,39 +299,76 @@ struct Changing {
 }
 
 impl Held {
-    /// Of `files`, each with its outline and what changes in it.
-    pub(super) fn new(files: impl Iterator<Item = (FileDiff, Outline, Vec<Entry>)>) -> Self {
+    /// Of `files`, each with its outline and what changes in it, and its
+    /// diff where that's held.
+    pub(super) fn new(
+        files: impl Iterator<Item = (Option<FileDiff>, Outline, Vec<Entry>)>,
+    ) -> Self {
         let mut out = Self::default();
         for (diff, outline, entries) in files {
-            let changes = entries.into_iter().filter_map(|entry| match entry.what {
-                What::Item(item) => {
-                    let place = &outline.items[item].place;
-                    Some(Changing {
-                        id: entry.id,
-                        side: place.side,
-                        lines: place.lines.clone(),
-                    })
-                }
-                What::Outside | What::File => None,
+            if let Some(diff) = diff {
+                let changes = entries.iter().filter_map(|entry| match entry.what {
+                    What::Item(item) => {
+                        let place = &outline.items[item].place;
+                        Some(Changing {
+                            id: entry.id.clone(),
+                            side: place.side,
+                            lines: place.lines.clone(),
+                        })
+                    }
+                    What::Outside | What::File => None,
+                });
+                (out.changes).insert(diff.change.path.clone(), changes.collect());
+                out.files.push(diff);
+            }
+            out.listed.push(Changed {
+                file: out.listed.len(),
+                entries: entries.into(),
+                outline: Some(Arc::new(outline)),
             });
-            (out.changes).insert(diff.change.path.clone(), changes.collect());
-            out.files.push(diff);
         }
         out
     }
 
+    /// The diffs, by path.
+    fn diffs(&self) -> HashMap<BString, Cow<'_, FileDiff>> {
+        let files = self.files.iter();
+        files
+            .map(|diff| (diff.change.path.clone(), Cow::Borrowed(diff)))
+            .collect()
+    }
+
+    /// What each renamed file was called, and is.
+    fn renamed(&self) -> HashMap<String, String> {
+        let files = self.files.iter().map(|diff| &diff.change);
+        let renamed = files.filter(|change| change.old_path() != change.path);
+        renamed
+            .map(|change| (change.old_path().to_string(), change.path.to_string()))
+            .collect()
+    }
+
     /// The file at `path` on `side`, of those that change.
     fn text(&self, path: &str, side: Side) -> Option<&Text> {
-        let diff = having(&self.files, path, side)?;
+        let diff = self.diff(path, side)?;
         Some(match side {
             Side::Old => &diff.old,
             Side::New => &diff.new,
         })
     }
 
+    /// What changes in each file, by path.
+    pub(super) fn hashes(&self) -> HashMap<String, u64> {
+        hashes(self.listed.iter().flat_map(|file| file.entries.iter()))
+    }
+
+    /// The diff of the file at `path` on `side`.
+    pub(super) fn diff(&self, path: &str, side: Side) -> Option<&FileDiff> {
+        having(&self.files, path, side)
+    }
+
     /// The path that an agent means by `path`, which may be where the file
     /// is in its copy.
-    fn named<'a>(&'a self, path: &'a str) -> &'a str {
+    pub(super) fn named<'a>(&'a self, path: &'a str) -> &'a str {
         let path = path.strip_prefix("./").unwrap_or(path);
         let paths = || {
             let files = self.files.iter().map(|diff| &diff.change);
@@ -355,8 +388,8 @@ impl Held {
     /// What changes around `lines` of the file at `path` on `side`, 0-based:
     /// the innermost definition that any of them is in, or else the file,
     /// when they're shown with its changes.
-    fn within(&self, path: &str, side: Side, lines: &Range<usize>) -> Option<Within> {
-        let diff = having(&self.files, path, side)?;
+    pub(super) fn within(&self, path: &str, side: Side, lines: &Range<usize>) -> Option<Within> {
+        let diff = self.diff(path, side)?;
         let path = diff.change.path.to_str_lossy().into_owned();
         let meets = |of: &Range<usize>| of.start < lines.end && lines.start < of.end;
         let changes = self.changes.get(&diff.change.path).into_iter().flatten();
@@ -400,21 +433,9 @@ impl Subject {
 }
 
 impl Grouping {
-    /// Starts run `id` to have an agent read `subject`, the diff shown,
-    /// whose review `comments` describe; what's to be said when one runs
-    /// already. What the checks say and what was asked for are
-    /// [`Reading::with`]'s.
-    pub(crate) fn summarize(
-        &mut self,
-        id: u64,
-        subject: Subject,
-        comments: Option<&Comments>,
-    ) -> Result<Reading, Vec<Effect>> {
-        self.begin(Job::Summary, id, subject, comments)
-    }
-
-    /// [`Grouping::show`] with what [`Subject::kept_summary`] said. What an
-    /// agent says as it reads is newer.
+    /// The diff shown is `subject`, whose summary is `kept`, as
+    /// [`Subject::kept_summary`] said. What an agent says as it reads is
+    /// newer.
     pub(crate) fn show_summary(&mut self, subject: Subject, kept: Option<Summary>) {
         self.turn_to(subject);
         if !self.is_reading() || self.summary.result.is_none() {
@@ -423,25 +444,18 @@ impl Grouping {
     }
 
     /// Whether an agent reads the diff shown.
-    pub(super) fn is_reading(&self) -> bool {
-        let run = self.run.as_ref().filter(|run| run.job == Job::Summary);
-        run.is_some_and(|run| self.shows(&run.subject))
+    pub(crate) fn is_reading(&self) -> bool {
+        (self.run.as_ref()).is_some_and(|run| self.shows(&run.subject))
     }
 
     /// Whether an agent reads `subject`, shown or not.
     pub(crate) fn reads(&self, subject: &Subject) -> bool {
-        let run = self.run.as_ref().filter(|run| run.job == Job::Summary);
-        run.is_some_and(|run| run.subject == *subject)
+        (self.run.as_ref()).is_some_and(|run| run.subject == *subject)
     }
 
-    /// What the run that's going makes.
-    pub(crate) fn job(&self) -> Option<Job> {
-        self.run.as_ref().map(|run| run.job)
-    }
-
-    /// Where the summary stands, as [`Grouping::state`] does of the groups.
-    pub(crate) fn summary_state(&self) -> State<'_, Summary> {
-        self.summary.state(self.asking(Job::Summary))
+    /// Where the summary stands.
+    pub(crate) fn summary_state(&self) -> State<'_> {
+        self.summary.state(self.asking())
     }
 
     /// The summary of the diff shown, whatever a run is doing.
@@ -599,10 +613,9 @@ impl Summary {
         &self.gaps
     }
 
-    /// What it says of `part`, of the diff as it is now. A part that wasn't
-    /// there when it was written has no words.
-    pub(crate) fn part(&self, part: &overview::Part) -> Option<&Words> {
-        self.parts.get(&part.name)
+    /// How many decisions it raised that can't be shown.
+    pub(super) fn lost(&self) -> usize {
+        self.lost
     }
 }
 
@@ -614,7 +627,7 @@ fn unread(to_read: &[String], opened: Option<&[String]>) -> Option<Arc<Vec<Strin
 }
 
 /// By path, a hash of the changes of each file that `entries` are of.
-fn hashes<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> HashMap<String, u64> {
+pub(super) fn hashes<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> HashMap<String, u64> {
     (entries.into_iter())
         .map(|entry| (entry.path.to_str_lossy().into_owned(), entry.file))
         .collect()
@@ -630,13 +643,6 @@ impl Kept for Summary {
     const FILE: &str = "dffy/summaries.json";
 
     fn fields(&self) -> Vec<(&'static str, Value)> {
-        let parts = self.parts.iter().map(|(part, words)| {
-            kept::object(vec![
-                ("part", part.as_deref().map_or(Value::Null, kept::string)),
-                ("name", kept::string(&words.name)),
-                ("does", kept::string(&words.does)),
-            ])
-        });
         let files = self.files.iter().map(|(path, hash)| {
             kept::object(vec![
                 ("path", kept::string(path)),
@@ -650,7 +656,6 @@ impl Kept for Summary {
         let mut fields = kept::answered(&self.agent, self.mark.as_deref(), &self.at, &self.dropped);
         fields.extend([
             ("summary", kept::string(&self.text)),
-            ("parts", Value::Array(parts.collect())),
             ("files", Value::Array(files.collect())),
         ]);
         let raised = |of: &[Raised]| Value::Array(of.iter().map(Raised::value).collect());
@@ -687,13 +692,6 @@ impl Kept for Summary {
     }
 
     fn decode(value: &Value) -> Option<Self> {
-        let parts = kept::list(value, "parts", |part| {
-            let words = Words {
-                name: kept::text(part, "name")?,
-                does: kept::text(part, "does")?,
-            };
-            Some((kept::text(part, "part"), words))
-        })?;
         let files = kept::list(value, "files", |file| {
             Some((kept::text(file, "path")?, kept::read_hash(file)?))
         })?;
@@ -719,7 +717,6 @@ impl Kept for Summary {
             partial: value.get("partial") == Some(&Value::Bool(true)),
             reads: value.get("reads").and_then(Value::as_usize),
             text: kept::text(value, "summary")?,
-            parts: parts.into_iter().collect(),
             files: files.into_iter().collect(),
             // One that wasn't asked for decisions has none of these.
             decisions: kept::list(value, "decisions", Raised::decode),

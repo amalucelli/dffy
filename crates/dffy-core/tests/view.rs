@@ -15,10 +15,10 @@ use std::sync::{Arc, LazyLock};
 
 use dffy_core::diff::{Options, Whitespace};
 use dffy_core::document::{
-    self, Content, Document, File, Match, Missing, Needle, Piped, Pos, Segment, Settle, Side,
-    Source, find,
+    self, Content, Document, File, Lines, Match, Missing, Needle, Piped, Place, Pos, Segment,
+    Settle, Side, Source, find,
 };
-use dffy_core::git::{FileChange, Repo, Status};
+use dffy_core::git::{ChangeSet, FileChange, Repo, Revisions, Status};
 use dffy_core::highlight::Registry;
 use dffy_core::patch::{self, Builder, Item, Parser};
 use dffy_core::view::{Arrangement, FileStatus, HunkHeader, LineState, Row};
@@ -208,7 +208,7 @@ fn rows<P>(
                         .chain(new)
                         .map(|i| lines.line(i).state)
                         .collect(),
-                    Row::Header | Row::Marker | Row::Hidden { .. } => Vec::new(),
+                    Row::Header | Row::Marker | Row::Hidden { .. } | Row::Fold { .. } => Vec::new(),
                 };
                 (row, states)
             }
@@ -558,6 +558,61 @@ index 0000000..133ab09
 @@ -0,0 +1 @@
 +a brand new file
 "#;
+
+/// Places stay with their files in a refreshed list: a file gone from it
+/// takes its places with it, one that comes back has none, and without any
+/// left the whole diff shows.
+#[test]
+fn places_stay_with_their_files_over_a_refresh() {
+    let dir = fixture();
+    let d = dir.path();
+    let repo = Repo::discover(d).expect("repo");
+    let revisions = Revisions::default();
+    let spec = repo.resolve_revisions(&revisions).expect("resolves");
+    let mut set = ChangeSet::new(repo.clone(), spec, revisions, &[], false);
+    write(d, "long.c", &long(false));
+    write(d, "moved.c", MOVED_OLD);
+    write(d, "a.c", "int a;\nint b;\n");
+    set.enumerate(|_| ControlFlow::Continue(()))
+        .expect("enumerates");
+    let mut doc = Document::default();
+    for change in set.files() {
+        doc.push(change, Source::Repo);
+    }
+    let place = |doc: &Document<()>, path: &str, lines: Option<Lines>| Place {
+        file: entry(doc, path),
+        lines,
+    };
+    let second = Lines::new(None, Some(59..60));
+    let places = vec![
+        place(&doc, "moved.c", None),
+        place(&doc, "long.c", Some(second.clone())),
+        place(&doc, "a.c", None),
+    ];
+    doc.set_places(places, unified);
+    let refresh = |doc: &mut Document<()>, set: &mut ChangeSet| {
+        let update = set.rescan().expect("rescans").expect("something changed");
+        let _ = doc.replace(&update);
+        assert!(doc.normalize(unified));
+    };
+    write(d, "moved.c", MOVED_NEW);
+    refresh(&mut doc, &mut set);
+    let kept = [
+        place(&doc, "long.c", Some(second)),
+        place(&doc, "a.c", None),
+    ];
+    assert_eq!(doc.places(), kept);
+    write(d, "moved.c", MOVED_OLD);
+    write(d, "long.c", &long(true));
+    std::fs::remove_file(d.join("a.c")).expect("removes");
+    refresh(&mut doc, &mut set);
+    assert_eq!(doc.files().len(), 1);
+    assert_eq!(doc.places(), []);
+    let loaded = prepared(&repo, &doc, 0);
+    let counts = loaded.counts();
+    let _ = doc.load(0, Ok(loaded));
+    assert_eq!(doc.shown_counts(0), Some(counts));
+}
 
 /// `PATCH` read the way a pager host reads a pipe: line by line through
 /// the parser into the builder's items, each one an entry.

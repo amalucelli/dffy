@@ -15,6 +15,7 @@ expression: screen(&mut phone)
 │                                                │
 │ Diff                                           │
 │ d    [ ] Syntax diff                           │
+│ 3    What shows ‹ everything ›                 │
 │ r    [ ] Rendered view                         │
 │ I    [ ] Ignore whitespace                     │
 │                                                │
@@ -25,7 +26,6 @@ expression: screen(&mut phone)
 │ #    [x] Line numbers                          │
 │ @    [x] Hunk headers                          │
 │ ~    Theme ‹ default ›                         │
-│                                                │
 │                                                │
 │                                                │
 │                                                │

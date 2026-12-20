@@ -23,8 +23,8 @@
   "result": {"text":"It's fine.","read":[],"took":{"ms":130000,"first_ms":38000,"turns":20,"sent_tokens":412000,"wrote_tokens":9100,"usd":0.84}},
   "error": {"code":1,"message":"claude failed: API Error: 529 Overloaded","data":{"took":{"ms":21000,"turns":2,"sent_tokens":0,"wrote_tokens":0,"usd":0.0}}}
 },
-"groups": {
-  "result": {"text":"Here are the groups:\n\n```json\n{\"groups\":[{\"title\":\"Checked sums\",\"risk\":\"high\",\"reason\":\"Every total goes through it.\",\"explanation\":\"Sums no longer wrap.\",\"items\":[1]}],\"problems\":[{\"path\":\"src/sum.rs\",\"side\":\"new\",\"line\":2,\"text\":\"It panics on overflow.\\n```suggestion\\nx.wrapping_add(y)\\n```\"}]}\n```","read":[]}
+"fenced": {
+  "result": {"text":"Here are the pages:\n\n```json\n{\"what\":\"Sums no longer wrap.\",\"pages\":[{\"of\":[1],\"title\":\"Checked sums\",\"line\":\"Every total goes through it.\",\"text\":\"It panics on overflow.\\n```suggestion\\nx.wrapping_add(y)\\n```\"}]}\n```","read":[]}
 },
 "summary": {
   "result": {"text":"```json\n{\"summary\":\"Adding two large numbers now says when they don't fit. A checked sum replaces the old one.\",\"parts\":[{\"part\":1,\"name\":\"Checked sums\",\"does\":\"Says when a sum doesn't fit.\"}],\"means\":[{\"place\":1,\"text\":\"Callers say what to do with a sum that doesn't fit.\"}],\"verdict\":\"fix_first\",\"why\":\"Twice a large number still comes to nothing.\",\"good\":[\"Nothing calls the old sum any more.\"],\"fix\":[{\"path\":\"src/sum.rs\",\"side\":\"new\",\"line\":9,\"text\":\"Twice a number that's too large is nothing, and nobody is told.\"}],\"decide\":[{\"text\":\"Should a sum that doesn't fit be an error?\",\"path\":\"src/sum.rs\",\"side\":\"new\",\"line\":4}]}\n```","read":[]}

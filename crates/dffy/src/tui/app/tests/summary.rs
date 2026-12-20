@@ -5,9 +5,13 @@ use super::support::*;
 use crate::plugin::agent::{Agent, Answer, Request, Said};
 use crate::plugin::review::CheckState;
 
-const QUESTION: &str = "enter: sends the change's 6 files twice to an agent, in a few minutes";
+const QUESTION: &str = "send 6 files twice to an agent · a few minutes";
 
-const ANSWER: &str = r#"{"summary":"Flags take a number now, so that a start can count them. A new module starts things.","decisions":[],"parts":[{"part":1,"name":"Command line","does":"Reads its flags as numbers."},{"part":2,"name":"Starting up","does":"Turns things on."}]}"#;
+const ANSWER: &str = r#"{"summary":"Flags take a number now, so that a start can count them. A new module starts things.","decisions":[]}
+{"what":"Flags take a number now, so that a start can count them."}
+{"page":{"title":"Starting up","line":"it turns things on","text":"Starting was two steps.","changes":[{"path":"src/fresh/"}]}}
+{"page":{"title":"Command line","line":"flags are numbers","text":"It reads its flags as numbers.","changes":[{"path":"src/flags.rs"},{"path":"src/main.rs"}]}}
+{"done":true}"#;
 
 impl Fixture {
     /// The runs asked for, as their id and prompt.
@@ -30,11 +34,12 @@ impl Fixture {
     pub(super) fn ask(&mut self) -> u64 {
         self.keys("R");
         let status = self.status();
-        assert!(status.contains("enter: "), "{status}");
+        assert!(status.contains("enter sends · esc: no"), "{status}");
         assert_eq!(self.asks(), [], "nothing's sent before the answer");
         self.press(Key::Enter);
         let [(id, one), (other, two)] = self.asks().try_into().expect("two reads");
-        assert_eq!((other, one), (twin(id), two), "the same files");
+        assert_eq!(other, twin(id));
+        assert!(one.starts_with(&two), "the same files, and the pages after");
         id
     }
 
@@ -84,7 +89,7 @@ pub(super) fn twin(id: u64) -> u64 {
     id + (1 << 32)
 }
 
-fn claude() -> Agent {
+pub(super) fn claude() -> Agent {
     Agent {
         name: "claude".to_owned(),
         default: true,
@@ -105,14 +110,28 @@ fn the_key_has_an_agent_read_the_change() {
     assert!(f.app.overview_shown());
     f.press(Key::Enter);
     let [(id, _), _] = f.asks().try_into().expect("two reads");
-    assert!(f.says().contains(" asking…"), "{}", f.says());
+    let says = f.says();
+    assert!(says.contains("an agent is reading it ·"), "{says}");
     f.said(id, Said::Asking(claude()));
     f.said(id, Said::Progress("thinking…".to_owned()));
+    // It's said once, where the answer comes, a row under the rest.
     let says = f.says();
-    assert!(says.contains("READING  "), "{says}");
-    assert!(says.contains("asking claude… thinking…"), "{says}");
+    let rows: Vec<&str> = says.lines().map(str::trim).collect();
+    assert!(rows.contains(&"READING    thinking…"), "{says}");
+    let at = rows
+        .iter()
+        .position(|row| row.contains("claude is reading"));
+    let at = at.unwrap_or_else(|| panic!("{says}"));
+    let going = "claude is reading it · decisions first, then the parts · 0s";
+    assert!(
+        rows[at].contains(going) && rows[at - 1].is_empty(),
+        "{says}"
+    );
+    let said = f.screen().matches("claude is reading").count();
+    assert_eq!(said, 1, "{}", f.screen());
     let status = f.status();
     assert!(status.contains("x stops it"), "{status}");
+    assert!(!status.contains("has it explained"), "{status}");
     f.keys("R");
     let status = f.status();
     assert!(status.contains("still reading: asking claude…"), "{status}");
@@ -125,7 +144,8 @@ fn the_key_has_an_agent_read_the_change() {
     f.answered(id, ANSWER);
     let shown = f.screen();
     for text in [
-        "▸ Flags take a number now, so that a start can count them.",
+        "Flags take a number now, so that a start can count them.",
+        "by claude",
         "Nothing left to decide",
         "Starting up",
     ] {
@@ -145,35 +165,79 @@ fn the_key_has_an_agent_read_the_change() {
     }
 }
 
-/// The key that sorts the outline does it too, and so does `enter` on a
-/// headline that says the change isn't read, until it is: that `enter`,
-/// held down or not, isn't the question's answer.
+/// While an agent reads the change, the row that says so is selected, where
+/// the answer comes, with the map beside it, and then the first part is:
+/// unless the user went somewhere else since.
+#[test]
+fn the_selection_waits_where_the_answer_comes() {
+    for (before, meanwhile) in [("", ""), ("jj", ""), ("", "jj")] {
+        let mut f = Fixture::new();
+        f.keys(":");
+        f.keys(before);
+        let id = f.ask();
+        f.said(id, Said::Asking(claude()));
+        let shown = f.screen();
+        for text in ["▸ IN PARTS  claude is reading it", " MAP "] {
+            assert!(shown.contains(text), "{before}: {text}:\n{shown}");
+        }
+        f.keys(meanwhile);
+        f.answered(id, ANSWER);
+        let first = f.screen().contains("▸ 1 Starting up");
+        assert_eq!(first, meanwhile.is_empty(), "{}", f.screen());
+    }
+}
+
+/// `enter` does it too on the row that says the key, which is selected as the
+/// page opens: that `enter`, held down, isn't the question's answer. Pressed
+/// again soon after, it is, once it's known not to be held down.
 #[test]
 fn enter_has_a_change_read_that_isnt() {
     let mut f = Fixture::new();
-    f.keys(":`");
-    assert!(f.status().contains(QUESTION), "{}", f.status());
-    f.press(Key::Esc);
+    f.keys(":");
     let says = f.says();
-    assert!(
-        says.contains("NOT READ YET     R  has an agent read it"),
-        "{says}"
-    );
+    assert!(says.contains("R  has an agent explain it"), "{says}");
     f.press(Key::Enter);
     for _ in 0..3 {
         assert!(f.status().contains(QUESTION), "{}", f.status());
         f.press(Key::Enter);
         assert_eq!(f.asks(), []);
     }
-    let last = f.app.entered.as_mut().expect("pressed");
-    *last -= Duration::from_secs(2);
+    f.app.enters.age(Duration::from_millis(300));
     f.press(Key::Enter);
+    assert_eq!(f.asks(), [], "it may be the first that it repeats");
+    let at = f.app.enters.deadline().expect("a wait");
+    assert!(f.app.deadline().is_some_and(|first| first <= at));
+    f.app.enters.age(Duration::from_millis(200));
+    f.app.event(Event::Tick);
+    f.settle();
     let [(id, _), _] = f.asks().try_into().expect("two reads");
     f.press(Key::Enter);
     assert!(f.app.confirm.is_none(), "{}", f.status());
     f.answered(id, ANSWER);
     f.press(Key::Enter);
     assert!(f.app.confirm.is_none(), "{}", f.status());
+}
+
+/// A press answers a question only when that was on screen: one that opened
+/// it, however long after the last `enter`, never does by itself later, nor
+/// does one typed before it showed.
+#[test]
+fn a_press_never_answers_the_question_it_opened() {
+    let mut f = Fixture::new();
+    f.keys(":");
+    // Half a second after an `enter`, so that it may be that one held down.
+    f.app.enters.press();
+    f.app.enters.age(Duration::from_millis(500));
+    press(&mut f.app, Key::Enter);
+    f.settle();
+    f.app.enters.age(Duration::from_millis(300));
+    f.app.event(Event::Tick);
+    f.settle();
+    assert!(f.status().contains(QUESTION), "{}", f.status());
+    assert_eq!(f.asks(), [], "nothing runs");
+    f.app.enters.age(Duration::from_secs(2));
+    f.press(Key::Enter);
+    assert_eq!(f.asks().len(), 2, "answered once it shows");
 }
 
 /// What the first read of the change says.
@@ -221,20 +285,20 @@ fn a_decision_says_which_reads_raised_it() {
         };
         f.keys("j");
         let disagree = [
-            "the reads disagree",
+            "the two readings disagree",
             "one says: Starting anew forgets what was there",
             "the other: Starting anew keeps what was there",
         ];
         shown(&mut f, &disagree);
         f.keys("j");
-        shown(&mut f, &["raised by one read"]);
+        shown(&mut f, &["found in one of two readings"]);
         assert!(f.screen().contains("3 decisions before this can go in"));
     }
 }
 
 /// Of uncommitted code in two folders, `core` and `web`, of so many lines
 /// each.
-fn large(lines: [usize; 2]) -> Fixture {
+pub(super) fn large(lines: [usize; 2]) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     git(dir.path(), &["init", "-q", "-b", "main"]);
     std::fs::write(dir.path().join("README.md"), "# demo\n").expect("write");
@@ -258,16 +322,16 @@ fn a_large_change_is_read_in_pieces() {
     let shown = f.screen();
     for text in [
         "2 PIECES",
-        "33,000 lines, too big to review as one · in order, the first first",
+        "33,000 lines, too big to review as one · read them from the first on",
         "1  core  ",
         "2  web  ",
-        "17,000   not read yet",
+        "17,000 lines   not read yet",
     ] {
         assert!(shown.contains(text), "{text}:\n{shown}");
     }
     f.keys("R");
     let status = f.status();
-    let question = "enter: sends piece 1 of 2, 1 file, twice to an agent";
+    let question = "send piece 1 of 2, 1 file, twice to an agent";
     assert!(status.contains(question), "{status}");
     f.press(Key::Enter);
     let [(id, prompt), _] = f.asks().try_into().expect("two reads");
@@ -280,7 +344,7 @@ fn a_large_change_is_read_in_pieces() {
     }
     f.press(Key::Esc);
     let shown = f.screen();
-    for text in ["1  core", "YOUR CALL", "16,000   not read yet"] {
+    for text in ["1  core", "YOUR CALL", "16,000 lines   not read yet"] {
         assert!(shown.contains(text), "{text}:\n{shown}");
     }
     // And again it opens, with what it said.
@@ -292,12 +356,69 @@ fn a_large_change_is_read_in_pieces() {
     );
     // There, `R` asks to read it again, and `esc` goes back out.
     f.keys("jR");
-    assert!(f.status().contains("enter: "), "{}", f.status());
+    assert!(f.status().contains("enter sends"), "{}", f.status());
     for shown in [true, true, false] {
         f.press(Key::Esc);
         assert_eq!(f.app.overview_shown(), shown);
     }
     assert_eq!(f.asks(), []);
+}
+
+/// What's kept of a piece comes for that piece's page alone: not once the
+/// list, or another piece, was turned to, each read on a thread of its own.
+#[test]
+fn what_is_kept_of_a_piece_left_isnt_shown() {
+    let mut f = large([17_000, 16_000]);
+    f.keys(":");
+    let whole = f.app.subject(&f.repo, &[]).expect("a diff");
+    f.press(Key::Enter);
+    let piece = f.app.subject(&f.repo, &[]).expect("a piece");
+    assert!(piece.is_piece() && f.app.grouping.shows(&piece));
+    let late = |f: &Fixture| Event::Kept {
+        diff: f.app.diffs(),
+        kept: Kept::read(&piece, true),
+        subject: piece.clone(),
+        then: Then::Opened,
+    };
+    f.press(Key::Esc);
+    f.app.event(late(&f));
+    assert!(f.app.grouping.shows(&whole));
+    f.keys("j");
+    f.press(Key::Enter);
+    let other = f.app.subject(&f.repo, &[]).expect("a piece");
+    f.app.event(late(&f));
+    assert!(other != piece && f.app.grouping.shows(&other));
+}
+
+/// What was decided of a piece is kept as of that, also when another shows by
+/// the time it's its turn.
+#[test]
+fn what_was_decided_of_a_piece_left_is_kept() {
+    let mut f = large([17_000, 16_000]);
+    let comments = review::local_file(&f.repo).expect("a file");
+    f.app.set_comments(comments.expect("in a repository"));
+    f.keys(":R");
+    f.press(Key::Enter);
+    let [(id, _), _] = f.asks().try_into().expect("two reads");
+    f.said(id, Said::Asking(claude()));
+    let raised = |stake: &str, line: usize| {
+        format!(
+            r#"{{"stake":"{stake}","says":"Of {stake}.","wrong":"It's gone.","needs":"fix","proof":[{{"path":"core/mod.rs","lines":"{line}"}}]}}"#
+        )
+    };
+    let decisions = [raised("API", 3), raised("cost", 900)].join(",");
+    f.answered(
+        id,
+        &format!(r#"{{"summary":"Adds f.","decisions":[{decisions}]}}"#),
+    );
+    f.keys("gf");
+    f.app.enters.age(Duration::from_secs(2));
+    for key in [Key::Enter, Key::Esc, Key::Char('j'), Key::Enter] {
+        press(&mut f.app, key);
+    }
+    f.settle();
+    assert_eq!(f.app.piece_shown(), Some((2, 2)), "{}", f.screen());
+    assert_eq!(f.threads(), 2, "{}", f.screen());
 }
 
 /// Of a diff between two revisions, a new commit leaves what was read of a
@@ -335,8 +456,8 @@ fn a_piece_keeps_its_reading_after_new_commits() {
     }
     let shown = f.screen();
     for text in [
-        "core      17,000   YOUR CALL",
-        "web       16,000   YOUR CALL",
+        "core      17,000 lines   YOUR CALL",
+        "web       16,000 lines   YOUR CALL",
     ] {
         assert!(shown.contains(text), "{text}:\n{shown}");
     }
@@ -351,14 +472,14 @@ fn a_piece_keeps_its_reading_after_new_commits() {
     let shown = f.screen();
     for text in [
         "33,001 lines, too big to review as one · 1 of 2 pieces changed since read",
-        "core      17,000   YOUR CALL",
-        "web       16,001   changed since read",
+        "core      17,000 lines   YOUR CALL",
+        "web       16,001 lines   changed since read",
     ] {
         assert!(shown.contains(text), "{text}:\n{shown}");
     }
     f.keys("R");
     let status = f.status();
-    assert!(status.contains("sends piece 2 of 2"), "{status}");
+    assert!(status.contains("send piece 2 of 2"), "{status}");
 }
 
 /// A piece that gains a file keeps its reading: it shows its decisions,
@@ -389,10 +510,12 @@ fn a_piece_that_gains_a_file_keeps_its_reading() {
     f.press(Key::Enter);
     let [(id, _), _] = f.asks().try_into().expect("two reads");
     f.said(id, Said::Asking(claude()));
-    let answer = r#"{"summary":"Adds functions.","decisions":[{"stake":"API","says":"It breaks.","proof":[{"path":"core/mod.rs","lines":"1"}]}]}"#;
+    let answer = r#"{"summary":"Adds functions.","decisions":[{"stake":"API","says":"It breaks.","proof":[{"path":"core/mod.rs","lines":"1"}]}]}
+{"page":{"title":"The functions","line":"L.","text":"T.","changes":[{"path":"core/mod.rs"}]}}"#;
     f.answered(id, answer);
+    assert!(f.screen().contains("IN 1 PART"), "{}", f.screen());
     f.keys("ja");
-    assert!(f.screen().contains("✓ accepted"), "{}", f.screen());
+    assert!(f.screen().contains("API  ✓ It breaks."), "{}", f.screen());
 
     let d = dir.path();
     std::fs::write(d.join("core/extra.rs"), "pub fn g() {}\n").expect("write");
@@ -403,18 +526,23 @@ fn a_piece_that_gains_a_file_keeps_its_reading() {
         f.keys(":");
         let shown = f.screen();
         assert!(
-            shown.contains("core      17,001   changed since read"),
+            shown.contains("core      17,001 lines   changed since read"),
             "{shown}"
         );
         f.press(Key::Enter);
         let shown = f.screen();
-        for text in ["piece 1 of 2 · core", "Adds functions.", "API  ✓ accepted"] {
+        for text in [
+            "piece 1 of 2 · core",
+            "Adds functions.",
+            "API  ✓ It breaks.",
+            "1 The functions",
+        ] {
             assert!(shown.contains(text), "{text}:\n{shown}");
         }
         f.press(Key::Esc);
         f.keys("R");
         let status = f.status();
-        assert!(status.contains("sends piece 1 of 2, 2 files"), "{status}");
+        assert!(status.contains("send piece 1 of 2, 2 files"), "{status}");
     }
 }
 
@@ -629,13 +757,113 @@ fn another_key_sends_nothing() {
     }
 }
 
-/// With the page left, `` ` `` is the outline's again.
+/// The question is asked again when what it said isn't so once it's answered,
+/// and an `enter` that comes before it's on screen isn't its answer.
 #[test]
-fn the_key_sorts_the_outline_elsewhere() {
+fn a_question_out_of_date_is_asked_again() {
     let mut f = Fixture::new();
-    f.keys("::`");
+    f.keys(":R");
+    f.edit("README.md", FILES[0].1);
+    f.press(Key::Enter);
+    assert!(!f.app.grouping.busy());
     let status = f.status();
-    assert!(status.contains("sort? enter sends"), "{status}");
+    assert!(status.contains("send 5 files"), "{status}");
+    assert_eq!(f.asks(), []);
+
+    let mut f = Fixture::new();
+    f.keys(":");
+    key(&mut f.app, 'R');
+    press(&mut f.app, Key::Enter);
+    f.settle();
+    assert!(!f.app.grouping.busy());
+    f.press(Key::Esc);
+    // Another key before it comes drops it.
+    key(&mut f.app, 'R');
+    let kept = f.work();
+    key(&mut f.app, 'j');
+    for event in kept {
+        f.app.event(event);
+    }
+    let status = f.status();
+    assert!(
+        status.contains("not asked: other input came before the question"),
+        "{status}"
+    );
+    assert!(f.app.confirm.is_none());
+}
+
+/// While the list is on its way the key waits for it, saying so, as the one
+/// shown may be another diff's. Any other key drops that, and one that can't
+/// be had is said.
+#[test]
+fn the_key_waits_for_the_list() {
+    let mut f = Fixture::new();
+    f.keys(":");
+    f.app.enumerating = true;
+    f.keys("R");
+    let status = f.status();
+    let waits = "still listing the changes to read · any other key drops it";
+    assert!(status.contains(waits), "{status}");
+    f.app.event(Event::EnumerationDone(None));
+    f.settle();
+    assert!(f.status().contains(QUESTION), "{}", f.status());
+    f.press(Key::Esc);
+
+    f.app.enumerating = true;
+    f.keys("Rj");
+    assert!(!f.status().contains(waits), "{}", f.status());
+    f.app.event(Event::EnumerationDone(None));
+    f.settle();
+    assert!(f.app.confirm.is_none());
+    let failed = Event::EnumerationDone(Some("no such revision".to_owned()));
+    f.app.event(failed);
+    f.keys("R");
+    assert!(f.status().contains("couldn't be listed"), "{}", f.status());
+    assert!(f.app.confirm.is_none());
+}
+
+/// A run's answer is kept off the thread that draws, which shows it once it
+/// is; until then the run goes on, and nothing stops it.
+#[test]
+fn an_answer_is_taken_on_another_thread() {
+    let mut f = Fixture::new();
+    f.keys(":");
+    let id = f.ask();
+    f.said(id, Said::Asking(claude()));
+    let file = f.dir.path().join(".git/dffy/walkthrough.json");
+    for id in [twin(id), id] {
+        let said = Said::Answered(Ok(Answer {
+            text: ANSWER.to_owned(),
+            suggestion: None,
+        }));
+        f.app.event(Event::Agent { id, said });
+    }
+    assert!(!file.exists());
+    assert!(f.app.grouping.busy());
+    key(&mut f.app, 'x');
+    let status = f.status();
+    assert!(status.contains("keeping claude's answer…"), "{status}");
+    f.settle();
+    assert!(file.exists());
+    assert!(f.screen().contains("IN 2 PARTS"), "{}", f.screen());
+}
+
+/// A suggestion isn't applied for someone else while an agent reads the
+/// change, as it isn't while one answers, and the terminal hears of the work.
+#[test]
+fn an_agent_reading_is_one_running() {
+    use crate::control::viewer::{Command, Inbound, Reply};
+    let mut f = Fixture::new();
+    f.keys(":");
+    let id = f.ask();
+    f.said(id, Said::Asking(claude()));
+    let work = f.app.review_status().and_then(|status| status.message);
+    assert_eq!(work.as_deref(), Some("Asking claude"));
+    let (reply, answer) = Reply::channel();
+    let apply = Command::ApplySuggestion { id: "x".to_owned() };
+    f.app.event(Event::Control(Inbound::Command(apply, reply)));
+    let refused = answer.recv().expect("an answer");
+    assert!(refused.contains("an agent ask is running"), "{refused}");
 }
 
 /// The command panel's row does what the key does, and says so.
@@ -743,8 +971,9 @@ fn a_failed_run_says_why() {
     assert!(f.status().contains("claude failed: overloaded"));
     f.keys("j");
     assert!(!f.status().contains("overloaded"));
-    let says = "claude failed: overloaded · R asks again";
-    assert!(f.says().contains(says), "{}", f.says());
+    for says in ["claude failed: overloaded", "R  has an agent explain it"] {
+        assert!(f.says().contains(says), "{}", f.says());
+    }
 
     let mut f = Fixture::summed();
     let id = f.ask();
@@ -813,14 +1042,16 @@ fn a_summary_says_what_changed_since() {
 fn the_key_asks_again() {
     let mut f = Fixture::summed();
     let id = f.ask();
-    assert!(f.says().contains(" asking…"), "{}", f.says());
-    // Nothing found so far isn't nothing to decide.
-    assert_eq!(press(&mut f.app, Key::Enter), None);
-    f.settle();
+    assert!(f.says().contains("an agent is reading it"), "{}", f.says());
     assert!(f.screen().contains("Flags take a number"), "until then");
-    f.answered(id, r#"{"summary":"Another.","decisions":[],"parts":[]}"#);
+    let page =
+        r#"{"page":{"title":"All of it","line":"L.","text":"T.","changes":[{"path":"src/"}]}}"#;
+    f.answered(
+        id,
+        &format!("{{\"summary\":\"Another.\",\"decisions\":[]}}\n{page}"),
+    );
     assert!(f.says().contains("Another."), "{}", f.says());
-    assert!(!f.screen().contains("Starting up"), "its words go too");
+    assert!(!f.screen().contains("Starting up"), "its pages go too");
 }
 
 /// A summary comes in place of a commit's own words.
@@ -828,10 +1059,7 @@ fn the_key_asks_again() {
 fn a_summary_is_in_place_of_a_commits_message() {
     let mut f = Fixture::of(&["HEAD~6..HEAD"], (120, 50));
     f.keys(":");
-    assert!(
-        f.says()
-            .contains("▸ 6 commits, the last one: feat: tests/api.rs")
-    );
+    assert!(f.says().contains("as its 6 commits say"), "{}", f.says());
     let id = f.ask();
     f.answered(id, ANSWER);
     let shown = f.screen();
@@ -845,11 +1073,8 @@ fn a_summarys_words_are_drawn_as_text() {
     let mut f = Fixture::new();
     f.keys(":");
     let id = f.ask();
-    f.answered(
-        id,
-        r#"{"summary":"\u001b[31mred","parts":[{"part":1,"name":"\u001b[2Jgone","does":"x"}]}"#,
-    );
-    assert!(f.says().contains("▸ ^[[31mred"), "{}", f.says());
+    f.answered(id, r#"{"summary":"\u001b[31mred"}"#);
+    assert!(f.says().contains("^[[31mred"), "{}", f.says());
     assert!(!f.app.screen.text().contains('\u{1b}'));
 }
 
@@ -911,9 +1136,10 @@ fn a_summary_that_cant_be_read_is_said() {
     assert_eq!(f.asks(), []);
 }
 
-/// Without the overview, what's kept for it isn't read.
+/// Without the overview, nothing is said of what's kept for it that can't be
+/// read.
 #[test]
-fn the_outline_alone_reads_no_summary() {
+fn the_outline_alone_says_nothing_of_a_summary() {
     let f = Fixture::summed();
     let file = f.dir.path().join(".git/dffy/summaries.json");
     std::fs::write(&file, "{\"version\":9}").expect("write");
@@ -921,25 +1147,4 @@ fn the_outline_alone_reads_no_summary() {
     f.app.show_outline();
     f.settle();
     assert!(!f.status().contains("summaries.json"), "{}", f.status());
-}
-
-/// The groups' run goes on under the page, whose key says so and that `x`
-/// stops it, and `esc` there goes back.
-#[test]
-fn a_run_of_the_groups_is_not_the_pages() {
-    let mut f = Fixture::new();
-    f.keys("::`");
-    f.press(Key::Enter);
-    let [(id, _)] = f.asks().try_into().expect("one ask");
-    f.said(id, Said::Asking(claude()));
-    f.keys("::");
-    assert!(f.app.overview_shown());
-    f.keys("R");
-    let status = f.status();
-    assert!(
-        status.contains("still sorting: asking claude… · x stops it"),
-        "{status}"
-    );
-    f.press(Key::Esc);
-    assert!(!f.app.overview_shown() && f.app.grouping.busy());
 }

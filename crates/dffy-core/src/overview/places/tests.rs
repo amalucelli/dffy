@@ -401,68 +401,6 @@ fn a_change_of_docs_has_no_places() {
     assert_eq!(Change::new(&[]).shown(), [""; 0]);
 }
 
-/// The digests of the places of a change with one line in each of these: a
-/// definition, a part and a file. The file has that beside the definition
-/// too.
-fn digests(definition: &str, part: &str, file: &str) -> Vec<Option<u64>> {
-    let [one, two] = [user("shared_one"), user("shared_one")];
-    let base = format!("pub fn shared_one(a: u16) {{ {definition} }}\n{file}\n");
-    let fresh = format!("{part}\n{}", lines(300));
-    let (long, edited) = (lines(400), format!("{}{file}\n", lines(400)));
-    let change = Change::new(&[
-        ("base/a.rs", [OLD, &base], [&[], &[]]),
-        ("use/one.rs", ["\n", &one], [&[], &[]]),
-        ("use/two.rs", ["\n", &two], [&[], &[]]),
-        ("fresh/a.rs", ["", &fresh], [&[], &[]]),
-        ("fresh/b.rs", ["", "x\n"], [&[], &[]]),
-        ("edited/a.rs", ["\n", &edited], [&[], &[]]),
-        ("edited/b.rs", ["\n", &long], [&[], &[]]),
-        ("edited/c.rs", ["\n", &long], [&[], &[]]),
-    ]);
-    let (shown, places) = (change.shown(), change.places());
-    let named = [
-        "base/a.rs shared_one: [BuiltWith(2)]",
-        "part fresh: [New]",
-        "edited/a.rs: [Edited]",
-    ];
-    let at = named.map(|name| shown.iter().position(|of| of == name).expect(name));
-    at.map(|at| places[at].digest).to_vec()
-}
-
-/// A place's digest changes with its own code, whatever else does: a
-/// definition's, and the changed lines of a file or a part, whether or not
-/// they're in a definition.
-#[test]
-fn a_digest_is_of_the_places_code() {
-    let was = digests("1;", "// One.", "// One.");
-    assert!(was.iter().all(Option::is_some), "{was:?}");
-    assert_eq!(digests("1;", "// One.", "// One."), was);
-    for (now, want) in [
-        (digests("2;", "// One.", "// One."), [true, false, false]),
-        (digests("1;", "// Two.", "// One."), [false, true, false]),
-        (digests("1;", "// One.", "// Two."), [false, false, true]),
-    ] {
-        let differs: Vec<bool> = now.iter().zip(&was).map(|(now, was)| now != was).collect();
-        assert_eq!(differs, want);
-    }
-}
-
-/// Until all it holds is read, what a place's code is isn't known.
-#[test]
-fn a_place_not_all_read_has_no_digest() {
-    let long = lines(300);
-    let files: [Put; 3] = [
-        ("fresh/a.rs", ["", &long], [&[], &[]]),
-        ("fresh/b.rs", ["", "x\n"], [&[], &[]]),
-        ("use/a.rs", ["\n", &lines(1000)], [&[], &["fresh/a.rs"]]),
-    ];
-    let mut change = Change::new(&files);
-    assert_eq!(change.shown()[0], "part fresh: [ImportedBy(1)]");
-    assert!(change.places()[0].digest.is_some());
-    change.uses.remove("fresh/b.rs".into());
-    assert_eq!(change.places()[0].digest, None);
-}
-
 /// By part, the one with the most that no test reaches first.
 #[test]
 fn what_tests_reach_is_counted_by_part() {

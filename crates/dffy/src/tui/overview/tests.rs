@@ -72,6 +72,7 @@ fn model(files: &[FileDiff], read: bool) -> Model {
         places: true,
         subject: None,
         only: None,
+        others: &Others::default(),
     };
     gather.model(&links, read.then_some(&whole), (None, &[]), None, registry)
 }
@@ -130,14 +131,13 @@ fn a_place_used_two_ways_says_both_at_once() {
     let spot = |reasons| Spot {
         at: At::File("src/a.rs".into()),
         reasons,
-        digest: None,
     };
     let spots = [
         spot(vec![Because::Silent(risk(23)), Because::BuiltWith(3)]),
         spot(vec![Because::Silent(risk(1)), Because::Edited]),
         spot(vec![Because::Edited, Because::BuiltWith(1)]),
     ];
-    let said: Vec<String> = places::places(&spots, &Overview::default(), None)
+    let said: Vec<String> = places::places(&spots, &Overview::default())
         .into_iter()
         .map(|place| place.why)
         .collect();
@@ -247,6 +247,7 @@ fn the_places_wait_for_the_rest_of_the_code() {
             places,
             subject: None,
             only: None,
+            others: &Others::default(),
         };
         let model = gather.model(&links, Some(&whole), (None, &[]), None, crate::grammars());
         model.told.expect("every file's read").places.is_some()
@@ -275,6 +276,7 @@ fn a_file_may_be_read_before_it_is_listed() {
             places: false,
             subject: None,
             only: None,
+            others: &Others::default(),
         };
         let model = gather.model(&links, Some(&whole), (None, &[]), None, crate::grammars());
         model.told.expect("told").edits
@@ -310,6 +312,7 @@ fn files_that_could_not_be_read_are_counted() {
             places: false,
             subject: None,
             only: None,
+            others: &Others::default(),
         };
         let model = gather.model(&links, Some(&whole), (None, &[]), None, crate::grammars());
         model.told.expect("told").unread
@@ -456,12 +459,11 @@ fn files_listed_together_are_named_apart() {
     let same = ["a/b.rs".as_bytes().as_bstr(); 2];
     assert_eq!(file_names(&same), ["a/b.rs", "a/b.rs"]);
     let spot = |path: &str| Spot {
-        at: dffy_core::overview::At::File(path.into()),
-        reasons: vec![dffy_core::overview::Because::Edited],
-        digest: None,
+        at: overview::At::File(path.into()),
+        reasons: vec![overview::Because::Edited],
     };
     let spots = [spot(paths_of[0]), spot(paths_of[1])];
-    let named = places::places(&spots, &Overview::default(), None);
+    let named = places::places(&spots, &Overview::default());
     let named: Vec<&str> = named.iter().map(|place| place.name.as_str()).collect();
     assert_eq!(named, ["tui/overview/places.rs", "src/overview/places.rs"]);
 }

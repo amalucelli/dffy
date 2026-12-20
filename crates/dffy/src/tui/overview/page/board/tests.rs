@@ -4,6 +4,8 @@ use super::*;
 use crate::config::Indicators;
 use crate::tui::overview::page::tests::model;
 use crate::tui::overview::proof::Excerpt;
+use crate::tui::overview::{Paragraph, Purpose};
+use crate::tui::tree::Progress;
 use dffy_core::bstr::BString;
 use dffy_core::diff::{Options, Text, hunks};
 use dffy_core::document::Side;
@@ -60,11 +62,23 @@ UPDATE orders SET parcel_id = legacy_parcel(id);
 CREATE INDEX orders_parcel ON orders (parcel_id);
 ";
 
+const TWO: &str = "fn one() {
+    0;
+}
+
+fn two() {
+    2;
+}
+
+const THREE: u8 = 2;
+";
+
 /// What changes of the file at `path`, all of its lines in one hunk.
 fn diff(path: &BString) -> FileDiff {
     let (old, new) = match path.to_string().as_str() {
         "orders/cancel.go" => (CANCEL.to_owned(), CANCELS.to_owned()),
         "migrations/0042_parcels.sql" => (String::new(), MIGRATION.to_owned()),
+        "two.rs" => (TWO.replace('2', "1"), TWO.to_owned()),
         _ => {
             let lines = (1..=120).map(|n| format!("line {n}\n"));
             (String::new(), lines.collect())
@@ -119,6 +133,7 @@ fn layout() -> Layout {
         hunk_headers: true,
         modified_lines: false,
         read_alone: false,
+        others: false,
     }
 }
 
@@ -135,14 +150,18 @@ fn decision(stake: &str, says: &str, wrong: &str, (path, lines): (&str, Range<us
         works: true,
     };
     Decision {
+        group: Group::Decides,
+        folded: false,
+        leads: "If it goes in as is: ",
         id: stake.to_lowercase(),
         stake: stake.to_owned(),
         says: says.to_owned(),
         yours: Vec::new(),
-        note: None,
+        lasts: false,
         wrong: Some(wrong.to_owned()),
         asks: None,
         made: None,
+        short: String::new(),
         after: Vec::new(),
         doubt: None,
         reads: Vec::new(),
@@ -151,8 +170,11 @@ fn decision(stake: &str, says: &str, wrong: &str, (path, lines): (&str, Range<us
             path: path.into(),
             side: Side::New,
             lines: Some(lines),
+            note: None,
+            was: None,
         }],
         merged: Vec::new(),
+        parts: Vec::new(),
     }
 }
 
@@ -185,15 +207,23 @@ fn decisions() -> Vec<Decision> {
             ("checkout/price.ts", 8..10),
         ),
     ];
-    out[0].note = Some(
-        "It deletes by customer, and only the order that's cancelled should lose its parcel."
-            .to_owned(),
-    );
+    out[0].lasts = true;
+    out[0].places[0].note =
+        Some("Every parcel of the customer is deleted, not only this order's.".to_owned());
     out
 }
 
 fn note(words: &str, role: Role) -> (String, Role) {
     (words.to_owned(), role)
+}
+
+/// What a key does to the change itself.
+fn step(key: &str, says: &str) -> Step {
+    Step {
+        key: key.to_owned(),
+        says: says.to_owned(),
+        down: false,
+    }
 }
 
 fn said(decisions: Vec<Decision>) -> Said {
@@ -204,6 +234,12 @@ fn said(decisions: Vec<Decision>) -> Said {
             loud: Some(Role::Warn),
             key: None,
             says: format!("{} before this can go in", plural(left, "decision")),
+            all: Some(Chip {
+                key: "f".to_owned(),
+                does: "has claude fix them all".to_owned(),
+                short: "fixes all".to_owned(),
+                works: true,
+            }),
             notes: vec![
                 note("CI ✓ passed", Role::Ok),
                 note("claude read all of it", Role::Dim),
@@ -212,20 +248,662 @@ fn said(decisions: Vec<Decision>) -> Said {
         sentence: Some("Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the parcel is near.".to_owned()),
         read: true,
         decisions,
-        next: vec![Step {
-            key: "j".to_owned(),
-            says: match left {
-                1 => "the one thing to decide".to_owned(),
-                left => format!("the {left} things to decide, one key on each"),
+        next: vec![
+            Step {
+                key: "j".to_owned(),
+                says: match left {
+                    1 => "the one thing to decide".to_owned(),
+                    left => format!("the {left} things to decide, one key on each"),
+                },
+                down: true,
             },
-        }],
+            step("f", "have claude fix them all"),
+        ],
         deeper: Some("l".to_owned()),
+        into_part: Some("l".to_owned()),
+        marks: Some("v".to_owned()),
         whole: Some("m".to_owned()),
         moves: (Some("n".to_owned()), Some("N".to_owned())),
         scrolls: Some("J and K".to_owned()),
         back: Some("esc".to_owned()),
         ..Said::default()
     }
+}
+
+/// A walkthrough of that change, every file read.
+fn walk() -> Walk {
+    let part = |title: &str, line: &str, text: &str, changes: &str| walk::Part {
+        named: title.to_owned(),
+        title: title.to_owned(),
+        line: line.to_owned(),
+        text: Paragraph::markdown(text),
+        notes: vec![changes.to_owned()],
+        ..walk::Part::default()
+    };
+    let mut pages = vec![
+        part(
+            "Picking a delivery day",
+            "customers choose when it comes",
+            "At checkout there's now a list of days the parcel company can come. The cheapest one is picked until the customer picks another.",
+            "8 changes in 3 files",
+        ),
+        part(
+            "Handing a parcel over",
+            "each order is sent to the new company",
+            "Once an order is packed, the shop tells the new company to fetch it. If they can't be reached it's tried again every five minutes for a day, and after that someone in the shop is told.",
+            "14 changes in 6 files",
+        ),
+        part(
+            "Cancelling an order",
+            "takes its parcel back",
+            "Cancelling an order tells the company not to fetch it. It isn't finished: every parcel of the customer goes, not only that order's.",
+            "2 changes in 1 file",
+        ),
+        part(
+            "Orders made before",
+            "moved over when it starts",
+            "Orders that are already packed get a parcel of the new company, in one go as the shop starts.",
+            "1 change in 1 file",
+        ),
+        part(
+            "Everything else it touches",
+            "renames and moved files",
+            "Nothing here changes what the shop does.",
+            "41 changes in 41 files",
+        ),
+    ];
+    pages[1]
+        .notes
+        .push("3 changed since claude wrote this".to_owned());
+    pages[1].boxes = vec![
+        ("Packed".to_owned(), 0),
+        ("New company".to_owned(), 3),
+        ("Told again".to_owned(), 5),
+    ];
+    pages[1].arrows = vec![(0, 1), (1, 2), (2, 1)];
+    Walk {
+        what: "The shop sends its parcels with another company. Customers pick the day theirs comes, and get a message when it's near.".to_owned(),
+        by: "by claude".to_owned(),
+        agent: "by claude".to_owned(),
+        progress: None,
+        older: Some(
+            ["some changed since claude wrote this", "some changed since"].map(str::to_owned),
+        ),
+        pages,
+        left: Some(walk::Left {
+            files: [("checkout/price.ts", 312), ("orders/store.go", 40), ("orders/cancel_test.go", 260)]
+                .map(|(path, lines)| (path.to_owned(), lines))
+                .into(),
+            kinds: "2 code files · 1 of tests".to_owned(),
+            ..walk::Left::default()
+        }),
+    }
+}
+
+/// The page opens on what the change is and its parts, the first in full
+/// beside them or behind a key, its diagram drawn. What none covers opens
+/// too, and is counted once every file is read. The decisions are after.
+#[test]
+fn the_page_opens_on_the_parts() {
+    let with = |walk: Walk, said: Said| Said {
+        walk: Some(Arc::new(walk)),
+        sentence: None,
+        ..said
+    };
+    for size in [NARROW, WIDE] {
+        let snap = |of: &str, page: &mut Page| {
+            let name = format!("{of}_{}x{}", size.0, size.1);
+            insta::assert_snapshot!(name, shown(page, size).join("\n"));
+        };
+        let mut parts = page(with(walk(), not_read()));
+        snap("parts", &mut parts);
+        assert!(matches!(parts.goes(), Some(Goes::Page(Some(0), None))));
+        parts.step(1);
+        if size == NARROW {
+            assert!(parts.deeper(), "what it says");
+        }
+        snap("part", &mut parts);
+        assert!(parts.deeper(), "its diagram");
+        parts.go(Way::Right);
+        assert!(matches!(parts.goes(), Some(Goes::Page(Some(1), Some(_)))));
+        assert!(parts.shallower(), "out of it");
+        assert_eq!(parts.part_named(1), Some("Handing a parcel over"));
+        parts.shallower();
+        parts.step(4);
+        if size == NARROW {
+            assert!(parts.deeper(), "what it's of");
+        }
+        snap("not_covered", &mut parts);
+        assert!(matches!(parts.goes(), Some(Goes::Page(None, None))));
+        let mut hold = page(with(walk(), said(decisions())));
+        snap("parts_hold", &mut hold);
+        // The key down the list is said to go to the decisions only from
+        // what's right above them.
+        let down = "the 4 things to decide";
+        assert!(!has(&mut hold, size, down));
+        hold.step(5);
+        assert_eq!(has(&mut hold, size, down), size == WIDE);
+    }
+    let reading = Said {
+        reading_files: "still reading 212 of 388 files".to_owned(),
+        ..with(
+            Walk {
+                left: None,
+                ..walk()
+            },
+            not_read(),
+        )
+    };
+    assert!(has(
+        &mut page(reading),
+        WIDE,
+        "NOT COVERED  still reading 212 of 388 files"
+    ));
+}
+
+/// A part with something to decide says how much after its title, or a mark
+/// and the number where that has no room, until it's decided; its pane lists
+/// its decisions, which the keys and a click go to, and from one of those
+/// its part is marked.
+#[test]
+fn the_parts_say_what_they_have_to_decide() {
+    let page_of = |named: &str| LensOf::Page(named.to_owned());
+    let mut all = decisions();
+    all[0].parts = vec![page_of("Cancelling an order")];
+    all[1].parts = vec![page_of("Picking a delivery day")];
+    all[2].parts = vec![page_of("Orders made before")];
+    all[3].parts = vec![page_of("Picking a delivery day"), LensOf::Rest];
+    let mut walk = walk();
+    walk.pages[3].read = true;
+    let with = |decisions: &[Decision]| Said {
+        walk: Some(Arc::new(walk.clone())),
+        sentence: None,
+        ..said(decisions.to_vec())
+    };
+    for size in [NARROW, WIDE] {
+        let snap = |of: &str, page: &mut Page| {
+            let name = format!("parts_decide{of}_{}x{}", size.0, size.1);
+            insta::assert_snapshot!(name, shown(page, size).join("\n"));
+        };
+        let mut page = page(with(&all));
+        snap("", &mut page);
+        if size == NARROW {
+            assert!(page.deeper(), "what it says");
+            snap("_pane", &mut page);
+        }
+        assert!(page.deeper(), "to its decisions");
+        page.go(Way::Down);
+        assert!(matches!(page.goes(), Some(Goes::Decision(id)) if id == "cost"));
+        let (x, y) = find(&mut page, size, "• Existing users: Everyone");
+        assert!(!page.click(x, y));
+        assert_eq!(page.decision().map(|of| &*of.id), Some("existing users"));
+        snap("_selected", &mut page);
+        let mut decided = all.clone();
+        for of in &mut decided {
+            of.made = Some(("✓", Role::Ok, "accepted".to_owned()));
+        }
+        page.say(with(&decided));
+        assert!(!has(&mut page, size, "to decide"));
+    }
+    let mut long = walk.clone();
+    long.pages[0].title = "Picking a delivery day for it".to_owned();
+    let mut page = page(Said {
+        walk: Some(Arc::new(long)),
+        ..with(&all)
+    });
+    let alone = "▸ 1 Picking a delivery day for it  2 issues  ";
+    assert!(has(&mut page, (100, 48), alone));
+}
+
+/// Once some is read, the list says how much is left, what was read is
+/// checked off and dimmed where it is, and what's other code since says so
+/// in place of its line. With nothing left it says so beside what's open of
+/// the change still, and what to do next is beside the list.
+#[test]
+fn the_parts_say_what_was_read() {
+    let mut part_way = walk();
+    let progress = |left, rest| Some(Progress { left, of: 5, rest });
+    part_way.progress = progress(3, true);
+    (part_way.pages[0].read, part_way.pages[3].read) = (true, true);
+    part_way.pages[1].changed = Some("1 changed since you read it".to_owned());
+    let mut all = walk();
+    all.progress = progress(0, true);
+    all.pages.iter_mut().for_each(|part| part.read = true);
+    let mut but_the_rest = page(Said {
+        walk: Some(Arc::new(all.clone())),
+        ..not_read()
+    });
+    let says = "IN 5 PARTS  all 5 read · not covered left";
+    assert!(has(&mut but_the_rest, WIDE, says));
+    all.progress = progress(0, false);
+    if let Some(left) = &mut all.left {
+        left.read = true;
+    }
+    let next = step(ENTER, "have claude list what there's to decide");
+    for size in [NARROW, WIDE] {
+        let snap = |of: &str, page: &mut Page| {
+            let name = format!("{of}_{}x{}", size.0, size.1);
+            insta::assert_snapshot!(name, shown(page, size).join("\n"));
+        };
+        let with = |walk: &Walk, next: Vec<Step>| {
+            page(Said {
+                walk: Some(Arc::new(walk.clone())),
+                next,
+                ..not_read()
+            })
+        };
+        let mut page = with(&part_way, Vec::new());
+        snap("parts_part_way", &mut page);
+        assert!(matches!(page.goes(), Some(Goes::Page(Some(1), None))));
+        snap("parts_all_read", &mut with(&all, vec![next.clone()]));
+    }
+    // It can't be taken for whether the change can go in.
+    for (word, still) in [
+        ("NOT REVIEWED YET", "not reviewed yet"),
+        ("HOLD", "on hold"),
+        ("FAILING", "a check fails"),
+        ("YOUR CALL", "your call"),
+    ] {
+        let mut said = Said {
+            walk: Some(Arc::new(all.clone())),
+            ..not_read()
+        };
+        word.clone_into(&mut said.headline.word);
+        assert!(
+            has(&mut page(said), WIDE, &format!("all read · {still}")),
+            "{word}"
+        );
+    }
+}
+
+/// The shop's walkthrough, in a change nobody read.
+fn with_walk() -> Said {
+    Said {
+        walk: Some(Arc::new(walk())),
+        ..not_read()
+    }
+}
+
+/// The shop's walkthrough with no diagram in its second part and the first one
+/// saying `text`, in a change nobody read.
+fn parts_saying(text: &str) -> Page {
+    let mut walk = walk();
+    walk.pages[0].text = Paragraph::markdown(text);
+    page(Said {
+        walk: Some(Arc::new(walk)),
+        ..not_read()
+    })
+}
+
+/// What a part says keeps its paragraphs, its lists and its bold words.
+#[test]
+fn a_part_is_its_markdown() {
+    let mut page = parts_saying("It's **one** thing.\n\n- a `key`\n- two");
+    let rows = shown(&mut page, WIDE);
+    let at = rows.iter().position(|row| row.contains("It's one thing."));
+    let at = at.unwrap_or_else(|| panic!("{rows:#?}"));
+    let beside = |row: usize| rows[row].split('│').nth(1).unwrap_or_default().trim();
+    assert_eq!([1, 2, 3].map(|n| beside(at + n)), ["", "• a key", "• two"]);
+    let mut grid = Grid::new(WIDE.0, WIDE.1);
+    page.draw(&mut grid, (0, 0), WIDE, &Theme::default_theme());
+    let column = rows[at].chars().position(|c| c == '│').expect("a pane") + 4;
+    let bold = |x: usize| {
+        let style = grid.row(at)[x].style();
+        style.attributes.contains(Attributes::BOLD)
+    };
+    assert!(!bold(column) && bold(column + 5) && !bold(column + 9));
+}
+
+/// However little room a part's pane has, its keys are in it: its words are
+/// cut, and the key that shows all of them says so, as does that there's a
+/// diagram.
+#[test]
+fn a_parts_keys_always_show() {
+    let words = "All of it is said here, and it takes a while. ".repeat(12);
+    for size in [(46, 38), (76, 26), (98, 28), (98, 24), NARROW] {
+        let mut page = parts_saying(&words);
+        let rows = shown(&mut page, size).join("\n");
+        assert!(rows.contains(" enter  reads it"), "{size:?}:\n{rows}");
+        assert!(rows.contains(" v  marks it read"), "{size:?}:\n{rows}");
+        page.step(1);
+        let mut rows = shown(&mut page, size).join("\n");
+        if rows.contains("─────") {
+            assert!(rows.contains("It has a diagram"), "{size:?}:\n{rows}");
+            assert!(rows.contains(" l  shows all of it"), "{size:?}:\n{rows}");
+        }
+        assert!(page.deeper(), "{size:?}: over the list");
+        rows = shown(&mut page, size).join("\n");
+        assert!(!rows.contains("IN 5 PARTS"), "{size:?}:\n{rows}");
+        assert!(rows.contains("is told."), "{size:?}:\n{rows}");
+        assert!(page.shallower(), "back to the list");
+        assert!(has(&mut page, size, "IN 5 PARTS"));
+    }
+}
+
+/// What a part's keys say they do, a click on them does, as on a
+/// decision's.
+#[test]
+fn a_parts_keys_take_clicks() {
+    for size in [NARROW, WIDE] {
+        let mut page = page(Said {
+            walk: Some(Arc::new(walk())),
+            ..not_read()
+        });
+        page.step(1);
+        for (text, key) in [(" enter  reads it", "enter"), (" v  marks it", "v")] {
+            let (x, y) = find(&mut page, size, text);
+            assert_eq!(page.key_at(x + 1, y).as_deref(), Some(key));
+            assert_eq!(page.key_at(x + text.len() - 2, y).as_deref(), Some(key));
+        }
+    }
+}
+
+/// With something inside a part's pane selected, the keys are said of that,
+/// the part's own row isn't marked as selected too, and what goes back goes one
+/// step out each time: from a decision of it to the part that led there.
+#[test]
+fn what_is_inside_a_part_is_selected_alone() {
+    let mut all = decisions();
+    all[1].parts = vec![LensOf::Page("Picking a delivery day".to_owned())];
+    let mut page = page(Said {
+        walk: Some(Arc::new(walk())),
+        sentence: None,
+        ..said(all)
+    });
+    assert_eq!(page.esc_goes(), "back");
+    let lit = |page: &mut Page| {
+        let rows = shown(page, WIDE);
+        rows.iter().filter(|row| row.contains('▸')).count()
+    };
+    page.select_part(&LensOf::Page("Picking a delivery day".to_owned()));
+    assert_eq!((lit(&mut page), page.esc_goes()), (1, "map"));
+    assert!(page.deeper(), "into its decisions");
+    assert!(has(&mut page, WIDE, "▹ 1 Picking a delivery day"));
+    assert!(has(
+        &mut page,
+        WIDE,
+        " enter  goes to it    esc  back to the part"
+    ));
+    assert!(!has(&mut page, WIDE, "reads it"));
+    assert_eq!(page.esc_goes(), "part");
+    page.select_decision("existing users");
+    assert_eq!(page.esc_goes(), "part");
+    assert!(page.shallower(), "back to the part");
+    assert!(page.on_part() && page.decision().is_none());
+    assert!(!page.shallower(), "from the part");
+}
+
+/// Where a list has no room for what a fold opens, that shows with the fold,
+/// and a row over it says what it's of and how many rows are above.
+#[test]
+fn what_a_fold_opens_shows() {
+    for size in [NARROW, (46, 24)] {
+        let mut page = page(Said {
+            walk: Some(Arc::new(walk())),
+            ..not_read()
+        });
+        shown(&mut page, size);
+        page.step(isize::MAX);
+        assert!(has(&mut page, size, "▸ what dffy is sure of"));
+        assert!(page.deeper(), "it opens");
+        let rows = shown(&mut page, size).join("\n");
+        for text in ["▾ what dffy is sure of", "SURE", "NOT KNOWN", "rows above"] {
+            assert!(rows.contains(text), "{text}, {size:?}:\n{rows}");
+        }
+    }
+}
+
+/// A list that's cut says how many more rows there are at its end, and at its
+/// start how many are above, with the selected ones between.
+#[test]
+fn a_window_has_what_is_wanted() {
+    let of = |from, wanted, all, height| {
+        let Window { rows, above } = Window::of(from, wanted, (all, height));
+        (rows, above)
+    };
+    assert_eq!(of(0, 0..0, 10, 10), (0..10, false));
+    assert_eq!(of(0, 0..2, 20, 10), (0..9, false));
+    assert_eq!(of(0, 8..9, 20, 10), (0..9, false));
+    assert_eq!(of(0, 19..20, 20, 10), (11..20, true));
+    assert_eq!(of(0, 12..20, 20, 10), (11..20, true));
+    // What's opened may take more than there's room for.
+    assert_eq!(of(0, 5..20, 20, 10), (5..13, true));
+    // What shows already moves nothing, and what doesn't comes with some
+    // rows beyond it.
+    for wanted in [5..7, 8..10, 11..13] {
+        assert_eq!(of(5, wanted, 40, 10), (5..13, true));
+    }
+    assert_eq!(of(5, 13..15, 40, 10), (9..17, true));
+    assert_eq!(of(9, 7..9, 40, 10), (5..13, true));
+    assert_eq!(of(5, 0..0, 40, 10), (0..9, false));
+    assert_eq!(of(30, 15..17, 20, 10), (11..20, true));
+}
+
+/// Nothing of the page is drawn past its last row, with a box open over a
+/// decision that has several places.
+#[test]
+fn nothing_is_drawn_past_the_page() {
+    let mut many = decisions().remove(1);
+    many.places.extend([60..62, 100..102].map(|lines| Place {
+        lines: Some(lines),
+        ..many.places[0].clone()
+    }));
+    for height in [9, 12, 16, 22] {
+        let mut page = page(said(vec![many.clone()]));
+        page.step(1);
+        shown(&mut page, (78, height));
+        page.deeper();
+        page.write(Made::Fix, ("", None), "enter makes it a fix".to_owned());
+        let mut grid = Grid::new(78, height + 4);
+        page.draw(&mut grid, (0, 0), (78, height), &Theme::default_theme());
+        for y in height..height + 4 {
+            assert_eq!(grid.row_text(y).trim(), "", "{height}: row {y}");
+        }
+    }
+}
+
+/// A fact's places are said to be more where there's no room for all, and the
+/// keys for the next of a decision's go through them too, the last back to the
+/// first.
+#[test]
+fn a_facts_places_say_how_many_more() {
+    let mut model = model();
+    let sure = &mut model.told.as_mut().expect("told").sure;
+    sure.facts = vec![Plain {
+        kind: Kind::TableChanged,
+        places: (0..40)
+            .map(|n| Seen {
+                path: format!("a{n}.sql").into(),
+                side: Side::New,
+                lines: 0..1,
+                text: "ALTER TABLE a".into(),
+                about: None,
+            })
+            .collect(),
+    }];
+    let mut page = page(not_read());
+    page.set_model(model, true);
+    page.say(not_read());
+    page.step(1);
+    while !page.on_places() {
+        page.step(1);
+    }
+    let rows = shown(&mut page, WIDE).join("\n");
+    let listed = rows.matches(".sql:1").count() - 1;
+    assert!(rows.contains(&format!("↓ {} more", 40 - listed)), "{rows}");
+    assert_eq!(page.step_place(-1), Some(true));
+    assert!(has(&mut page, WIDE, "▸ a39.sql:1"));
+    assert_eq!(page.step_place(1), Some(true));
+    assert!(has(&mut page, WIDE, "▸ a0.sql:1"));
+}
+
+/// `enter` on a fact with several places goes into them, and then opens one.
+#[test]
+fn a_fact_with_several_places_says_what_enter_does() {
+    let at = |n: usize| Seen {
+        path: format!("a{n}.sql").into(),
+        side: Side::New,
+        lines: 0..1,
+        text: "ALTER TABLE a".into(),
+        about: None,
+    };
+    for places in [1, 3] {
+        let mut model = model();
+        let sure = &mut model.told.as_mut().expect("told").sure;
+        sure.facts = vec![Plain {
+            kind: Kind::TableChanged,
+            places: (0..places).map(at).collect(),
+        }];
+        let mut page = page(not_read());
+        page.set_model(model, true);
+        page.say(not_read());
+        page.step(1);
+        while !page.on_places() {
+            page.step(1);
+        }
+        shown(&mut page, WIDE);
+        assert_eq!(page.has_deeper(), (false, places > 1));
+        if page.deeper() {
+            assert_eq!(page.has_deeper(), (false, false), "in them");
+            assert!(page.goes().is_some());
+        }
+    }
+}
+
+/// What's dim is too faint on the selected row of some themes: it's plain on
+/// the part selected, and dim on the others.
+#[test]
+fn nothing_of_the_selected_part_is_dim() {
+    let theme = Theme::default_theme();
+    let mut page = page(with_walk());
+    let mut grid = Grid::new(WIDE.0, WIDE.1);
+    page.draw(&mut grid, (0, 0), WIDE, &theme);
+    let dim = theme.style(Role::Dim);
+    let is_dim = |title: &str| {
+        let y = (0..WIDE.1).find(|y| grid.row_text(*y).contains(title));
+        let y = y.unwrap_or_else(|| panic!("{title}"));
+        let cells = grid.row(y + 1).iter().take_while(|cell| cell.text() != "│");
+        let mut inked = cells.filter(|cell| !cell.text().trim().is_empty());
+        inked.any(|cell| {
+            let style = cell.style();
+            style.fg == dim.fg && style.attributes.contains(dim.attributes)
+        })
+    };
+    assert!(!is_dim("▸ 1 Picking a delivery day"));
+    assert!(is_dim("  2 Handing a parcel over"));
+}
+
+/// A place is said to be in the definition its lines are in, not in the one
+/// above, which git says of a change at the start of another; and in none
+/// outside of any.
+#[test]
+fn a_place_is_in_its_own_definition() {
+    for (lines, says) in [(5..6, "two.rs:6  fn two"), (8..9, "two.rs:9")] {
+        let of = decision("API", "It changes", "W.", ("two.rs", lines));
+        let mut page = page(said(vec![of]));
+        page.step(1);
+        let rows = shown(&mut page, WIDE);
+        assert!(rows.iter().any(|row| row.ends_with(says)), "{rows:#?}");
+    }
+}
+
+/// What a review says of itself, cut after its first paragraph, says that
+/// there's more.
+#[test]
+fn a_description_thats_cut_says_so() {
+    for (body, more) in [
+        ("The first words.\n\nThe rest.", true),
+        ("The first words.", false),
+    ] {
+        let mut page = page(not_read());
+        page.set_purpose(Purpose::review("feat: parcels", body));
+        page.say(not_read());
+        assert!(has(&mut page, WIDE, "The first words."));
+        assert_eq!(has(&mut page, WIDE, "The first words. …"), more);
+    }
+}
+
+/// What none of the parts covers is said without its last kinds where they
+/// don't fit, never cut in a number.
+#[test]
+fn no_number_is_cut() {
+    let kinds = "12 code files · 25 of tests · 11 others";
+    for (width, shown) in [
+        (39, kinds),
+        (38, "12 code files · 25 of tests · …"),
+        (30, "12 code files · …"),
+    ] {
+        assert_eq!(walk::kinds_in(kinds, width), shown);
+    }
+}
+
+/// A declaration that's gone isn't one that changed.
+#[test]
+fn removed_declarations_are_counted_apart() {
+    let mut model = model();
+    let at = |side: Side, n: usize| Seen {
+        path: "a.rs".into(),
+        side,
+        lines: n..n + 1,
+        text: "fn a()".into(),
+        about: None,
+    };
+    let sure = &mut model.told.as_mut().expect("told").sure;
+    (sure.facts, sure.look) = (
+        Vec::new(),
+        vec![Plain {
+            kind: Kind::DeclarationChanged,
+            places: vec![at(Side::New, 1), at(Side::Old, 2), at(Side::Old, 4)],
+        }],
+    );
+    let mut page = page(not_read());
+    page.set_model(model, true);
+    page.say(not_read());
+    assert!(has(&mut page, WIDE, "1 declaration changed, 2 removed"));
+}
+
+/// A page that isn't high has what's selected under the list while that leaves
+/// it room, and cuts no decision's words for rows that stand empty.
+#[test]
+fn room_goes_to_what_is_cut() {
+    let mut walk = walk();
+    walk.pages.truncate(2);
+    let mut page = page(Said {
+        walk: Some(Arc::new(walk)),
+        ..not_read()
+    });
+    let size = (96, 28);
+    let rows = shown(&mut page, size).join("\n");
+    for text in ["IN 2 PARTS", "At checkout there's now a list of days"] {
+        assert!(rows.contains(text), "{text}:\n{rows}");
+    }
+    // The blank rows between a part's paragraphs go before its words do.
+    let mut page = parts_saying("One.\n\nTwo.\n\nThree.\n\nFour.");
+    let rows = shown(&mut page, (98, 28)).join("\n");
+    assert!(rows.contains("Four."), "{rows}");
+    let mut long = decisions();
+    long[3].says = "word ".repeat(40);
+    long.truncate(4);
+    let mut hold = self::page(said(long));
+    let rows = shown(&mut hold, (98, 34)).join("\n");
+    assert_eq!(rows.matches("word").count(), 40, "{rows}");
+}
+
+/// The first part is in full by itself: `esc` leaves the page at once, and
+/// from one the user went to it selects the change first.
+#[test]
+fn the_first_part_shows_by_itself() {
+    let mut page = page(Said {
+        walk: Some(Arc::new(walk())),
+        ..not_read()
+    });
+    shown(&mut page, WIDE);
+    assert!(page.on_part() && !page.esc_shows_map());
+    assert!(!page.select_change());
+    page.step(1);
+    shown(&mut page, WIDE);
+    assert!(page.esc_shows_map() && page.select_change());
+    assert!(page.on_change());
 }
 
 /// A decision's keys keep to one row: what each does in full where all
@@ -241,7 +919,7 @@ fn a_decisions_keys_keep_to_one_row() {
     };
     let chips = [
         chip("a", "accept", "accept"),
-        chip("f", "say what to change", "change"),
+        chip("f", "fix it", "fix"),
         chip("c", "comment", "comment"),
         chip("A", "ask your agent", "ask"),
     ];
@@ -257,15 +935,13 @@ fn a_decisions_keys_keep_to_one_row() {
     };
     assert_eq!(
         drawn(80),
-        [" a  accept   f  say what to change   c  comment   A  ask your agent"]
+        [" a  accept   f  fix it   c  comment   A  ask your agent"]
     );
-    let short = drawn(62);
     assert_eq!(
-        short,
-        [" a  accept   f  change   c  comment   A  ask"],
+        drawn(50),
+        [" a  accept   f  fix   c  comment   A  ask"],
         "where the pane wrapped them"
     );
-    insta::assert_snapshot!("keys_62", short.join("\n"));
     assert!(drawn(30).len() > 1, "{:?}", drawn(30));
 }
 
@@ -288,10 +964,13 @@ fn the_pane_shows_your_draft_and_where_it_stands() {
     all[1].made = Some(("●", Role::Hint, "asked the author".to_owned()));
     all[1].after = vec!["draft, not posted yet".to_owned()];
     all[1].yours = vec![
-        ("your question to the author".to_owned(), asked.to_owned()),
+        (
+            "your question to the author".to_owned(),
+            vec![Paragraph::plain(asked)],
+        ),
         (
             "your question to claude".to_owned(),
-            "Is there a migration?".to_owned(),
+            vec![Paragraph::plain("Is there a migration?")],
         ),
     ];
     all[1].keys = vec![
@@ -303,7 +982,7 @@ fn the_pane_shows_your_draft_and_where_it_stands() {
     shows.step(2);
     let rows = shown(&mut shows, WIDE);
     insta::assert_snapshot!("asked_116x48", rows.join("\n"));
-    let pane = words(&all[1], &all[1].keys, (60, 40));
+    let pane = words(&all[1], &all[1].keys, (60, 40, 0));
     let caps = |text: &str| {
         let row = (pane.iter()).find(|row| row.iter().any(|(_, piece)| piece.text.contains(text)));
         let row = row.unwrap_or_else(|| panic!("{text}: {pane:?}"));
@@ -326,7 +1005,7 @@ fn the_pane_shows_your_draft_and_where_it_stands() {
         let row = |row: &Row| row.iter().map(|(_, piece)| piece.text.as_str()).collect();
         rows.iter().map(row).collect()
     };
-    let short = text(&words(&all[1], &all[1].keys, (60, 6)));
+    let short = text(&words(&all[1], &all[1].keys, (60, 6, 0)));
     assert!(short.iter().any(|row| row.contains(" c ")), "{short:#?}");
     assert!(short.iter().any(|row| row.ends_with('…')), "{short:#?}");
     assert!(
@@ -349,10 +1028,7 @@ fn none_left() -> Said {
             ..Headline::default()
         },
         why: Some("dffy can't say that it's ready: nothing was checked.".to_owned()),
-        next: vec![Step {
-            key: "enter".to_owned(),
-            says: "approve the review".to_owned(),
-        }],
+        next: vec![step(ENTER, "approve the review")],
         done: true,
         ..said(all)
     }
@@ -380,10 +1056,7 @@ fn nothing_raised() -> Said {
         checks: not_read().checks,
         works: None,
         why: Some("dffy can't say that it's ready: nothing was checked.".to_owned()),
-        next: vec![Step {
-            key: "enter".to_owned(),
-            says: "approve the review".to_owned(),
-        }],
+        next: vec![step(ENTER, "approve the review")],
         done: true,
         ..said(Vec::new())
     }
@@ -397,7 +1070,7 @@ fn out_of_date() -> Said {
             loud: Some(Role::Warn),
             says: "PR #7 has 3 new commits · p updates".to_owned(),
             notes: vec![note("CI ✓ passed", Role::Ok)],
-            key: None,
+            ..Headline::default()
         },
         ..none_left()
     }
@@ -414,13 +1087,20 @@ fn not_read() -> Said {
         headline: Headline {
             word: "NOT READ YET".to_owned(),
             loud: Some(Role::Warn),
-            key: Some("`".to_owned()),
-            says: "has claude read it".to_owned(),
-            notes: Vec::new(),
+            ..Headline::default()
+        },
+        asks: Asks {
+            does: Some((
+                "R".to_owned(),
+                "has claude explain it and list what to decide".to_owned(),
+            )),
+            ..Asks::default()
         },
         name: "Uncommitted changes".to_owned(),
         checks: vec![ran("CI", "✓ passed", Role::Ok)],
         deeper: Some("l".to_owned()),
+        into_part: Some("l".to_owned()),
+        marks: Some("v".to_owned()),
         whole: Some("m".to_owned()),
         ..Said::default()
     }
@@ -432,12 +1112,15 @@ fn reading() -> Said {
         headline: Headline {
             word: "READING".to_owned(),
             loud: Some(Role::Hint),
-            key: None,
-            says: "claude is reading the change · 3m 12s".to_owned(),
-            notes: vec![
-                note("nothing heard for 2m", Role::Warn),
-                note("x stops it", Role::Hint),
-            ],
+            ..Headline::default()
+        },
+        asks: Asks {
+            going: Some(walk::Going {
+                words: "claude is still reading · 2 decisions so far, then the parts · 3m 12s of about 5m".to_owned(),
+                short: "2 decisions, then parts · 3m 12s of a few minutes".to_owned(),
+                stops: Some(("x".to_owned(), "stops it".to_owned())),
+            }),
+            ..Asks::default()
         },
         ..not_read()
     }
@@ -572,7 +1255,68 @@ fn the_ci_is_said_once() {
         rows.map(|row| row.contains("  CI  ")).collect::<Vec<_>>()
     };
     assert_eq!(ci(&mut page, WIDE), [false], "in the headline");
-    assert_eq!(ci(&mut page, (60, 40)), [true], "among the facts");
+    assert_eq!(ci(&mut page, (60, 40)), [false], "under it");
+    assert_eq!(ci(&mut page, (60, 30)), [true], "among the facts");
+}
+
+/// What has no room beside the headline is on the row under it on a high
+/// page: the key that has all fixed, and that a fix waits. What's cut says
+/// so.
+#[test]
+fn a_narrow_headline_goes_on_under_it() {
+    let mut of = said(decisions());
+    let waits = ("1 fix to send · S sends now".to_owned(), Role::Hint);
+    of.headline.notes.insert(0, waits);
+    let mut page = page(of);
+    let rows = shown(&mut page, (46, 38));
+    for says in [" f  fixes all", "1 fix to send"] {
+        assert!(rows[2].contains(says), "{rows:#?}");
+    }
+    let rows = shown(&mut page, (36, 38));
+    let cut = rows[1].contains("HOLD") && rows[1].ends_with('…');
+    assert!(cut, "{rows:#?}");
+}
+
+/// How much there is to decide is in words on all of a list's parts, or on
+/// none.
+#[test]
+fn what_there_is_to_decide_is_said_one_way() {
+    let mut all = decisions();
+    all[0].parts = vec![LensOf::Page("Cancelling an order".to_owned())];
+    all[1].parts = vec![LensOf::Page("Everything else it touches".to_owned())];
+    all[2].parts = vec![LensOf::Rest];
+    let of = Said {
+        walk: Some(Arc::new(walk())),
+        sentence: None,
+        ..said(all)
+    };
+    let mut page = page(of);
+    let mut seen = [false; 2];
+    for width in (34..200).step_by(3) {
+        let rows = shown(&mut page, (width, 44)).join("\n");
+        let said = ["1 to decide", "1 issue"].map(|sign| rows.contains(sign));
+        assert!(said[0] != said[1], "{width}:\n{rows}");
+        seen = [seen[0] || said[0], seen[1] || said[1]];
+    }
+    assert_eq!(seen, [true; 2]);
+}
+
+/// Every row of a list that has no room for all of them comes on screen by
+/// the keys down it, those that nothing can be selected of too.
+#[test]
+fn the_end_of_the_list_can_be_reached() {
+    for size in [(46, 38), (76, 20), (76, 14)] {
+        let mut page = page(with_walk());
+        shown(&mut page, size);
+        page.step(isize::MAX);
+        assert!(page.deeper(), "opens the facts");
+        shown(&mut page, size);
+        for _ in 0..12 {
+            page.step(1);
+        }
+        let rows = shown(&mut page, size).join("\n");
+        assert!(rows.contains("is what you asked for"), "{size:?}:\n{rows}");
+    }
 }
 
 /// A read that raised nothing says so where the decisions would be, with
@@ -600,6 +1344,80 @@ fn a_read_that_raised_nothing_says_so() {
     }
 }
 
+/// Under what a decision says are the facts on it, and then what happens if it
+/// goes in. What the code
+/// does is with the place it's of, under its path, and shows with no other.
+/// Without any there's no row for one.
+#[test]
+fn a_decisions_facts_are_apart_from_its_code() {
+    let place = |lines: Range<usize>, note: Option<&str>| Place {
+        path: "checkout/address.ts".into(),
+        side: Side::New,
+        lines: Some(lines),
+        note: note.map(str::to_owned),
+        was: None,
+    };
+    let none = Decision {
+        places: vec![place(20..22, None)],
+        ..decisions().remove(1)
+    };
+    let several = Decision {
+        places: vec![
+            place(20..22, Some("The form asks for the address again.")),
+            place(60..62, None),
+            place(100..102, Some("What was typed before is thrown away.")),
+        ],
+        reads: vec![note("found in one of two readings", Role::Warn)],
+        ..none.clone()
+    };
+    let changed = Decision {
+        doubt: Some("Its code changed since claude read it.".to_owned()),
+        reads: vec![note("found in both readings", Role::Dim)],
+        ..several.clone()
+    };
+    let every = Decision {
+        lasts: true,
+        leads: "If it goes in as is, with no way back: ",
+        merged: vec!["Data: Saved addresses are lost".to_owned()],
+        asks: Some("c asks: Can the saved addresses be moved over?".to_owned()),
+        ..changed.clone()
+    };
+    for (name, of) in [
+        ("no_facts", none),
+        ("several_places", several.clone()),
+        ("changed_since", changed),
+        ("every_fact", every),
+    ] {
+        for size in [NARROW, WIDE] {
+            let mut page = page(said(vec![of.clone(), decisions().remove(2)]));
+            page.step(1);
+            if size == NARROW {
+                let listed = shown(&mut page, size).join("\n");
+                assert_eq!(listed.contains("! Existing users"), of.lasts, "{listed}");
+                assert!(page.deeper(), "the pane over the list");
+            }
+            let rows = shown(&mut page, size);
+            let at = |text: &str| rows.iter().position(|row| row.contains(text));
+            assert!(at("found in") < at("If it goes in as is"), "{rows:#?}");
+            insta::assert_snapshot!(format!("{name}_{}x{}", size.0, size.1), rows.join("\n"));
+        }
+    }
+    let mut page = page(said(vec![several]));
+    page.step(1);
+    let (first, last) = ("The form asks", "What was typed before");
+    let path = find(&mut page, WIDE, "▾ checkout/address.ts:21");
+    assert_eq!(find(&mut page, WIDE, first), (path.0 + 2, path.1 + 1));
+    page.step_proof(1);
+    for note in [first, last] {
+        assert!(!has(&mut page, WIDE, note), "that place has none");
+    }
+    page.step_proof(1);
+    assert!(has(&mut page, WIDE, last) && !has(&mut page, WIDE, first));
+    // It stays under the path as the code under it scrolls.
+    page.scroll_proof(3);
+    assert!(has(&mut page, NARROW, last) || has(&mut page, WIDE, last));
+}
+
 /// A decision's pane opens with all it says, whatever the page's height,
 /// its keys after that, and its code in the rest: the first place open and
 /// the others a line each, which `n` opens one after the other.
@@ -615,8 +1433,9 @@ fn a_decision_says_all_of_itself_before_its_code() {
         lines: Some(lines),
         ..many.places[0].clone()
     }));
-    many.note = Some("Key file listed to open; only the prompt is checked".to_owned());
-    many.reads = vec![note("raised by one read · can't be undone", Role::Warn)];
+    many.places[0].note = Some("The key file is among those to open.".to_owned());
+    many.lasts = true;
+    many.reads = vec![note("found in one of two readings", Role::Warn)];
     many.asks = Some("c asks: Is the key file meant to be opened?".to_owned());
     for size in [NARROW, WIDE] {
         let mut page = page(said(vec![many.clone()]));
@@ -629,12 +1448,19 @@ fn a_decision_says_all_of_itself_before_its_code() {
         let keys = at(" a  accept").unwrap_or_else(|| panic!("the keys: {rows:#?}"));
         for (text, after) in [
             ("Security: A file with a password", None),
-            ("raised by one read · can't be undone", Some("Security")),
-            ("Key file listed to open", Some("raised by one read")),
-            ("If it goes in as is: the key goes", Some("Key file listed")),
+            ("the agent is told to open it", Some("Security: A file")),
+            ("found in one of", Some("the agent is told to open it")),
+            (
+                "If it goes in as is: the key goes",
+                Some("found in one of two readings"),
+            ),
             ("c asks: Is the key file", Some("If it goes in as is")),
             ("▾ checkout/address.ts:21", Some(" a  accept")),
-            ("▸ checkout/address.ts:61", Some("▾ checkout")),
+            (
+                "The key file is among those",
+                Some("▾ checkout/address.ts:21"),
+            ),
+            ("▸ checkout/address.ts:61", Some("The key file is among")),
             (
                 "▸ checkout/address.ts:101",
                 Some("▸ checkout/address.ts:61"),
@@ -645,22 +1471,13 @@ fn a_decision_says_all_of_itself_before_its_code() {
                 assert!(at(after) < Some(here), "{text} after {after}: {rows:#?}");
             }
         }
-        // Whole, however long.
-        assert!(
-            at("then the agent is told to open it").is_some(),
-            "{rows:#?}"
-        );
         assert!(keys < at("▾ checkout").unwrap_or(0));
         insta::assert_snapshot!(format!("places_{}x{}", size.0, size.1), rows.join("\n"));
         assert_eq!(page.step_proof(1), Some(false));
         let rows = shown(&mut page, size);
         let at = |text: &str| rows.iter().position(|row| row.contains(text));
-        // Where there's room for it with the code.
-        assert_eq!(
-            at("place 2 of 3 · n next · N previous").is_some(),
-            size == WIDE
-        );
         for text in [
+            "WHERE IT SHOWS   2 of 3 · n next · N previous",
             "▸ checkout/address.ts:21",
             "▾ checkout/address.ts:61",
             "line 61",
@@ -681,10 +1498,10 @@ fn a_decision_says_all_of_itself_before_its_code() {
     one.step(1);
     assert_eq!(one.step_proof(1), None, "one place");
 
-    // What it means and what's asked, long, give way to the keys, and to
+    // What goes wrong and what's asked, long, give way to the keys, and to
     // the box under them.
     let mut long = many;
-    long.note = Some("It opens what it was told to leave out. ".repeat(12));
+    long.wrong = Some("It opens what it was told to leave out. ".repeat(12));
     long.asks = Some(format!(
         "c asks: {}",
         "Is that meant to be opened? ".repeat(20)
@@ -724,15 +1541,14 @@ fn blank_rows_go_before_words() {
         "the key goes to the model provider.",
         ("checkout/address.ts", 20..22),
     );
-    of.note = Some("Key file listed to open; only the prompt is checked".to_owned());
-    of.reads = vec![note("raised by one read", Role::Warn)];
+    of.reads = vec![note("one read raised it", Role::Warn)];
     of.asks = Some("c asks: Is the key file meant to be opened?".to_owned());
     let text = |fits| -> Vec<String> {
-        let rows = words(&of, &of.keys, (60, fits)).into_iter();
+        let rows = words(&of, &of.keys, (60, fits, 0)).into_iter();
         rows.map(|row| row.iter().map(|(_, piece)| piece.text.as_str()).collect())
             .collect()
     };
-    let parts = ["raised by", "If it goes in", "c asks", " a  accept"];
+    let parts = ["one read", "If it goes in", "c asks", " a  accept"];
     let blank_before = |rows: &[String]| {
         parts.map(|part| {
             let at = rows.iter().position(|row| row.starts_with(part));
@@ -772,7 +1588,7 @@ fn what_no_longer_applies_is_a_fold_at_the_foot() {
         "the key goes to the model provider.",
         ("checkout/address.ts", 20..22),
     );
-    key.note = Some("Key file listed to open; only the prompt is checked".to_owned());
+    key.places[0].note = Some("The key file is among those to open.".to_owned());
     key.places.push(Place {
         lines: Some(60..62),
         ..key.places[0].clone()
@@ -818,7 +1634,7 @@ fn what_no_longer_applies_is_a_fold_at_the_foot() {
         for text in [
             "Security: A file with a password",
             "then the agent is told to open it",
-            "Key file listed to open; only the prompt is checked",
+            "The key file is among those to open.",
             "It no longer applies: its code changed since it was raised.",
             "▸ checkout/address.ts:21",
             "▸ checkout/address.ts:61",
@@ -847,32 +1663,98 @@ fn what_no_longer_applies_is_a_fold_at_the_foot() {
     }
 }
 
-/// One that shows what was raised again in other words says so after its
-/// reads; the line under what the change is that says how many were is
-/// selected first, and lists each with the one it shows as, which `enter`
-/// or a click selects.
+/// What was done of a decision is after what it's about, which keeps all
+/// the room there is but for that, and goes where there's less.
 #[test]
-fn what_was_merged_is_listed_with_what_it_went_into() {
+fn whats_done_of_a_decision_is_at_its_end() {
+    let mut all = decisions();
+    all[1].made = Some(("●", Role::Hint, "sent to claude · 00:43".to_owned()));
+    "sent 00:43".clone_into(&mut all[1].short);
+    let mut page = page(said(all.clone()));
+    for (size, listed) in [
+        (
+            HIGH_ONE,
+            &["● Everyone with a saved address has to enter it again · sent 00:43"][..],
+        ),
+        (
+            LARGE,
+            &[
+                "● Everyone with a saved address has to enter it",
+                "again · sent 00:43",
+            ],
+        ),
+        (
+            WIDE,
+            &[
+                "● Everyone with a saved",
+                "address has to enter it",
+                "again",
+            ],
+        ),
+    ] {
+        let rows = shown(&mut page, size);
+        let at = rows.iter().position(|row| row.contains(listed[0]));
+        let at = at.unwrap_or_else(|| panic!("{rows:#?}"));
+        for (row, says) in rows[at..].iter().zip(listed) {
+            assert!(row.contains(says), "{says}: {rows:#?}");
+        }
+    }
+    // Short of rows it's cut for what was done.
+    all[1].says = "word ".repeat(60);
+    let mut page = self::page(said(all));
+    assert!(has(&mut page, NARROW, "… · sent 00:43"));
+    page.step(2);
+    assert!(has(&mut page, LARGE, "sent to claude · 00:43"), "in full");
+}
+
+/// What's between backticks is drawn as code wherever a decision says it,
+/// cut or not, and a backtick that nothing closes as it is.
+#[test]
+fn code_in_what_a_decision_says_is_drawn_as_code() {
+    let mut all = decisions();
+    "With lines selected, `staging` offers `f`, but it's one ` short".clone_into(&mut all[0].says);
+    all[0].wrong = Some("people press `f` and go to the next file.".to_owned());
+    all[0].merged = vec!["Keys: what `f` does".to_owned()];
+    "`enter` sends it at once".clone_into(&mut all[1].says);
+    all[1].made = Some(("●", Role::Hint, "to be fixed".to_owned()));
+    let mut page = page(said(all.clone()));
+    page.step(1);
+    let rows = shown(&mut page, LARGE);
+    let ticks = rows.iter().map(|row| row.matches('`').count());
+    assert_eq!(
+        ticks.sum::<usize>(),
+        2,
+        "in the list and the pane: {rows:#?}"
+    );
+    for text in [
+        "With lines selected, staging offers f, but it's one ` short",
+        "people press f and go",
+        "Keys: what f does",
+        "● enter sends it at once",
+    ] {
+        assert!(
+            rows.iter().any(|row| row.contains(text)),
+            "{text}: {rows:#?}"
+        );
+    }
+    let said = words(&all[0], &all[0].keys, (60, 40, 0));
+    let code = said.iter().flatten().filter(|(_, piece)| piece.code);
+    let code: Vec<&str> = code.map(|(_, piece)| piece.text.as_str()).collect();
+    assert_eq!(code, ["staging", "f", "f", "f"]);
+    let cut = coded(&["cut `mid".to_owned()], "cut `mid word`", &bold(""));
+    assert!(cut[0][1].code && cut[0][1].text == "mid", "{cut:?}");
+}
+
+/// One that shows what was raised again in other words says so after its
+/// reads.
+#[test]
+fn a_decision_says_what_it_was_raised_as_too() {
     let mut all = decisions();
     all[0].reads = vec![note("raised by both reads", Role::Dim)];
     all[0].merged =
         vec!["Privacy: Prompts you give your coding agent are saved on disk".to_owned()];
-    all[3].merged = vec!["Performance gate: The speed check passes a higher count".to_owned()];
-    let said = Said {
-        failed: vec![note("2 decisions merged into others", Role::Warn)],
-        ..said(all)
-    };
-    let mut page = page(said);
+    let mut page = page(said(all));
     page.step(1);
-    let rows = shown(&mut page, WIDE);
-    assert!(marked(&mut page, WIDE)[0].contains("2 decisions merged into others"));
-    insta::assert_snapshot!("merged_116x48", rows.join("\n"));
-    assert!(page.deeper(), "into the list");
-    page.step(1);
-    assert!(page.deeper(), "selects the one it went into");
-    assert_eq!(page.decision().map(|of| of.stake.as_str()), Some("Cost"));
-    page.step(isize::MIN);
-    page.step(2);
     let rows = shown(&mut page, WIDE);
     let at = |text: &str| rows.iter().position(|row| row.contains(text));
     let raised = at("also raised as:");
@@ -882,10 +1764,6 @@ fn what_was_merged_is_listed_with_what_it_went_into() {
     );
     assert!(raised < at("Privacy: Prompts you give"), "{rows:#?}");
     insta::assert_snapshot!("also_raised_116x48", rows.join("\n"));
-    page.step(-1);
-    let (x, y) = find(&mut page, WIDE, "→ Cost: Every look");
-    assert!(!page.click(x, y));
-    assert_eq!(page.decision().map(|of| of.stake.as_str()), Some("Cost"));
 }
 
 /// The first columns of the rows the selection marks.
@@ -1221,23 +2099,25 @@ fn model_without_places() -> crate::tui::overview::Model {
     model
 }
 
-/// Where the map would say nothing of the change, its pane says why in
-/// place of standing empty.
+/// Where the map would say nothing of the change the pane claims nothing:
+/// why is for the key that shows the map to say.
 #[test]
-fn a_map_with_nothing_to_say_says_so() {
+fn without_a_map_nothing_is_said_of_one() {
     let mut page = page(not_read());
     page.set_model(crate::tui::overview::page::tests::without_map(), true);
     page.say(not_read());
     let rows = shown(&mut page, LARGE).join("\n");
     assert!(
-        rows.contains("No map: no part of the change is new or gone"),
+        !rows.contains("no map") && !rows.contains("Every part"),
         "{rows}"
     );
+    let why = page.no_map().expect("none");
+    assert!(why.contains("none uses another it didn't"), "{why}");
 }
 
 /// A change with no code dffy knows of isn't said to have none where some
-/// of its files are in languages dffy doesn't read: the pane names them, at
-/// most three, and so does `y`.
+/// of its files are in languages dffy doesn't read: the key for the map
+/// names them, at most three, and so does `y`.
 #[test]
 fn a_map_of_files_dffy_doesnt_read_names_them() {
     let cases: [(&[&str], &str); 3] = [
@@ -1258,8 +2138,8 @@ fn a_map_of_files_dffy_doesnt_read_names_them() {
         let mut page = page(not_read());
         page.set_model(model, true);
         page.say(not_read());
-        let rows = shown(&mut page, LARGE).join("\n");
-        assert!(rows.contains(&format!("No map: {said}.")), "{rows}");
+        let why = page.no_map().expect("none");
+        assert_eq!(why, format!("No map: {said}."));
         assert_eq!(
             page.map_markdown().err(),
             Some(format!("{said}, so no map"))
@@ -1323,22 +2203,20 @@ fn the_map_says_what_was_read() {
     assert!(!has(&mut page, LARGE, "not read"));
 }
 
-/// A change in `n` parts that an agent named, each importing the next two,
-/// and whose first `n` imports `n - 1` imports more: parts of a change an
-/// agent read.
-fn named_parts(n: usize, more: usize) -> crate::tui::overview::Model {
-    use crate::review::groups::summary::Words;
+/// A change in `n` parts, each importing the next two, and whose first `n`
+/// imports `n - 1` imports more.
+fn many_parts(n: usize, more: usize) -> crate::tui::overview::Model {
     use crate::tui::overview::Part;
     use dffy_core::overview::{Arrow, Link, State};
     const NAMES: [(&str, &str); 8] = [
-        ("Secrets and frontends", "crates/dffy/src/secrets"),
-        ("Agent plugin", "plugins/agent"),
-        ("Review layer", "crates/dffy/src/review"),
-        ("Overview page", "crates/dffy/src/tui/overview"),
-        ("Change copy", "crates/dffy/src/copy"),
-        ("Core model", "crates/dffy-core"),
-        ("Graph drawing", "crates/dffy-graph"),
-        ("Viewer keys", "crates/dffy/src/keys"),
+        ("dffy/src/secrets", "crates/dffy/src/secrets"),
+        ("plugins/agent", "plugins/agent"),
+        ("dffy/src/review", "crates/dffy/src/review"),
+        ("src/tui/overview", "crates/dffy/src/tui/overview"),
+        ("dffy/src/copy", "crates/dffy/src/copy"),
+        ("crates/dffy-core", "crates/dffy-core"),
+        ("crates/dffy-graph", "crates/dffy-graph"),
+        ("dffy/src/keys", "crates/dffy/src/keys"),
     ];
     let mut model = model();
     model.parts = (0..n)
@@ -1346,15 +2224,11 @@ fn named_parts(n: usize, more: usize) -> crate::tui::overview::Model {
             let (name, folder) = NAMES[i % NAMES.len()];
             let (name, folder) = match i / NAMES.len() {
                 0 => (name.to_owned(), folder.to_owned()),
-                round => (format!("{name} {round}"), format!("{folder}{round}")),
+                round => (format!("{name}{round}"), format!("{folder}{round}")),
             };
             Part {
                 path: folder.clone().into(),
-                name: folder.clone(),
-                words: Some(Words {
-                    name,
-                    does: format!("Does what its folder, {folder}, is for."),
-                }),
+                name,
                 state: if i == 4 { State::New } else { State::Changed },
                 added: 630 - 37 * (i % NAMES.len()),
                 removed: if i == 4 {
@@ -1387,13 +2261,13 @@ fn named_parts(n: usize, more: usize) -> crate::tui::overview::Model {
     model
 }
 
-/// The map of eight parts an agent named, with nine arrows, is drawn beside
-/// the list: each box is a line, its part's name and lines, and what else
-/// there is of the part is under the map once it's selected.
+/// The map of eight parts with nine arrows is drawn beside the list: each
+/// box is a line, its part's name and lines, and what else there is of the
+/// part is under the map once it's selected.
 #[test]
-fn a_map_of_named_parts_is_drawn_beside_the_list() {
-    let model = named_parts(8, 2);
-    let paths = model.parts.iter().map(|part| format!("{}/a.rs", part.name));
+fn a_map_of_many_parts_is_drawn_beside_the_list() {
+    let model = many_parts(8, 2);
+    let paths = model.parts.iter().map(|part| format!("{}/a.rs", part.path));
     let said = Said {
         unread: Some(Arc::new(paths.collect())),
         ..said(decisions())
@@ -1405,19 +2279,13 @@ fn a_map_of_named_parts_is_drawn_beside_the_list() {
     assert_eq!((page.model.parts.len(), arrows), (8, 9));
     let rows = shown(&mut page, LARGE);
     let text = rows.join("\n");
-    assert!(text.contains("~ Secrets and frontends +630 -398"), "{text}");
-    assert!(!text.contains("crates/dffy/src/secrets"), "{text}");
+    assert!(text.contains("~ dffy/src/secrets +630 -398"), "{text}");
     assert!(!text.contains("not read"), "{text}");
-    insta::assert_snapshot!("named_map_196x58", text);
-    assert!(has(&mut page, WIDE, "~ Secrets and frontends +630 -398"));
+    insta::assert_snapshot!("many_map_196x58", text);
+    assert!(has(&mut page, WIDE, "~ dffy/src/secrets +630 -398"));
     assert!(page.deeper(), "into the map");
     let rows = shown(&mut page, LARGE).join("\n");
-    for under in [
-        "crates/dffy/src/secrets · 1 edit · 1 file not read",
-        "Does what its folder",
-    ] {
-        assert!(rows.contains(under), "{under}: {rows}");
-    }
+    assert!(rows.contains("1 edit · 1 file not read"), "{rows}");
 }
 
 /// A map with no room to be drawn beside the list lists its parts there and
@@ -1427,7 +2295,7 @@ fn a_map_of_named_parts_is_drawn_beside_the_list() {
 #[test]
 fn a_crowded_map_is_drawn_across_the_page() {
     let mut page = page(said(decisions()));
-    page.set_model(named_parts(11, 4), true);
+    page.set_model(many_parts(11, 4), true);
     page.say(said(decisions()));
     let text = shown(&mut page, LARGE).join("\n");
     let hint = "too many parts to draw here · m opens the map";
@@ -1444,7 +2312,7 @@ fn a_crowded_map_is_drawn_across_the_page() {
     assert!(matches!(&next, Some(Goes::Part { .. })), "{next:?}");
     assert_ne!(format!("{first:?}"), format!("{next:?}"));
     // A click selects a box, as in the pane.
-    let (x, y) = find(&mut page, LARGE, "~ Agent plugin +");
+    let (x, y) = find(&mut page, LARGE, "~ plugins/agent +");
     page.click(x, y);
     assert!(matches!(page.goes(), Some(Goes::Part { name, .. }) if name == "plugins/agent"));
     assert!(page.shallower());

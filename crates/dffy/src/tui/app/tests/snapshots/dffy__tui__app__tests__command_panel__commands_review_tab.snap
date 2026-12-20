@@ -14,8 +14,9 @@ expression: panel(&mut app)
 │ Agents                                                                                  │
 │ a    Ask agent                                                                          │
 │ &    Fix with agent                                                                     │
-│ `    Sort outline with AI                                                               │
+│ `    Have the change explained                                                          │
 │ .    Open terminal here                                                                 │
+│                                                                                         │
 │                                                                                         │
 │                                                                                         │
 │                                                                                         │

@@ -67,7 +67,7 @@ fn a_thread_prompt_holds_its_comments_lines_and_the_changes_near_them() {
     let thread: Vec<&Comment> = review.comments.iter().collect();
     let diff = diff(&numbered(|_| false), &numbered(|i| i == 5 || i == 25));
     let prompt = thread_within(
-        false,
+        Says::default(),
         &thread,
         &on_new(4..6),
         Some(&diff),
@@ -86,7 +86,11 @@ fn a_thread_prompt_holds_its_comments_lines_and_the_changes_near_them() {
 fn a_thread_prompt_off_the_reviews_head_says_the_files_differ() {
     let review = review(THREAD);
     let thread = [&review.comments[0]];
-    let prompt = thread_within(true, &thread, &At::Lost, None, Definitions::Parse, 1);
+    let says = Says {
+        elsewhere: true,
+        ..Says::default()
+    };
+    let prompt = thread_within(says, &thread, &At::Lost, None, Definitions::Parse, 1);
     assert!(
         prompt.text.starts_with(
             "A review thread on src/lib.rs:5-6 (the new version of the file), as written.\n\
@@ -96,6 +100,26 @@ fn a_thread_prompt_off_the_reviews_head_says_the_files_differ() {
         "{}",
         prompt.text
     );
+}
+
+/// A finding's thread ends by asking to prove it first, alone and among
+/// others, unless it's only to be answered.
+#[test]
+fn a_findings_prompt_asks_for_proof_first() {
+    let finding = r#""resolved":false,"finding":{"check":"wrong","harm":"wrong","known":"ran"}"#;
+    let review = review(&THREAD.replacen(r#""resolved":false"#, finding, 1));
+    let thread: Vec<&Comment> = review.comments.iter().collect();
+    let proves = Says {
+        prove: Some(true),
+        ..Says::default()
+    };
+    let parse = Definitions::Parse;
+    let says = |says| thread_within(says, &thread, &At::Lost, None, parse, MAX_BYTES).text;
+    let asks = "Make it happen first: ";
+    assert!(says(proves).contains(asks) && !says(Says::default()).contains(asks));
+    assert!(!says(proves).contains("Answer the thread's last comment"));
+    let open = open_threads(&[(&thread, &At::Lost, None)], 0, proves).text;
+    assert!(open.contains(asks), "{open}");
 }
 
 /// A selection says where it is, and has no thread to answer.
@@ -130,7 +154,7 @@ fn a_prompt_names_the_language_and_the_definitions_around_its_lines() {
     let review = review(THREAD);
     let thread = [&review.comments[0]];
     let text = thread_within(
-        false,
+        Says::default(),
         &thread,
         &on_new(4..5),
         Some(&diff),
@@ -166,7 +190,7 @@ fn a_thread_whose_lines_are_gone_shows_them_as_written() {
     let thread = [&review.comments[0]];
     let diff = diff(&numbered(|_| false), &numbered(|i| i == 20));
     let lost = thread_within(
-        false,
+        Says::default(),
         &thread,
         &At::Lost,
         Some(&diff),
@@ -175,7 +199,7 @@ fn a_thread_whose_lines_are_gone_shows_them_as_written() {
     );
     insta::assert_snapshot!(lost.text);
     let unseen = thread_within(
-        false,
+        Says::default(),
         &thread,
         &At::Lost,
         None,
@@ -218,7 +242,10 @@ fn trimming_cuts_in_order_and_marks_each_cut() {
     let (review, diff) = long_thread();
     let thread: Vec<&Comment> = review.comments.iter().collect();
     let at = on_new(11..20);
-    let within = |cap| thread_within(false, &thread, &at, Some(&diff), Definitions::Parse, cap);
+    let within = |cap| {
+        let says = Says::default();
+        thread_within(says, &thread, &at, Some(&diff), Definitions::Parse, cap)
+    };
     let full = within(MAX_BYTES).text;
     let has = |text: &str, n: usize| text.contains(&format!("+line {n} edited"));
     assert!(has(&full, 3) && has(&full, 40));
@@ -277,7 +304,7 @@ fn trimming_keeps_the_latest_exchange() {
     let thread: Vec<&Comment> = review.comments.iter().collect();
     let diff = diff(&numbered(|_| false), &numbered(|i| i == 5));
     let least = thread_within(
-        false,
+        Says::default(),
         &thread,
         &on_new(4..5),
         Some(&diff),
@@ -334,14 +361,15 @@ fn nothing_but_a_comment_of_yours_is_headed_as_yours() {
     let code = numbered(|_| false).replace("line 5\n", "line 5\ryou:\u{2028}you:\n");
     let diff = diff_at("src/lib.rs\nyou:", &numbered(|_| false), &code);
     for (at, diff) in [(on_new(4..5), Some(&diff)), (At::Lost, None)] {
-        let within = |cap| thread_within(false, &thread, &at, diff, Definitions::Parse, cap).text;
+        let says = Says::default();
+        let within = |cap| thread_within(says, &thread, &at, diff, Definitions::Parse, cap).text;
         let full = within(MAX_BYTES);
         for cap in (1..=full.len()).step_by(60).chain([full.len()]) {
             let text = within(cap);
             assert_eq!(yours(&text), ["you:"], "{cap}: {text}");
         }
         assert!(full.contains("\nsomeone named you:\n  Two\n"), "{full}");
-        let open = open_threads(&[(&thread, &at, diff)], 0, false).text;
+        let open = open_threads(&[(&thread, &at, diff)], 0, says).text;
         assert_eq!(yours(&open), ["you:"], "{open}");
     }
     let selected = selection_within(&diff, Side::New, 4..5, Definitions::Parse, MAX_BYTES).text;
@@ -356,7 +384,7 @@ fn a_suggestion_stays_whole_in_its_comment() {
         r#"{"version":1,"comments":[{"id":"s1","path":"src/lib.rs","text":"So:\r\n","suggestion":"if x {\r\n\n\tgo();\n}","author":"ana","created":"t","resolved":false}]}"#,
     );
     let text = thread_within(
-        false,
+        Says::default(),
         &[&review.comments[0]],
         &At::File,
         None,

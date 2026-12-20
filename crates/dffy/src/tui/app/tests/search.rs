@@ -128,7 +128,7 @@ fn file_view_searches_the_side_read_and_counts_the_other() {
             ..
         } = job
         {
-            assert_eq!(reading.map(|r| r.side), Some(document::Side::New));
+            assert_eq!(reading.and_then(|r| r.side), Some(document::Side::New));
             app.event(Event::Diffed(Done::Found {
                 file,
                 version,
@@ -147,7 +147,7 @@ fn file_view_searches_the_side_read_and_counts_the_other() {
     press(&mut app, Key::Enter);
     work(&mut app);
     let found = app.doc.document.search.as_ref().map(|m| {
-        let side = m.reading.as_ref().map(|r| r.side);
+        let side = m.reading.as_ref().and_then(|r| r.side);
         (side, m.matches.list.len(), m.matches.other_side)
     });
     assert_eq!(found, Some((Some(document::Side::New), 0, 1)));

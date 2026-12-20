@@ -98,15 +98,18 @@ pub enum Hit {
     Block(BlockMatch),
 }
 
-/// How a file is read alone, for [`find`]: the side, the hunks opened in
-/// place, which show both sides, and the syntax diff's hunks when they show
-/// (see [`super::Document::reading_in`]).
+/// How a file is read when not whole with both sides, for [`find`]: one side
+/// alone, or both with lines folded (see [`super::Document::reading_in`]).
 #[derive(Debug, Clone)]
 pub struct Reading {
-    /// The side read.
-    pub side: Side,
-    /// The hunks opened in place, in order.
+    /// The side read alone; `None` while both show.
+    pub side: Option<Side>,
+    /// With a side read alone, the hunks opened in place, which show both,
+    /// in order.
     pub opened: Vec<usize>,
+    /// While both sides show, the lines in each fold: ranges of the old
+    /// side's and the new's, in order.
+    pub folded: Arc<[[Range<usize>; 2]]>,
     /// The syntax diff's hunks, which pair the hidden lines the rows stand
     /// for otherwise than the line diff's, with the diff they're of: they
     /// say nothing of the file's next one. `None` while the line diff shows.
@@ -119,6 +122,13 @@ impl Reading {
         let (of, hunks) = self.structural.as_ref()?;
         std::ptr::eq(&raw const **of, diff).then_some(hunks)
     }
+
+    /// The fold line `line` of `side` is in, as an index into
+    /// [`Reading::folded`].
+    fn fold_of(&self, side: Side, line: usize) -> Option<usize> {
+        let k = (self.folded).partition_point(|f| f[side.index()].end <= line);
+        (self.folded.get(k)?[side.index()].contains(&line)).then_some(k)
+    }
 }
 
 /// The same syntax diff is the same allocation: hunks aren't compared.
@@ -126,6 +136,7 @@ impl PartialEq for Reading {
     fn eq(&self, other: &Self) -> bool {
         self.side == other.side
             && self.opened == other.opened
+            && self.folded == other.folded
             && match (&self.structural, &other.structural) {
                 (Some((_, a)), Some((_, b))) => Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -150,6 +161,8 @@ pub struct Matches {
     /// Matches on lines hidden while a side is read alone, the other
     /// side's: counted, never listed or visited.
     pub other_side: usize,
+    /// Matches on a hunk's lines in folds: counted, never listed or visited.
+    pub folded: usize,
 }
 
 impl Matches {
@@ -235,6 +248,10 @@ impl Matches {
 /// diff's own when those are another diff's. A hunk opened in place counts
 /// as the diff counts it.
 ///
+/// With a `reading` of both sides, a hunk's lines in a fold only count
+/// toward [`Matches::folded`], and blocks on any line in one come where its
+/// row is.
+///
 /// `None` once `cancelled` says so: it's asked every 4096 lines, so a
 /// search that's been typed past stops.
 pub fn find(
@@ -253,28 +270,8 @@ pub fn find(
         needle,
         cancelled,
     };
-    let mut on_lines: [Vec<(usize, u32)>; 2] = [Vec::new(), Vec::new()];
-    for (b, i) in blocks.iter().zip(0u32..) {
-        if let Attach::Line { side, line } = b.at {
-            on_lines[side.index()].push((line, i));
-        }
-    }
-    for side in &mut on_lines {
-        side.sort_unstable();
-    }
-    // The blocks on lines `old` and `new`, old side first, then each in
-    // the host's order, as rows hang them.
-    let on = |old: Range<usize>, new: Range<usize>| {
-        let mut found: Vec<(u8, u32)> = Vec::new();
-        for (side, range) in [(0, old), (1, new)] {
-            let on = &on_lines[side as usize];
-            let from = on.partition_point(|&(l, _)| l < range.start);
-            let to = on.partition_point(|&(l, _)| l < range.end).max(from);
-            found.extend(on[from..to].iter().map(|&(_, i)| (side, i)));
-        }
-        found.sort_unstable();
-        found.into_iter().map(|(_, i)| i)
-    };
+    let on_lines = OnLines::new(blocks);
+    let on = |old: Range<usize>, new: Range<usize>| on_lines.on(old, new);
     let edge = |at: Attach| {
         (blocks.iter().zip(0u32..))
             .filter(move |(b, _)| b.at == at)
@@ -295,7 +292,12 @@ pub fn find(
     if !lead {
         scan.blocks(edge(Attach::Start))?;
     }
-    let gap_side = reading.map_or(Side::New, |r| r.side);
+    let alone = reading.and_then(|r| Some((r.side?, r)));
+    let gap_side = alone.map_or(Side::New, |(side, _)| side);
+    let folding = reading.filter(|r| r.side.is_none() && !r.folded.is_empty());
+    let fold_of = |side: Side, line: usize| folding?.fold_of(side, line).zip(folding);
+    // The folds gone into so far, whose blocks came with their rows.
+    let mut entered = 0;
     // The hunks the rows show; both lists cover the same lines.
     let hunks = (reading.and_then(|r| r.hunks_of(diff))).unwrap_or(&diff.hunks);
     // A hunk's rows read alone, built anew in one buffer for each.
@@ -309,7 +311,9 @@ pub fn find(
                 while runs.next_if(|r| r.end <= line).is_some() {}
                 if let Some(run) = runs.peek().filter(|r| r.start <= line) {
                     let run = line..run.end.min(end);
-                    scan.blocks(on(to_old(run.start)..to_old(run.end), run.clone()))?;
+                    if fold_of(Side::New, run.start).is_none() {
+                        scan.blocks(on(to_old(run.start)..to_old(run.end), run.clone()))?;
+                    }
                     line = run.end;
                     continue;
                 }
@@ -322,15 +326,15 @@ pub fn find(
                 }
                 line += 1;
             }
-        } else {
+        } else if fold_of(Side::New, gap.new).is_none() {
             let new = gap.new..gap.new + gap.len;
             scan.blocks(on(gap.old..gap.old + gap.len, new))?;
         }
         let Some(hunk) = hunks.get(g) else {
             continue;
         };
-        if let Some(r) = reading.filter(|r| r.opened.binary_search(&g).is_err()) {
-            read_hunk(&mut scan, (hunk, r, &mut rows), &mut lead, (&on, &edge))?;
+        if let Some((side, _)) = alone.filter(|(_, r)| r.opened.binary_search(&g).is_err()) {
+            read_hunk(&mut scan, (hunk, side, &mut rows), &mut lead, (&on, &edge))?;
             continue;
         }
         for l in &hunk.lines {
@@ -339,6 +343,18 @@ pub fn find(
                 LineKind::Added => (Side::New, l.new, 0..0, l.new..l.new + 1),
                 LineKind::Context => (Side::New, l.new, l.old..l.old + 1, l.new..l.new + 1),
             };
+            if let Some((k, reading)) = fold_of(side, line) {
+                if k >= entered && !blocks.is_empty() {
+                    if std::mem::take(&mut lead) {
+                        scan.blocks(edge(Attach::Start))?;
+                    }
+                    let [old, new] = reading.folded[k].clone();
+                    scan.blocks(on(old, new))?;
+                }
+                entered = entered.max(k + 1);
+                scan.matches.folded += scan.count(side, line)?;
+                continue;
+            }
             scan.line(side, line)?;
             // Most files have no blocks; their lines skip the lookup.
             if blocks.is_empty() {
@@ -354,13 +370,43 @@ pub fn find(
     Some(scan.matches)
 }
 
-/// [`find`]'s scan of `hunk` while a side is read alone, as `reading`
-/// says, its rows built in `rows`: `lead` says the blocks under the first
-/// row are still to come, `on` gives the blocks on ranges of old and new
-/// lines in the order rows hang them, and `edge` those at either end.
+/// Blocks on lines, by side: the line, then the block's index.
+struct OnLines([Vec<(usize, u32)>; 2]);
+
+impl OnLines {
+    fn new(blocks: &[Block]) -> Self {
+        let mut on = [Vec::new(), Vec::new()];
+        for (b, i) in blocks.iter().zip(0u32..) {
+            if let Attach::Line { side, line } = b.at {
+                on[side.index()].push((line, i));
+            }
+        }
+        for side in &mut on {
+            side.sort_unstable();
+        }
+        Self(on)
+    }
+
+    /// The blocks on lines `old` and `new`, old side first, then each in the
+    /// host's order, as rows hang them.
+    fn on(&self, old: Range<usize>, new: Range<usize>) -> impl Iterator<Item = u32> + use<> {
+        let mut found: Vec<(u8, u32)> = Vec::new();
+        for (side, range) in [(0, old), (1, new)] {
+            let on = super::lines_in(&self.0[side as usize], range);
+            found.extend(on.iter().map(|&(_, i)| (side, i)));
+        }
+        found.sort_unstable();
+        found.into_iter().map(|(_, i)| i)
+    }
+}
+
+/// [`find`]'s scan of `hunk` while `side` is read alone, its rows built in
+/// `rows`: `lead` says the blocks under the first row are still to come,
+/// `on` gives the blocks on ranges of old and new lines in the order rows
+/// hang them, and `edge` those at either end.
 fn read_hunk<C, O, OI, E, EI>(
     scan: &mut Scan<'_, C>,
-    (hunk, reading, rows): (&Hunk, &Reading, &mut Vec<Row>),
+    (hunk, side, rows): (&Hunk, Side, &mut Vec<Row>),
     lead: &mut bool,
     (on, edge): (&O, &E),
 ) -> Option<()>
@@ -371,7 +417,6 @@ where
     E: Fn(Attach) -> EI,
     EI: IntoIterator<Item = u32>,
 {
-    let side = reading.side;
     let any_blocks = !scan.blocks.is_empty();
     // The blocks on `this` lines of the side read and `other` lines of the
     // other side, hung under one row.
@@ -408,7 +453,7 @@ where
                     (LineKind::Context, _) => Some(line_on(l, side.other())),
                     (_, Some(p)) => {
                         let hid = line_on(&hunk.lines[p], side.other());
-                        scan.count(side.other(), hid)?;
+                        scan.matches.other_side += scan.count(side.other(), hid)?;
                         Some(hid)
                     }
                     (_, None) => None,
@@ -422,13 +467,13 @@ where
                 let start = line_on(&hunk.lines[from], side.other());
                 let hid = start..start + n as usize;
                 for line in hid.clone() {
-                    scan.count(side.other(), line)?;
+                    scan.matches.other_side += scan.count(side.other(), line)?;
                 }
                 if any_blocks {
                     hang(scan, 0..0, hid)?;
                 }
             }
-            Row::Header | Row::Line(_) | Row::Pair(..) | Row::Marker => {}
+            Row::Header | Row::Line(_) | Row::Pair(..) | Row::Marker | Row::Fold { .. } => {}
         }
     }
     Some(())
@@ -502,17 +547,15 @@ impl<C: Fn() -> bool> Scan<'_, C> {
         Some(())
     }
 
-    /// Counts the matches on line `line` of `side`, the side not read, in
-    /// [`Matches::other_side`].
-    fn count(&mut self, side: Side, line: usize) -> Option<()> {
+    /// The matches on line `line` of `side`, a hidden one.
+    fn count(&mut self, side: Side, line: usize) -> Option<usize> {
         self.tick()?;
         let text = match side {
             Side::Old => self.diff.old.line(line),
             Side::New => self.diff.new.line(line),
         };
         let text = display_text(text.strip_suffix(b"\n").unwrap_or(text));
-        self.matches.other_side += self.needle.find_all(text).len();
-        Some(())
+        Some(self.needle.find_all(text).len())
     }
 
     /// Adds the matches in the text of each of `blocks`, by index, in order.

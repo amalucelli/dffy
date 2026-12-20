@@ -20,6 +20,7 @@ fn layout(split: bool, width: Option<usize>, wrap: bool) -> Layout {
         hunk_headers: true,
         modified_lines: true,
         read_alone: false,
+        others: false,
     }
 }
 
@@ -988,15 +989,17 @@ fn file_view_marks_changes_and_hidden_runs_in_every_style() {
     };
     let lines = [kept, edited, was];
     let mut out = String::new();
-    for indicators in [
-        Indicators::Background,
-        Indicators::Bars,
-        Indicators::Classic,
-        Indicators::None,
+    for (indicators, others) in [
+        (Indicators::Background, false),
+        (Indicators::Bars, false),
+        (Indicators::Classic, false),
+        (Indicators::None, false),
+        (Indicators::Background, true),
     ] {
         for side in [Side::New, Side::Old] {
             let layout = Layout {
                 indicators,
+                others,
                 inline_signs: false,
                 one_sided: Some(side),
                 read_alone: true,
@@ -1019,11 +1022,45 @@ fn file_view_marks_changes_and_hidden_runs_in_every_style() {
             }
             layout.hidden_run(1, true, None, &mut c);
             layout.hunk_row(&header, view::Row::Line(2), |i| lines[i], &mut c);
-            let _ = writeln!(out, "{indicators:?} {side:?}");
+            let of = if others { " of others" } else { "" };
+            let _ = writeln!(out, "{indicators:?} {side:?}{of}");
             out += &c.markup();
         }
     }
     insta::assert_snapshot!(out);
+}
+
+/// A fold's row starts where the code does, whatever the gutter, says what
+/// its key does when it's the one that acts on it, and is cut to the width.
+#[test]
+fn a_folds_row_is_beside_the_code() {
+    let header = HunkHeader {
+        old_start: 10,
+        old_len: 2,
+        new_start: 10,
+        new_len: 2,
+        heading: b"",
+        hidden: 0,
+    };
+    let row = |split: bool, width: usize, fold: (usize, bool), key: Option<&str>| {
+        let layout = layout(split, Some(width), false);
+        let mut c = Canvas::default();
+        let (lines, opened) = fold;
+        layout.fold_row(&header, (lines, "other changed line"), opened, key, &mut c);
+        c.markup()
+    };
+    insta::assert_snapshot!(
+        [
+            row(false, 60, (6, false), None),
+            row(false, 60, (6, false), Some("x")),
+            row(false, 60, (1, false), Some("x")),
+            row(false, 60, (6, true), None),
+            row(false, 60, (6, true), Some("x")),
+            row(true, 100, (6, false), Some("x")),
+            row(false, 30, (6, false), Some("x")),
+        ]
+        .concat()
+    );
 }
 
 /// In file view, the row above a change at a file's first line shows the

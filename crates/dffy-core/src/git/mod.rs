@@ -30,7 +30,7 @@ pub use checkpoint::{Checkpoint, KEPT_CHECKPOINTS, WhichCheckpoint};
 pub use gix::ObjectId;
 pub use paths::{Compare, Endpoint};
 pub use spec::{DiffSpec, Ends, Revisions};
-pub use stage::{Applied, Edit, Picked};
+pub use stage::{Applied, Edit, EditPlan, Picked};
 pub use stats::StatStore;
 pub(crate) use status::excludes_file;
 pub use suggestion::NewSide;
@@ -460,6 +460,8 @@ pub struct FileDiff {
 pub struct Repo {
     backend: Backend,
     to_git: LoadConversion,
+    /// What the handle and its clones staged by line.
+    staged: stage::Staged,
 }
 
 /// [`Repo::load`]'s to-git conversion, built on first use and kept with the
@@ -554,6 +556,7 @@ impl Repo {
         Ok(Self {
             backend: Backend::Git(repo),
             to_git: LoadConversion::default(),
+            staged: stage::Staged::default(),
         })
     }
 
@@ -571,6 +574,7 @@ impl Repo {
         Ok(Self {
             backend: Backend::Paths(Arc::new(paths::Pair::new(compare)?)),
             to_git: LoadConversion::default(),
+            staged: stage::Staged::default(),
         })
     }
 
@@ -939,17 +943,24 @@ impl Repo {
     /// the handle's [`LoadConversion`]; the reason when the conversion or a
     /// filter failed.
     fn to_git(&self, path: &BStr, bytes: &mut Vec<u8>) -> Option<String> {
+        let failed = |reason| format!("filter failed, shown as on disk: {reason}");
+        let converted = self.converting(|to_git| to_git.convert(path, bytes, None).map(failed));
+        converted.unwrap_or_else(|| {
+            Some("git's conversion couldn't be set up, shown as on disk".to_owned())
+        })
+    }
+
+    /// What `convert` gives with the handle's [`LoadConversion`]; `None` where
+    /// that can't be set up.
+    fn converting<T>(&self, convert: impl FnOnce(&mut worktree::ToGit) -> T) -> Option<T> {
         let mut conversion = self.to_git.0.borrow_mut();
-        let Some(to_git) = conversion.get(|| {
+        let to_git = conversion.get(|| {
             let repo = self.git()?.clone();
             // The index is read only if a conversion needs one of its blobs.
             let empty = gix::index::State::new(repo.object_hash());
             worktree::ToGit::new(repo, &empty)
-        }) else {
-            return Some("git's conversion couldn't be set up, shown as on disk".to_owned());
-        };
-        let reason = to_git.convert(path, bytes, None)?;
-        Some(format!("filter failed, shown as on disk: {reason}"))
+        });
+        to_git.map(convert)
     }
 
     /// Loads both sides of `change` and diffs them.

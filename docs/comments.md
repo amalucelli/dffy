@@ -93,6 +93,8 @@ dffy comments listen --as claude --key $PPID
 
 It prints one line per hand-over, such as `Address dffy review thread <id>:`, followed by the commands that read the threads, never their text. For a file other than the local review's, the commands name it with `--comments <file>`, and the reply goes there too.
 
+With `--takes walkthrough` it also prints a line when you ask the session to [explain its change](walkthrough.md#from-the-session-that-made-the-change). Without it, the viewer says the session can't be asked.
+
 It ends when it's killed, when its stdout's reader goes, when the process that started it exits (macOS and Linux 5.3 or later), or on `dffy daemon stop --all`, with status 0 ([watch.md](watch.md#dffyd)). It waits out everything else, and starts dffyd when none runs.
 
 Be careful: run it directly or with `exec`. A shell between it and the agent may outlive the agent.
@@ -223,10 +225,6 @@ A private comment stays on your machine. These are private:
 
 To make one yours and a draft, press `A` on its thread.
 
-### Problems an agent found
-
-When an agent [groups a diff's changes](plugins.md#grouping-changes), each problem it reports becomes a private thread with a `problem` field. Grouping the same diff again resolves open, unanswered threads whose code the agent saw again, and doesn't add the same problem twice.
-
 ## The file, version 1
 
 ```json
@@ -264,7 +262,8 @@ The top level has `version` (`1`), `comments` in the order added, and optionally
 | `host_resolved` | Whether the host has the thread resolved. |
 | `moved_from` | Its `id` in the file it came from. |
 | `applied`, `replaced` | When a suggestion was applied, and the lines it replaced. |
-| `problem`, `purpose` | The diff [an agent's problem](#problems-an-agent-found) was found in, and `fix`, `note` or `question` on a decision thread. |
+| `purpose` | On a thread you started on [a decision](viewer.md#decisions-by-an-agent): `fix`, `note` or `question`. On your reply that asks for the fix, `fix`. |
+| `finding` | On the first comment of a problem a reviewer found: its `check`, `harm` and `known`, and in `also` who else found it ([findings.md](findings.md)). |
 
 `id`, `text`, `author`, `created` and `resolved` are always present. Other fields are left out when they don't apply, and `null` reads as left out.
 

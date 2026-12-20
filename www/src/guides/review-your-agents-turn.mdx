@@ -26,7 +26,23 @@ Start `claude` and `dffy --watch` in the same working tree, in either order. The
 dffy --watch
 ```
 
-<kbd>n</kbd> and <kbd>N</kbd> move between changes, <kbd>f</kbd> and <kbd>F</kbd> between files, and <kbd>:</kbd> shows the overview of the change first, when it's a big one.
+<kbd>n</kbd> and <kbd>N</kbd> move between changes, <kbd>f</kbd> and <kbd>F</kbd> between files. <kbd>3</kbd> hides the tests, then the bodies of new functions too.
+
+## Ask what it did
+
+When the change is a big one, start with what it is. <kbd>`</kbd> asks the session that made it to explain it, after you confirm. <kbd>:</kbd> then shows what's different in a sentence or two, and the parts to read it by.
+
+<kbd>enter</kbd> opens a part with everything else folded away, and <kbd>n</kbd> goes on to what you haven't seen of it. At its end dffy says so, and <kbd>n</kbd> again marks the part read and opens the next one. <kbd>esc</kbd> goes back to the parts. If the agent changes the code of one you've read, it's unread again.
+
+<Terminal scene="walkthrough" title="dffy --watch" steps="under" />
+
+## Have it checked
+
+<kbd>C</kbd> on the overview lists what to look for: what's wrong, unsafe, slow, untested or could be simpler. <kbd>enter</kbd> has an agent read the change and report, and it changes nothing. It also says what of your request isn't done. <kbd>s</kbd> hands the check to your session instead, which can run the tests.
+
+Each problem is in the list, with its code beside it. <kbd>f</kbd> then <kbd>enter</kbd> has it fixed, <kbd>a</kbd> accepts it as it is, and <kbd>S</kbd> sends the fixes to your session. It makes a problem happen before it fixes it, with a failing test where there are tests, and changes nothing when it can't.
+
+<Terminal scene="checking" title="dffy --watch" steps="under" />
 
 ## Comment on what should change
 

@@ -118,14 +118,14 @@ impl Asked {
         let mut requests = Vec::new();
         // In most repositories it's empty, and no commit need be looked up.
         if !entries.is_empty() {
-            let about = About::of(repo, diff);
+            let mut about = About::of(repo, diff);
             if prompts && !about.tells() {
                 none = Why::Elsewhere;
             }
             for Entry { request, place } in entries {
                 match &request.by {
                     By::Hand(diff) if *diff == about.key => requests = vec![request],
-                    By::Prompt(_) if prompts && about.holds(&request.at, &place) => {
+                    By::Prompt(_) if prompts && about.holds(repo, &request.at, &place) => {
                         requests.push(request);
                     }
                     By::Hand(_) | By::Prompt(_) => {}

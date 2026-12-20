@@ -1,52 +1,74 @@
-//! What agents make of the diff in the viewer: the keys that have one sort
-//! the outline's changes, or on the overview's page read them, the run they
-//! start over [`crate::review::groups`], and the groups the outline shows.
-//! Only those keys, and `enter` on the groups' first row or on a headline
-//! that says the change isn't read, ask for a run, and only `enter` to the
-//! question that follows starts it: each costs money.
+//! What agents make of the diff in the viewer: the key on the overview's
+//! page that has them read the change, the run it starts over
+//! [`crate::review::groups`], and the walkthrough's pages that the outline
+//! shows. Only that key, and `enter` where the page says it, ask for a run,
+//! and only `enter` to the question that follows starts it: each costs
+//! money.
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dffy_core::bstr::BString;
 use dffy_core::diff::Options;
-use dffy_core::document::{Counts, Source};
+use dffy_core::document::Source;
 use dffy_core::git::{Repo, Revisions, Snapshot};
 
-use super::deciding::{Errand, last_time};
+use super::deciding::{Errand, in_minutes, last_time, text_of};
 use super::listeners::NOTHING_SENT;
 use super::{Action, App, Confirmed, Pane};
 use crate::columns::Columns as _;
 use crate::keys::Action as Act;
 use crate::plugin::agent::{Heard, Place, Said};
 use crate::render::escape;
-use crate::review::groups::decisions::{Marks, Reads};
-use crate::review::groups::looked::Looked;
+use crate::review::groups::decisions::{Around, Marks, Reads};
+use crate::review::groups::findings::Others;
+use crate::review::groups::findings::checks::{Taking as TakingCheck, Wanted};
 use crate::review::groups::pieces::Dropping;
 use crate::review::groups::request::{Diff, Prepared, Reading};
 use crate::review::groups::summary::Summary;
-use crate::review::groups::{Ask, Groups, Job, Listing, Sorted, State, Subject, Taken, Taking};
+use crate::review::groups::took::Pace;
+use crate::review::groups::walkthrough::Walkthrough;
+use crate::review::groups::{Ask, Listing, Subject, Taken, Taking};
 use crate::review::session::{Effect, plural};
+use crate::tui::overview::page::board as said;
+use crate::tui::tree::Placing;
 
 /// How wide a question in the status bar of 80 columns is at most.
-const MOST_ASKED: usize = 76;
+pub(super) const MOST_ASKED: usize = 76;
 
-/// What the loop does for the groups and the summary once a frame is out.
-pub(crate) enum Sorting {
+/// The columns that a wider status bar has besides.
+const BESIDE_ASKED: usize = 30;
+
+/// How long a run goes on before it's no longer said to take a few minutes.
+const FEW_MINUTES: Duration = Duration::from_secs(600);
+
+/// What the loop does for a run, and for what's kept of earlier ones, once a
+/// frame is out.
+pub(crate) enum RunWork {
     /// Read what's kept of the diff shown, on another thread, for
-    /// [`App::groups_kept`].
+    /// [`App::kept_read`].
     Kept(Then),
     /// Read the diff for run `id`, on another thread, for
-    /// [`App::sort_prepared`].
+    /// [`App::run_prepared`].
     Read {
         id: u64,
-        reading: Reading,
+        reading: Box<Reading>,
         diff: Box<Diff>,
     },
-    /// Take run `id`'s answer, on another thread, for
-    /// [`App::groups_taken`].
+    /// Take run `id`'s answer, on another thread, for [`App::run_taken`].
     Take { id: u64, taking: Box<Taking> },
+    /// Start a check of the diff shown: [`App::start_check`].
+    Check(Box<Wanted>),
+    /// Take check `id`'s answer, on another thread, for
+    /// [`App::check_taken`].
+    TakeCheck { id: u64, taking: Box<TakingCheck> },
+    /// Read which checks were made of the diff shown, on another thread, for
+    /// [`App::checked_read`].
+    Checked,
+    /// Keep that the user turned down the suggestion to check this diff that
+    /// says `why`.
+    TurnDown { subject: Subject, why: String },
 }
 
 /// What a read of what's kept was for.
@@ -56,54 +78,22 @@ pub(crate) enum Then {
     Opened,
     /// The list was read again: it may be of another diff now.
     Listed,
-    /// The key was pressed: a run is asked about if there are no groups.
-    Sort,
-    /// A run is asked about whatever there is.
-    SortAgain,
-    /// The key was pressed on the overview's page: a run that sums the
-    /// change up is asked about, unless the read found a summary that
-    /// didn't show.
-    SumUp,
-}
-
-impl Then {
-    /// What the run asked about makes.
-    fn job(self) -> Option<Job> {
-        match self {
-            Self::Opened | Self::Listed => None,
-            Self::Sort | Self::SortAgain => Some(Job::Groups),
-            Self::SumUp => Some(Job::Summary),
-        }
-    }
-}
-
-/// What a run that makes `job` does, for `still sorting`.
-fn doing(job: Job) -> &'static str {
-    match job {
-        Job::Groups => "sorting",
-        Job::Summary => "reading",
-    }
-}
-
-/// [`doing`], for `the changes to sort`.
-fn to_do(job: Job) -> &'static str {
-    match job {
-        Job::Groups => "sort",
-        Job::Summary => "read",
-    }
+    /// The key was pressed on the overview's page: a run is asked about,
+    /// unless the read found a summary that didn't show.
+    Ask,
 }
 
 /// What's kept of what agents made of a diff.
 pub(crate) struct Kept {
-    groups: Result<Option<Box<Groups>>, String>,
-    /// Not read without the overview, which is what shows it, and nor is
-    /// what the user looked at.
-    summary: Option<Result<Option<Box<Summary>>, String>>,
-    looked: Option<Result<Looked, String>>,
+    /// What a run wrote to read a piece by.
+    pages: Result<Option<Box<Walkthrough>>, String>,
+    summary: Result<Option<Box<Summary>>, String>,
     /// What the user decided of it.
-    marks: Option<Result<Marks, String>>,
+    marks: Result<Marks, String>,
     /// What a run of it would let go of what's kept of other changes.
     dropping: Option<Dropping>,
+    /// What the runs kept took, this change's or another's.
+    pace: Option<Pace>,
 }
 
 impl Kept {
@@ -111,14 +101,19 @@ impl Kept {
     /// that's open: work for another thread than one that draws.
     pub(crate) fn read(subject: &Subject, overview: bool) -> Self {
         Self {
-            groups: subject.kept().map(|kept| kept.map(Box::new)),
-            summary: overview.then(|| subject.kept_summary().map(|kept| kept.map(Box::new))),
-            looked: overview.then(|| subject.kept_looked()),
-            marks: overview.then(|| subject.kept_marks()),
+            pages: if subject.is_piece() {
+                subject.kept_pages().map(|kept| kept.map(Box::new))
+            } else {
+                Ok(None)
+            },
+            // The outline says how much there's to decide in each part.
+            summary: subject.kept_summary().map(|kept| kept.map(Box::new)),
+            marks: subject.kept_marks(),
             // One that can't be read is said so as the summary isn't.
             dropping: overview
                 .then(|| subject.dropping().ok().flatten())
                 .flatten(),
+            pace: overview.then(|| subject.pace()).flatten(),
         }
     }
 }
@@ -141,12 +136,35 @@ fn is_new<T>(before: Option<&Arc<T>>, now: Option<&Arc<T>>) -> bool {
 pub(super) struct Clock {
     pub started: Instant,
     pub heard: Instant,
+    /// How long one like it took before, where there was one.
+    pub like: Option<Duration>,
+}
+
+impl Clock {
+    /// `48s of about 4m`: how long it has been, of how long it takes. Once
+    /// that's over, how long it has been alone.
+    pub(super) fn says(&self) -> String {
+        let been = self.started.elapsed();
+        let says = text_of(been);
+        let Some(like) = self.like else {
+            return if been < FEW_MINUTES {
+                format!("{says} of a few minutes")
+            } else {
+                says
+            };
+        };
+        let minutes = ((like.as_secs() + 30) / 60).max(1);
+        if been.as_secs() < minutes * 60 {
+            format!("{says} of about {}", in_minutes(minutes))
+        } else {
+            says
+        }
+    }
 }
 
 /// The question before a run, as it was asked.
 pub(super) struct Asked {
     subject: Subject,
-    then: Then,
     /// [`App::diffs`].
     diff: u64,
     prompt: String,
@@ -154,7 +172,7 @@ pub(super) struct Asked {
 
 impl App {
     /// `R` on the overview's page: asks to have an agent read the change,
-    /// for what there's to decide.
+    /// for what there's to decide and pages to read it by.
     pub(super) fn read_change(&mut self) {
         if !self.overview_shown() {
             self.message("that's on the overview");
@@ -171,7 +189,7 @@ impl App {
                 };
                 self.open_piece(next);
             }
-            self.want_run(Then::SumUp, Job::Summary);
+            self.want_run();
         }
     }
 
@@ -185,118 +203,81 @@ impl App {
         )
     }
 
-    /// `` ` ``: asks to have an agent sort the outline's changes into
-    /// groups, showing the outline first; with the changes sorted, shows
-    /// the groups or the files. On the overview's page, has one read the
-    /// change.
-    pub(super) fn sort_outline(&mut self) {
-        if self.overview_shown() {
-            self.read_change();
-            return;
-        }
-        let on = self.tree.outlined();
-        let opened = self.show_outline();
-        if self.piped {
-            return;
-        }
-        if self.shows_piece() {
-            // What's kept and asked would be of the piece, not of the outline.
-            self.message(
-                "the outline is sorted as a whole: go back to the overview's pieces first",
-            );
-            return;
-        }
-        if self.grouping.busy() {
-            self.still_running();
-        } else if on && self.grouping.groups().is_some() {
-            self.by_group = opened || !self.by_group;
-            self.show_groups();
-            let (now, other) = if self.by_group {
-                ("groups", "the files")
-            } else {
-                ("the files", "the groups")
-            };
-            self.message(match self.key_for(true, Act::SortOutline) {
-                Some(key) => format!("{now} · {key} shows {other}"),
-                None => now.to_owned(),
-            });
-        } else {
-            self.want_run(Then::Sort, Job::Groups);
-        }
-    }
-
-    /// `enter` on the row saying who sorted the changes.
-    pub(super) fn sort_again(&mut self) {
-        if self.grouping.busy() {
-            self.still_running();
-        } else {
-            self.want_run(Then::SortAgain, Job::Groups);
-        }
-    }
-
-    /// A run that makes `job` is asked for, as `then` says: what's kept of
-    /// the diff is read before the question, once the list is the diff's.
-    fn want_run(&mut self, then: Then, job: Job) {
+    /// A run is asked for: what's kept of the diff is read before the
+    /// question, once the list is the diff's.
+    fn want_run(&mut self) {
         self.dirty = true;
         if self.unlisted && !self.listing_diff() {
-            self.message(format!(
-                "the changes couldn't be listed, so there's nothing to {}",
-                to_do(job)
-            ));
+            self.message("the changes couldn't be listed, so there's nothing to read");
             return;
         }
-        self.sort_wanted = Some((then, self.inputs));
-        self.sort_once_listed();
+        if !self.agent_on_path() {
+            return;
+        }
+        if self.naming() {
+            self.errands.push(Errand::ListAgents);
+        }
+        self.run_wanted = Some(self.inputs);
+        self.run_once_listed();
     }
 
     /// Goes on with the run asked for once the list is the diff's, unless
     /// that failed or another input came since.
-    pub(super) fn sort_once_listed(&mut self) {
-        let wanted = self.sort_wanted.take();
-        let wanted = wanted.filter(|(_, inputs)| *inputs == self.inputs && !self.unlisted);
-        self.sort_wanted = wanted;
-        if let Some((then, _)) = wanted
-            && !self.listing_diff()
-            && !self.counting_for(then)
-        {
-            self.sorting.push(Sorting::Kept(then));
+    pub(super) fn run_once_listed(&mut self) {
+        let wanted = self.run_wanted.take();
+        self.run_wanted = wanted.filter(|inputs| *inputs == self.inputs && !self.unlisted);
+        let waits = self.listing_diff() || self.counting() || self.naming();
+        if self.run_wanted.is_some() && !waits {
+            self.run_work.push(RunWork::Kept(Then::Ask));
         }
     }
 
+    /// Who would read the change isn't known yet, which the question before
+    /// a run names.
+    fn naming(&self) -> bool {
+        !self.agents_listed && self.asking.default_agent().is_none()
+    }
+
+    /// The agent plugin listed its agents, or couldn't.
+    pub(super) fn agents_came(&mut self) {
+        self.agents_listed = true;
+        self.run_once_listed();
+        self.dirty |= self.overview_shown();
+    }
+
     /// The list of the diff to show is still on its way.
-    fn listing_diff(&self) -> bool {
+    pub(super) fn listing_diff(&self) -> bool {
         self.enumerating || self.relisting > 0
     }
 
-    /// How much the run asked for sends isn't known yet, on the page that
-    /// says so once it is.
-    fn counting_for(&self, then: Then) -> bool {
-        then == Then::SumUp && self.overview_shown() && self.overview_reads().is_none()
+    /// How much a run would send isn't known yet, on the page that says so
+    /// once it is.
+    fn counting(&self) -> bool {
+        self.overview_shown() && self.overview_reads().is_none()
     }
 
     /// What the status bar says while a run asked for waits for the list.
-    pub(super) fn sort_waits(&self) -> Option<String> {
-        let (then, _) = self
-            .sort_wanted
-            .filter(|(_, inputs)| *inputs == self.inputs)?;
+    pub(super) fn run_waits(&self) -> Option<String> {
+        self.run_wanted.filter(|inputs| *inputs == self.inputs)?;
         let does = if self.listing_diff() {
             "listing"
-        } else if self.counting_for(then) {
+        } else if self.counting() {
             "counting"
+        } else if self.naming() {
+            return Some("getting ready to ask · any other key drops it".to_owned());
         } else {
             return None;
         };
-        let to_do = to_do(then.job()?);
         Some(format!(
-            "still {does} the changes to {to_do} · any other key drops it"
+            "still {does} the changes to read · any other key drops it"
         ))
     }
 
     /// The list came, or `whole` unset, couldn't be read.
     pub(super) fn list_came(&mut self, whole: bool) {
         self.unlisted = !whole;
-        self.check_groups();
-        self.sort_once_listed();
+        self.check_kept();
+        self.run_once_listed();
     }
 
     /// The last `asked` lists of other revisions asked for are dealt with,
@@ -307,33 +288,22 @@ impl App {
         self.dirty = true;
     }
 
-    /// What the run that goes makes, and what it's doing: `asking claude…
-    /// thinking…`.
-    fn running(&self) -> Option<(Job, String)> {
-        let job = self.grouping.job()?;
-        let words = match job {
-            Job::Groups => match self.grouping.state() {
-                State::Asking(words) => words,
-                _ => return None,
-            },
-            Job::Summary => match self.grouping.summary_state() {
-                State::Asking(words) => words,
-                _ => return None,
-            },
-        };
-        Some((job, escape(words.as_bytes())))
+    /// What the run that goes is doing: `asking claude… thinking…`.
+    fn running(&self) -> Option<String> {
+        let words = self.grouping.asking()?;
+        Some(escape(words.as_bytes()))
     }
 
     fn still_running(&mut self) {
-        if let Some((job, words)) = self.running() {
+        if let Some(words) = self.running() {
             let stops = (self.stops_it()).map_or_else(String::new, |stops| format!(" · {stops}"));
-            self.message(format!("still {}: {words}{stops}", doing(job)));
+            self.message(format!("still reading: {words}{stops}"));
         }
     }
 
-    /// Whether a run that sums the change up goes.
-    pub(super) fn summing_up(&self) -> bool {
-        self.grouping.job() == Some(Job::Summary)
+    /// Whether an agent reads a change.
+    pub(super) fn is_reading(&self) -> bool {
+        self.grouping.busy()
     }
 
     /// The key that stops the agent at work where the keys are, in words:
@@ -354,14 +324,21 @@ impl App {
     }
 
     /// Stops the agent at work: the ask of the thread the keys act on,
-    /// else the run, else every ask. The page's key is for its run.
+    /// else the run, else the wait for a session's walkthrough, else every
+    /// ask. The page's key is for its run.
     pub(super) fn stop_agent(&mut self) -> Option<Action> {
         let thread = self.target_thread().filter(|_| !self.overview_shown());
         let effects = match thread {
             Some(thread) if self.asking.asking(&thread.root) => {
                 self.asking.stop(Some(&thread.root))
             }
+            // The one started last: both may go at once.
+            _ if self.is_checking() => self.stop_check(),
             _ if self.grouping.busy() => self.stop_run(),
+            _ if self.awaits_walkthrough() => {
+                self.stop_waiting();
+                return None;
+            }
             _ if self.asking.busy() => self.asking.stop(None),
             _ => {
                 self.message("no agent at work");
@@ -373,47 +350,45 @@ impl App {
 
     /// Stops the run. What its agent said of a change until then is kept.
     pub(super) fn stop_run(&mut self) -> Vec<Effect> {
+        let shown = self.run_is_shown();
         let (said, effects) = self.grouping.stop();
         if let Some((id, taking)) = said {
             let taking = Box::new(taking);
-            self.sorting.push(Sorting::Take { id, taking });
+            self.run_work.push(RunWork::Take { id, taking });
+        }
+        if shown {
+            self.explain_stopped();
         }
         effects
     }
 
     /// The viewer ends: so does the run, what its agent said of a change
-    /// until then being [`App::take_sorting`]'s to keep.
+    /// until then being [`App::take_run_work`]'s to keep.
     pub(crate) fn leave_run(&mut self) {
         self.stop_run();
+        self.stop_check();
     }
 
     /// What's said to a quit while a run's agent is at it.
     pub(super) fn say_still_asking(&mut self) {
-        let Some(job) = self.grouping.job() else {
-            return;
-        };
-        let (doing, key) = (doing(job), self.key_for(false, Act::Quit));
+        let key = self.key_for(false, Act::Quit);
         let again = key.map_or_else(
             || "again quits".to_owned(),
             |key| format!("{key} again quits"),
         );
-        // Of groups there's nothing to keep before the whole answer.
-        let what = match job {
-            Job::Groups => ", and asks no more",
-            Job::Summary => ", and keeps what it said so far",
-        };
-        self.message(format!("still {doing}: {again}{what}"));
+        let agent = escape(self.agent_name().as_bytes());
+        self.message(format!("{agent} is reading: {again} and loses the rest"));
     }
 
-    /// The work for the groups, for the loop.
-    pub(crate) fn take_sorting(&mut self) -> Vec<Sorting> {
-        std::mem::take(&mut self.sorting)
+    /// The work for a run, for the loop.
+    pub(crate) fn take_run_work(&mut self) -> Vec<RunWork> {
+        std::mem::take(&mut self.run_work)
     }
 
-    /// The diff shown, of `paths` of `repo`, as its groups are kept by;
-    /// `None` without one, as for a piped diff, and while the list isn't
-    /// the diff's.
-    pub(crate) fn groups_subject(&self, repo: &Repo, paths: &[BString]) -> Option<Subject> {
+    /// The diff shown, of `paths` of `repo`, as what agents make of it is
+    /// kept by; `None` without one, as for a piped diff, and while the list
+    /// isn't the diff's.
+    pub(crate) fn subject(&self, repo: &Repo, paths: &[BString]) -> Option<Subject> {
         let (revisions, _) =
             (self.selected.as_ref()).filter(|_| !self.listing_diff() && !self.unlisted)?;
         let listing = Listing {
@@ -438,250 +413,196 @@ impl App {
     }
 
     /// Has the loop look whether the list, read again, is of another diff,
-    /// with other groups.
-    pub(super) fn check_groups(&mut self) {
+    /// with something else kept of it.
+    pub(super) fn check_kept(&mut self) {
         self.diffs += 1;
         self.decide_again();
+        self.turn_marks();
+        self.read_walkthrough();
         if self.tree.outlined() {
-            self.sorting.push(Sorting::Kept(Then::Listed));
+            self.run_work.push(RunWork::Kept(Then::Listed));
         }
     }
 
     /// Which of the diffs shown one after another this one is, for
-    /// [`App::groups_kept`] to tell them apart.
+    /// [`App::kept_read`] to tell them apart.
     pub(crate) fn diffs(&self) -> u64 {
         self.diffs
     }
 
     /// Takes what's kept of `subject`, the diff shown as [`App::diffs`] was
-    /// `diff`, and starts what it was read for: no run whose groups, paid
+    /// `diff`, and starts what it was read for: no run whose answer, paid
     /// for, couldn't be kept.
-    pub(super) fn groups_kept(&mut self, (diff, subject): (u64, Subject), kept: Kept, then: Then) {
-        let job = then.job();
-        if diff != self.diffs || self.listing_diff() {
-            // Another diff's: this one's is read too.
-            if job.is_some() {
-                self.sort_once_listed();
+    pub(super) fn kept_read(&mut self, (diff, subject): (u64, Subject), kept: Kept, then: Then) {
+        if diff != self.diffs || self.listing_diff() || !self.is_of_piece(&subject) {
+            // Another diff's, or piece's: this one's is read too.
+            if then == Then::Ask {
+                self.run_once_listed();
             }
             return;
         }
-        let wanted = job.and_then(|_| self.sort_wanted.take());
-        let (groups, unsorted) = parted(kept.groups);
-        self.grouping.show(subject.clone(), groups);
+        let wanted = self.run_wanted.take_if(|_| then == Then::Ask);
+        self.grouping.turn_to(subject.clone());
+        let (pages, unpaged) = parted(kept.pages);
+        self.grouping.show_pages(pages);
         if let Some(overview) = self.overview.as_mut().filter(|o| o.piece.is_none()) {
             overview.is_of(&subject);
         }
         if let Some(overview) = self.overview.as_mut() {
-            overview.dropping = kept.dropping;
+            (overview.dropping, overview.pace) = (kept.dropping, kept.pace);
         }
-        let sorted = self.grouping.groups().is_some();
         let had = self.grouping.summary().is_some();
-        let unlooked = match kept.looked {
-            Some(Ok(looked)) => {
-                self.grouping.show_looked(subject.clone(), looked);
-                None
-            }
-            Some(Err(why)) => Some(why),
-            None => None,
-        };
         let undecided = match kept.marks {
-            Some(Ok(marks)) => {
+            Ok(marks) => {
                 self.grouping.show_marks(subject.clone(), marks);
                 None
             }
-            Some(Err(why)) => Some(why),
-            None => None,
+            Err(why) => Some(why),
         };
-        if let Some(overview) = self.overview.as_mut().filter(|_| kept.summary.is_some()) {
+        if let Some(overview) = self.overview.as_mut() {
             overview.kept = true;
         }
-        let unsummed = kept.summary.and_then(|kept| {
-            let (summary, unread) = parted(kept);
-            self.grouping.show_summary(subject.clone(), summary);
-            unread
-        });
+        let (summary, unsummed) = parted(kept.summary);
+        self.grouping.show_summary(subject.clone(), summary);
+        self.count_to_decide();
+        self.read_checked();
         let found = !had && self.grouping.summary().is_some();
-        let unread = match job {
-            Some(Job::Groups) => unsorted,
-            Some(Job::Summary) => unsummed,
-            None => unsorted.or(unsummed).or(undecided).or(unlooked),
+        let unread = match then {
+            Then::Ask => unsummed,
+            // The outline does without them.
+            Then::Opened | Then::Listed if self.overview.is_none() => unpaged,
+            Then::Opened | Then::Listed => unsummed.or(undecided).or(unpaged),
         };
-        match (unread, then, job) {
-            (Some(why), ..) => self.failed(why),
-            (None, Then::Sort, _) if sorted => self.by_group = true,
-            (None, Then::SumUp, _) if found => {}
-            (None, _, Some(job)) => match wanted {
-                Some((_, inputs)) if inputs == self.inputs => self.ask_to_run(subject, then, job),
-                // An `enter` meant for something opened since would answer
-                // the question.
-                Some(_) => self.message(match job {
-                    Job::Groups => "not sorted: other input came before the question",
-                    Job::Summary => "not asked: other input came before the question",
-                }),
-                None => {}
-            },
-            (None, _, None) => {}
+        match (unread, wanted) {
+            (Some(why), _) => self.failed(why),
+            (None, Some(inputs)) if !found => {
+                if inputs == self.inputs {
+                    self.ask_to_run(subject);
+                } else {
+                    // An `enter` meant for something opened since would
+                    // answer the question.
+                    self.message("not asked: other input came before the question");
+                }
+            }
+            (None, _) => {}
         }
-        self.show_groups();
+        self.show_pages();
+        self.make_walk();
         self.dirty |= self.overview_shown();
     }
 
-    /// Asks before a run that makes `job` of `subject`, the diff shown: it
-    /// sends code away, and costs.
-    fn ask_to_run(&mut self, subject: Subject, then: Then, job: Job) {
-        if !self.agent_on_path() {
-            return;
+    /// Whether `subject`, of the diff shown, is the piece whose page shows, or
+    /// the whole with none.
+    fn is_of_piece(&self, subject: &Subject) -> bool {
+        let piece = self.overview.as_ref().and_then(|of| of.piece.as_ref());
+        match piece {
+            Some(piece) => subject.is_piece_with(&piece.files),
+            None => !subject.is_piece(),
         }
-        let Some(prompt) = self.question(job) else {
-            self.message(format!("no changes to {}", to_do(job)));
+    }
+
+    /// Asks before a run reads `subject`, the diff shown: it sends code
+    /// away, and costs.
+    fn ask_to_run(&mut self, subject: Subject) {
+        let Some(prompt) = self.question() else {
+            self.message("no changes to read");
             return;
         };
-        self.message = None;
-        self.dirty = true;
-        if self.asking.default_agent().is_none() {
-            self.errands.push(Errand::ListAgents);
-        }
         let asked = Asked {
             subject,
-            then,
             diff: self.diffs,
             prompt: prompt.clone(),
         };
-        let frame = self.frame;
-        self.confirm = Some((prompt, Confirmed::Sort { asked, frame }, NOTHING_SENT));
+        self.ask_user(prompt, Confirmed::Read(asked), NOTHING_SENT);
     }
 
-    /// The agents are listed: the question before a run names the one it's
-    /// for.
-    pub(super) fn ask_anew(&mut self) {
-        let Some((_, Confirmed::Sort { asked, .. }, _)) = &self.confirm else {
-            return;
-        };
-        let now = asked.then.job().and_then(|job| self.question(job));
-        let frame = self.frame;
-        if let (Some(now), Some((prompt, Confirmed::Sort { asked, frame: at }, _))) =
-            (now, &mut self.confirm)
-            && *prompt != now
-        {
-            (asked.prompt, *at) = (now.clone(), frame);
-            *prompt = now;
-            self.dirty = true;
-        }
-    }
-
-    /// What's asked before a run that makes `job`, `None` with no changes:
-    /// how much of how many files goes to whom, once their lines are
-    /// counted. A narrow status bar cuts the end, so the key comes first.
-    fn question(&self, job: Job) -> Option<String> {
-        let files = self.doc.document.files().iter();
-        let files: Vec<_> = files
-            .filter(|e| matches!(e.source(), Source::Repo))
-            .collect();
-        let agent = |unknown: &str| {
-            let agent = self.asking.default_agent().unwrap_or(unknown);
-            let with = self.asking.default_with();
-            let with = with.map_or(String::new(), |with| format!(" · {with}"));
-            escape(format!("{agent}{with}").as_bytes())
-        };
-        let of = |files: usize| match files {
-            1 => "1 file's".to_owned(),
-            n => format!("{n} files'"),
-        };
-        if files.is_empty() {
+    /// What's asked before a run, `None` with no changes: how much of how
+    /// many files goes to whom, once their lines are counted.
+    fn question(&self) -> Option<String> {
+        let mut files = self.doc.document.files().iter();
+        if !files.any(|entry| matches!(entry.source(), Source::Repo)) {
             return None;
         }
-        Some(match job {
-            Job::Groups => {
-                let of = of(files.len());
-                let counts: Option<Vec<Counts>> =
-                    files.iter().map(|entry| entry.counts()).collect();
-                let lines = counts.map_or(String::new(), |counts| {
-                    let added: usize = counts.iter().map(|c| c.added).sum();
-                    let removed: usize = counts.iter().map(|c| c.removed).sum();
-                    format!(" (+{added} -{removed})")
-                });
-                let agent = agent("your agent");
-                format!("sort? enter sends {of} code to {agent}{lines} · esc keeps")
-            }
-            Job::Summary => {
-                let reads = self.overview_reads()?;
-                // What goes besides the code.
-                let (_, asked) = self.evidence();
-                let more = asked.is_some().then_some("your prompts");
-                let more = |lead: &str| more.map_or(String::new(), |more| format!("{lead}{more}"));
-                let agent = agent("an agent");
-                let before = self.grouping.summary();
-                let last = before
-                    .and_then(|before| before.took.as_ref())
-                    .map(last_time);
-                // Of what isn't the working tree's, which may be a
-                // stranger's, and which the agent reads a copy of.
-                let theirs = self
-                    .snapshots
-                    .is_some_and(|of| !of.contains(&Snapshot::Worktree));
-                let still = self.asking.default_still().filter(|_| theirs);
-                let still = still.map_or(String::new(), |still| {
-                    format!(", {}", escape(still.as_bytes()))
-                });
-                let piece = self
-                    .piece_shown()
-                    .map(|(at, of)| format!("piece {at} of {of}"));
-                let words = reads.words(&agent, piece.as_deref(), theirs);
-                let time = last.as_deref().unwrap_or("in a few minutes");
-                let words = format!("{words}, {time}{}{still}", more(", with "));
-                let agents = format!(" · up to {} agents", reads.agents());
-                let time = match &last {
-                    Some(last) => format!(" · {last}"),
-                    None => " · a few minutes".to_owned(),
-                };
-                // What leaves the machine is said however short it gets.
-                let files = plural(reads.files, "file");
-                let apart = reads.apart(theirs);
-                let short = match &piece {
-                    Some(piece) => {
-                        format!("enter: sends {piece}, {files}, twice to {agent}{apart}")
-                    }
-                    None => format!("enter: sends {files} twice to {agent}{apart}"),
-                };
-                // What's kept of older changes isn't let go unsaid.
-                let dropping = self.overview.as_ref().and_then(|o| o.dropping);
-                let drops = dropping.map_or(String::new(), |of| {
-                    let changes = plural(of.changes, "older change");
-                    format!(" · drops kept results of {changes}")
-                });
-                let fits = [
-                    format!("enter: {words}{drops} · esc: no"),
-                    format!("enter: {words}{drops}"),
-                    format!("{short}{drops}{}{still}{agents}{time}", more(", ")),
-                ];
-                // To be read whole in 80 columns, or else what's sent.
-                let fits = fits.into_iter().find(|of| of.width() <= MOST_ASKED);
-                fits.unwrap_or_else(|| format!("{short}{drops}{still}{}{time}{agents}", more(", ")))
-            }
-        })
+        let reads = self.overview_reads()?;
+        // What goes besides the code.
+        let (_, asked) = self.evidence();
+        let more = if asked.is_some() {
+            ", your prompts"
+        } else {
+            ""
+        };
+        let agent = self.asking.default_agent().unwrap_or("an agent");
+        let with = self.asking.default_with();
+        let with = with.map_or(String::new(), |with| format!(" · {with}"));
+        let agent = escape(format!("{agent}{with}").as_bytes());
+        let before = self.grouping.summary();
+        let last = before
+            .and_then(|before| before.took.as_ref())
+            .map(last_time);
+        // Of what isn't the working tree's, which may be a stranger's, and
+        // which the agent reads a copy of.
+        let theirs = self
+            .snapshots
+            .is_some_and(|of| !of.contains(&Snapshot::Worktree));
+        let still = self.asking.default_still().filter(|_| theirs);
+        let still = still.map_or(String::new(), |still| {
+            format!(", {}", escape(still.as_bytes()))
+        });
+        let piece = self
+            .piece_shown()
+            .map(|(at, of)| format!("piece {at} of {of}"));
+        let agents = format!(" · up to {} agents", reads.agents());
+        let time = match &last {
+            Some(last) => format!(" · {last}"),
+            None => " · a few minutes".to_owned(),
+        };
+        // What leaves the machine is said however short it gets.
+        let files = plural(reads.files, "file");
+        let apart = reads.apart(theirs);
+        let short = match &piece {
+            Some(piece) => format!("send {piece}, {files}, twice to {agent}{apart}"),
+            None => format!("send {files} twice to {agent}{apart}"),
+        };
+        let short = format!("{short}{more}");
+        // What's kept of older changes isn't let go unsaid.
+        let dropping = self.overview.as_ref().and_then(|o| o.dropping);
+        let drops = dropping.map_or(String::new(), |of| {
+            let changes = plural(of.changes, "older change");
+            format!(" · drops kept results of {changes}")
+        });
+        let esc = if drops.is_empty() {
+            "esc: no"
+        } else {
+            "esc keeps them"
+        };
+        let keys = format!("enter sends · {esc}");
+        let fits = [
+            format!("{short}{drops}{still}{time}{agents}? {keys}"),
+            format!("{short}{drops}{still}{time}? {keys}"),
+            format!("{short}{drops}{still}? {keys}"),
+        ];
+        let most = MOST_ASKED.max(self.screen.width().saturating_sub(BESIDE_ASKED));
+        let some = fits.iter().find(|of| of.width() <= most);
+        Some(some.unwrap_or(&fits[2]).clone())
     }
 
     /// `enter` to the question before a run: starts it, or asks again when
     /// what it said isn't so now.
-    pub(super) fn sort_asked(&mut self, asked: Asked) {
-        let Some(job) = asked.then.job() else {
-            return;
-        };
+    pub(super) fn run_asked(&mut self, asked: Asked) {
         let same = asked.diff == self.diffs
             && !self.listing_diff()
             && self.grouping.shows(&asked.subject)
-            && self.question(job).as_ref() == Some(&asked.prompt);
+            && self.question().as_ref() == Some(&asked.prompt);
         if same {
-            self.start_run(asked.subject, job);
+            self.start_run(asked.subject);
         } else {
-            self.want_run(asked.then, job);
+            self.want_run();
         }
     }
 
     /// The diff shown, to read it as it's shown.
     pub(super) fn diff_shown(&self) -> Diff {
-        let piece = self.overview.as_ref().and_then(|o| o.piece.as_ref());
-        let files: Option<HashSet<&BString>> = piece.map(|piece| piece.files.iter().collect());
+        let files = self.piece_files();
         let changes = (self.doc.document.files().iter())
             .filter(|entry| matches!(entry.source(), Source::Repo))
             .filter(|entry| {
@@ -692,48 +613,69 @@ impl App {
             .map(|entry| entry.change().clone());
         Diff {
             changes: changes.collect(),
-            options: Options {
-                context: self.context_lines,
-                whitespace: self.whitespace,
-            },
+            options: self.diff_shown_options(),
             revisions: (self.selected.as_ref())
                 .map_or_else(Revisions::default, |selected| selected.0.clone()),
             reverse: self.reverse,
         }
     }
 
-    fn start_run(&mut self, subject: Subject, job: Job) {
+    /// How the diff shown is made.
+    pub(super) fn diff_shown_options(&self) -> Options {
+        Options {
+            context: self.context_lines,
+            whitespace: self.whitespace,
+        }
+    }
+
+    /// The files of the piece shown, if one is.
+    pub(super) fn piece_files(&self) -> Option<HashSet<BString>> {
+        let piece = self.overview.as_ref()?.piece.as_ref()?;
+        Some(piece.files.iter().cloned().collect())
+    }
+
+    fn start_run(&mut self, subject: Subject) {
         let id = self.asking.next_id();
-        let comments = self.comments.as_ref();
-        let started = match job {
-            Job::Groups => self.grouping.start(id, subject, comments),
-            Job::Summary => {
-                let (checks, asked) = self.evidence();
-                let started = self.grouping.summarize(id, subject, comments);
-                started.map(|reading| reading.with(checks, asked))
-            }
-        };
-        match started {
+        let (checks, asked) = self.evidence();
+        let review = self.review_shown();
+        let like = self.one_like_it_took();
+        match self.grouping.summarize(id, subject, self.comments.as_ref()) {
             Ok(reading) => {
                 let started = Instant::now();
                 self.read_for = Some(Clock {
                     started,
                     heard: started,
+                    like,
                 });
-                self.sort_unseen = None;
+                self.failure = None;
+                self.explain_started();
                 self.dirty = true;
+                let reading = Box::new(reading.with(checks, asked, review));
                 let diff = Box::new(self.diff_shown());
-                self.sorting.push(Sorting::Read { id, reading, diff });
+                self.run_work.push(RunWork::Read { id, reading, diff });
             }
             Err(effects) => drop(self.review_effects(effects)),
         }
     }
 
+    /// How long a run of the change shown took: the last of it that said all
+    /// it would, or others of about as much.
+    fn one_like_it_took(&self) -> Option<Duration> {
+        let overview = self.overview.as_ref()?;
+        let whole = overview.sheet.as_ref().is_some_and(|sheet| !sheet.partial);
+        let last = self.grouping.summary().filter(|_| whole);
+        let last = last.and_then(|last| Some(last.took.as_ref()?.time));
+        last.or_else(|| {
+            let reads = self.overview_reads()?;
+            overview.pace?.like((reads.lines, reads.readers))
+        })
+    }
+
     /// Run `id` read the diff, or couldn't: the agent's asked next.
-    pub(super) fn sort_prepared(&mut self, id: u64, prepared: Result<Prepared, String>) {
+    pub(super) fn run_prepared(&mut self, id: u64, prepared: Result<Prepared, String>) {
         let (ask, effects) = self.grouping.ask(id, prepared);
         self.ask_agents(ask);
-        self.sort_effects(effects);
+        self.review_effects(effects);
     }
 
     /// Has the loop make `ask` and the others that the run has to make now:
@@ -755,13 +697,16 @@ impl App {
 
     /// What the agent of run `id` said and read on the way to its answer.
     pub(super) fn agent_heard(&mut self, id: u64, heard: Heard) {
+        if self.checks_ask(id) {
+            return self.checker_heard(id, &heard);
+        }
         if self.grouping.runs(id) {
             self.heard_now();
         }
         match heard {
             Heard::Said(words) => {
                 let effects = self.grouping.heard(id, &words);
-                self.sort_effects(effects);
+                self.review_effects(effects);
             }
             Heard::Read(files) => {
                 if let Some(files) = files {
@@ -781,6 +726,9 @@ impl App {
 
     /// What the agent plugin said of ask `id`: a run's, or a thread's.
     pub(super) fn agent_said(&mut self, id: u64, said: Said) {
+        if self.checks_ask(id) {
+            return self.checker_said(id, said);
+        }
         if !self.grouping.runs(id) {
             let effects = self.asking.said((id, said), self.comments.as_mut());
             self.review_effects(effects);
@@ -793,123 +741,153 @@ impl App {
         self.ask_agents(None);
         if let Some(taking) = taking {
             let taking = Box::new(taking);
-            self.sorting.push(Sorting::Take { id, taking });
+            self.run_work.push(RunWork::Take { id, taking });
         }
-        self.sort_effects(effects);
+        self.review_effects(effects);
     }
 
-    /// Run `id`'s answer was taken, or couldn't be: its groups show, or
-    /// its summary.
-    pub(super) fn groups_taken(&mut self, id: u64, taken: Result<Taken, String>) {
-        let sorted = self.grouping.shared().cloned();
+    /// Run `id`'s answer was taken, or couldn't be: its summary shows, and
+    /// the pages it wrote.
+    pub(super) fn run_taken(&mut self, id: u64, taken: Result<Taken, String>) {
         let summed = self.grouping.summary().cloned();
-        let effects = self.grouping.taken(id, taken, self.comments.as_mut());
+        let walked = self.grouping.walkthrough().cloned();
+        let shown = self.run_is_shown();
+        let effects = self.grouping.taken(id, taken);
         // What's kept of a piece changed, which the list may show.
         if let Some(overview) = &mut self.overview {
             overview.find_again();
         }
-        let found = effects.iter().any(|e| matches!(e, Effect::NewThreads(_)));
         let failed = effects.iter().any(|e| matches!(e, Effect::Fail(_)));
-        self.sort_effects(effects);
-        let sorted = is_new(sorted.as_ref(), self.grouping.shared());
-        let summed = is_new(summed.as_ref(), self.grouping.summary());
-        if !sorted && !summed {
+        self.review_effects(effects);
+        if is_new(walked.as_ref(), self.grouping.walkthrough()) {
+            self.show_pages();
+            self.make_walk();
+        } else if shown && !failed {
+            self.explained_nothing();
+        }
+        if !is_new(summed.as_ref(), self.grouping.summary()) {
             return;
         }
-        if sorted {
-            self.by_group = true;
-            self.show_groups();
-        }
-        // Where to find them.
-        let goes = [
-            (found, Act::NextThread, "goes to them"),
-            (
-                sorted && !self.outline_shown(),
-                Act::SortOutline,
-                "shows the groups",
-            ),
-            // From the outline the key goes on to the files.
-            (
-                summed && !self.tree.outlined(),
-                Act::CycleOverview,
-                "shows it",
-            ),
-        ];
-        for (_, action, does) in goes.into_iter().filter(|(is, ..)| *is && !failed) {
-            if let (Some(key), Some((message, _))) =
-                (self.key_for(false, action), &mut self.message)
-            {
-                *message = format!("{message} · {key} {does}");
-            }
+        // Where to find it: from the outline the key goes on to the files.
+        if !self.overview_shown()
+            && !failed
+            && let Some(key) = self.shows_overview()
+            && let Some((message, _)) = &mut self.message
+        {
+            *message = format!("{message} · {key} shows it");
         }
     }
 
-    /// Carries out a run's effects, a failure staying in the status bar
-    /// until a key or a click.
-    fn sort_effects(&mut self, effects: Vec<Effect>) {
-        let why = effects.iter().find_map(|effect| match effect {
-            Effect::Fail(why) => Some(why.clone()),
-            _ => None,
-        });
-        self.review_effects(effects);
-        self.sort_unseen = why.filter(|why| {
-            let groups = matches!(self.grouping.state(), State::Failed(of) if of == why);
-            groups || matches!(self.grouping.summary_state(), State::Failed(of) if of == why)
-        });
+    /// The key that shows the overview's page from where the keys are.
+    pub(super) fn shows_overview(&self) -> Option<String> {
+        let shows = if self.tree.outlined() {
+            Act::ShowOverview
+        } else {
+            Act::CycleOverview
+        };
+        self.key_for(false, shows)
     }
 
-    /// The outline shows the groups there are, or its files, as was chosen.
-    pub(super) fn show_groups(&mut self) {
-        let groups = self.grouping.shared();
-        if self.tree.set_groups(groups, self.by_group) {
-            // With groups every file has its place, whatever it is.
+    /// The outline shows the walkthrough there is, or its files, as was
+    /// chosen.
+    pub(super) fn show_pages(&mut self) {
+        let of_piece = self.grouping.shows_pages_of_piece();
+        let by = self.grouping.walkthrough().map(|walk| {
+            let only = self.piece_files().filter(|_| of_piece);
+            (Arc::clone(walk), only.map(Arc::new))
+        });
+        if self.tree.set_pages(by, self.by_page) {
+            // With pages every file has its place, whatever it is.
             self.read_uses();
             self.dirty = true;
         }
     }
 
-    /// Takes a worker's answer of where the outline's changes are in the
-    /// groups.
-    pub(super) fn groups_sorted(&mut self, id: u64, sorted: Sorted) {
+    /// Takes a worker's answer of where the outline's changes are on the
+    /// pages.
+    pub(super) fn pages_sorted(&mut self, id: u64, sorted: Result<Box<Placing>, Vec<BString>>) {
         let here = self.doc.document.pos.file;
-        let placed = self.tree.sorted(id, sorted, here);
+        let sorted = match sorted {
+            Ok(sorted) => sorted,
+            Err(changed) => {
+                self.tree.sort_dropped(id);
+                let files = self.doc.document.files().iter().enumerate();
+                let again = files.filter(|(_, entry)| changed.contains(&entry.change().path));
+                for file in again.map(|(file, _)| file).collect::<Vec<_>>() {
+                    self.read_again(file);
+                }
+                return;
+            }
+        };
+        let placed = self.tree.sorted(id, *sorted, here);
+        self.count_to_decide();
+        self.walk_sorted();
+        self.lens_sorted();
         let browsing = self.pane == Pane::Tree && self.doc.writing().is_none();
         if placed && browsing && self.outline_shown() {
-            match self.tree.item() {
-                // The file shown has some of it: its own top says what it is.
-                Some(_) if self.tree.group_on(here).is_some() => self.show_group(here, None),
-                Some(item) => self.show_row(item),
-                None => {}
-            }
+            self.show_placed();
         }
         self.dirty |= self.tree_shown;
     }
 
-    /// Puts the block of the group selected at the top of the file shown,
-    /// while a change of it is there and the groups are too, and takes it
-    /// away after.
-    pub(super) fn sync_group(&mut self) {
+    /// Has the panel say how much there's to decide in each part by what's
+    /// kept of a run, while there's no overview to say it by the code as it is
+    /// now.
+    fn count_to_decide(&mut self) {
+        if self.overview.is_some() {
+            return;
+        }
+        let others = (self.comments.as_ref()).map(|comments| Others::of(comments, None));
+        let sheet = self.grouping.sheet(&Around {
+            comments: self.comments.as_ref(),
+            others: others.as_ref(),
+            ..Around::default()
+        });
+        let decisions = self.decisions_in_parts(&sheet);
+        let said = said::Said {
+            decisions,
+            ..said::Said::default()
+        };
+        self.tree.set_to_decide(said.to_decide());
+    }
+
+    /// Shows the row of the pages that came selected.
+    pub(super) fn show_placed(&mut self) {
+        let here = self.doc.document.pos.file;
+        match self.tree.item() {
+            // The file shown starts it: its own top says what it is.
+            Some(_) if self.tree.page_on(here).is_some() => self.show_page_at(here, None),
+            Some(item) => self.show_row(item),
+            None => {}
+        }
+    }
+
+    /// Puts the block of the page selected at the top of the file shown,
+    /// while that's the first with a change of it and the pages are there
+    /// too, and takes it away after.
+    pub(super) fn sync_page(&mut self) {
         let file = self.doc.document.pos.file;
-        if self.pane == Pane::Diff && self.tree.grouped() {
-            self.tree.follow(file, false);
+        if self.pane == Pane::Diff && self.tree.paged() {
+            self.follow_tree();
         }
         // On a narrow screen the diff shows only once the panel closes.
-        let group = (self.panel.is_none() && (self.tree_shown || !self.side_tree()))
-            .then(|| self.tree.group_on(file))
+        let there = self.tree_shown || !self.side_tree() || self.lens.is_some();
+        let page = (self.panel.is_none() && there)
+            .then(|| self.tree.page_on(file))
             .flatten();
-        if self.doc.set_group(group) {
+        if self.doc.set_page_box(page) {
             self.dirty = true;
             self.kept = false;
         }
     }
 
-    /// Shows a group's first change: the top of its `file`, where the block
-    /// saying what the group is comes, with `line` marked.
-    pub(super) fn show_group(&mut self, file: usize, line: Option<(super::Side, usize)>) {
+    /// Shows a page's first change: the top of its `file`, where the block
+    /// saying what the page is comes, with `line` marked.
+    pub(super) fn show_page_at(&mut self, file: usize, line: Option<(super::Side, usize)>) {
         self.forget_land();
         self.browse(file);
         self.sync_threads();
-        self.sync_group();
+        self.sync_page();
         self.doc.document.top();
         // Of an older outline, the line may be another's now.
         if let Some((side, line)) = line
@@ -919,42 +897,46 @@ impl App {
         }
     }
 
-    /// The diff of `file` came the first time: a group selected that has it
-    /// shows from its top, as [`App::show_group`] does.
-    pub(super) fn group_diffed(&mut self, file: usize) {
-        if self.tree.on_group() && file == self.doc.document.pos.file && self.pane == Pane::Tree {
+    /// The diff of `file` came the first time: a page selected that has it
+    /// shows from its top, as [`App::show_page_at`] does, and so does one
+    /// opened there.
+    pub(super) fn page_diffed(&mut self, file: usize) {
+        let browsed = self.tree.on_page() && self.pane == Pane::Tree;
+        if file == self.doc.document.pos.file && (browsed || self.opened_at(file)) {
             self.doc.document.top();
         }
     }
 
-    /// For the benchmarks: shows the changes the outline read in `n`
-    /// groups.
-    pub(crate) fn deal_groups(&mut self, n: usize) {
+    /// For the benchmarks: shows the changes the outline read on `n` pages.
+    pub(crate) fn deal_pages(&mut self, n: usize) {
         self.tree.deal(n);
         self.read_uses();
     }
 
-    /// What the status bar says of a run that goes: `sorting: asking
+    /// What the status bar says of a run that goes: `reading: asking
     /// claude… thinking…`. The overview's page says it of its own.
-    pub(super) fn sorting_status(&self) -> Option<String> {
-        let (job, words) = self.running()?;
-        let said = self.overview_shown() && job == Job::Summary;
+    pub(super) fn run_status(&self) -> Option<String> {
+        let words = self.running().filter(|_| !self.overview_shown())?;
         let words = self.quiet().unwrap_or(words);
-        (!said).then(|| format!("{}: {words}", doing(job)))
+        Some(format!("reading: {words}"))
     }
 
-    /// [`App::sorting_status`] in a word or two.
-    pub(super) fn sorting_brief(&self) -> Option<&'static str> {
-        self.grouping.job().map(doing)
+    /// What's at work on the change, in a word or two.
+    pub(super) fn at_work(&self) -> Option<&'static str> {
+        if self.grouping.busy() {
+            Some("reading")
+        } else {
+            self.awaits_walkthrough().then_some("being explained")
+        }
     }
 
-    /// Why the last run failed, until it's been seen.
-    pub(super) fn sorting_failed(&self) -> Option<String> {
-        (self.sort_unseen.as_ref()).map(|why| escape(why.as_bytes()))
+    /// What failed last, until it's been seen.
+    pub(super) fn failed_unseen(&self) -> Option<String> {
+        (self.failure.as_ref()).map(|why| escape(why.as_bytes()))
     }
 
     /// Whether the outline is on screen.
-    fn outline_shown(&self) -> bool {
+    pub(super) fn outline_shown(&self) -> bool {
         self.tree.outlined() && self.tree_shown && self.panel.is_none() && !self.overview_shown()
     }
 }

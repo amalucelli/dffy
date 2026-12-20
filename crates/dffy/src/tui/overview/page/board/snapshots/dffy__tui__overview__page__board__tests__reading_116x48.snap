@@ -3,11 +3,13 @@ source: crates/dffy/src/tui/overview/page/board/tests.rs
 expression: "shown(page, size).join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄▄▄▄
-  READING    claude is reading the change · 3m 12s                                 nothing heard for 2m · x stops it
+  READING
 ▀▀▀▀▀▀▀▀▀▀▀
 
-▸ Uncommitted changes
+  WHAT'S THIS
+  Uncommitted changes
 
+▸ IN PARTS  claude is still reading · 2 decisions so far, then the parts · 3m 12s of about 5m     x  stops it
 
   SURE                                        │ MAP              A ──▶ B: A imports B    + new  ~ changed  - removed
   1 table changed                             │   ┌───────────────────────┐  ┌──────────────────────┐
@@ -27,8 +29,6 @@ expression: "shown(page, size).join(\"\\n\")"
                                               │            │ + core/outline +2,378 │
                                               │            └───────────────────────┘
                                               │   Select a part to see what it imports and what imports it.
-                                              │
-                                              │
                                               │
                                               │
                                               │

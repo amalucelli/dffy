@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::client::{self, Client};
-use super::{number, object, text};
+use super::{WALKTHROUGH, number, object, text};
 use crate::Error;
 use crate::plugin::json::Value;
 
@@ -26,12 +26,16 @@ pub(super) const BACKOFF: Range<Duration> = Duration::from_millis(100)..Duration
 const REPORT: Duration = Duration::from_secs(1);
 
 /// `dffy comments listen`: prints each prompt handed over in `dir`'s working
-/// tree as a line.
+/// tree as a line, that for a walkthrough too when it `explains` its change.
 ///
 /// # Errors
 ///
 /// When stdout can't be written.
-pub(crate) fn listen(dir: Option<&Path>, name: &str, key: Option<&str>) -> Result<ExitCode, Error> {
+pub(crate) fn listen(
+    dir: Option<&Path>,
+    (name, key): (&str, Option<&str>),
+    explains: bool,
+) -> Result<ExitCode, Error> {
     thread::Builder::new()
         .name("dffy-session".into())
         .spawn(|| {
@@ -53,6 +57,8 @@ pub(crate) fn listen(dir: Option<&Path>, name: &str, key: Option<&str>) -> Resul
         ("pid", number(u64::from(std::process::id()))),
     ];
     params.extend(key.map(|k| ("key", text(k))));
+    let takes = explains.then(|| text(WALKTHROUGH)).into_iter().collect();
+    params.push(("takes", Value::Array(takes)));
     let params = object(params);
     let mut said = HashSet::new();
     let mut wait = BACKOFF.start;
@@ -131,6 +137,22 @@ pub(crate) fn listening(key: &str, edited: bool) {
     };
     let params = object(vec![("key", text(key)), ("edited", Value::Bool(edited))]);
     client.call("comments/listening", params).ok();
+}
+
+/// Whether the session that a viewer asked for a walkthrough with `key`
+/// edited files in the working tree at `root`, as its hooks told dffyd. Not
+/// so when nobody can say. A key is good once.
+pub(crate) fn asked_editor(root: &Path, key: &str) -> bool {
+    let Ok(Some(mut client)) = client::connect_within("dffy walkthrough", REPORT) else {
+        return false;
+    };
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    let params = object(vec![
+        ("key", text(key)),
+        ("worktree", text(root.to_string_lossy())),
+    ]);
+    let edited = client.call("walkthrough/asked", params);
+    edited.is_ok_and(|of| of.get("edited") == Some(&Value::Bool(true)))
 }
 
 #[expect(

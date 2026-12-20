@@ -1,0 +1,52 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  NOT READ YET
+▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+  WHAT'S THIS
+  The shop sends its parcels with another company. Customers pick the day theirs comes, and get a message when
+  it's near.
+
+  IN 5 PARTS  3 left                by claude │   2 Handing a parcel over
+  ✓ Picking a delivery day                    │
+    customers choose when it comes            │   Once an order is packed, the shop tells the new company to fetch
+▸ 2 Handing a parcel over                     │   it. If they can't be reached it's tried again every five minutes
+    1 changed since you read it               │   for a day, and after that someone in the shop is told.
+  3 Cancelling an order                       │
+    takes its parcel back                     │                ┌─────────────┐   ┌────────────┐
+  ✓ Orders made before                        │   ┌────────┐   │ New company ├──▶│ Told again │
+    moved over when it starts                 │   │ Packed ├──▶│             │◀──┤            │
+  5 Everything else it touches                │   └────────┘   └─────────────┘   └────────────┘
+    renames and moved files                   │
+                                              │   14 changes in 6 files · 3 changed since claude wrote this
+  NOT COVERED  2 code files · 1 of tests      │    enter  reads it    l  goes into the diagram, arrows move there
+                                              │    v  marks it read
+  SURE                                        │
+  1 table changed                             │
+  CI            ✓ passed                      │
+  Dependencies  3 files                       │
+  Size          +26,217 -2,339 in 144 files   │
+                                              │
+  NOT KNOWN                                   │
+  whether it works, or is what you asked for  │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

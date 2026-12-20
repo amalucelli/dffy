@@ -1,22 +1,31 @@
 //! Staging, unstaging and discarding a hunk or picked lines of an
 //! uncommitted diff, as `git add -p`, `git reset -p` and `git checkout -p`
-//! do. The patch is built here, from a line diff of the two sides the
-//! operation changes between, read when it runs; `git apply` writes it, as
-//! it keeps the index's extensions (the cached trees above all) and the
-//! working tree's filters right, which writing through gix wouldn't.
+//! do. All of what the side that changes is to be is worked out first
+//! ([`EditPlan`]), and written only while what it was worked out on is still
+//! there. `git apply` writes the index, as it keeps its extensions (the cached
+//! trees above all) right, which writing through gix wouldn't.
 //!
 //! The lines come from the diff a frontend shows, which may compare other
 //! sides: plain `dffy` shows `HEAD` against the working tree whatever is
-//! staged. Each picked line is carried over to the operation's diff by the
-//! side they share, matched as unchanged lines.
+//! staged. Which of its lines the index has is for [`script`] to tell.
+
+mod script;
 
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use gix::bstr::{BStr, ByteSlice};
+use gix::ObjectId;
+use gix::bstr::{BStr, BString, ByteSlice};
+use rustc_hash::FxHashMap;
 
+use self::script::{Cant, Made, Script, window};
+use super::worktree::{self, Access};
 use super::{Error, FileDiff, Mode, Repo, Result, Side, Snapshot, Status};
+use crate::cache::digest;
 use crate::diff::{self, Hunk, LineKind, Options, Text, Whitespace};
 use crate::view::Staging;
 
@@ -51,11 +60,6 @@ impl Edit {
             Self::Unstage => "unstage",
             Self::Discard => "discard",
         }
-    }
-
-    /// The patch goes the other way: it's taken back out of its target.
-    fn reverse(self) -> bool {
-        self != Self::Stage
     }
 }
 
@@ -115,19 +119,119 @@ impl Picked {
     }
 }
 
-/// What [`Repo::apply_lines`] did, or [`Repo::plan_lines`] would do.
+/// What [`Repo::write_plan`] did, or would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
-    /// Changed lines it took: those that differ between the two sides the
-    /// operation changes between, which may be fewer than the shown diff
-    /// has picked, as when some are staged already.
+    /// How many lines it put in or took out, which may be fewer than the
+    /// shown diff has picked, as when some are staged already.
     pub lines: usize,
     /// It discarded an untracked file by deleting it.
     pub deleted: bool,
-    /// The first and last line (1-based) of the operation's newer side
-    /// the lines are on, or a removed line's place there: the working tree
-    /// for staging and discarding, the index for unstaging.
+    /// The first and last line (1-based) they're on in what it changes, or
+    /// where a line goes in there: the working tree for a discard, else the
+    /// index.
     pub at: Option<(usize, usize)>,
+    /// Others that say the same may be the lines meant, of those staged or
+    /// unstaged: [`Repo::take_back`] has the index as it was. A discard is
+    /// never only likely.
+    pub likely: bool,
+}
+
+/// What staging, unstaging or discarding lines does, worked out but not done:
+/// all of what's written, and what that's for, so that nothing else is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditPlan {
+    /// What it does, to say before it's done.
+    pub applied: Applied,
+    path: BString,
+    edit: Edit,
+    /// What the index has of the file, if anything.
+    index: Option<ObjectId>,
+    writes: Writes,
+    had: Option<Had>,
+    /// What the index had, where what it gets is only likely.
+    back: Option<Version>,
+}
+
+impl EditPlan {
+    /// The file that it's of.
+    #[must_use]
+    pub fn path(&self) -> &BStr {
+        self.path.as_bstr()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Writes {
+    /// A patch of all of the index's content, and what that leaves.
+    Index { patch: Vec<u8>, now: Option<Text> },
+    /// The bytes of the file on disk, which had those before, if any.
+    File {
+        was: Option<Vec<u8>>,
+        bytes: Vec<u8>,
+        executable: bool,
+    },
+    /// It goes, with the bytes it had.
+    Nothing { was: Vec<u8> },
+}
+
+/// The changes of a diff that the index had as dffy wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Had {
+    /// The diff's old side, by its hash, and its new one.
+    old: ObjectId,
+    new: Text,
+    made: Made,
+}
+
+/// What dffy last wrote of a file.
+struct Last {
+    /// What the index has since.
+    index: Option<ObjectId>,
+    had: Option<Had>,
+    /// [`EditPlan::back`].
+    back: Option<Version>,
+}
+
+/// What was staged by line, by path: what's known of it for as long as the
+/// index has that content.
+#[derive(Clone, Default)]
+pub(super) struct Staged(Arc<Mutex<FxHashMap<BString, Last>>>);
+
+impl Staged {
+    fn lock(&self) -> MutexGuard<'_, FxHashMap<BString, Last>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The changes of `shown` that `index`, what the index has at its path,
+    /// is known to have. The file may have been edited since, elsewhere than
+    /// where those are.
+    fn of(&self, shown: &FileDiff, index: Option<ObjectId>) -> Option<Made> {
+        let staged = self.lock();
+        let last = (staged.get(&shown.change.path)).filter(|last| last.index == index)?;
+        let had = last.had.as_ref()?;
+        if had.old != digest(shown.old.bytes()) {
+            return None;
+        }
+        if had.new == shown.new {
+            return Some(had.made.clone());
+        }
+        let (edited, by) = window(&had.new, &shown.new);
+        let new = had.made.lines.new.iter().map(|&line| {
+            if line < edited.start {
+                Some(line)
+            } else {
+                (line >= edited.end).then(|| line.saturating_add_signed(by))
+            }
+        });
+        Some(Made {
+            lines: Picked {
+                old: had.made.lines.old.clone(),
+                new: new.collect::<Option<_>>()?,
+            },
+            sure: had.made.sure,
+        })
+    }
 }
 
 /// One side of the operation's diff: its content and mode, `None` where the
@@ -195,87 +299,60 @@ impl Repo {
     /// uncommitted changes as listed by [`super::DiffSpec::Uncommitted`],
     /// [`super::DiffSpec::IndexToWorktree`] or `HEAD` against the index.
     ///
-    /// The index, `HEAD` and the working tree are read now, so lines staged
-    /// or edited since `shown` was diffed are matched up by content. Picked
-    /// lines follow `git add -p`'s edits: staging, a removal left out stays
-    /// and an addition left out isn't made; unstaging and discarding take
-    /// the patch back out, so there an addition left out stays and a removal
-    /// left out isn't undone.
+    /// The index, `HEAD` and the working tree are read now. Only the picked
+    /// lines change: staging, a removal left out stays and an addition left
+    /// out isn't made; unstaging and discarding, an addition left out stays
+    /// and a removal left out isn't undone. A line staged and then edited
+    /// goes with all of the lines in its place, or not at all.
+    ///
+    /// Which lines the index has already is known of what this handle and its
+    /// clones staged, for as long as the index has that. Of anything else it's
+    /// read from the index, where lines may say the same as others do. Where
+    /// that makes a difference nothing is discarded, and what's likeliest is
+    /// staged or unstaged ([`Applied::likely`]).
     ///
     /// Discarding an untracked file deletes it, whatever lines are picked.
-    /// Discarding never takes a working-tree line edited since `shown` was
-    /// diffed: it's refused then, as the edit would be lost unseen.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::plan_lines`] and [`Self::write_plan`].
+    pub fn apply_lines(&self, shown: &FileDiff, picked: &Picked, edit: Edit) -> Result<Applied> {
+        self.write_plan(&self.plan_lines(shown, picked, edit)?)
+    }
+
+    /// What [`Self::apply_lines`] would do, for [`Self::write_plan`] to do: a
+    /// frontend says what goes before it discards that.
     ///
     /// # Errors
     ///
     /// [`Error::Refused`] as [`Edit::check`] says, when none of the lines
-    /// has anything to do, when a line and its missing newline at the end
-    /// of the file would be split, and when discarding lines changed since
-    /// they were shown; [`Error::Apply`] when `git apply` fails, as when
-    /// the file changed in between; read failures.
-    pub fn apply_lines(&self, shown: &FileDiff, picked: &Picked, edit: Edit) -> Result<Applied> {
-        let (applied, patch) = self.patch(shown, picked, edit)?;
-        let root = self.workdir().ok_or(Error::NoWorktree)?;
-        if let Some(patch) = patch {
-            git_apply(root, &patch, edit)?;
-        } else {
-            let full = self.worktree_path(shown.change.path.as_bstr())?;
-            std::fs::remove_file(&full).map_err(|source| Error::Io { path: full, source })?;
-        }
-        Ok(applied)
-    }
-
-    /// What [`Self::apply_lines`] would do, without doing it: reads the
-    /// index, `HEAD` and the working tree as it would, so a frontend can
-    /// say how many lines a discard takes before it asks.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::apply_lines`], but never [`Error::Apply`].
-    pub fn plan_lines(&self, shown: &FileDiff, picked: &Picked, edit: Edit) -> Result<Applied> {
-        self.patch(shown, picked, edit).map(|(applied, _)| applied)
-    }
-
-    /// The patch for [`Self::apply_lines`], `None` for an untracked file to
-    /// delete.
-    fn patch(
-        &self,
-        shown: &FileDiff,
-        picked: &Picked,
-        edit: Edit,
-    ) -> Result<(Applied, Option<Vec<u8>>)> {
+    /// has anything to do, when others that say the same can't be told from
+    /// them, when a line and its missing newline at the end of the file
+    /// would be split, when the lines changed since they were shown, and for
+    /// a discard when the file on disk has what git doesn't store; read
+    /// failures.
+    pub fn plan_lines(&self, shown: &FileDiff, picked: &Picked, edit: Edit) -> Result<EditPlan> {
         edit.check(shown)?;
         let path = shown.change.path.as_bstr();
-        let changed_since = || {
-            Error::Refused(format!(
-                "can't {}: the file changed since it was shown; look again",
-                edit.verb()
-            ))
-        };
-        let shown_worktree = matches!(shown.change.new, Some(Side::Worktree { .. }));
+        let entry = self.index_entry(path)?;
         if edit == Edit::Discard && shown.change.status == Status::Untracked {
-            let mode = match shown.change.new {
-                Some(Side::Worktree { mode, .. }) => mode,
-                _ => Mode::File,
-            };
-            let now = self.worktree_version(path, mode)?;
-            if text(&now).bytes() != shown.new.bytes() {
-                return Err(changed_since());
-            }
-            let applied = Applied {
-                lines: picked.changed(shown),
-                deleted: true,
-                at: (!shown.new.is_empty()).then(|| (1, shown.new.len())),
-            };
-            return Ok((applied, None));
+            return self.plan_delete(shown, picked, entry.is_some());
         }
-        let index = self.index_version(path)?;
+        let index = entry.map(|(id, mode)| self.blob(Side::Object { id, mode }));
+        let index = index.transpose()?;
         let worktree_mode = match shown.change.new {
             Some(Side::Worktree { mode, .. }) => mode,
             _ => index.as_ref().map_or(Mode::File, |(_, mode)| *mode),
         };
+        let mut was_on_disk = None;
         let (old, new) = match edit {
-            Edit::Stage | Edit::Discard => (index, self.worktree_version(path, worktree_mode)?),
+            Edit::Stage => (index, self.worktree_version(path, worktree_mode)?),
+            Edit::Discard => {
+                was_on_disk = self.on_disk_bytes(path)?;
+                let stored = was_on_disk.as_ref().map(|raw| self.all_stored(path, raw));
+                let stored = stored.transpose()?;
+                (index, stored.map(|text| (text, worktree_mode)))
+            }
             Edit::Unstage => {
                 let head = self.side_at(Snapshot::Tree(self.head_tree()?), path)?;
                 (head.map(|side| self.blob(side)).transpose()?, index)
@@ -294,26 +371,291 @@ impl Repo {
                 "can't discard: the file isn't in the index to restore it from".to_owned(),
             ));
         }
-        let [shown_old, shown_new] = picked.flags(shown);
-        let (old_picks, _) = carry(&shown.old, text(&old), &shown_old);
-        let (new_picks, edited) = carry(&shown.new, text(&new), &shown_new);
-        // Only the working tree holds what nothing else does.
-        if edit == Edit::Discard && shown_worktree && edited {
-            return Err(changed_since());
+        // What was committed since is nobody's to unstage.
+        if edit == Edit::Unstage && text(&old).bytes() != shown.old.bytes() {
+            return Err(Error::Refused(Cant::Since.says(edit)));
         }
-        let Some((written, applied)) =
-            build(path, (&old, &new), &[old_picks, new_picks], edit.reverse())?
-        else {
-            return Err(Error::Refused(format!(
-                "nothing to {} in the lines picked",
-                edit.verb()
-            )));
+        let script = Script::new(shown, picked);
+        let (index, file) = match edit {
+            Edit::Stage | Edit::Discard => (&old, &new),
+            Edit::Unstage => (&new, &new),
         };
-        Ok((applied, Some(written)))
+        let known = self.staged.of(shown, entry.map(|(id, _)| id));
+        let taken = script.take([text(index), text(file)], edit, known.as_ref());
+        let taken = taken.map_err(|why| Error::Refused(why.says(edit)))?;
+        // What changes, and the side that its lines are put to.
+        let (was, like) = match edit {
+            Edit::Stage => (old, new),
+            Edit::Unstage | Edit::Discard => (new, old),
+        };
+        let mode = was.as_ref().or(like.as_ref()).map(|(_, mode)| *mode);
+        let gone = taken.now.is_empty() && like.is_none();
+        let now = mode.filter(|_| !gone).map(|mode| (taken.now, mode));
+        let hunks = whole(text(&was), text(&now));
+        let applied = Applied {
+            likely: taken.likely,
+            ..applied(text(&was), &hunks)
+        };
+        let writes = if edit == Edit::Discard {
+            let raw = was_on_disk.as_deref();
+            let bytes = self.discarded(path, text(&now), raw.map(|raw| (raw, text(&was))))?;
+            let executable = mode == Some(Mode::Executable);
+            Writes::File {
+                was: was_on_disk,
+                bytes,
+                executable,
+            }
+        } else {
+            Writes::Index {
+                patch: build(path, &was, &now, &hunks),
+                now: now.map(|(text, _)| text),
+            }
+        };
+        Ok(EditPlan {
+            applied,
+            path: path.to_owned(),
+            edit,
+            index: entry.map(|(id, _)| id),
+            writes,
+            had: taken.made.map(|made| Had {
+                old: digest(shown.old.bytes()),
+                new: taken.file,
+                made,
+            }),
+            back: taken.likely.then_some(was),
+        })
     }
 
-    /// The stage-0 index entry's blob at `path`, `None` without one.
-    fn index_version(&self, path: &BStr) -> Result<Version> {
+    /// Has the index as it was before lines of the file at `path` were staged
+    /// or unstaged that only likely were those meant, with nothing done to it
+    /// since.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when that isn't so; as [`Self::write_plan`].
+    pub fn take_back(&self, path: &BStr) -> Result<Applied> {
+        let refused = || Error::Refused("what's staged of it changed since; look again".to_owned());
+        // Kept until it's written: a write that fails can be tried again.
+        let last =
+            (self.staged.lock().get(path)).and_then(|last| Some((last.index, last.back.clone()?)));
+        let (index, back) = last.ok_or_else(refused)?;
+        let entry = self.index_entry(path)?;
+        if entry.map(|(id, _)| id) != index {
+            return Err(refused());
+        }
+        let was = entry.map(|(id, mode)| self.blob(Side::Object { id, mode }));
+        let was = was.transpose()?;
+        let hunks = whole(text(&was), text(&back));
+        self.write_plan(&EditPlan {
+            applied: applied(text(&was), &hunks),
+            path: path.to_owned(),
+            edit: Edit::Unstage,
+            index,
+            writes: Writes::Index {
+                patch: build(path, &was, &back, &hunks),
+                now: back.map(|(text, _)| text),
+            },
+            had: None,
+            back: None,
+        })
+    }
+
+    /// Does what `plan` says, or nothing where the index or the file isn't
+    /// what it was made from any more.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when either changed since; [`Error::Apply`] when
+    /// `git apply` fails, as when the index changed right then; failures to
+    /// read and write.
+    pub fn write_plan(&self, plan: &EditPlan) -> Result<Applied> {
+        let path = plan.path.as_bstr();
+        let index = self.index_entry(path)?.map(|(id, _)| id);
+        if index != plan.index {
+            return Err(Error::Refused(format!(
+                "can't {}: what's staged of it changed since; look again",
+                plan.edit.verb()
+            )));
+        }
+        let since = || Error::Refused(Cant::Since.says(plan.edit));
+        let same = |was: Option<&Vec<u8>>| {
+            let now = self.on_disk_bytes(path);
+            now.is_ok_and(|now| now.as_ref() == was)
+        };
+        // What it has after, if that's what was meant.
+        let index = match &plan.writes {
+            Writes::Index { patch, now } => {
+                git_apply(self.workdir().ok_or(Error::NoWorktree)?, patch)?;
+                let entry = self.index_entry(path)?;
+                let after = entry.map(|(id, mode)| self.blob(Side::Object { id, mode }));
+                let after = after.transpose()?.map(|(text, _)| text);
+                (after == *now).then(|| entry.map(|(id, _)| id))
+            }
+            Writes::File {
+                was,
+                bytes,
+                executable,
+            } => {
+                let full = self.worktree_folder(path)?;
+                let access = match std::fs::symlink_metadata(&full) {
+                    Ok(meta) => Access::As(meta.permissions()),
+                    Err(_) => Access::New {
+                        executable: *executable,
+                    },
+                };
+                let written = worktree::replace_if(&full, bytes, access, || same(was.as_ref()));
+                if !written.map_err(|source| Error::Io { path: full, source })? {
+                    return Err(since());
+                }
+                Some(plan.index)
+            }
+            Writes::Nothing { was } => {
+                if !same(Some(was)) {
+                    return Err(since());
+                }
+                let full = self.worktree_path(path)?;
+                std::fs::remove_file(&full).map_err(|source| Error::Io { path: full, source })?;
+                None
+            }
+        };
+        let mut staged = self.staged.lock();
+        staged.remove(&plan.path);
+        if let Some(index) = index {
+            let last = Last {
+                index,
+                had: plan.had.clone(),
+                back: plan.back.clone(),
+            };
+            staged.insert(plan.path.clone(), last);
+        }
+        Ok(plan.applied)
+    }
+
+    /// The deletion of the untracked file of `shown`, unless it's `staged` by
+    /// now: the index then has its only other copy.
+    fn plan_delete(&self, shown: &FileDiff, picked: &Picked, staged: bool) -> Result<EditPlan> {
+        if staged {
+            return Err(Error::Refused(
+                "can't discard: the file was staged since it was shown; look again".to_owned(),
+            ));
+        }
+        let path = shown.change.path.as_bstr();
+        let was = self.on_disk_bytes(path)?;
+        let was = was.ok_or_else(|| Error::Refused(Cant::Since.says(Edit::Discard)))?;
+        // Shown as it is, it needn't be what git would write.
+        if was != shown.new.bytes() && self.all_stored(path, &was)? != shown.new {
+            return Err(Error::Refused(Cant::Since.says(Edit::Discard)));
+        }
+        Ok(EditPlan {
+            applied: Applied {
+                lines: picked.changed(shown),
+                deleted: true,
+                at: (!shown.new.is_empty()).then(|| (1, shown.new.len())),
+                likely: false,
+            },
+            path: path.to_owned(),
+            edit: Edit::Discard,
+            index: None,
+            writes: Writes::Nothing { was },
+            had: None,
+            back: None,
+        })
+    }
+
+    /// The bytes of the working-tree file at `path`, `None` when it isn't
+    /// there.
+    fn on_disk_bytes(&self, path: &BStr) -> Result<Option<Vec<u8>>> {
+        let read = self.worktree_path(path).and_then(|full| {
+            let io = |source| Error::Io {
+                path: full.clone(),
+                source,
+            };
+            // Renaming over a link would replace it with a file of its
+            // target's text.
+            if !std::fs::symlink_metadata(&full).map_err(io)?.is_file() {
+                return Err(Error::Refused(
+                    "can't discard: it isn't a regular file any more".to_owned(),
+                ));
+            }
+            std::fs::read(&full).map_err(io)
+        });
+        match read {
+            Err(Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => Ok(None),
+            read => read.map(Some),
+        }
+    }
+
+    /// What git stores for `raw`, the bytes on disk of the file at `path`,
+    /// where nothing of them is lost: what a filter drops, or the line endings
+    /// of a file that has both, are nowhere else.
+    fn all_stored(&self, path: &BStr, raw: &[u8]) -> Result<Text> {
+        let mut stored = raw.to_vec();
+        if let Some(why) = self.to_git(path, &mut stored) {
+            return Err(Error::Refused(format!("can't discard: {why}")));
+        }
+        if stored != raw && self.as_on_disk(path, &stored)? != raw {
+            return Err(Error::Refused(
+                "can't discard: git wouldn't write this file as it is on disk, with a filter or \
+                 its line endings; edit it directly"
+                    .to_owned(),
+            ));
+        }
+        Ok(Text::new(stored))
+    }
+
+    /// The bytes to write for `now`, what's left of the file at `path` as git
+    /// stores it: as git would write them, or as they are where the file, `was`
+    /// on disk, is as git stores it and not as git would write it.
+    fn discarded(&self, path: &BStr, now: &Text, was: Option<(&[u8], &Text)>) -> Result<Vec<u8>> {
+        let as_stored = match was {
+            Some((raw, stored)) if raw == stored.bytes() => self.as_on_disk(path, raw)? != raw,
+            _ => false,
+        };
+        let bytes = if as_stored {
+            now.bytes().to_vec()
+        } else {
+            self.as_on_disk(path, now.bytes())?
+        };
+        let mut stored = bytes.clone();
+        if self.to_git(path, &mut stored).is_some() || stored != now.bytes() {
+            return Err(Error::Refused(
+                "can't discard: git's filter doesn't give back what it stored; edit it directly"
+                    .to_owned(),
+            ));
+        }
+        Ok(bytes)
+    }
+
+    /// What git writes on disk for `stored` of the file at `path`.
+    fn as_on_disk(&self, path: &BStr, stored: &[u8]) -> Result<Vec<u8>> {
+        let back = self.converting(|to_git| to_git.back(path, stored));
+        let back = back.unwrap_or_else(|| Err("git's conversion couldn't be set up".to_owned()));
+        back.map_err(|why| Error::Refused(format!("can't discard: {why}")))
+    }
+
+    /// [`Self::worktree_path`] of a file to write, the folders to it made
+    /// where they're gone.
+    fn worktree_folder(&self, path: &BStr) -> Result<PathBuf> {
+        let mut full = self.workdir().ok_or(Error::NoWorktree)?.to_owned();
+        let folders = path.rfind_byte(b'/').map_or(&b""[..], |at| &path[..at]);
+        for folder in folders.split(|&b| b == b'/').filter(|of| !of.is_empty()) {
+            full.push(std::ffi::OsStr::from_bytes(folder));
+            // Not through a link, which may lead out of the working tree.
+            if std::fs::symlink_metadata(&full).is_ok_and(|meta| !meta.is_dir()) {
+                break;
+            }
+            match std::fs::create_dir(&full) {
+                Err(source) if source.kind() != ErrorKind::AlreadyExists => {
+                    return Err(Error::Io { path: full, source });
+                }
+                _ => {}
+            }
+        }
+        self.worktree_path(path)
+    }
+
+    /// The stage-0 index entry's blob and mode at `path`, `None` without one.
+    fn index_entry(&self, path: &BStr) -> Result<Option<(ObjectId, Mode)>> {
         let index = self.load_index()?;
         let entries = index.entries();
         let first = entries.partition_point(|e| e.path(&index) < path);
@@ -329,9 +671,7 @@ impl Repo {
             }
             found = Some((e.id, Mode::from_index(e.mode).unwrap_or(Mode::File)));
         }
-        found
-            .map(|(id, mode)| self.blob(Side::Object { id, mode }))
-            .transpose()
+        Ok(found)
     }
 
     /// The working-tree file at `path` as git would store it, `None` when
@@ -339,9 +679,7 @@ impl Repo {
     fn worktree_version(&self, path: &BStr, mode: Mode) -> Result<Version> {
         match self.load(path, &Side::Worktree { mode, id: None }) {
             Ok(bytes) => Ok(Some((Text::new(bytes), mode))),
-            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                Ok(None)
-            }
+            Err(Error::Io { source, .. }) if source.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -358,146 +696,76 @@ fn text(version: &Version) -> &Text {
     version.as_ref().map_or(&EMPTY, |(t, _)| t)
 }
 
-/// `picked`, flags over `from`'s lines, carried over to the lines of `to`
-/// they're unchanged as; and whether a picked line isn't in `to` as it was.
-fn carry(from: &Text, to: &Text, picked: &[bool]) -> (Vec<bool>, bool) {
-    if from.bytes() == to.bytes() {
-        return (picked.to_vec(), false);
-    }
-    let changes = diff::changes(from, to, Whitespace::Exact);
-    let edited = (0..from.len()).any(|i| picked[i] && changes.removed[i]);
-    let mut out = vec![false; to.len()];
-    let (mut i, mut j) = (0, 0);
-    while i < from.len() || j < to.len() {
-        if i < from.len() && j < to.len() && !changes.removed[i] && !changes.added[j] {
-            out[j] = picked[i];
-            i += 1;
-            j += 1;
-            continue;
-        }
-        // A picked line edited between the two sides, as a line staged and
-        // then edited again, stands for the lines that replaced it.
-        let (start, block, mut taken) = (i, j, false);
-        while i < from.len() && changes.removed[i] {
-            taken |= picked[i];
-            i += 1;
-        }
-        while j < to.len() && changes.added[j] {
-            j += 1;
-        }
-        out[block..j].fill(taken);
-        if (i, j) == (start, block) {
-            break;
-        }
-    }
-    (out, edited)
-}
-
-/// A line of the patch: its sign and its bytes, terminator included.
-type PatchLine<'a> = (u8, &'a [u8]);
-
-/// The patch taking the `picks` (flags over the old and the new lines)
-/// from `old` to `new`, and what it takes: how many changed lines, and the
-/// first and last of `new`'s lines they're on; `None` when it takes none.
-/// With `reverse` it's for `git apply -R`: lines left out of it are those
-/// of `new` that stay, rather than those of `old`.
-fn build(
-    path: &BStr,
-    (old, new): (&Version, &Version),
-    picks: &[Vec<bool>; 2],
-    reverse: bool,
-) -> Result<Option<(Vec<u8>, Applied)>> {
-    let (a, b) = (text(old), text(new));
+/// What changes from `was` to `now`, with every line that doesn't around it.
+fn whole(was: &Text, now: &Text) -> Vec<Hunk> {
     let options = Options {
-        context: 3,
+        context: usize::MAX / 4,
         whitespace: Whitespace::Exact,
     };
-    let mut body = Vec::new();
-    let mut taken = 0;
-    // New lines minus old ones in the hunks written so far: where the side
-    // that isn't the target's starts.
-    let mut shift: isize = 0;
-    let (mut old_total, mut new_total) = (0, 0);
-    let mut at: Option<(usize, usize)> = None;
-    let mut mark = |line: usize| {
-        let line = (line + 1).min(b.len().max(1));
-        at = Some(at.map_or((line, line), |(lo, hi)| (lo.min(line), hi.max(line))));
-    };
-    for hunk in diff::hunks_without_emphasis(a, b, &options) {
-        let mut lines: Vec<PatchLine<'_>> = Vec::new();
-        let mut took = 0;
-        for line in &hunk.lines {
-            match line.kind {
-                LineKind::Context => lines.push((b' ', a.line(line.old))),
-                LineKind::Removed if picks[0][line.old] => {
-                    lines.push((b'-', a.line(line.old)));
-                    mark(line.new);
-                    took += 1;
-                }
-                LineKind::Removed if !reverse => lines.push((b' ', a.line(line.old))),
-                LineKind::Added if picks[1][line.new] => {
-                    lines.push((b'+', b.line(line.new)));
-                    mark(line.new);
-                    took += 1;
-                }
-                LineKind::Added if reverse => lines.push((b' ', b.line(line.new))),
-                LineKind::Removed | LineKind::Added => {}
+    diff::hunks_without_emphasis(was, now, &options)
+}
+
+/// What `hunks`, which change `was`, do.
+fn applied(was: &Text, hunks: &[Hunk]) -> Applied {
+    let mut on = Vec::new();
+    let mut gone = None;
+    for line in hunks.iter().flat_map(|hunk| &hunk.lines) {
+        let here = (line.old + 1).min(was.len().max(1));
+        match line.kind {
+            LineKind::Context => gone = None,
+            LineKind::Removed => {
+                gone = Some(here);
+                on.push(here);
             }
+            // In place of those that go, or before the line there.
+            LineKind::Added => on.push(gone.unwrap_or(here)),
         }
-        if took == 0 {
-            continue;
-        }
-        check_newlines(&lines)?;
-        let count = |signs: &[u8]| lines.iter().filter(|(s, _)| signs.contains(s)).count();
-        let (old_len, new_len) = (count(b" -"), count(b" +"));
-        let (old_start, new_start) = if reverse {
-            (hunk.new_start.saturating_add_signed(-shift), hunk.new_start)
-        } else {
-            (hunk.old_start, hunk.old_start.saturating_add_signed(shift))
-        };
-        shift += isize::try_from(new_len).unwrap_or(0) - isize::try_from(old_len).unwrap_or(0);
+    }
+    Applied {
+        lines: on.len(),
+        deleted: false,
+        at: on.first().copied().zip(on.last().copied()),
+        likely: false,
+    }
+}
+
+/// The patch that takes the file at `path` from `old` to `new`, `hunks` of
+/// the whole of it: git puts one with less around it where that fits, which
+/// is another place once the file is another.
+fn build(path: &BStr, old: &Version, new: &Version, hunks: &[Hunk]) -> Vec<u8> {
+    let (a, b) = (text(old), text(new));
+    let mut out = file_header(path, old, new);
+    for hunk in hunks {
         let header = |start: usize, len: usize| if len == 0 { start } else { start + 1 };
-        body.extend_from_slice(
+        out.extend_from_slice(
             format!(
-                "@@ -{},{old_len} +{},{new_len} @@\n",
-                header(old_start, old_len),
-                header(new_start, new_len)
+                "@@ -{},{} +{},{} @@\n",
+                header(hunk.old_start, hunk.old_len),
+                hunk.old_len,
+                header(hunk.new_start, hunk.new_len),
+                hunk.new_len
             )
             .as_bytes(),
         );
-        for (sign, text) in lines {
-            body.push(sign);
-            body.extend_from_slice(text);
+        for line in &hunk.lines {
+            let (sign, text) = match line.kind {
+                LineKind::Context => (b' ', a.line(line.old)),
+                LineKind::Removed => (b'-', a.line(line.old)),
+                LineKind::Added => (b'+', b.line(line.new)),
+            };
+            out.push(sign);
+            out.extend_from_slice(text);
             if !text.ends_with(b"\n") {
-                body.extend_from_slice(b"\n\\ No newline at end of file\n");
+                out.extend_from_slice(b"\n\\ No newline at end of file\n");
             }
         }
-        old_total += old_len;
-        new_total += new_len;
-        taken += took;
     }
-    if taken == 0 {
-        return Ok(None);
-    }
-    let mut written = file_header(path, (old, new), (old_total, new_total));
-    written.extend_from_slice(&body);
-    let applied = Applied {
-        lines: taken,
-        deleted: false,
-        at,
-    };
-    Ok(Some((written, applied)))
+    out
 }
 
-/// The patch's file header for `path`, from `old` to `new`, whose hunks
-/// keep `totals` lines of each.
-fn file_header(path: &BStr, (old, new): (&Version, &Version), totals: (usize, usize)) -> Vec<u8> {
-    let (old_total, new_total) = totals;
-    // A side the file isn't on makes a creation or a deletion only when no
-    // line left out of the patch stands on it as context: staging some
-    // lines of a deletion leaves a shorter file in the index.
-    let created = old.is_none() && old_total == 0;
-    let deleted = new.is_none() && new_total == 0;
+/// The patch's file header for `path`, from `old` to `new`.
+fn file_header(path: &BStr, old: &Version, new: &Version) -> Vec<u8> {
+    let (created, deleted) = (old.is_none(), new.is_none());
     let name = |prefix: &str, absent: bool| {
         if absent {
             return "/dev/null".to_owned();
@@ -523,25 +791,6 @@ fn file_header(path: &BStr, (old, new): (&Version, &Version), totals: (usize, us
         name("b/", deleted)
     );
     out.into_bytes()
-}
-
-/// Refuses a hunk where a line without its newline, which only the last
-/// line of a file can be, has another line after it on the same side: a
-/// line's missing newline was picked apart from the line itself.
-fn check_newlines(lines: &[PatchLine<'_>]) -> Result<()> {
-    for side in *b"-+" {
-        let mut on_side = lines.iter().filter(|(s, _)| *s == b' ' || *s == side);
-        while let Some((_, text)) = on_side.next() {
-            if !text.ends_with(b"\n") && on_side.clone().next().is_some() {
-                return Err(Error::Refused(
-                    "the last line's missing newline at the end of the file changes too; \
-                     pick its old and new versions together"
-                        .to_owned(),
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// A name as git writes it in a patch: in double quotes with C escapes
@@ -571,19 +820,13 @@ fn quote(path: &BStr) -> String {
     out
 }
 
-/// Runs `git apply` on `patch` in the working tree's root: on the index
-/// for staging and unstaging, in reverse for unstaging and discarding.
-fn git_apply(root: &std::path::Path, patch: &[u8], edit: Edit) -> Result<()> {
+/// Runs `git apply` on `patch` on the index of the working tree at `root`.
+fn git_apply(root: &std::path::Path, patch: &[u8]) -> Result<()> {
     let mut command = Command::new("git");
     command
         .current_dir(root)
-        .args(["apply", "--whitespace=nowarn"]);
-    if edit != Edit::Discard {
-        command.arg("--cached");
-    }
-    if edit.reverse() {
-        command.arg("-R");
-    }
+        .args(["-c", "apply.ignoreWhitespace=no"])
+        .args(["apply", "--whitespace=nowarn", "--cached"]);
     let failed = |e: std::io::Error| Error::Apply(format!("couldn't run git: {e}"));
     let mut child = command
         .stdin(Stdio::piped())
@@ -606,3 +849,6 @@ fn git_apply(root: &std::path::Path, patch: &[u8], edit: Edit) -> Result<()> {
         .unwrap_or("it failed");
     Err(Error::Apply(first.trim_start_matches("error: ").to_owned()))
 }
+
+#[cfg(test)]
+mod tests;

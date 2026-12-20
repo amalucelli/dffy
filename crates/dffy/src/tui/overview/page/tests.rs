@@ -1,6 +1,5 @@
 use super::*;
 use crate::review::groups::decisions::Facts;
-use crate::review::groups::summary::Words;
 use crate::tui::overview::{Broken, Marked, Paragraph, Part, Place as Look, Text, Told, compared};
 use dffy_core::document::Side;
 use dffy_core::highlight::DefinitionKind;
@@ -10,7 +9,6 @@ fn part(name: &str, state: State, added: usize, removed: usize) -> Part {
     Part {
         path: name.into(),
         name: name.to_owned(),
-        words: None,
         state,
         added,
         removed,
@@ -68,7 +66,6 @@ fn look(name: &str, means: &str, why: &str) -> Look {
         spot: overview::Spot {
             at,
             reasons: vec![Because::Edited],
-            digest: Some(1),
         },
         name: name.to_owned(),
         means: means.to_owned(),
@@ -241,36 +238,6 @@ fn page(model: Model) -> Page {
 
 const SUMMARY: &str = "dffy can now show a whole change on one page before you read any of its code: how large it is, what could break, and a map of the parts it touches. The page opens over the diff, and each thing on it leads into an outline of the change by function and type. Both are read from the files in the background, so a large change opens as fast as a small one.";
 
-/// [`model`] with an agent's words for the parts.
-fn named() -> Model {
-    let mut model = crowded(model());
-    let words = [
-        (
-            "Change outline",
-            "Lists each file's changed functions and types, with what uses them.",
-        ),
-        (
-            "Shared engine",
-            "Works out the parts of a change and which import which, off the thread that draws, so a page of any size opens at once.",
-        ),
-        (
-            "Outline model",
-            "Tells what a change does to each definition of a file.",
-        ),
-        (
-            "Diagram plugin",
-            "Hands its layout to a library that dffy shares.",
-        ),
-    ];
-    for (part, (name, does)) in model.parts.iter_mut().zip(words) {
-        part.words = Some(Words {
-            name: name.to_owned(),
-            does: does.to_owned(),
-        });
-    }
-    model
-}
-
 /// A page with all there can be on one.
 fn full() -> Page {
     let mut page = summed();
@@ -288,7 +255,7 @@ fn full() -> Page {
 
 /// A page with an agent's summary.
 fn summed() -> Page {
-    let mut page = page(named());
+    let mut page = page(crowded(model()));
     let notes = [
         ("claude, read-only sandbox", Role::Dim),
         ("2h ago", Role::Dim),
@@ -388,7 +355,7 @@ fn a_selected_part_says_what_it_imports() {
         page.step(1);
     }
     let rows = shown(&mut page, SIZES[2]);
-    let says = "imports Outline model · imported by Change outline, Diagram plugin (new)";
+    let says = "imports core/outline · imported by tui/tree, plugins (new)";
     assert!(rows.iter().any(|row| row.contains(says)), "{rows:#?}");
 }
 
@@ -456,7 +423,7 @@ fn a_place_looked_at_sinks() {
     let size = (116, 48);
     let mut page = page(with_places(3));
     shown(&mut page, size);
-    let mut looked = Looked::default();
+    let mut looked = Vec::new();
     let names = |page: &mut Page| -> Vec<String> {
         let rows = shown(page, size);
         let marked = rows
@@ -479,8 +446,10 @@ fn a_place_looked_at_sinks() {
     assert!(heading(&mut page)[0].ends_with("  v marks one as looked at"));
     page.step(1);
     let mut mark = |page: &mut Page| {
-        looked.mark(&page.place().expect("a place").clone(), true);
-        page.set_marked(looked.clone());
+        looked.push(page.place().expect("a place").at.clone());
+        let left = page.place_left().expect("one that's left");
+        page.set_looked(looked.clone());
+        page.select_left(left);
     };
     mark(&mut page);
     assert_eq!(

@@ -11,7 +11,7 @@ use super::super::answer::{self, side};
 use super::super::summary::line;
 use super::super::{hash, kept};
 use super::settle::Code;
-use super::{MOST, Needs};
+use super::{Kind, MOST, Needs};
 use crate::plugin::json::Value;
 use crate::review::number;
 use crate::review::session::plural;
@@ -25,11 +25,12 @@ const MAX_STAKE: usize = 32;
 const MAX_SAYS: usize = 200;
 const MAX_WRONG: usize = 400;
 const MAX_QUESTION: usize = 1000;
-const MAX_NOTE: usize = 120;
+const MAX_NOTE: usize = 160;
 
 /// A decision, with the code it was raised on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::review::groups) struct Raised {
+    pub kind: Kind,
     pub id: String,
     /// Whose it is, and how that agent ran.
     pub agent: String,
@@ -204,6 +205,7 @@ pub(in crate::review::groups) fn read(
     }
     let needs = value.get("needs").and_then(Value::as_str);
     let mut raised = Raised {
+        kind: Kind::Decision,
         id: String::new(),
         agent: String::new(),
         mark: None,
@@ -296,9 +298,9 @@ fn pinned(value: &Value, find: Find) -> Option<Pinned> {
     })
 }
 
-/// The lines a proof names, 0-based: `"12-20"`, `12` or `[12, 20]`, or a
-/// `line`.
-fn lines(value: &Value) -> Option<Range<usize>> {
+/// The lines a proof or a page's change names, 0-based: `"12-20"`, `12` or
+/// `[12, 20]`, or a `line`.
+pub(in crate::review::groups) fn lines(value: &Value) -> Option<Range<usize>> {
     let (first, last) = match value.get("lines").or_else(|| value.get("line"))? {
         Value::String(text) => {
             let (first, last) = text.split_once(['-', '–']).unwrap_or((text, text));
@@ -312,6 +314,32 @@ fn lines(value: &Value) -> Option<Range<usize>> {
 }
 
 impl Raised {
+    /// What isn't a decision, as `kind` says: called `id`, said by `agent`,
+    /// with no more than its words and `proof`.
+    pub(in crate::review::groups) fn other(
+        kind: Kind,
+        (id, agent): (String, String),
+        (says, wrong): (String, Option<String>),
+        proof: Vec<Pinned>,
+    ) -> Self {
+        Self {
+            stake: kind.stake(),
+            kind,
+            id,
+            agent,
+            mark: None,
+            says,
+            wrong,
+            question: None,
+            needs: Needs::Fix,
+            undo: None,
+            harm: UNSAID,
+            proof,
+            agreed: Agreed::default(),
+            merged: Vec::new(),
+        }
+    }
+
     /// What it's told from others by. Its line is part of that: code that
     /// reads alike elsewhere is another's.
     fn named(&self) -> String {
@@ -458,6 +486,7 @@ impl Raised {
         let proof = kept::list(value, "proof", Pinned::decode)?;
         (!proof.is_empty()).then_some(())?;
         Some(Self {
+            kind: Kind::Decision,
             id: kept::text(value, "id")?,
             agent: kept::text(value, "agent")?,
             mark: kept::text(value, "mark"),
@@ -581,7 +610,7 @@ impl Pinned {
             && lines(other).start < lines(self).end
     }
 
-    fn value(&self) -> Value {
+    pub(in crate::review::groups) fn value(&self) -> Value {
         let list = |lines: &[String]| {
             let lines = lines.iter().map(|line| kept::string(line));
             Value::Array(lines.collect())
@@ -610,7 +639,7 @@ impl Pinned {
         kept::object(fields)
     }
 
-    fn decode(value: &Value) -> Option<Self> {
+    pub(in crate::review::groups) fn decode(value: &Value) -> Option<Self> {
         let list = |key| kept::list(value, key, |line| line.as_str().map(str::to_owned));
         let anchor = Anchor {
             before: list("before")?,

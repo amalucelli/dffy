@@ -41,6 +41,7 @@
 //! what a plugin said.
 
 mod checks;
+mod kind;
 pub(super) mod marks;
 pub(super) mod raised;
 pub(super) mod settle;
@@ -57,21 +58,25 @@ use dffy_core::outline::Group;
 use dffy_core::overview::{self, Overview, Size, Touch};
 
 pub(crate) use self::checks::{Came, Check, doubts};
+pub(crate) use self::kind::{Found, Kind, LeftOf, listed};
 pub(crate) use self::marks::{Deciding, Done, Marks};
 pub(crate) use self::settle::{Basis, Settled};
+use super::findings::Others;
 use super::summary::{Summary, split};
 use super::took::Took;
 use super::{Grouping, Subject};
 use crate::render::thousands;
+use crate::review::finding::Outcome;
 use crate::review::model::Comments;
 use crate::review::session::plural;
 
 /// How many there are at most.
 pub(super) const MOST: usize = 7;
 
-/// Something that a person must settle before the change goes in.
+/// Something that a person must settle before the change goes in, or may.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Decision {
+    pub kind: Kind,
     /// The same for as long as it's the same decision, whatever run raised
     /// it.
     pub id: String,
@@ -129,7 +134,7 @@ pub(crate) struct Proof {
     /// What to see there, in a line.
     pub note: Option<String>,
     /// The lines, as they say now.
-    code: Anchor,
+    pub code: Anchor,
 }
 
 /// What a run's two reads say of a decision.
@@ -174,6 +179,8 @@ pub(crate) enum State {
     Fixing(String, Option<Sent>),
     /// Its author is asked, by the comment with this id.
     Asked(String),
+    /// There's nothing to do about it.
+    Done,
 }
 
 /// What the user wrote on a decision, in a thread on its code.
@@ -186,6 +193,8 @@ pub(crate) struct Yours {
     /// a fix of the agent's words alone.
     pub id: Option<String>,
     pub text: String,
+    /// Of a comment, what they said in its thread before.
+    pub earlier: Vec<String>,
     /// On the review's host: its text is the host's now, and more of the
     /// user's is a reply.
     pub posted: bool,
@@ -357,14 +366,15 @@ pub(crate) struct Sheet {
     pub sentence: Option<String>,
     pub more: Option<String>,
     /// Those left first, then the others; the ones with most at stake first
-    /// of each.
+    /// of each. After the decisions is what was asked for and what was
+    /// found, so too ([`Sheet::sort`]).
     pub decisions: Vec<Decision>,
     /// Those that no longer apply, as their code is gone from the change,
     /// as they were raised, the newest first: once each, however many runs
     /// raised one, by its title or its places. Nothing is decided of them,
     /// and they hold nothing back.
     pub gone: Vec<Decision>,
-    /// How many are left.
+    /// How many are left that keep the change from going in.
     pub left: usize,
     /// An agent said what there is to decide, which may be nothing.
     pub said: bool,
@@ -383,6 +393,8 @@ pub(crate) struct Sheet {
     pub since: Option<usize>,
     /// A few words each: what of the answer isn't used.
     pub notes: Vec<String>,
+    /// How many more it raised, which can't be shown.
+    pub lost: usize,
     /// How many were raised again in other words and show with one of
     /// `decisions`, as each of those lists them.
     pub merged: usize,
@@ -406,8 +418,11 @@ pub(crate) struct Around<'a> {
     /// What else keeps it from being ready, a few words each: what its host
     /// says of it.
     pub held: &'a [String],
-    /// Where the threads of those that are fixed and asked about are.
+    /// Where the threads of those that are fixed and asked about are, and of
+    /// what was found.
     pub comments: Option<&'a Comments>,
+    /// What else there is to settle.
+    pub others: Option<&'a Others>,
     /// The change isn't committed yet.
     pub uncommitted: bool,
 }
@@ -455,24 +470,6 @@ impl Reads {
         2 * self.readers + 1
     }
 
-    /// What leaves the machine, as a change is read twice: `sends the
-    /// change's 61 files twice to claude`, or `sends the change's 115 files
-    /// twice to claude, apart from 2 credential files, as up to 9 agents`;
-    /// of a `piece`, such as `piece 2 of 5`, `sends piece 2 of 5, 78 files,
-    /// twice to claude`. What [`Self::apart`] says depends on `copied`.
-    pub(crate) fn words(self, agent: &str, piece: Option<&str>, copied: bool) -> String {
-        let files = plural(self.files, "file");
-        let sent = match piece {
-            None => format!("sends the change's {files} twice to {agent}"),
-            Some(piece) => format!("sends {piece}, {files}, twice to {agent}"),
-        };
-        let apart = self.apart(copied);
-        match self.readers {
-            1 => format!("{sent}{apart}"),
-            _ => format!("{sent}{apart}, as up to {} agents", self.agents()),
-        }
-    }
-
     /// What's said of the credential files, when there are any: `, apart
     /// from 2 credential files` where the agent reads a copy, which hasn't
     /// them, and else, in the working tree, which has, `, asked not to open
@@ -489,13 +486,33 @@ impl Reads {
 
 /// What a file of a change is that an agent isn't to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum LeftOut {
+pub(crate) enum LeftOut {
     Doc,
     Lock,
     Binary,
+    /// It may hold secrets.
+    Credentials,
 }
 
 impl LeftOut {
+    const ALL: [(Self, &str); 4] = [
+        (Self::Doc, "doc"),
+        (Self::Lock, "lock file"),
+        (Self::Binary, "binary file"),
+        (Self::Credentials, "credential file"),
+    ];
+
+    /// What one is called.
+    pub(super) fn name(self) -> &'static str {
+        let mut all = Self::ALL.into_iter();
+        all.find(|(of, _)| *of == self).map_or("", |(_, name)| name)
+    }
+
+    pub(super) fn named(name: &str) -> Option<Self> {
+        let mut all = Self::ALL.into_iter();
+        Some(all.find(|(_, of)| *of == name)?.0)
+    }
+
     /// What `file` is by the extension of its format, or the name its package
     /// manager gives a lock file, if it's one of these. A folder of
     /// documentation may have anything in it, and a file named as a README
@@ -515,12 +532,8 @@ impl LeftOut {
 
     /// `2 docs, 1 lock file`, as a list, of those there are.
     pub(super) fn words(all: &[Self]) -> Vec<String> {
-        let each = [
-            (Self::Doc, "doc"),
-            (Self::Lock, "lock file"),
-            (Self::Binary, "binary file"),
-        ];
-        let each = each.map(|(what, name)| (all.iter().filter(|of| **of == what).count(), name));
+        let each =
+            Self::ALL.map(|(what, name)| (all.iter().filter(|of| **of == what).count(), name));
         let some = each.into_iter().filter(|(n, _)| *n > 0);
         some.map(|(n, name)| plural(n, name)).collect()
     }
@@ -557,22 +570,24 @@ pub(super) fn sheet(
         (None, Some(summary)) => summary.all().map(settle::as_raised).collect(),
         (None, None) => Vec::new(),
     };
+    let others = around.others.iter().flat_map(|others| &others.raised);
+    decisions.extend(others.filter_map(|of| settle::other(of, around.settled)));
     for decision in &mut decisions {
         (decision.state, decision.before) = marks.state(decision, around.comments);
         decision.yours = marks.yours(decision, around.comments);
         decision.to_agent = marks.question(decision, around.comments);
+        if let (Kind::Found(found), Some(comments)) = (&mut decision.kind, around.comments) {
+            found.came = Outcome::of(&comments.thread(&decision.id));
+        }
     }
     // What was accepted, and isn't raised any more, is done with.
     decisions.retain(|of| !(of.unsaid && of.state == State::Accepted));
-    decisions.sort_by_key(|decision| decision.state != State::Open);
-    let count = |is: &dyn Fn(&State) -> bool| {
-        let mut states = decisions.iter().map(|decision| &decision.state);
-        states.by_ref().filter(|state| is(state)).count()
-    };
-    let left = count(&|state| *state == State::Open);
-    let fixes = count(&|state| matches!(state, State::Fixing(..)));
+    kind::sort(&mut decisions);
+    let count = |is: &dyn Fn(&Decision) -> bool| decisions.iter().filter(|of| is(of)).count();
+    let left = count(&Decision::is_left);
+    let fixes = count(&Decision::awaits_fix);
     let asked =
-        count(&|state| matches!(state, State::Asked(root) if !is_answered(root, around.comments)));
+        count(&|of| matches!(&of.state, State::Asked(root) if !is_answered(root, around.comments)));
     let to_send = unsent(&decisions, around.comments);
     let since = raised.and(settled).map(|settled| settled.files);
     let earlier = summary.map_or(&[][..], Summary::gone).iter();
@@ -608,8 +623,10 @@ pub(super) fn sheet(
         }
         None => (None, None),
     };
+    // What was found holds a change that no agent read for decisions too.
+    let holds = raised.is_some() || left > 0;
     Sheet {
-        headline: headline(raised.map(|_| left), around.checks, &why),
+        headline: headline(holds.then_some(left), around.checks, &why),
         sentence,
         more,
         left,
@@ -627,6 +644,7 @@ pub(super) fn sheet(
         left_out: summary.map_or_else(Vec::new, |summary| summary.left_out.clone()),
         since,
         notes,
+        lost: summary.map_or(0, Summary::lost),
         merged: decisions.iter().map(|of| of.merged.len()).sum(),
         withdrawn: summary.map_or_else(Vec::new, |summary| summary.withdrawn.clone()),
         next: if left > 0 {

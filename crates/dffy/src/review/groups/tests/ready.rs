@@ -244,7 +244,7 @@ fn whats_taken_back_is_only_that() {
         grouping.opened(1, vec!["src/sum.rs".to_owned()]);
         let all = lines.join("\n");
         grouping.heard(1, &format!("{all}\n\n"));
-        taken(&mut grouping, 1, &lines[lines.len() - 2..].join("\n"), None);
+        taken(&mut grouping, 1, &lines[lines.len() - 2..].join("\n"));
         for grouping in [&grouping, &f.opens()] {
             let sheet = f.sheet(grouping);
             assert_eq!(open(&sheet), left, "{lines:?}");
@@ -303,7 +303,7 @@ fn a_line_that_breaks_off_holds_it_back() {
     grouping.heard(1, &format!("{}\n\n", &cost[..40]));
     let failed = || Said::Answered(Err("claude failed: was killed".to_owned()));
     let (taking, _) = both_said(&mut grouping, 1, failed);
-    grouping.taken(1, taking.expect("what it said").take(), None);
+    grouping.taken(1, taking.expect("what it said").take());
     f.accept_all(&mut grouping);
     let sheet = f.sheet(&grouping);
     assert!(sheet.partial, "{sheet:?}");
@@ -364,7 +364,7 @@ fn what_was_heard_on_the_way_is_the_answer() {
         grouping.said(1, claude());
         grouping.heard(1, &heard);
         grouping.opened(1, vec!["src/sum.rs".to_owned()]);
-        taken(&mut grouping, 1, last, None);
+        taken(&mut grouping, 1, last);
         f.accept_all(&mut grouping);
         for grouping in [&grouping, &f.opens()] {
             let headline = match why {
@@ -478,7 +478,7 @@ fn what_an_agent_was_sent_it_read() {
         grouping.said(1, claude());
         grouping.heard(1, &format!("{SAYS}\n"));
         assert_eq!(f.sheet(&grouping).read, None, "it reads still");
-        taken(&mut grouping, 1, &lines, None);
+        taken(&mut grouping, 1, &lines);
         let sheet = f.sheet(&grouping);
         let now = sheet.read.map(|read| (read.opened, read.of));
         assert_eq!(now, read, "{extra:?}");
@@ -489,6 +489,6 @@ fn what_an_agent_was_sent_it_read() {
     grouping.heard(1, &format!("{SAYS}\n"));
     let failed = || Said::Answered(Err("no".to_owned()));
     let taking = both_said(&mut grouping, 1, failed).0.expect("what it said");
-    grouping.taken(1, taking.take(), None);
+    grouping.taken(1, taking.take());
     assert_eq!(f.sheet(&grouping).read, None, "it failed");
 }

@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use dffy_core::bstr::{BStr, BString};
+use dffy_core::bstr::{BStr, BString, ByteSlice as _};
 use dffy_core::document::{Side, Source};
 use dffy_core::git::{FileChange, Snapshot};
 
@@ -326,12 +326,14 @@ impl App {
                 if !self.control_found(path, side, Err(None)) {
                     self.message(format!("{shown} isn't in {}", self.version_name(side)));
                 }
+                self.beside_failed(path);
                 return;
             }
             Err(why) => {
                 if !self.control_found(path, side, Err(Some(&why))) {
                     self.message(format!("couldn't open {shown}: {why}"));
                 }
+                self.beside_failed(path);
                 return;
             }
         };
@@ -357,7 +359,37 @@ impl App {
         self.looked_at = self.snapshots;
         self.list_changed();
         self.show_entry(file);
+        let outside = self.land_outside.take_if(|(of, _)| of.as_bstr() == path);
+        if let Some((_, lines)) = outside {
+            self.land_at_all(lines);
+            self.shows_beside();
+        }
         self.control_found(path, side, Ok(file));
+    }
+
+    /// Opens the code that the row selected names beside the change, at its
+    /// lines: in the diff where that has its file. `on_page` when the
+    /// overview's page named it.
+    pub(super) fn open_beside(&mut self, on_page: bool) -> Option<Action> {
+        let (path, lines) = self.tree.beside()?;
+        self.keep_beside(on_page);
+        if let Some(file) = self.listed_entry(path.as_ref()) {
+            self.leave();
+            self.end_lens();
+            self.message = None;
+            self.show_entry(file);
+            self.leave_panel();
+            self.land_at_all(lines);
+            self.shows_beside();
+            return None;
+        }
+        self.leave_panel();
+        self.land_outside = Some((path.clone(), lines));
+        let opens = self.open_other(path.clone(), Side::New);
+        if opens.is_none() {
+            self.beside_failed(path.as_ref());
+        }
+        opens
     }
 
     /// The entry of `path` shown outside the diff.

@@ -12,7 +12,7 @@ use dffy_core::git::FileDiff;
 use super::{App, Land, SEARCH_AHEAD, Search};
 use crate::term::{Key, Mods};
 use crate::tui::view;
-use crate::tui::worker::{Job, Within};
+use crate::tui::worker::{Job, Part, Within};
 
 /// What a scan's matches were found in: the diff, its hidden lines, how
 /// it was read alone and the version of its blocks.
@@ -523,12 +523,15 @@ impl App {
             Some(i) => format!("match {i}/{total}{more}"),
             None => format!("{total}{more} matches"),
         };
-        // In file view the other side's lines are hidden: their matches are
-        // counted, never gone to.
+        // In file view the other side's lines are hidden, and in a lens those
+        // of other changes: their matches are counted, never gone to.
         let file = self.doc.document.pos.file;
-        let other = (self.doc.document.search.as_ref())
+        let (other, folded) = (self.doc.document.search.as_ref())
             .filter(|m| m.file == file)
-            .map_or(0, |m| m.matches.other_side);
+            .map_or((0, 0), |m| (m.matches.other_side, m.matches.folded));
+        if folded > 0 {
+            let _ = write!(status, " · {folded} more in folds");
+        }
         if let Some(read) = self.doc.document.reading_of(file).filter(|_| other > 0) {
             let flip = (self.key_for(false, crate::keys::Action::CycleLayout))
                 .map(|k| format!(" ({k})"))
@@ -590,7 +593,12 @@ impl App {
             Source::Piped(piped) => Some(Arc::clone(piped)),
             Source::Repo | Source::Commit(_) | Source::Page { .. } | Source::Unchanged => None,
         };
-        Within::Change(entry.change().clone(), piped, document.reading_of(file))
+        let part = match (document.reading_of(file), document.chosen(file)) {
+            (Some(side), _) => Part::Side(side),
+            (None, Some(shows)) => Part::Some(shows.clone()),
+            (None, None) => Part::All,
+        };
+        Within::Change(entry.change().clone(), piped, part)
     }
 }
 

@@ -27,5 +27,6 @@ expression: panel(&mut app)
 │                                                                                         │
 │                                                                                         │
 │                                                                                         │
+│                                                                                         │
 │ key or enter runs · j/k move · h/l step a value                                         │
 │ tab section · / search · esc close                                                      │

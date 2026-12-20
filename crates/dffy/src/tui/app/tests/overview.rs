@@ -1,4 +1,5 @@
 use super::support::*;
+use crate::plugin::agent::Agent;
 use crate::tui::overview::page::Spot;
 use crate::tui::tree::Under;
 use crate::tui::worker;
@@ -8,12 +9,14 @@ use crate::tui::worker;
 /// and `src/fresh/` is new.
 pub(super) struct Fixture {
     pub app: App,
-    set: ChangeSet,
+    pub set: ChangeSet,
     pub repo: Repo,
     pub dir: std::rc::Rc<tempfile::TempDir>,
     /// How many times it was to be remembered that the user was told of
     /// their prompts.
     pub told: usize,
+    /// The agents that the plugin lists, once it answers.
+    pub agents: Option<Vec<Agent>>,
 }
 
 pub(super) const FILES: [(&str, &str, &str); 6] = [
@@ -58,17 +61,26 @@ impl Fixture {
 
     /// Of a diff of `revs`, the changes committed when there are any.
     pub(super) fn of(revs: &[&str], size: (usize, usize)) -> Self {
+        Self::with(&FILES, revs, size)
+    }
+
+    /// [`Fixture::of`] with `files`, each a path, what's committed first and
+    /// what it is after.
+    pub(super) fn with(files: &[(&str, &str, &str)], revs: &[&str], size: (usize, usize)) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         git(dir.path(), &["init", "-q", "-b", "main"]);
-        for folder in ["src", "src/fresh", "tests"] {
-            std::fs::create_dir(dir.path().join(folder)).expect("mkdir");
+        let folders = files
+            .iter()
+            .filter_map(|(path, ..)| Path::new(path).parent());
+        for folder in folders.chain(["src/fresh", "tests"].map(Path::new)) {
+            std::fs::create_dir_all(dir.path().join(folder)).expect("mkdir");
         }
-        for (path, old, _) in FILES.iter().filter(|(_, old, _)| !old.is_empty()) {
+        for (path, old, _) in files.iter().filter(|(_, old, _)| !old.is_empty()) {
             std::fs::write(dir.path().join(path), old).expect("write");
         }
         git(dir.path(), &["add", "-A"]);
         git(dir.path(), &["commit", "-q", "-m", "first"]);
-        for (path, _, new) in FILES {
+        for (path, _, new) in files {
             std::fs::write(dir.path().join(path), new).expect("write");
             if !revs.is_empty() {
                 git(dir.path(), &["add", "-A"]);
@@ -83,7 +95,20 @@ impl Fixture {
     pub(super) fn open(
         dir: std::rc::Rc<tempfile::TempDir>,
         revs: &[&str],
-        (width, height): (usize, usize),
+        size: (usize, usize),
+    ) -> Self {
+        Self::started((dir, revs, size), |_| ())
+    }
+
+    /// [`Fixture::open`] of what's uncommitted, `start` having a say before
+    /// the files are listed, as the loop has.
+    pub(super) fn start(dir: std::rc::Rc<tempfile::TempDir>, start: impl FnOnce(&mut App)) -> Self {
+        Self::started((dir, &[], (120, 50)), start)
+    }
+
+    fn started(
+        (dir, revs, (width, height)): (std::rc::Rc<tempfile::TempDir>, &[&str], (usize, usize)),
+        start: impl FnOnce(&mut App),
     ) -> Self {
         let repo = Repo::discover(dir.path()).expect("repo");
         let spec = repo.resolve(revs, false, false).expect("resolves");
@@ -106,6 +131,7 @@ impl Fixture {
         app.set_uncommitted(revs.is_empty().then_some(Uncommitted::Plain));
         app.set_snapshots(spec.snapshots(false));
         app.set_branch(Some("main".to_owned()));
+        start(&mut app);
         set.enumerate(|change| {
             app.event(Event::Enumerated(change));
             ControlFlow::Continue(())
@@ -118,12 +144,13 @@ impl Fixture {
             repo,
             dir,
             told: 0,
+            agents: Some(Vec::new()),
         };
         fixture.settle();
         fixture
     }
 
-    fn settings() -> worker::Settings {
+    pub(super) fn settings() -> worker::Settings {
         worker::Settings {
             options: Options::default(),
             highlight: false,
@@ -136,8 +163,8 @@ impl Fixture {
     pub(super) fn work(&mut self) -> Vec<Event> {
         self.app.dirty = true;
         self.app.draw();
-        let mut events: Vec<Event> = (self.app.take_sorting().into_iter())
-            .filter_map(|work| self.sorting(work))
+        let mut events: Vec<Event> = (self.app.take_run_work().into_iter())
+            .filter_map(|work| self.run_work(work))
             .collect();
         for errand in self.app.take_errands() {
             events.extend(self.errand(errand));
@@ -162,6 +189,7 @@ impl Fixture {
             file,
             version,
             change,
+            diff: None,
             sides: sides.clone(),
         });
         let jobs: Vec<Job> = self.app.jobs().into_iter().chain(pass).collect();
@@ -172,6 +200,10 @@ impl Fixture {
                     | Job::Outline { .. }
                     | Job::Uses(_)
                     | Job::Sort(_)
+                    | Job::Lens(_)
+                    | Job::Skim(_)
+                    | Job::Find { .. }
+                    | Job::Search { .. }
                     | Job::Overview(_)
                     | Job::Purpose { .. }
                     | Job::Proof { .. }
@@ -183,25 +215,44 @@ impl Fixture {
     }
 
     /// What the loop would do of an agent's work.
-    fn sorting(&self, work: Sorting) -> Option<Event> {
+    fn run_work(&mut self, work: RunWork) -> Option<Event> {
         Some(match work {
-            Sorting::Kept(then) => {
-                let subject = self.app.groups_subject(&self.repo, &[])?;
+            RunWork::Check(wanted) => {
+                let subject = self.app.subject(&self.repo, &[])?;
+                self.app.start_check(subject, *wanted);
+                Event::Tick
+            }
+            RunWork::Checked => {
+                let subject = self.app.subject(&self.repo, &[])?;
+                Event::Checked {
+                    kept: subject.kept_checked(),
+                    subject,
+                }
+            }
+            RunWork::TurnDown { subject, why } => {
+                Event::CheckTurnedDown(subject.turn_down_check(why))
+            }
+            RunWork::TakeCheck { id, taking } => Event::CheckTaken {
+                id,
+                taken: taking.take(),
+            },
+            RunWork::Kept(then) => {
+                let subject = self.app.subject(&self.repo, &[])?;
                 if then == Then::Listed && self.app.shows_kept(&subject) {
                     return None;
                 }
-                Event::GroupsKept {
+                Event::Kept {
                     diff: self.app.diffs(),
                     kept: Kept::read(&subject, self.app.overview_open()),
                     subject,
                     then,
                 }
             }
-            Sorting::Read { id, reading, diff } => Event::SortPrepared {
+            RunWork::Read { id, reading, diff } => Event::RunPrepared {
                 id,
                 prepared: reading.prepare(&self.repo, *diff).map(Box::new),
             },
-            Sorting::Take { id, taking } => Event::SortTaken {
+            RunWork::Take { id, taking } => Event::RunTaken {
                 id,
                 taken: taking.take().map(Box::new),
             },
@@ -209,7 +260,7 @@ impl Fixture {
     }
 
     /// What the loop would do for the page.
-    fn errand(&mut self, errand: Errand) -> Option<Event> {
+    pub(super) fn errand(&mut self, errand: Errand) -> Option<Event> {
         match errand {
             Errand::Relate(of) => Some(Event::Related {
                 relation: relation(&self.repo, &of),
@@ -230,7 +281,20 @@ impl Fixture {
                     }
                 }),
             }),
-            Errand::Mark(marking) => Some(Event::Marked(marking.keep())),
+            Errand::Walk(walking) => {
+                let (kept, read) = walking.read(&self.repo);
+                Some(Event::Walkthrough {
+                    diff: walking.diff,
+                    kept: kept.map(|kept| kept.map(Box::new)),
+                    read,
+                })
+            }
+            Errand::Mark(marking) => Some(Event::Marked(marking.keep(&self.repo).map(Box::new))),
+            Errand::Changes(files) => {
+                let read = files.iter().map(|file| file.read(&self.repo));
+                let read = read.collect::<Result<_, _>>().expect("reads");
+                Some(Event::ChangesRead(read))
+            }
             Errand::Decide(deciding, diff) => {
                 Some(Event::Decided(deciding.keep(&self.repo, &diff)))
             }
@@ -239,7 +303,10 @@ impl Fixture {
                 None
             }
             Errand::FindAgent(find) => Some(Event::AgentLookedFor(find())),
-            Errand::ListAgents => None,
+            Errand::ListAgents => {
+                let agents = self.agents.clone()?;
+                Some(Event::Agents(Ok(agents.into())))
+            }
         }
     }
 
@@ -358,6 +425,120 @@ fn y_copies_the_map() {
     assert_eq!(note, "copied the map as Markdown: 3 parts, 0 arrows");
 }
 
+/// With a filter on the tree, hidden or not, `n` says the file it went to,
+/// past those the filter hides, and stays where it is when it keeps no more.
+#[test]
+fn n_says_the_file_the_filter_took_it_to() {
+    let mut f = Fixture::new();
+    f.press(Key::Tab);
+    f.keys("/main");
+    f.press(Key::Enter);
+    f.keys("t");
+    f.keys("n");
+    assert_eq!(f.path(), "src/main.rs", "{}", f.screen());
+    f.keys("nnn");
+    assert_eq!(f.path(), "src/main.rs", "{}", f.status());
+    assert!(f.status().contains("no more files"), "{}", f.status());
+    f.app.doc.goto_file(0);
+    while f.path() == "README.md" {
+        f.keys("n");
+    }
+    assert_eq!(f.path(), "src/main.rs");
+    assert!(
+        f.status().contains("→ now in src/main.rs"),
+        "{}",
+        f.status()
+    );
+}
+
+/// `X`, `W` and `w` say what they did. On the overview the first two are for
+/// the diff, and change nothing there.
+#[test]
+fn the_keys_for_the_view_say_what_they_did() {
+    let mut f = Fixture::new();
+    for (key, says) in [
+        ("X", "whole files"),
+        ("X", "changes only"),
+        ("W", "long lines wrap now"),
+        ("W", "long lines are cut"),
+    ] {
+        f.keys(key);
+        assert!(f.status().contains(says), "{key}: {}", f.status());
+    }
+    for says in ["watch on", "watch off"] {
+        assert!(matches!(
+            press(&mut f.app, Key::Char('w')),
+            Some(Action::Watch(_))
+        ));
+        assert!(f.status().contains(says), "{}", f.status());
+    }
+    f.keys(":");
+    for key in ["X", "W"] {
+        f.keys(key);
+        assert!(f.status().contains("that's for the diff"), "{}", f.status());
+    }
+    assert!(!f.app.wrap && !f.app.doc.document.full);
+}
+
+/// A message is about what showed as it was said: it goes as something else
+/// does, and not before.
+#[test]
+fn a_message_goes_with_what_its_about() {
+    let mut f = Fixture::new();
+    f.keys(":");
+    f.keys("W");
+    assert!(f.status().contains("that's for the diff"), "{}", f.status());
+    f.press(Key::Esc);
+    assert!(!f.status().contains("that's for"), "{}", f.status());
+    f.keys("::");
+    assert!(f.status().contains("outline · "), "{}", f.status());
+    f.keys("g");
+    f.press(Key::Enter);
+    assert!(!f.status().contains("back to the files"), "{}", f.status());
+}
+
+/// `esc` from the code that a fact, or a decision, opened goes back to the
+/// overview at once, from the outline and from the diff.
+#[test]
+fn esc_goes_back_from_the_code_of_a_fact() {
+    for tab in [false, true] {
+        let mut f = Fixture::new();
+        f.keys(":");
+        let shown = f.screen();
+        let row = shown.lines().position(|row| row.contains("1 declaration"));
+        let y = u16::try_from(row.expect("a fact")).expect("on screen");
+        for _ in 0..2 {
+            f.app.event(Event::Input(Input::Click { x: 6, y }));
+            f.settle();
+        }
+        assert!(!f.app.overview_shown(), "{}", f.screen());
+        assert_eq!(f.path(), "src/flags.rs");
+        if tab {
+            f.press(Key::Tab);
+            assert!(f.status().contains("esc overview"), "{}", f.status());
+        }
+        f.press(Key::Esc);
+        assert!(f.app.overview_shown(), "{}", f.screen());
+        assert!(f.screen().contains("▸ 1 declaration"), "{}", f.screen());
+    }
+}
+
+/// A narrow screen hides the panel beside the diff, and a wide one shows it
+/// again, unless the user hid it.
+#[test]
+fn the_panel_comes_back_with_the_width() {
+    let mut f = Fixture::new();
+    f.app.resize(80, 40);
+    assert!(!f.app.tree_shown);
+    f.app.resize(120, 40);
+    assert!(f.app.tree_shown);
+    assert_eq!(f.app.pane, Pane::Diff);
+    f.keys("t");
+    f.app.resize(80, 40);
+    f.app.resize(120, 40);
+    assert!(!f.app.tree_shown, "the user hid it");
+}
+
 /// `:` shows the overview over the tree and the diff, then the outline,
 /// then the files.
 #[test]
@@ -381,7 +562,7 @@ fn colon_goes_to_the_overview_the_outline_and_the_files() {
     assert!(!shown.contains("Files ·"), "{shown}");
     let status = f.status();
     assert!(
-        status.contains("enter opens · tab decisions · : outline · esc back · space commands"),
+        status.contains("enter opens · tab decisions · : outline · esc decisions"),
         "{status}"
     );
     f.keys(":");
@@ -421,7 +602,7 @@ fn esc_and_q_go_back_to_where_the_user_was() {
         f.keys("gj");
         assert_eq!(f.app.tree.item(), Some(Item::Dir { open: true }));
         let (item, at) = (f.app.tree.item(), f.app.doc.document.pos);
-        f.keys(":j");
+        f.keys(":jj");
         f.press(key);
         if key != Key::Char('q') {
             assert!(f.app.overview_shown(), "{key:?}");
@@ -433,7 +614,7 @@ fn esc_and_q_go_back_to_where_the_user_was() {
         // In the diff, the tree hidden.
         f.keys("t");
         let before = f.screen();
-        f.keys(":j");
+        f.keys(":jj");
         f.press(key);
         if key != Key::Char('q') {
             f.press(key);
@@ -597,14 +778,15 @@ fn the_way_back_to_the_overview_is_always_said() {
     assert!(!f.status().contains("backspace"), "{}", f.status());
     f.select("+ fresh");
     f.press(Key::Enter);
+    // Its box limits the tree, which `esc` lifts first.
     says(&mut f, "backspace overview", Pane::Tree);
     f.press(Key::Tab);
-    says(&mut f, "backspace overview", Pane::Diff);
+    says(&mut f, "esc overview", Pane::Diff);
     f.app.status_bar = StatusBar::Top;
     f.app.dirty = true;
     let shown = f.screen();
     let top = shown.lines().next().unwrap_or_default();
-    assert!(top.contains("backspace overview"), "{top}");
+    assert!(top.contains("esc overview"), "{top}");
     f.app.status_bar = StatusBar::Bottom;
 
     let main = f.app.listed_entry("src/main.rs".into()).expect("listed");
@@ -625,7 +807,7 @@ fn the_way_back_to_the_overview_is_always_said() {
         over += 1;
     }
     assert!((1..3).contains(&over), "{over}");
-    says(&mut f, "backspace overview", Pane::Diff);
+    says(&mut f, "esc overview", Pane::Diff);
     f.press(Key::Backspace);
     assert!(f.app.overview_shown());
     // There's none to go back to.
@@ -741,15 +923,15 @@ fn the_other_entries_open_the_outline_too() {
     assert!(shown.contains("┌ Outline · 6"), "{shown}");
 }
 
-/// With an agent's groups kept, an entry opens the files all the same.
+/// With a walkthrough, an entry opens the files all the same.
 #[test]
-fn an_entry_opens_the_files_in_place_of_groups() {
+fn an_entry_opens_the_files_in_place_of_the_pages() {
     let mut f = Fixture::new();
     f.details();
     f.press(Key::Enter);
-    f.app.deal_groups(2);
+    f.app.deal_pages(2);
     f.settle();
-    assert!(f.screen().contains("bench · 2026"), "{}", f.screen());
+    assert!(f.screen().contains("▼ 2 Page 2"), "{}", f.screen());
     f.press(Key::Backspace);
     f.select("flags");
     f.press(Key::Enter);
@@ -796,9 +978,14 @@ fn the_overview_says_what_the_change_is_for() {
     let mut f = Fixture::new();
     f.keys(":");
     let shown = f.screen();
-    let invite = "  NOT READ YET     R  has an agent read it";
-    assert!(shown.contains(invite), "{shown}");
-    assert!(shown.contains("▸ Uncommitted changes"), "{shown}");
+    for text in [
+        "NOT READ YET",
+        "  WHAT'S THIS",
+        "Nobody has described these changes yet.",
+        "▸  R  has an agent explain it and list what to decide",
+    ] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
     f.press(Key::Esc);
     (f.app.find_agent, f.app.agent_found) = (|| false, false);
     f.keys(":");
@@ -807,11 +994,19 @@ fn the_overview_says_what_the_change_is_for() {
         shown.contains("  NOT READ YET    no agent can: dffy-agent isn't installed"),
         "{shown}"
     );
+    assert!(shown.contains("Nobody has described"), "{shown}");
 
     let mut f = Fixture::of(&["HEAD^!"], (120, 40));
     f.keys(":");
     let shown = f.screen();
-    assert!(shown.contains("▸ feat: tests/api.rs"), "{shown}");
+    for text in [
+        "as its commit says",
+        "  feat: tests/api.rs",
+        "  It's^[[31m changed.",
+        " R  has an agent explain it",
+    ] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
     f.press(Key::Tab);
     let rows: Vec<String> = f.screen().lines().map(str::to_owned).collect();
     assert!(rows[1].contains("THE AUTHORS SAY"), "{rows:#?}");
@@ -819,7 +1014,11 @@ fn the_overview_says_what_the_change_is_for() {
     assert!(rows[3].contains("It's^[[31m changed."), "{rows:#?}");
 
     let mut f = Fixture::of(&["HEAD~6..HEAD"], (120, 50));
-    f.details();
+    f.keys(":");
+    let shown = f.screen();
+    assert!(shown.contains("as its 6 commits say"), "{shown}");
+    assert!(shown.contains("• feat: src/flags.rs"), "{shown}");
+    f.press(Key::Tab);
     let rows: Vec<String> = f.screen().lines().map(str::to_owned).collect();
     let said: Vec<&str> = rows[2..7]
         .iter()
@@ -844,7 +1043,9 @@ fn a_reviews_overview_starts_with_its_title_and_description() {
     let (mut app, _) = conversing(&dir, (120, 40));
     key(&mut app, ':');
     let shown = screen(&mut app);
-    assert!(shown.contains("▸ Spell out five"), "{shown}");
+    for text in ["as review 7 says", "Spell out five", "Spells out five."] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
     assert!(!shown.contains("NOT READ YET"), "what's kept isn't read");
     press(&mut app, Key::Tab);
     let shown = screen(&mut app);
@@ -952,6 +1153,7 @@ fn a_file_read_for_the_outline_alone_is_read_again() {
         file,
         version: f.app.version(file),
         change: f.app.doc.document.files()[file].change().clone(),
+        diff: None,
         sides: None,
     };
     let done = worker::run(job, Some(&f.repo), &Fixture::settings());

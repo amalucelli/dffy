@@ -1,0 +1,26 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "rows.join(\"\\n\")"
+---
+  HOLD    2 decisions before this can go in                        CI ✓ passed
+
+  Sends the shop's parcels with another company: customers pick a delivery
+  day, and get a message when the parcel is near.
+
+  Existing users: Everyone with a saved address has to enter it again
+
+  found in both readings
+  Its code changed since claude read it.
+  also raised as:
+  Data: Saved addresses are lost
+
+  If it goes in as is, with no way back: people give up at checkout on the
+  first day.
+
+  c asks: Can the saved addresses be moved over?
+
+   a  accept   f  fix it   c  ask the author
+
+  ▾ checkout/address.ts:21
+  ▸ checkout/address.ts:61
+  ▸ checkout/address.ts:101

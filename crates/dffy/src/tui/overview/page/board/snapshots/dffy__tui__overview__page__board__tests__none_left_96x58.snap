@@ -6,13 +6,15 @@ expression: "shown(page, size).join(\"\\n\")"
   YOUR CALL    Nothing left to decide: approve the review
 ▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-▸ Sends the shop's parcels with another company: customers pick a delivery day, and get a
+▸ WHAT'S THIS
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a
   message when the parcel is near.
 
-  Customer data   ✓ accepted · Cancelling one order deletes all of that customer's parcels
-  Existing users  ✓ accepted · Everyone with a saved address has to enter it again
-  Database        ✓ accepted · Nobody can order while the migration runs
-  Cost            ✓ accepted · Every look at the basket asks the parcel company for a price, wh…
+  ! Customer data   ✓ Cancelling one order deletes all of that customer's parcels
+    Existing users  ✓ Everyone with a saved address has to enter it again
+    Database        ✓ Nobody can order while the migration runs
+    Cost            ✓ Every look at the basket asks the parcel company for a price, which costs
+                      a cent each time
 
   SURE
   1 table changed
@@ -21,7 +23,6 @@ expression: "shown(page, size).join(\"\\n\")"
 
   NOT KNOWN
   whether it works, or is what you asked for
-
 
 
 

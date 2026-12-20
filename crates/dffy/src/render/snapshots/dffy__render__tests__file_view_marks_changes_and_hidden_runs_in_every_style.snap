@@ -58,3 +58,17 @@ None Old
 <dim>── 1 line added ────────────────────────</>
 <dim>── 1 line added ────────────────────────</>
 <modified-number>5</><dim> </><modified>┃</> <modified>was</>
+Background New of others
+<dim>── 2 lines removed · x shows them ──────</>
+ <line-number>4</><dim> │</> kept
+<dim> 5 ┃</><modified-line> edited</>
+<dim>── 1 line removed ──────────────────────</>
+<dim>── 1 line removed ──────────────────────</>
+<dim> 5 │</><modified-line> was</>
+Background Old of others
+<dim>── 2 lines added · x shows them ────────</>
+ <line-number>3</><dim> │</> kept
+<dim> 5 │</><modified-line> edited</>
+<dim>── 1 line added ────────────────────────</>
+<dim>── 1 line added ────────────────────────</>
+<dim> 5 ┃</><modified-line> was</>

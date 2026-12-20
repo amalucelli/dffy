@@ -3,11 +3,13 @@ source: crates/dffy/src/tui/overview/page/board/tests.rs
 expression: "shown(page, size).join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
-  NOT READ YET     `  has claude read it
+  NOT READ YET
 ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-▸ Uncommitted changes
+  WHAT'S THIS
+  Uncommitted changes
 
+▸  R  has claude explain it and list what to decide
 
   SURE
   1 table changed
@@ -17,7 +19,6 @@ expression: "shown(page, size).join(\"\\n\")"
 
   NOT KNOWN
   whether it works, or is what you asked for
-   `  has claude read it
 ────────────────────────────────────────────────────────────────────────────────────────────────
 
 MAP                                          A ──▶ B: A imports B    + new  ~ changed  - removed

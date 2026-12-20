@@ -9,8 +9,8 @@ y copies a link to a row.
 
 R has your agent read the change again.
 
-- one key on each row
-- enter goes to the change, which is long enough to wrap
+• one key on each row
+• enter goes to the change, which is long enough to wrap
   onto a second row
 
   graph TD

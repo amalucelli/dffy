@@ -9,10 +9,10 @@
 //! Rows come from the same [`Layout`] code print mode uses, so both
 //! frontends draw identical lines, less print's file headers.
 //!
-//! Review threads, the text box writing one and what an agent says of a group
-//! of changes are blocks among the core's rows ([`document::Block`]): the core places them, counts their rows and
-//! searches their text, and this module measures each box by width and
-//! draws it a row at a time.
+//! Review threads, the text box writing one and what a walkthrough says of a
+//! page are blocks among the core's rows ([`document::Block`]): the core
+//! places them, counts their rows and searches their text, and this module
+//! measures each box by width and draws it a row at a time.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,20 +23,21 @@ use dffy_core::annotation::Placement;
 use dffy_core::bstr::BString;
 use dffy_core::diff::Hunk;
 use dffy_core::document::{
-    self, Arrange, Attach, BlockId, BlockStep, Content, Counts, Document, File, Mark, Missing,
-    NO_NEWLINE_LINE, Pos, Render, Segment, Settle, Side, Source,
+    self, Arrange, Attach, BlockId, BlockStep, Content, Counts, Document, File, HunkLines, Lines,
+    Mark, Missing, NO_NEWLINE_LINE, Place, Pos, Render, Segment, Settle, Side, Source,
 };
 use dffy_core::git::{FileDiff, Picked, Update};
 use dffy_core::patch;
-use dffy_core::view::{Arrangement, Attributes, HunkHeader, Row, display_text};
+use dffy_core::view::{Arrangement, Attributes, HunkHeader, Kind, Line, Row, display_text};
 
 use super::comments::{self, CommentRows, Writes, Writing};
 use super::markdown;
 use super::peek::{self, Peek};
 use super::piped::Body;
+use super::skim::line_of;
 use crate::pager;
 use crate::render::{Canvas, Layout, Mapped};
-use crate::review::groups::{Group, Groups};
+use crate::review::groups::walkthrough::{Page, Walkthrough};
 use crate::review::model::{At, Look, Thread, ThreadComment};
 use crate::term::Grid;
 use crate::theme::{Ink, Role, Style, Theme};
@@ -46,6 +47,10 @@ mod select;
 
 /// Rows kept above a file's first change when it opens there.
 const OPEN_CONTEXT: isize = 3;
+
+/// Screen rows kept past the edge a row is put at to read on from there: the
+/// last ones read, or what's beside the change.
+const KEPT: usize = 2;
 
 /// The mark in the gutter of the line a jump landed on. Not the tree's
 /// folder arrow (`▶`) nor a folded thread's (`▸`).
@@ -70,8 +75,8 @@ pub(crate) type Entry = document::Entry<Body>;
 const NEW: BlockId = BlockId(u32::MAX);
 /// The go-to-definition peek's block, below the ids threads fall back to.
 const PEEK: BlockId = BlockId(u32::MAX - 2);
-/// The block of the group selected in the outline.
-const GROUP: BlockId = BlockId(u32::MAX - 3);
+/// The block of the walkthrough's page selected in the outline.
+const PAGE: BlockId = BlockId(u32::MAX - 3);
 
 /// How a file's rows are laid out, for the core's row queries: `layout`'s
 /// arrangement of a hunk, and the boxes' rows at its width. Every query on
@@ -87,15 +92,39 @@ fn arrange<'a>(layout: &'a Layout, boxes: &'a Boxes) -> Arranger<'a> {
     Arranger { layout, boxes }
 }
 
+/// Columns of a line number in `layout`.
+fn digits(layout: &Layout) -> usize {
+    if layout.line_numbers {
+        layout.digits
+    } else {
+        0
+    }
+}
+
+/// Columns before the code of a side with a column of numbers.
+fn gutter(layout: &Layout) -> usize {
+    layout.lead_width() + digits(layout) + layout.mark_width()
+}
+
 impl Arrange for Arranger<'_> {
     #[inline]
     fn arrangement(&self, header: &HunkHeader<'_>) -> Arrangement {
         self.layout.arrangement(header)
     }
 
+    /// All that a box's width comes from, as one number: the gutter beside it
+    /// is wider once the file's diff loads and its line numbers are known.
     #[inline]
     fn width(&self) -> usize {
-        self.layout.width.unwrap_or(80)
+        let layout = self.layout;
+        let shape = if layout.one_sided.is_some() {
+            0
+        } else if layout.arrangement(&ANY_HUNK) == Arrangement::Split {
+            1
+        } else {
+            2
+        };
+        (layout.width.unwrap_or(80) << 8 | gutter(layout).min(63) << 2) | shape
     }
 
     fn measure(&self, id: BlockId, _: usize) -> usize {
@@ -225,22 +254,21 @@ pub(crate) enum Block {
     New,
     /// The go-to-definition peek.
     Peek,
-    /// What an agent says of the group selected in the outline.
-    Group,
+    /// What the walkthrough's page selected in the outline says.
+    Page,
 }
 
-/// What an agent says of a group, at the top of a file with changes of it.
-struct GroupBox {
-    agent: String,
-    /// How it ran, as its replies are labeled.
-    mark: Option<String>,
-    group: Group,
+/// What a page of a walkthrough says, at the top of the first file with
+/// changes of it.
+struct PageBox {
+    by: Arc<Walkthrough>,
+    page: Arc<Page>,
     /// Its box at the width it was last drawn at, so neither measuring nor
     /// a frame renders its text again.
     drawn: RefCell<Option<(usize, Canvas)>>,
 }
 
-impl GroupBox {
+impl PageBox {
     /// Writes its box, `width` columns wide, into `c`.
     fn rows(&self, width: usize, highlight: bool, c: &mut Canvas) {
         let mut drawn = self.drawn.borrow_mut();
@@ -248,8 +276,8 @@ impl GroupBox {
             Some((at, rows)) if *at == width => rows,
             stale => {
                 let mut rows = Canvas::default();
-                let by = (self.agent.as_str(), self.mark.as_deref());
-                comments::group_rows(by, &self.group, (width, highlight), &mut rows);
+                let by = (self.by.agent.as_str(), self.by.mark());
+                comments::page_rows(by, &self.page, (width, highlight), &mut rows);
                 &mut stale.insert((width, rows)).1
             }
         };
@@ -281,16 +309,17 @@ pub(crate) enum Stepped {
     Nowhere,
 }
 
-/// What [`Doc::render`] wrote for a row: whether it's a gap's separator,
-/// and the folded thread it is, to tint when painted.
+/// What [`Doc::render`] wrote for a row: whether it's one `x` acts on, a
+/// gap's separator or a fold's, and the folded thread it is, to tint when
+/// painted.
 #[derive(Debug, Default)]
 struct Rows {
     separator: bool,
     card: Option<Card>,
 }
 
-/// What [`Doc::render_code`] found at a row: code, a gap's separator, a
-/// row of a block, or the blank row parting two.
+/// What [`Doc::render_code`] found at a row: code, a gap's separator or a
+/// fold's row, a row of a block, or the blank row parting two.
 enum Drawn {
     Code,
     Separator,
@@ -469,8 +498,8 @@ pub(crate) struct Boxes {
     new_at: Option<Attach>,
     /// The go-to-definition peek, while it's open on `file`.
     peek: Option<PeekBox>,
-    /// The group selected in the outline, while `file` has changes of it.
-    group: Option<GroupBox>,
+    /// The page selected in the outline, while `file` has changes of it.
+    page: Option<PageBox>,
 }
 
 impl Boxes {
@@ -488,7 +517,7 @@ impl Boxes {
             writing: None,
             new_at: None,
             peek: None,
-            group: None,
+            page: None,
         }
     }
 
@@ -499,8 +528,8 @@ impl Boxes {
         if id == PEEK {
             return self.peek.as_ref().map(|_| Block::Peek);
         }
-        if id == GROUP {
-            return self.group.as_ref().map(|_| Block::Group);
+        if id == PAGE {
+            return self.page.as_ref().map(|_| Block::Page);
         }
         self.of.get(&id).map(|&i| Block::Thread(i))
     }
@@ -509,7 +538,7 @@ impl Boxes {
         match block {
             Block::New => Some(NEW),
             Block::Peek => Some(PEEK),
-            Block::Group => Some(GROUP),
+            Block::Page => Some(PAGE),
             Block::Thread(i) => self.ids.get(&self.threads.get(i)?.root).copied(),
         }
     }
@@ -526,16 +555,16 @@ impl Boxes {
         }
     }
 
-    /// The core's blocks: the group's, which is above what else hangs at the
-    /// file's top, the threads', then the text box for a new one.
+    /// The core's blocks: the page's, which is above all of the file, the
+    /// threads', then the text box for a new one.
     fn list(&self) -> Vec<document::Block> {
-        let group = self.group.as_ref().map(|_| document::Block {
-            id: GROUP,
-            at: Attach::Start,
+        let page = self.page.as_ref().map(|_| document::Block {
+            id: PAGE,
+            at: Attach::Top,
             text: Arc::from(""),
         });
         let threads = thread_blocks(&self.threads, |_, t| self.ids.get(&t.root).copied());
-        let mut out: Vec<document::Block> = group.into_iter().chain(threads).collect();
+        let mut out: Vec<document::Block> = page.into_iter().chain(threads).collect();
         out.extend(self.new_at.map(|at| document::Block {
             id: NEW,
             at,
@@ -578,11 +607,7 @@ impl Boxes {
         if self.in_conversation(block) {
             return (0, 0, width, false);
         }
-        let numbers = if layout.line_numbers {
-            layout.digits
-        } else {
-            0
-        };
+        let numbers = digits(layout);
         let side = match block {
             Block::Thread(i) => match &self.threads[i].at {
                 At::Line { side, .. } => Some(*side),
@@ -595,11 +620,11 @@ impl Boxes {
                 }) => Some(*side),
                 _ => None,
             },
-            Block::Peek | Block::Group => None,
+            Block::Peek | Block::Page => None,
         };
         let split =
             layout.one_sided.is_none() && layout.arrangement(&ANY_HUNK) == Arrangement::Split;
-        let half = layout.lead_width() + numbers + layout.mark_width();
+        let half = gutter(layout);
         let left = width.saturating_sub(1) / 2;
         let (start, gutter, end) = match (split, side) {
             (true, Some(Side::Old)) => (0, half, left),
@@ -703,9 +728,9 @@ impl Boxes {
                 }
                 None
             }
-            Block::Group => {
-                if let Some(group) = &self.group {
-                    group.rows(boxed, self.highlight, c);
+            Block::Page => {
+                if let Some(page) = &self.page {
+                    page.rows(boxed, self.highlight, c);
                 }
                 None
             }
@@ -860,10 +885,11 @@ pub(crate) struct Doc {
     /// The last column of the drawing area is kept for the overview of the
     /// file at the top.
     pub overview: bool,
-    /// Separator rows drawn in the last frame, by screen row from the top
-    /// of the document.
+    /// Rows of gaps' separators and of folds drawn in the last frame, by
+    /// screen row from the top of the document.
     separators: Vec<(usize, Pos)>,
-    /// The separator `x` reveals: the first one on screen.
+    /// The one of them `x` acts on: the first fold on screen, or else the
+    /// first gap.
     target: Option<Pos>,
     /// The logical row drawn on each screen row of the pane in the last
     /// frame; `None` for empty rows.
@@ -871,6 +897,8 @@ pub(crate) struct Doc {
     /// Where the last frame's pane was drawn; the next frame reuses its
     /// rows only when drawn there again.
     painted: Option<(usize, usize, usize)>,
+    /// Where [`Doc::see_places`] last was, and how tall the view was.
+    seen_at: Option<(Pos, usize)>,
     pub selection: Option<Selection>,
     pub comment_selection: Option<CommentSelection>,
     /// The comment threads of the file shown, as boxes.
@@ -901,6 +929,16 @@ pub(crate) struct Doc {
     landed_drawn: bool,
 }
 
+/// Whether the changed `line` is among `lines`.
+fn is_in(lines: &Lines, line: &Line<'_>) -> bool {
+    let (side, number) = match line.state.kind() {
+        Kind::Removed => (Side::Old, line.old),
+        Kind::Added => (Side::New, line.new),
+        Kind::Context | Kind::NoNewline => return false,
+    };
+    number.is_some_and(|number| lines.contains(side, number - 1))
+}
+
 impl Doc {
     /// An empty document. Only watch mode shows one; everything that moves
     /// the position does nothing until a file arrives.
@@ -917,6 +955,7 @@ impl Doc {
             target: None,
             drawn: Vec::new(),
             painted: None,
+            seen_at: None,
             selection: None,
             comment_selection: None,
             boxes: Boxes::new(),
@@ -1561,6 +1600,12 @@ impl Doc {
     fn render_code(&mut self, pos: Pos, layout: &Layout, c: &mut Canvas) -> Drawn {
         let target = self.target == Some(Pos { offset: 0, ..pos });
         let read = self.document.reading_of(pos.file);
+        // Read alone, the changes of other places than those shown too.
+        let shows = read.and_then(|_| self.document.chosen(pos.file)?.lines.clone());
+        let others = |lines: &HunkLines<'_>, body: Range<usize>| {
+            (shows.as_ref())
+                .is_some_and(|shows| !body.clone().any(|i| is_in(shows, &lines.line(i))))
+        };
         match self.document.row(pos, arrange(layout, &self.boxes)) {
             Some(Content::Start(header)) if read.is_some() => layout.read_start(&header, c),
             Some(Content::Start(header)) => {
@@ -1569,10 +1614,35 @@ impl Doc {
             Some(Content::Hunk { header, row, lines }) => {
                 let key = self.open_key.as_deref();
                 match (row, read) {
-                    (Row::Hidden { n, .. }, _) => layout.hidden_run(n as usize, false, key, c),
+                    (Row::Fold { len, n, kind, .. }, _) => {
+                        let key = key.filter(|_| target);
+                        let of = (n as usize, line_of(kind));
+                        layout.fold_row(&header, of, len == 0, key, c);
+                        return Drawn::Separator;
+                    }
+                    (Row::Hidden { from, n }, _) => Layout {
+                        others: others(&lines, from..from + n as usize),
+                        ..*layout
+                    }
+                    .hidden_run(n as usize, false, key, c),
                     // An opened hunk's header row closes it again.
-                    (Row::Header, Some(side)) => {
-                        layout.hidden_run(lines.only_on(side.other()), true, key, c);
+                    (Row::Header, Some(side)) => Layout {
+                        others: others(&lines, 0..lines.len()),
+                        ..*layout
+                    }
+                    .hidden_run(lines.only_on(side.other()), true, key, c),
+                    (Row::Line(i), Some(_)) => Layout {
+                        others: others(&lines, i..i + 1),
+                        ..*layout
+                    }
+                    .hunk_row(&header, row, |i| lines.line(i), c),
+                    (Row::One { line, paired }, Some(_)) => {
+                        let pair = paired.map_or(0..0, |i| i..i + 1);
+                        Layout {
+                            others: others(&lines, line..line + 1) && others(&lines, pair),
+                            ..*layout
+                        }
+                        .hunk_row(&header, row, |i| lines.line(i), c);
                     }
                     _ => layout.hunk_row(&header, row, |i| lines.line(i), c),
                 }
@@ -1746,7 +1816,7 @@ impl Doc {
         if file != self.boxes.file {
             self.set_blocks(self.boxes.file, Vec::new());
             self.boxes.peek = None;
-            self.boxes.group = None;
+            self.boxes.page = None;
         }
         // Another file, and still no boxes: no rows changed.
         if threads.is_empty()
@@ -1754,7 +1824,7 @@ impl Doc {
             && self.boxes.new_at.is_none()
             && self.boxes.writing.is_none()
             && self.boxes.peek.is_none()
-            && self.boxes.group.is_none()
+            && self.boxes.page.is_none()
         {
             self.boxes.file = file;
             return;
@@ -1949,17 +2019,18 @@ impl Doc {
         Some(closed.peek)
     }
 
-    /// Puts what an agent says of `group` at the top of the file shown, in
-    /// place of another's, or with `None` takes it away, keeping the
-    /// position on what it showed. Returns whether that's any different.
-    pub(crate) fn set_group(&mut self, group: Option<(&Groups, &Group)>) -> bool {
+    /// Puts what `page` of the walkthrough says at the top of the file
+    /// shown, in place of another's, or with `None` takes it away, keeping
+    /// the position on what it showed. Returns whether that's any
+    /// different.
+    pub(crate) fn set_page_box(&mut self, page: Option<(&Arc<Walkthrough>, &Arc<Page>)>) -> bool {
         let file = self.document.pos.file;
-        let same = match (&self.boxes.group, group) {
+        let same = match (&self.boxes.page, page) {
             (None, None) => true,
-            (Some(shown), Some((by, group))) => {
+            (Some(shown), Some((by, page))) => {
                 self.boxes.file == file
-                    && shown.group == *group
-                    && (&shown.agent, &shown.mark) == (&by.agent, &by.mark)
+                    && (&shown.page.title, &shown.page.text) == (&page.title, &page.text)
+                    && (shown.by.agent.as_str(), shown.by.mark()) == (by.agent.as_str(), by.mark())
             }
             _ => false,
         };
@@ -1969,10 +2040,9 @@ impl Doc {
         if self.boxes.file != file {
             self.set_threads(file, Arc::new([]));
         }
-        self.boxes.group = group.map(|(by, group)| GroupBox {
-            agent: by.agent.clone(),
-            mark: by.mark.clone(),
-            group: group.clone(),
+        self.boxes.page = page.map(|(by, page)| PageBox {
+            by: Arc::clone(by),
+            page: Arc::clone(page),
             drawn: RefCell::default(),
         });
         let list = self.boxes.list();
@@ -2038,8 +2108,8 @@ impl Doc {
             for boxed in self.boxes.cache.get_mut().values_mut() {
                 boxed.bodies = None;
             }
-            if let Some(group) = &mut self.boxes.group {
-                *group.drawn.get_mut() = None;
+            if let Some(page) = &mut self.boxes.page {
+                *page.drawn.get_mut() = None;
             }
             self.painted = None;
         }
@@ -2209,17 +2279,7 @@ impl Doc {
         }
         let file = self.document.pos.file;
         let layout = self.file_layout(file);
-        let part = self.document.parts(file) - 1;
-        let row = self
-            .document
-            .rows(file, part, arrange(&layout, &self.boxes))
-            - 1;
-        let mut pos = Pos {
-            file,
-            part,
-            row,
-            offset: 0,
-        };
+        let mut pos = self.document.bottom(file, arrange(&layout, &self.boxes));
         pos.offset = self.height(pos, &layout) - 1;
         self.document.pos = pos;
         self.clamp_in(&layout);
@@ -2234,14 +2294,165 @@ impl Doc {
         }
     }
 
-    pub(crate) fn next_file(&mut self) {
-        self.goto_file(self.document.pos.file + 1);
+    /// Shows the next file, or the previous one without `forward`, as
+    /// [`Document::next_file`] goes through them.
+    pub(crate) fn step_file(&mut self, forward: bool) {
+        let layout = self.file_layout(self.document.pos.file);
+        let settle = (self.document).next_file(forward, arrange(&layout, &self.boxes));
+        if let Some(settle) = settle {
+            self.normalize();
+            self.settle(settle);
+        }
     }
 
-    pub(crate) fn prev_file(&mut self) {
-        if let Some(file) = self.document.pos.file.checked_sub(1) {
-            self.goto_file(file);
+    /// Shows the changes of `places` alone, or with none all of them again
+    /// (see [`Document::set_places`]), the line at the top staying there.
+    pub(crate) fn set_places(&mut self, places: Vec<Place>) {
+        let file = self.document.pos.file;
+        let layout = self.file_layout(file);
+        (self.document).set_places(places, arrange(&layout, &self.boxes));
+        self.rehome_selection(file);
+        self.normalize();
+        self.painted = None;
+    }
+
+    /// Folds the lines of `file` in `aside`, or with none has them show (see
+    /// [`Document::set_aside`]), the line at the top staying there.
+    pub(crate) fn set_aside(&mut self, file: usize, aside: &Arc<[Lines]>) {
+        let layout = self.file_layout(file);
+        (self.document).set_aside(file, aside, arrange(&layout, &self.boxes));
+        if file == self.document.pos.file {
+            self.rehome_selection(file);
+            self.normalize();
         }
+        self.painted = None;
+    }
+
+    /// Goes to the first change of place `i`.
+    pub(crate) fn goto_place(&mut self, i: usize) {
+        let layout = self.file_layout(self.document.pos.file);
+        if let Some(settle) = (self.document).goto_place(i, arrange(&layout, &self.boxes)) {
+            self.normalize();
+            self.settle(settle);
+        }
+    }
+
+    /// How much of place `i` is read down to the foot of the screen, in
+    /// percent; `None` once all of it is, or when the file shown has none.
+    pub(crate) fn place_read(&mut self, i: usize) -> Option<usize> {
+        let layout = self.file_layout(self.document.pos.file);
+        let (_, last) = self.rows_on_screen(false, &layout);
+        let progress = (self.document).place_progress(i, last, arrange(&layout, &self.boxes));
+        let (down, all) = progress?;
+        (down < all).then(|| down * 100 / all)
+    }
+
+    /// The place the view is in (see [`Document::place`]).
+    pub(crate) fn place_shown(&mut self) -> Option<usize> {
+        let layout = self.file_layout(self.document.pos.file);
+        self.document.place(arrange(&layout, &self.boxes))
+    }
+
+    /// Nothing of the places was on screen yet.
+    pub(crate) fn forget_seen(&mut self) {
+        self.seen_at = None;
+        self.document.forget_seen();
+    }
+
+    /// Notes what shows of the places (see [`Document::saw`]), when the view
+    /// is elsewhere than it last was.
+    pub(crate) fn see_places(&mut self) {
+        let at = (self.document.pos, self.height);
+        if self.seen_at.replace(at) == Some(at) {
+            return;
+        }
+        let layout = self.file_layout(at.0.file);
+        let rows = self.rows_on_screen(true, &layout);
+        self.document.saw(rows, arrange(&layout, &self.boxes));
+    }
+
+    /// The first row and the last that are whole on screen, or that the
+    /// position is in when it's taller than that. The top of a row cut off
+    /// above the screen counts as read, unless `strictly`.
+    fn rows_on_screen(&mut self, strictly: bool, layout: &Layout) -> (Pos, Pos) {
+        let mut pos = self.document.pos;
+        let mut rows = self.height(pos, layout) - pos.offset;
+        let cut = pos.offset > 0;
+        pos.offset = 0;
+        let (mut first, mut last) = (pos, pos);
+        if strictly && cut && self.next_row(&mut pos, layout) {
+            first = pos;
+            rows += self.height(pos, layout);
+        }
+        while rows <= self.height {
+            last = last.max(pos);
+            if !self.next_row(&mut pos, layout) {
+                break;
+            }
+            rows += self.height(pos, layout);
+        }
+        (first, last)
+    }
+
+    /// Goes on reading the places from place `from`, or from before them all:
+    /// to the next of their changed rows that isn't on screen, or with
+    /// `forward` false to the one before, with [`KEPT`] rows between it and
+    /// the edge of the screen. Returns the file it opened, if another, and
+    /// `Err` when there's nothing more.
+    pub(crate) fn read_on(
+        &mut self,
+        from: Option<usize>,
+        forward: bool,
+    ) -> Result<Option<usize>, ()> {
+        let layout = self.file_layout(self.document.pos.file);
+        let (first, last) = self.rows_on_screen(!forward, &layout);
+        // One row may take more than the screen, wrapped.
+        let (pos, step) = (self.document.pos, self.height.saturating_sub(KEPT).max(1));
+        let rows = self.height(pos, &layout);
+        if from.is_some() && rows > step {
+            if forward && rows - pos.offset > self.height {
+                self.scroll_in(step.cast_signed(), &layout);
+                return Ok(None);
+            }
+            if !forward && pos.offset > 0 {
+                self.scroll_in(-step.min(pos.offset).cast_signed(), &layout);
+                return Ok(None);
+            }
+        }
+        let arrange = arrange(&layout, &self.boxes);
+        let settle = (self.document).next_unseen(from, (first, last), forward, arrange);
+        let settle = settle.ok_or(())?;
+        let Settle::Land(at) = settle else {
+            return Ok(self.settle_change(settle));
+        };
+        if !forward {
+            self.land_back(at, &layout);
+            return Ok(None);
+        }
+        self.document.pos = at;
+        if self.height(at, &layout) + KEPT <= self.height {
+            self.scroll_in(-KEPT.cast_signed(), &layout);
+        }
+        self.clamp_in(&layout);
+        self.document.landed(at);
+        Ok(None)
+    }
+
+    /// Shows the place whose row is at `at` down to that row: from its start
+    /// where that fits, and else with the row near the foot of the screen.
+    fn land_back(&mut self, at: Pos, layout: &Layout) {
+        let start = (self.document).place_start(arrange(layout, &self.boxes));
+        self.document.pos = Pos {
+            offset: self.height(at, layout) - 1,
+            ..at
+        };
+        let above = self.height.saturating_sub(1 + KEPT);
+        self.scroll_in(-above.cast_signed(), layout);
+        if let Some(start) = start.filter(|start| *start <= at && *start > self.document.pos) {
+            self.document.pos = start;
+            self.scroll_in(-KEPT.cast_signed(), layout);
+        }
+        self.document.landed(at);
     }
 
     /// Puts the row at `at`, which starts a block of changes, at the top.
@@ -2252,14 +2463,17 @@ impl Doc {
     }
 
     /// Puts the first (or `last`) block of changes of `file`, the file
-    /// shown, at the top.
+    /// shown, at the top; with places, shows the last of the one there up to
+    /// its end.
     fn land_edge(&mut self, file: usize, last: bool) {
         let layout = self.file_layout(file);
-        if let Some(at) = self
-            .document
-            .edge(file, last, arrange(&layout, &self.boxes))
-        {
-            self.land(at);
+        let at = (self.document).edge(file, last, arrange(&layout, &self.boxes));
+        match at {
+            Some(at) if last && !self.document.places().is_empty() => {
+                self.land_back(at, &layout);
+            }
+            Some(at) => self.land(at),
+            None => {}
         }
     }
 
@@ -2281,20 +2495,21 @@ impl Doc {
 
     /// Puts the next block of changed lines at the top. Past the file's
     /// last, opens the next file at its first change (or its top while it
-    /// isn't diffed) and returns that file.
-    pub(crate) fn next_change(&mut self) -> Option<usize> {
+    /// isn't diffed) and returns that file. `Err` when there's none after.
+    pub(crate) fn next_change(&mut self) -> Result<Option<usize>, ()> {
         let layout = self.file_layout(self.document.change_file());
-        let settle = self.document.next_change(arrange(&layout, &self.boxes))?;
-        self.settle_change(settle)
+        let settle = self.document.next_change(arrange(&layout, &self.boxes));
+        Ok(self.settle_change(settle.ok_or(())?))
     }
 
     /// Puts the previous block of changed lines at the top. Before the
     /// file's first, opens the previous file at its last change (or its
-    /// top while it isn't diffed) and returns that file.
-    pub(crate) fn prev_change(&mut self) -> Option<usize> {
+    /// top while it isn't diffed) and returns that file. `Err` when there's
+    /// none before.
+    pub(crate) fn prev_change(&mut self) -> Result<Option<usize>, ()> {
         let layout = self.file_layout(self.document.change_file());
-        let settle = self.document.prev_change(arrange(&layout, &self.boxes))?;
-        self.settle_change(settle)
+        let settle = self.document.prev_change(arrange(&layout, &self.boxes));
+        Ok(self.settle_change(settle.ok_or(())?))
     }
 
     /// Reveals more of gap `gap` of `file` (see [`Document::expand`]).
@@ -2311,14 +2526,50 @@ impl Doc {
         true
     }
 
-    /// `x`: reveals the highlighted separator's gap, or with none on
-    /// screen the gaps around the hunk at the top. Returns whether there
-    /// was anything to reveal.
+    /// Whether the row at `pos` is a fold's, and then whether it's opened.
+    pub(crate) fn fold_at(&mut self, pos: Pos) -> Option<bool> {
+        let layout = self.file_layout(pos.file);
+        self.document.reading_of(pos.file).is_none().then_some(())?;
+        match self.document.row(pos, arrange(&layout, &self.boxes))? {
+            Content::Hunk {
+                row: Row::Fold { len, .. },
+                ..
+            } => Some(len == 0),
+            _ => None,
+        }
+    }
+
+    /// Opens the fold whose row is at `pos`, or folds it again. Its row
+    /// stays in sight. False when it's no fold's.
+    pub(crate) fn turn_fold(&mut self, pos: Pos) -> bool {
+        let Some(opened) = self.fold_at(pos) else {
+            return false;
+        };
+        let top = Pos {
+            offset: 0,
+            ..self.document.pos
+        };
+        let layout = self.file_layout(pos.file);
+        (self.document).set_opened(pos, !opened, arrange(&layout, &self.boxes));
+        self.selection = None;
+        self.normalize();
+        if !opened && top == pos {
+            self.scroll(-1);
+        }
+        true
+    }
+
+    /// `x`: reveals the highlighted separator's gap or turns the highlighted
+    /// fold, or with neither on screen reveals the gaps around the hunk at
+    /// the top. Returns whether there was anything to reveal.
     pub(crate) fn expand_target(&mut self) -> bool {
-        if let Some(t) = self.target
-            && let Some(Segment::Gap(g)) = self.document.segment(t.file, t.part)
-        {
-            return self.expand(t.file, g);
+        if let Some(t) = self.target {
+            if let Some(Segment::Gap(g)) = self.document.segment(t.file, t.part) {
+                return self.expand(t.file, g);
+            }
+            if self.turn_fold(t) {
+                return true;
+            }
         }
         let Pos { file, part, .. } = self.document.pos;
         match self.document.segment(file, part) {
@@ -2331,8 +2582,8 @@ impl Doc {
         }
     }
 
-    /// The separator drawn on screen row `y` of the document in the last
-    /// frame.
+    /// The separator or the fold's row drawn on screen row `y` of the
+    /// document in the last frame.
     pub(crate) fn separator_at(&self, y: usize) -> Option<Pos> {
         self.separators
             .iter()
@@ -2347,14 +2598,16 @@ impl Doc {
     }
 
     /// A click on screen row `y` of the document: reveals more of the gap
-    /// when it's a separator; with `toggle`, in file view, opens a hidden
-    /// run's hunk in place, or folds it at its closing rule, as
-    /// [`Doc::toggle_run`] says.
+    /// when it's a separator; with `toggle`, turns the fold whose row it is,
+    /// and in file view opens a hidden run's hunk in place, or folds it at
+    /// its closing rule, as [`Doc::toggle_run`] says.
     pub(crate) fn click(&mut self, y: usize, toggle: bool) -> Option<(usize, bool)> {
-        if let Some(p) = self.separator_at(y)
-            && let Some(Segment::Gap(g)) = self.document.segment(p.file, p.part)
-        {
-            self.expand(p.file, g);
+        if let Some(p) = self.separator_at(y) {
+            if let Some(Segment::Gap(g)) = self.document.segment(p.file, p.part) {
+                self.expand(p.file, g);
+            } else if toggle {
+                self.turn_fold(p);
+            }
             return None;
         }
         let pos = Pos {
@@ -2724,10 +2977,10 @@ impl Doc {
         column
     }
 
-    /// Draws the first separator on screen again, highlighted as what `x`
-    /// reveals. `copied` is the separator highlighted in the rows copied
-    /// from the last frame: when one scrolled in above it, it's drawn
-    /// plain again.
+    /// Draws what `x` acts on again, highlighted: the first fold on screen,
+    /// whose row says so, or with none the first gap. `copied` is what was
+    /// highlighted in the rows copied from the last frame: when that's
+    /// another now, it's drawn plain again.
     fn draw_target(
         &mut self,
         grid: &mut Grid,
@@ -2737,8 +2990,12 @@ impl Doc {
         layout: &Layout,
         theme: &Theme,
     ) {
-        if let Some(old) = copied
-            && let Some(&(y, _)) = self.separators.iter().skip(1).find(|(_, p)| *p == old)
+        let mut all = self.separators.iter();
+        let fold = all
+            .find(|(_, p)| !matches!(self.document.segment(p.file, p.part), Some(Segment::Gap(_))));
+        let target = fold.or_else(|| self.separators.first()).copied();
+        if let Some(old) = copied.filter(|old| target.is_some_and(|(_, p)| p != *old))
+            && let Some(&(y, _)) = self.separators.iter().find(|(_, p)| *p == old)
         {
             c.clear();
             self.render_code(old, layout, c);
@@ -2750,7 +3007,7 @@ impl Doc {
                 }
             }
         }
-        if let Some(&(y, pos)) = self.separators.first() {
+        if let Some((y, pos)) = target {
             self.target = Some(pos);
             c.clear();
             self.render_code(pos, layout, c);
@@ -3290,15 +3547,24 @@ impl Doc {
         (!lines.is_empty()).then_some((file, side, lines))
     }
 
-    /// The lines staging, unstaging or discarding takes, and their file:
-    /// every line on the rows the selection spans, both sides of a row
-    /// drawn as one, the selection's side of a row drawn as two halves;
-    /// else the line diff's hunk around the row `at`, or around the first
-    /// row on screen in one. Why there are none otherwise.
+    /// Opens the folds of `file` that hide any of `lines`.
+    pub(crate) fn open_folds(&mut self, file: usize, lines: &Lines) {
+        let layout = self.file_layout(file);
+        (self.document).open_folds(file, lines, &arrange(&layout, &self.boxes));
+        self.rehome_selection(file);
+        self.normalize();
+    }
+
+    /// The lines staging, unstaging or discarding takes, after their file and
+    /// before those to show and say first: every line on the rows the
+    /// selection spans, both sides of a row drawn as one, the selection's
+    /// side of a row drawn as two halves; else [`Document::taken_lines`] of
+    /// the line diff's hunk around the row `at`, or around the first row on
+    /// screen in one. Why there are none otherwise.
     pub(crate) fn edit_target(
         &mut self,
         at: Option<(Pos, Side)>,
-    ) -> Result<(usize, Picked), &'static str> {
+    ) -> Result<(usize, Picked, Lines), &'static str> {
         let file = match (&self.selection, at) {
             (Some(s), _) => s.anchor.file,
             (None, Some((pos, _))) => pos.file,
@@ -3322,17 +3588,23 @@ impl Doc {
             } else {
                 (cursor, anchor)
             };
+            // Lines selected may have folded since.
+            let mut hidden = Lines::default();
             loop {
                 let mut lines = self.document.row_lines(pos, arrange(&layout, &self.boxes));
                 if self.split_row(pos, &layout) {
                     lines[1 - s.side.index()] = None;
                 }
                 take(lines);
+                let folded = (self.document).lines_folded_at(pos, arrange(&layout, &self.boxes));
+                if let Some(folded) = folded {
+                    hidden = hidden.and(&folded);
+                }
                 if pos >= last || !self.next_row(&mut pos, &layout) {
                     break;
                 }
             }
-            return Ok((file, picked));
+            return Ok((file, picked, hidden));
         }
         let diff = Arc::clone(
             self.document
@@ -3359,11 +3631,32 @@ impl Doc {
             {
                 lines[side.index()] = Some(hidden.start);
             }
-            if let Some(h) = diff.hunks.iter().find(|h| within(h, lines)) {
-                return Ok((file, Picked::hunk(h)));
+            let hunk = diff.hunks.iter().position(|h| within(h, lines));
+            // With places, a hunk may have none of their lines.
+            let taken = hunk.and_then(|h| self.document.taken_lines(file, h));
+            let taken = taken.filter(|(p, _)| at.is_some() || *p != Picked::default());
+            if let Some((picked, first)) = taken {
+                return Ok((file, picked, first));
             }
         }
         Err("no change here; v selects lines")
+    }
+
+    /// All of `file`, which is new, for what takes it whole whatever is
+    /// picked, and what of that to show and say first: what closed folds
+    /// hide, and what's in no place.
+    pub(crate) fn whole_file(&self, file: usize) -> (Picked, Lines) {
+        let hunks = self.document.diff_of(file).map_or(&[][..], |d| &d.hunks);
+        let (mut picked, mut first) = (Picked::default(), Lines::default());
+        for (h, hunk) in hunks.iter().enumerate() {
+            let all = Lines::new(None, Some(hunk.new_start..hunk.new_start + hunk.new_len));
+            if let Some((own, more)) = self.document.taken_lines(file, h) {
+                let own = Lines::new(None, own.new.into_iter().map(|line| line..line + 1));
+                first = first.and(&more).and(&all.without(&own));
+            }
+            picked.new.extend(Picked::hunk(hunk).new);
+        }
+        (picked, first)
     }
 
     /// The conflict regions of the file shown with a row on screen, in
@@ -3440,6 +3733,16 @@ impl Doc {
         self.goto_match(pos);
         self.mark_landed(side, line);
         true
+    }
+
+    /// Has every one of `lines` of `side` of `file`, a loaded file, show where
+    /// gaps hide some, with a few lines around.
+    pub(crate) fn reveal_all(&mut self, file: usize, side: Side, lines: Range<usize>) {
+        let layout = self.file_layout(file);
+        let around = OPEN_CONTEXT.unsigned_abs();
+        if (self.document).reveal_lines(file, side, lines, around, arrange(&layout, &self.boxes)) {
+            self.normalize();
+        }
     }
 
     /// [`Doc::goto_line`] to the first of `lines`, scrolled down to show as
@@ -3759,9 +4062,20 @@ impl Doc {
     /// Focuses thread `i`, ending a peek at another. Unless its box shows
     /// whole already, the box's first row lands a third of the way down the
     /// pane; a box too tall for that goes as far higher as it takes to fit,
-    /// though the code it hangs under stays above it.
+    /// though the code it hangs under stays above it. The fold its line is
+    /// in opens.
     fn show_thread(&mut self, i: usize) {
         self.set_focus(Some(self.boxes.threads[i].root.clone()));
+        if let At::Line { side, lines } = &self.boxes.threads[i].at {
+            let (side, last) = (*side, lines.end.saturating_sub(1));
+            let file = self.boxes.file;
+            let layout = self.file_layout(file);
+            let arrange = arrange(&layout, &self.boxes);
+            if (self.document).reveal_lines(file, side, last..last + 1, 2, arrange) {
+                self.normalize();
+                self.painted = None;
+            }
+        }
         let Some((first, rows)) = self.block_rows(Block::Thread(i)) else {
             return;
         };

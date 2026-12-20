@@ -829,6 +829,7 @@ fn posting_moves_the_local_drafts_into_the_prs_file_first() {
     );
 
     std::fs::write(&pr, PR_FILE).expect("write");
+    long_ago(&mut app);
     let (_, request) = plugin_run(press(&mut app, Key::Enter));
     assert_eq!(request, post("comment", None));
     let left: Vec<String> = read_comments(&local)
@@ -1092,7 +1093,8 @@ fn a_quit_while_posting_asks_again() {
     said(&mut app, post, Said::Progress("37/200".to_owned()));
     assert_eq!(press(&mut app, Key::Char('q')), None);
     assert!(status(&mut app).contains("still posting 37/200 · q again stops it"));
-    assert_eq!(press(&mut app, Key::Char('q')), Some(Action::Quit));
+    assert_eq!(press(&mut app, Key::Char('q')), None, "held down");
+    assert_eq!(again(&mut app, 'q'), Some(Action::Quit));
     said(&mut app, post, Said::Done(Ok(())));
     assert_eq!(press(&mut app, Key::Char('q')), Some(Action::Quit));
 }
@@ -1126,6 +1128,7 @@ fn a_post_waits_for_the_update_running() {
     assert!(app.posting.is_some(), "the dialog stays");
     assert_eq!(read_comments(&path).summary, None, "nothing written");
     said(&mut app, pull, Said::Done(Ok(())));
+    long_ago(&mut app);
     let (_, request) = plugin_run(press(&mut app, Key::Enter));
     assert_eq!(request, post("comment", Some("Nits")));
 }

@@ -4,17 +4,19 @@
 //! ([`super::mend`]). One that can't be read is counted: it may be a
 //! decision, and nobody would know.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use dffy_core::bstr::ByteSlice as _;
 
 use super::mend::mend;
-use super::{Described, MAX_DOES, MAX_NAME, MAX_SUMMARY, Words, line};
+use super::pages::{heard, heard_what};
+use super::{Described, MAX_SUMMARY, line};
 use crate::plugin::agent::MAX_SAID;
 use crate::plugin::json::{self, Value};
 use crate::review::groups::answer::{self, closing};
 use crate::review::groups::decisions::MOST;
 use crate::review::groups::decisions::raised::{self, Dropped, Raised, yes};
+use crate::review::groups::walkthrough::given::Told;
 
 /// How much of it is read, in bytes: no more than is heard of it on the way,
 /// so that whatever it says past that counts as lost.
@@ -22,15 +24,16 @@ const MAX_BYTES: usize = MAX_SAID;
 
 /// The fields that tell one of its objects from any other, and those that
 /// one of these has in another shape than it was asked for.
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 9] = [
     "summary",
-    "part",
-    "parts",
     "decision",
     "decisions",
     "stake",
     "drop",
     "done",
+    "what",
+    "page",
+    "pages",
 ];
 const ODD: [&str; 2] = ["says", "proof"];
 
@@ -46,16 +49,18 @@ pub(in crate::review::groups) struct Telling {
     /// What can't be read or used, to count it once.
     lost: HashSet<String>,
     pub(super) summary: Option<String>,
-    /// By the part's number, from 0.
-    pub(super) parts: HashMap<usize, Words>,
+    /// What it says the change is, above the pages to read it by, and these,
+    /// each title once.
+    pub(super) what: Option<String>,
+    pub(super) pages: Vec<Told>,
+    /// Pages that can't be read, or that miss some of their words.
+    pub(super) wordless: usize,
     pub(super) decisions: Vec<Raised>,
     /// Those it took back.
     pub(super) back: Vec<Raised>,
     /// It said so when it was done.
     decided: bool,
     pub(super) dropped: Dropped,
-    /// Parts that aren't there, and those with words missing.
-    pub(super) unfit: [usize; 2],
 }
 
 /// The next of its objects.
@@ -118,8 +123,17 @@ impl Telling {
 
     /// Counts `text` as what can't be read, unless it was.
     fn lose(&mut self, text: String) -> bool {
+        // One that starts as a page does is no decision.
+        let page = text.starts_with('{')
+            && names(&text)
+                .next()
+                .is_some_and(|name| name == "page" || name == "pages");
         let new = self.lost.insert(text);
-        self.dropped.unread += usize::from(new);
+        if page {
+            self.wordless += usize::from(new);
+        } else {
+            self.dropped.unread += usize::from(new);
+        }
         new
     }
 
@@ -197,11 +211,19 @@ impl Telling {
             return;
         };
         let list = |key: &str| value.get(key).and_then(Value::as_array);
-        for part in list("parts").into_iter().flatten() {
-            self.part(part, described);
+        if let Some(what) = heard_what(value) {
+            self.what = Some(what);
         }
-        if value.get("part").is_some() {
-            self.part(value, described);
+        for pages in ["page", "pages"].iter().filter_map(|key| value.get(key)) {
+            let (pages, wordless) = heard(pages);
+            self.wordless += wordless;
+            for page in pages {
+                let title = |of: &&mut Told| of.page.title == page.page.title;
+                match self.pages.iter_mut().find(title) {
+                    Some(was) => *was = page,
+                    None => self.pages.push(page),
+                }
+            }
         }
         // Each of those by one name, if it has several.
         let raised = |(key, _): &&(String, Value)| key == "decision" || key == "decisions";
@@ -216,27 +238,6 @@ impl Telling {
         }
         self.decided |=
             (whole && list("decisions").is_some()) || value.get("done").and_then(yes) == Some(true);
-    }
-
-    fn part(&mut self, value: &Value, described: &Described) {
-        let at = value.get("part").and_then(|at| match at {
-            Value::String(at) => at.trim().parse().ok(),
-            at => at.as_usize(),
-        });
-        let at = at.and_then(|n: usize| n.checked_sub(1));
-        let words = || {
-            Some(Words {
-                name: line(value, "name", MAX_NAME)?,
-                does: line(value, "does", MAX_DOES)?,
-            })
-        };
-        match (at.filter(|at| *at < described.parts.len()), words()) {
-            (None, _) => self.unfit[0] += 1,
-            (_, None) => self.unfit[1] += 1,
-            (Some(at), Some(words)) => {
-                self.parts.insert(at, words);
-            }
-        }
     }
 
     fn raise(&mut self, value: &Value, described: &Described) {

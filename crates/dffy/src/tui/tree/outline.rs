@@ -13,7 +13,7 @@ use dffy_core::document::{Side, Source};
 use dffy_core::highlight::Language;
 use dffy_core::outline::{Group, Id, Mark, Outline, Unlisted};
 
-use super::groups::Grouped;
+use super::pages::Paged;
 use super::{Section, Under};
 use crate::review::groups;
 use crate::theme::Role;
@@ -52,8 +52,8 @@ pub(super) struct Outlines {
     /// What a worker is to say of uses, and when it was last asked.
     asking: Option<UsesJob>,
     asked_at: Option<Instant>,
-    /// An agent's groups, once there are any.
-    pub groups: Option<Grouped>,
+    /// The pages of a walkthrough, once there's one.
+    pub pages: Option<Paged>,
     /// Every file of the diff is read, whatever it is.
     pub whole: bool,
 }
@@ -74,7 +74,7 @@ pub(super) struct Listed {
     version: Option<u64>,
     /// `None` until it comes; why there's none when reading it failed.
     read: Option<Result<Arc<Outline>, String>>,
-    /// Its changes, as an agent's groups have them; none until it's read.
+    /// Its changes, as pages hold them; none until it's read.
     entries: Arc<[groups::Entry]>,
     /// What's said of each of its items; empty until that's known.
     said: Vec<Said>,
@@ -446,12 +446,54 @@ impl Outlines {
             && (self.files.get(&file)).is_none_or(|l| l.version != Some(entry.version()))
     }
 
+    /// What was read of `file` isn't of the file as it is: until it's read
+    /// again it shows, as it does once an entry has another version.
+    pub(super) fn forget(&mut self, file: usize) {
+        if let Some(listed) = self.files.get_mut(&file) {
+            listed.version = None;
+        }
+    }
+
+    /// Whether `entries` are the changes of `file` as `entry` is now.
+    pub(super) fn reads_as(
+        &self,
+        file: usize,
+        entry: &Entry,
+        entries: &Arc<[groups::Entry]>,
+    ) -> bool {
+        !self.wants(file, entry)
+            && (self.files.get(&file)).is_some_and(|l| Arc::ptr_eq(&l.entries, entries))
+    }
+
+    /// The outline of `file`, once it's read as `entry` is now.
+    pub(super) fn outline(&self, file: usize, entry: &Entry) -> Option<Arc<Outline>> {
+        let listed = (self.files.get(&file)).filter(|_| !self.wants(file, entry))?;
+        listed.outline().cloned()
+    }
+
+    /// The changes of `file`, once it's read as `entry` is now.
+    pub(super) fn entries(&self, file: usize, entry: &Entry) -> Option<Arc<[groups::Entry]>> {
+        let listed = (self.files.get(&file)).filter(|_| !self.wants(file, entry))?;
+        Some(Arc::clone(&listed.entries))
+    }
+
+    /// The change that row `line` under `file` is of.
+    pub(super) fn change_at(&self, file: usize, line: usize) -> Option<&groups::Entry> {
+        let listed = self.files.get(&file)?;
+        let what = match listed.lines.get(line)? {
+            Line::Item { item, .. } => groups::What::Item(*item),
+            Line::Outside => groups::What::Outside,
+            Line::More(_) | Line::Tests { .. } | Line::Note(_) => return None,
+        };
+        listed.entries.iter().find(|entry| entry.what == what)
+    }
+
     /// Whether `entry` is read wherever it is: for its uses, or when all are,
-    /// as with the groups shown, where every change has its place.
+    /// as with the pages shown, where every change has its place.
     fn reads(&self, entry: &Entry) -> bool {
         has_uses(entry)
             || (matches!(entry.source(), Source::Repo)
-                && (self.whole || self.groups.as_ref().is_some_and(Grouped::is_on)))
+                && (self.whole || self.pages.as_ref().is_some_and(Paged::is_on)))
     }
 
     /// The files of `files`, the whole diff's, left to read for their uses.
@@ -566,23 +608,22 @@ impl Outlines {
     /// Where each of `files` is now, in the list that may have changed
     /// since.
     pub(super) fn places(&self, files: &[Changed]) -> Vec<Option<usize>> {
-        let path = |changed: &Changed| changed.entries.first().map(|entry| entry.path.clone());
         let stays = |changed: &Changed| {
-            (self.files.get(&changed.file)).is_some_and(|l| Some(&l.path) == path(changed).as_ref())
+            (self.files.get(&changed.file)).is_some_and(|l| l.path == changed.path())
         };
         if files.iter().all(stays) {
             return files.iter().map(|changed| Some(changed.file)).collect();
         }
-        let now: HashMap<&BString, usize> = (self.files.iter())
-            .map(|(file, l)| (&l.path, *file))
+        let now: HashMap<&BStr, usize> = (self.files.iter())
+            .map(|(file, l)| (l.path.as_ref(), *file))
             .collect();
         (files.iter())
-            .map(|changed| now.get(&path(changed)?).copied())
+            .map(|changed| now.get(changed.path()).copied())
             .collect()
     }
 
-    /// How item `item` of `file` reads, as it was in `outline`, with what's
-    /// said of its uses if that's the file's outline still.
+    /// How item `item` of `file` reads but for its uses, as it was in
+    /// `outline`, with whether it moved if that's the file's outline still.
     pub(super) fn item_shown<'a>(
         &self,
         file: usize,
@@ -934,8 +975,12 @@ impl Outlines {
         };
         Some(match at {
             Line::Item { item, depth } => {
-                let said = (listed.said.get(*item), listed.title(*item));
-                shown_item(listed.outline()?, said, *item, *depth > 0)?
+                let (said, title) = (listed.said.get(*item), listed.title(*item));
+                let outline = listed.outline()?;
+                Shown {
+                    uses: said.and_then(|said| brief(said, outline.items.get(*item)?.mark)),
+                    ..shown_item(outline, (said, title), *item, *depth > 0)?
+                }
             }
             Line::Tests { counts, gone } => {
                 let words = (counts.iter().zip(["added", "changed", "removed"]))
@@ -1009,9 +1054,9 @@ impl Outlines {
     }
 }
 
-/// How item `item` of `outline` reads, with what's `said` of it and the
-/// `title` it shows by, if not its name; `nested` when what it's under is
-/// among the rows above.
+/// How item `item` of `outline` reads but for its uses, with what's `said` of
+/// it and the `title` it shows by, if not its name; `nested` when what it's
+/// under is among the rows above.
 fn shown_item<'a>(
     outline: &'a Outline,
     (said, title): (Option<&Said>, Option<&str>),
@@ -1033,7 +1078,7 @@ fn shown_item<'a>(
         name,
         name_role: Role::Plain,
         container: item.id.container.as_deref().filter(|c| over != Some(*c)),
-        uses: said.and_then(|said| brief(said, item.mark)),
+        uses: None,
         gone: None,
     })
 }

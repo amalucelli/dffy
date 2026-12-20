@@ -1,0 +1,34 @@
+---
+source: crates/dffy/src/tui/overview/markdown.rs
+expression: "walkthrough(&walk, Some(&left))"
+---
+A cancelled order is paid back.
+
+### 1. Paying back
+
+*a cancelled order is paid back*
+
+Orders are `paid` back once.
+
+Ask `@octocat`, not \<b\>me\</b\>: `[x](http://y`).
+
+See `https://example.com/a_b`, or `(WWW.example.com`).
+
+`src/orders.py`, `function:pay_back` in `` src/pay`s.py ``
+
+```mermaid
+flowchart LR
+    b0["Order"]
+    b1["#34;Bank#34;"]
+    b0 --> b1
+```
+
+### 2. Docs\_
+
+They say so.
+
+### Not covered
+
+`tests/0.py`, `tests/1.py`, `tests/2.py`, `tests/3.py`, `tests/4.py`, `tests/5.py`, `tests/6.py`, `tests/7.py`, `tests/8.py`, `tests/9.py` and 2 more
+
+By claude, who wrote the change.

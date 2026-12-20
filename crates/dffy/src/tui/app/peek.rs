@@ -165,13 +165,13 @@ fn find_line(held: &Anchor, text: &Text, at: usize) -> Option<(usize, bool)> {
             lines,
             ..Anchor::default()
         };
-        Some(anchor.place(text, at)?.start)
+        Some(anchor.exact(text, at)?.start)
     };
     let whole = [&held.before[..], &held.lines, &held.after].concat();
     if let Some(start) = find(whole, above) {
         return Some((start + held.before.len(), true));
     }
-    if let Some(found) = held.place(text, at) {
+    if let Some(found) = held.exact(text, at) {
         return Some((found.start, true));
     }
     let line = match find(held.before.clone(), above) {

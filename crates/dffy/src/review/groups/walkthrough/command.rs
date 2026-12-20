@@ -133,7 +133,7 @@ pub(super) fn relocate(
                 Which::File | Which::Folder | Which::Id(_) => continue,
             };
             let text = texts[&name.path][usize::from(side == Side::New)].as_ref();
-            let now = text.and_then(|text| anchor.place(text, lines.start));
+            let now = text.and_then(|text| anchor.place(text, lines.start).same());
             if now.is_none() {
                 gone.add(Some(at), words);
             }

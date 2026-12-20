@@ -170,6 +170,60 @@ fn a_finding_is_fixed_in_its_thread() {
     f.lacks("Its code changed");
 }
 
+/// After an edit a finding shows its own code: what's in its lines' place,
+/// which says once that it changed, and nothing once they're removed or
+/// can't be found, which is said instead. Its file opens then at no line
+/// that isn't its, and no part of the walkthrough counts it.
+#[test]
+fn a_finding_shows_its_code_where_it_is_now() {
+    let f = Fixture::commented();
+    let page = r#"{"title":"Flags","line":"L.","text":"T.","changes":[{"path":"src/flags.rs"}]}"#;
+    keep(
+        &f.repo,
+        &[],
+        &format!(r#"{{"what":"W.","pages":[{page}]}}"#),
+    );
+    let mut f = Fixture::open(f.dir, &[], (160, 40));
+    let comments = review::local_file(&f.repo).expect("a file");
+    f.app.set_comments(comments.expect("in a repository"));
+    f.finds("claude", &[WRAPS]);
+    f.keys(":");
+    f.has("1 Flags  1 problem");
+    f.to("Wrong");
+    let changed = "Its code changed since claude read it.";
+    f.has("▌   2 +│ fn alpha(x: u8) {}");
+    f.lacks(changed);
+
+    let alpha = "fn alpha(x: u8) {}\n";
+    let edited = FILES[1].2.replace(alpha, "// Wide.\nfn alpha(x: u16) {}\n");
+    f.edit("src/flags.rs", &format!("// Flags.\n{edited}"));
+    f.to("Wrong");
+    f.has(changed);
+    f.has("▌   3 +│ // Wide.");
+    f.has("▌   4 +│ fn alpha(x: u16) {}");
+    f.lacks("what's there now");
+    f.has("1 Flags  1 problem");
+
+    let removed = FILES[1].2.replace(alpha, "");
+    for (now, words) in [
+        (format!("// Flags.\n{removed}"), "line 2 removed since then"),
+        (
+            "// Flags.\npub fn flags(x: u8) {}\nfn other() {}\n".to_owned(),
+            "line 2 not found any more",
+        ),
+    ] {
+        f.edit("src/flags.rs", &now);
+        f.to("Wrong");
+        f.has(words);
+        f.lacks("▌");
+        f.lacks(changed);
+        f.lacks("1 Flags  1 problem");
+        f.press(Key::Enter);
+        assert!(!f.app.overview_shown());
+        f.press(Key::Backspace);
+    }
+}
+
 /// One accepted stays so until its code changes, and one whose thread is
 /// resolved isn't listed.
 #[test]

@@ -1442,8 +1442,11 @@ impl App {
         };
         let who = escape(decision.agent.as_bytes());
         let before = decision.before.as_deref().map(text);
-        // A fix of what was found changes its code, as it was to.
-        let changed = decision.changed && !matches!(decision.state, Decided::Fixing(..));
+        // A fix of what was found changes its code, as it was to. Each place
+        // whose lines are gone says so.
+        let changed = decision.changed
+            && !matches!(decision.state, Decided::Fixing(..))
+            && !decision.proof.iter().all(|proof| proof.gone);
         let doubts = [
             changed.then(|| format!("Its code changed since {who} read it.")),
             (decision.unsaid).then(|| format!("{who} read it again, and didn't raise this.")),
@@ -1507,9 +1510,10 @@ impl App {
                 .map(|proof| Place {
                     path: proof.path.clone(),
                     side: proof.side,
-                    lines: Some(proof.lines.clone()),
+                    lines: (!proof.gone).then(|| proof.lines.clone()),
                     note: proof.note.as_deref().map(text),
                     was: Some(proof.code.clone()),
+                    gone: proof.gone.then(|| proof.lines.clone()),
                 })
                 .collect(),
             merged: (decision.merged.iter())
@@ -1520,13 +1524,13 @@ impl App {
     }
 
     /// Which parts of the walkthrough each of `sheet`'s decisions is in: those
-    /// whose changes its code is in. Found again only once that or the parts
-    /// are elsewhere.
+    /// whose changes its code is in, none for code that's gone. Found again
+    /// only once that or the parts are elsewhere.
     pub(super) fn in_parts(&mut self, sheet: &Sheet) -> Vec<Vec<LensOf>> {
         let of: Vec<Vec<Lines>> = (sheet.decisions.iter())
             .map(|of| {
                 let proof = of.proof.iter();
-                proof
+                (proof.filter(|at| !at.gone))
                     .map(|at| (at.path.clone(), at.side, at.lines.clone()))
                     .collect()
             })

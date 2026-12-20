@@ -215,6 +215,38 @@ fn a_thread_whose_lines_are_gone_shows_them_as_written() {
     );
 }
 
+/// A thread whose lines changed shows them as they were, then what's there
+/// now, and asks whether it still holds; nothing asks for a suggestion,
+/// which couldn't be applied. One whose lines were removed has no others in
+/// their place.
+#[test]
+fn a_thread_whose_lines_changed_shows_them_as_they_were_and_are() {
+    let review = review(THREAD);
+    let thread = [&review.comments[0]];
+    let within = |new: &str, lines, since| {
+        let at = At::Changed {
+            side: Side::New,
+            lines,
+            since,
+        };
+        let diff = diff(&numbered(|_| false), new);
+        let (says, parse) = (Says::default(), Definitions::Parse);
+        thread_within(says, &thread, &at, Some(&diff), parse, MAX_BYTES).text
+    };
+    let fixed = numbered(|_| false).replace("line 5\nline 6\n", "line five\nline six\n");
+    insta::assert_snapshot!(within(&fixed, 4..6, Since::Edited));
+    let removed = numbered(|_| false).replace("line 5\nline 6\n", "");
+    let removed = within(&removed, 3..4, Since::Removed);
+    assert!(
+        removed.starts_with(
+            "A review thread on src/lib.rs:5-6 (the new version of the file), as written.\n"
+        ) && removed.contains("The lines it was written on were removed since then.")
+            && removed.contains("\n> 5  line 5 edited\n> 6  line 6\n")
+            && !removed.contains("What's in their place now"),
+        "{removed}"
+    );
+}
+
 /// A long thread on new lines 12-20 of a file changed at 3, 12-30 and 40:
 /// first, two replies, one with a suggestion, then the last.
 fn long_thread() -> (Review, FileDiff) {

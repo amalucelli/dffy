@@ -1,6 +1,7 @@
 //! Entry points for the benchmarks in `benches/`; not an API.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::config::{Config, Indicators};
 use crate::navigator::client::Helper;
@@ -318,30 +319,41 @@ impl Frame {
         let files = self.app.take_outline_pass().unwrap_or_default();
         let sides = self.app.overview_sides();
         let cores = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
-        let chunk = files.len().div_ceil(cores).max(1);
-        let read = |files: &[Counted], repo: &Repo| -> Vec<Done> {
-            let jobs = files.iter().map(|(file, version, change)| Job::Outline {
-                file: *file,
-                version: *version,
-                change: change.clone(),
-                diff: None,
-                sides: sides.clone(),
-            });
-            jobs.map(|job| crate::tui::worker::run(job, Some(repo), &outline_settings()))
+        // Each thread takes the next file: files take from microseconds to
+        // seconds, and the slow ones are together in the list.
+        let next = AtomicUsize::new(0);
+        let read = |repo: &Repo| -> Vec<(usize, Done)> {
+            let file = || Some(next.fetch_add(1, Ordering::Relaxed)).filter(|&i| i < files.len());
+            std::iter::from_fn(file)
+                .map(|i| {
+                    let (file, version, change): &Counted = &files[i];
+                    let job = Job::Outline {
+                        file: *file,
+                        version: *version,
+                        change: change.clone(),
+                        diff: None,
+                        sides: sides.clone(),
+                    };
+                    (
+                        i,
+                        crate::tui::worker::run(job, Some(repo), &outline_settings()),
+                    )
+                })
                 .collect()
         };
-        let done: Vec<Done> = std::thread::scope(|scope| {
-            let threads: Vec<_> = (files.chunks(chunk))
-                .map(|files| {
+        let mut done: Vec<(usize, Done)> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..cores)
+                .map(|_| {
                     let repo = repo.without_object_cache();
-                    scope.spawn(move || read(files, &repo))
+                    scope.spawn(move || read(&repo))
                 })
                 .collect();
             (threads.into_iter())
                 .flat_map(|thread| thread.join().expect("reads"))
                 .collect()
         });
-        for done in done {
+        done.sort_by_key(|(i, _)| *i);
+        for (_, done) in done {
             self.app.event(Event::Diffed(done));
         }
     }

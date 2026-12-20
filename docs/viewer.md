@@ -167,7 +167,7 @@ A thread you go to with `m`, `M` or a tap is focused. These keys act on it, or o
 | `A` | Makes its comments that aren't posted yours, as drafts that `P` posts |
 | `V` | Moves it to the current branch, when it's on another |
 
-A comment whose lines aren't found sits under the file's last row, with the code it was on. dffy watches the comments file and shows changes from other programs as they're written.
+When the lines of a comment changed since it was written, as after a fix, it sits under what's there now. Its heading says so, as `lines 8–9 changed since then`, or `removed since then`, and the box starts with the code it was written on. A comment whose lines aren't found sits under the file's last row, with that code too ([how lines are found](comments.md#anchors)). dffy watches the comments file and shows changes from other programs as they're written.
 
 To delete every resolved thread shown, press `space` then `-`. It asks first.
 
@@ -384,7 +384,7 @@ Decisions show as the agent finds them. Select one to see, in this order:
 - What happens, and what's at stake.
 - Whether the agent found it in both of its readings or in one, and whether its code changed since.
 - What goes wrong if it goes in as it is. `with no way back` means that the harm can't be reversed once the change is out, such as deleted data or money spent. You can still change what you decided. The list marks such a decision with `!`.
-- `WHERE IT SHOWS`: the code, with a sentence on what each place does. `n` and `N` go through the places. It's the code the agent read. When that changed since, dffy says `its code changed since` and shows where it is now.
+- `WHERE IT SHOWS`: the code, with a sentence on what each place does. `n` and `N` go through the places. It's the code the agent read. When that changed since, dffy says `Its code changed since` and shows what's there now. Where the lines were removed or can't be found it says that instead, and shows no code.
 
 You decide each one:
 

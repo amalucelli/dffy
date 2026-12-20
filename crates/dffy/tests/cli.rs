@@ -666,6 +666,49 @@ fn print_shows_each_thread_under_its_line() {
     );
 }
 
+/// A thread whose lines changed since prints under what's there now, and
+/// one whose lines were removed under the line that was above them, each
+/// with the code it was written on; in a gap it names where that is too.
+#[test]
+fn print_says_whose_lines_changed() {
+    let repo = repo();
+    let d = repo.path();
+    let file = |edit: &dyn Fn(usize) -> Option<String>| -> String {
+        (1..=30).filter_map(edit).map(|line| line + "\n").collect()
+    };
+    let line = |i: usize| Some(format!("step {i};"));
+    write(d, "steps.rs", &file(&line));
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "steps"]);
+    let thread = |line: usize| {
+        format!(
+            r#"{{"id":"t{line}","path":"steps.rs","side":"new","start":{{"old":null,"new":{line}}},"end":{{"old":null,"new":{line}}},"text":"On step {line}.","author":"ada","created":"2024-03-01T12:00:00Z","resolved":false,"anchor":{{"before":["step {};","step {};"],"lines":["step {line};"],"after":["step {};","step {};"]}}}}"#,
+            line - 2,
+            line - 1,
+            line + 1,
+            line + 2,
+        )
+    };
+    write_comments(d, &[thread(5), thread(12)]);
+    let edited = file(&|i| match i {
+        5 => Some("step 5?;\ncheck();".to_owned()),
+        12 => None,
+        _ => line(i),
+    });
+    write(d, "steps.rs", &edited);
+    let out = dffy(d, &["--color=never", "--show-comments"]);
+    insta::assert_snapshot!("print_comments_changed", stdout(&out));
+    git(d, &["commit", "-qam", "edited"]);
+    write(d, "steps.rs", &(edited + "more();\n"));
+    let out = stdout(&dffy(d, &["--color=never", "--show-comments"]));
+    for heading in [
+        "line 5 changed since then · now lines 5–6 ",
+        "line 12 removed since then · under line 12 ",
+    ] {
+        assert!(out.contains(heading), "{heading}: {out}");
+    }
+}
+
 /// `--session` shows the threads of the review session the viewer has
 /// open, as its pointer names them, instead of the local ones.
 #[test]

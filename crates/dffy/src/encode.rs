@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use dffy_core::annotation::Since;
 use dffy_core::bstr::{BStr, BString};
 use dffy_core::cache::Cache;
 use dffy_core::diff::{self, Hunk, LineKind, Options, Text, Unchanged, Whitespace};
@@ -940,17 +941,20 @@ fn annotations(threads: &[Hung], reverse: bool, s: &mut String) {
     s.push(']');
 }
 
-/// The members `"side":…,"start":…,"end":…,"lost":…` of a line thread
-/// starting with `root`, `at` its place: the side it's on and its lines
-/// there, 1-based, or the side it was written on and null lines when it's
-/// lost; `reverse` (`-R`) swaps that side as placing swaps a placed one's.
-/// Returns false, writing nothing, for a thread that isn't on lines.
+/// The members `"side":…,"start":…,"end":…,"lost":…,"changed":…` of a line
+/// thread starting with `root`, `at` its place: the side it's on and its
+/// lines there, 1-based, or the side it was written on and null lines when
+/// it's lost, then what became of its lines when those there aren't the ones
+/// it was written on; `reverse` (`-R`) swaps that side as placing swaps a
+/// placed one's. Returns false, writing nothing, for a thread that isn't on
+/// lines.
 pub(crate) fn placement(at: &At, root: &review::Comment, reverse: bool, s: &mut String) -> bool {
-    let (side, lines) = match (at, root.range()) {
-        (At::Line { side, lines }, _) => (*side, Some(lines)),
+    let (side, lines, since) = match (at, root.range()) {
+        (At::Line { side, lines }, _) => (*side, Some(lines), None),
+        (At::Changed { side, lines, since }, _) => (*side, Some(lines), Some(*since)),
         (At::Lost, Some((side, _))) => {
             let old = (side == review::Side::Old) != reverse;
-            (if old { Side::Old } else { Side::New }, None)
+            (if old { Side::Old } else { Side::New }, None, None)
         }
         _ => return false,
     };
@@ -958,7 +962,12 @@ pub(crate) fn placement(at: &At, root: &review::Comment, reverse: bool, s: &mut 
     optional(s, lines.map(|l| l.start + 1));
     s.push_str(r#","end":"#);
     optional(s, lines.map(|l| l.end));
-    let _ = write!(s, r#","lost":{}"#, lines.is_none());
+    let _ = write!(s, r#","lost":{},"changed":"#, lines.is_none());
+    let since = since.map(|since| match since {
+        Since::Edited => "edited",
+        Since::Removed => "removed",
+    });
+    quoted_or_null(s, since);
     true
 }
 

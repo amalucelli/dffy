@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use dffy_core::annotation::Placement;
+use dffy_core::annotation::{Placement, Since};
 use dffy_core::bstr::BString;
 use dffy_core::diff::Hunk;
 use dffy_core::document::{
@@ -609,10 +609,7 @@ impl Boxes {
         }
         let numbers = digits(layout);
         let side = match block {
-            Block::Thread(i) => match &self.threads[i].at {
-                At::Line { side, .. } => Some(*side),
-                At::File | At::Lost | At::Conversation { .. } => None,
-            },
+            Block::Thread(i) => self.threads[i].at.under().map(|(side, _)| side),
             Block::New => match &self.writing {
                 Some(Writing {
                     at: Writes::New { side, .. },
@@ -823,9 +820,9 @@ impl Boxes {
 
 /// `threads` as the core's blocks, in their order, each with the id `id`
 /// gives it (from its index) and its comments' text to search: a thread on
-/// the whole file hangs under the file's first row, one on lines under the
-/// row of its last, one whose lines are gone and the conversation's
-/// comments under the last row.
+/// the whole file hangs under the file's first row, one on lines, or on what
+/// took their place, under the row of the last, one whose lines are gone and
+/// the conversation's comments under the last row.
 pub(crate) fn thread_blocks(
     threads: &[Thread],
     id: impl Fn(usize, &Thread) -> Option<BlockId>,
@@ -834,7 +831,7 @@ pub(crate) fn thread_blocks(
         .filter_map(|(i, t)| {
             let at = match &t.at {
                 At::File => Attach::Start,
-                At::Line { side, lines } => Attach::Line {
+                At::Line { side, lines } | At::Changed { side, lines, .. } => Attach::Line {
                     side: *side,
                     line: lines.end.saturating_sub(1),
                 },
@@ -848,6 +845,19 @@ pub(crate) fn thread_blocks(
             })
         })
         .collect()
+}
+
+/// The lines that the gutter marks as `thread`'s: not the one it's under
+/// when its own were removed.
+fn marked(thread: &Thread) -> Option<(Side, &Range<usize>)> {
+    let removed = matches!(
+        thread.at,
+        At::Changed {
+            since: Since::Removed,
+            ..
+        }
+    );
+    thread.at.under().filter(|_| !removed)
 }
 
 /// Whether the text box writes in `thread`: a reply, or an edit of one of
@@ -3253,9 +3263,8 @@ impl Doc {
             return;
         }
         let threads = Arc::clone(&self.boxes.threads);
-        let on_side = [Side::Old, Side::New].map(|side| {
-            (threads.iter()).any(|t| matches!(&t.at, At::Line { side: s, .. } if *s == side))
-        });
+        let on_side = [Side::Old, Side::New]
+            .map(|side| (threads.iter()).any(|t| marked(t).is_some_and(|(s, _)| s == side)));
         let color = |look| theme.style(comments::look_role(look)).fg;
         let shapes = color(Look::Draft) == color(Look::Open)
             || color(Look::Open) == color(Look::Resolved)
@@ -3354,9 +3363,9 @@ impl Doc {
         after_run: &mut Option<Range<usize>>,
     ) -> Option<Rail> {
         let file = pos.file;
-        let lines_of = |t: &Thread| match &t.at {
-            At::Line { side: s, lines } if *s == side => Some(lines.clone()),
-            _ => None,
+        let lines_of = |t: &Thread| {
+            let (_, lines) = marked(t).filter(|(s, _)| *s == side)?;
+            Some(lines.clone())
         };
         let Some(line) = shown[side.index()] else {
             if shown[side.other().index()].is_none() {
@@ -4066,8 +4075,8 @@ impl Doc {
     /// in opens.
     fn show_thread(&mut self, i: usize) {
         self.set_focus(Some(self.boxes.threads[i].root.clone()));
-        if let At::Line { side, lines } = &self.boxes.threads[i].at {
-            let (side, last) = (*side, lines.end.saturating_sub(1));
+        if let Some((side, lines)) = self.boxes.threads[i].at.under() {
+            let last = lines.end.saturating_sub(1);
             let file = self.boxes.file;
             let layout = self.file_layout(file);
             let arrange = arrange(&layout, &self.boxes);

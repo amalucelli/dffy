@@ -18,6 +18,10 @@ use dffy_core::highlight::{self, Registry};
 use dffy_core::outline::{Mentions, Outline};
 use dffy_core::view::{self, LineState};
 
+#[path = "counted/mod.rs"]
+#[expect(dead_code, reason = "no benchmark here makes its inputs apart")]
+mod counted;
+
 // Allocation counts are deterministic, so `cargo xtask perf` gates on them
 // with no noise band. Only the benchmark thread is counted.
 #[global_allocator]
@@ -111,14 +115,14 @@ const FILES: [&str; 2] = ["largest", "median"];
 fn dffy_histogram(bencher: divan::Bencher, file: &str) {
     let p = pair(file);
     let (old, new) = (Text::new(p.old.clone()), Text::new(p.new.clone()));
-    bencher.bench(|| diff::changes(&old, &new, Whitespace::Exact));
+    counted::local(bencher, || diff::changes(&old, &new, Whitespace::Exact));
 }
 
 /// Same, including the line split (and the copy into an owned buffer).
 #[divan::bench(args = FILES)]
 fn dffy_histogram_from_bytes(bencher: divan::Bencher, file: &str) {
     let p = pair(file);
-    bencher.bench(|| {
+    counted::local(bencher, || {
         let (old, new) = (Text::new(p.old.clone()), Text::new(p.new.clone()));
         diff::changes(&old, &new, Whitespace::Exact)
     });
@@ -129,7 +133,7 @@ fn dffy_histogram_from_bytes(bencher: divan::Bencher, file: &str) {
 #[divan::bench(args = FILES)]
 fn imara_histogram(bencher: divan::Bencher, file: &str) {
     let p = pair(file);
-    bencher.bench(|| {
+    counted::local(bencher, || {
         let input = imara_diff::InternedInput::new(&p.old[..], &p.new[..]);
         imara_diff::Diff::compute(imara_diff::Algorithm::Histogram, &input)
     });
@@ -145,7 +149,7 @@ fn dffy_file_diff_with_intraline(bencher: divan::Bencher, file: &str) {
         .expect("opens")
         .without_object_cache();
     let change = &CHANGES[usize::from(file != "largest")];
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         let mut fd = repo
             .file_diff(change.clone(), &Options::default())
             .expect("diffs");
@@ -200,7 +204,7 @@ fn side_rows(bencher: divan::Bencher, side: &str) {
                 .collect()
         })
         .collect();
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         let mut shown = 0;
         for hunk in &kinds {
             let mut rows = Vec::new();
@@ -269,7 +273,7 @@ fn draw_rows(doc: &mut Document<()>) -> usize {
 fn next_change(bencher: divan::Bencher, shown: &str) {
     let mut doc = fair(shown);
     let mut next = true;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         let settle = if shown == "chosen" {
             let (first, mut last) = (doc.pos, doc.pos);
             for _ in 1..SCREEN {
@@ -304,7 +308,7 @@ fn scroll_rows(bencher: divan::Bencher, shown: &str) {
         doc.pos = pos;
     }
     let mut down = true;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         let mut pos = doc.pos;
         if down {
             doc.next_row(&mut pos, unified);
@@ -323,7 +327,7 @@ fn scroll_rows(bencher: divan::Bencher, shown: &str) {
 fn choose_places(bencher: divan::Bencher) {
     let mut doc = fair("whole");
     let mut chosen = false;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         let places = if chosen { Vec::new() } else { places() };
         chosen = !chosen;
         doc.set_places(places, unified);
@@ -354,13 +358,13 @@ fn count(repo: &Repo, spec: &DiffSpec, limit: usize) -> usize {
 }
 
 #[divan::bench(sample_count = 30)]
-fn range_first_50_paths() -> usize {
-    enumerate(&["v6.0..v6.1"], 50)
+fn range_first_50_paths(bencher: divan::Bencher) {
+    counted::local(bencher, || enumerate(&["v6.0..v6.1"], 50));
 }
 
 #[divan::bench(sample_count = 30)]
-fn range_all_paths() -> usize {
-    enumerate(&["v6.0..v6.1"], usize::MAX)
+fn range_all_paths(bencher: divan::Bencher) {
+    counted::local(bencher, || enumerate(&["v6.0..v6.1"], usize::MAX));
 }
 
 fn worktree(untracked: bool, limit: usize) -> usize {
@@ -369,18 +373,18 @@ fn worktree(untracked: bool, limit: usize) -> usize {
 }
 
 #[divan::bench(sample_count = 30)]
-fn worktree_first_modified() -> usize {
-    worktree(false, 1)
+fn worktree_first_modified(bencher: divan::Bencher) {
+    counted::local(bencher, || worktree(false, 1));
 }
 
 #[divan::bench(sample_count = 30)]
-fn worktree_all_tracked() -> usize {
-    worktree(false, usize::MAX)
+fn worktree_all_tracked(bencher: divan::Bencher) {
+    counted::local(bencher, || worktree(false, usize::MAX));
 }
 
 #[divan::bench(sample_count = 30)]
-fn worktree_with_untracked() -> usize {
-    worktree(true, usize::MAX)
+fn worktree_with_untracked(bencher: divan::Bencher) {
+    counted::local(bencher, || worktree(true, usize::MAX));
 }
 
 /// Every path of v6.1's tree, as opening a file outside the diff lists
@@ -392,7 +396,7 @@ fn list_paths(bencher: divan::Bencher) {
         .resolve(&["v6.0..v6.1"], false, false)
         .expect("resolves");
     let [_, new] = spec.snapshots(false).expect("a range has snapshots");
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         let repo = Repo::discover(root()).expect("opens");
         let mut n = 0_usize;
         repo.list_paths(new, &[], |_, _| {
@@ -438,17 +442,17 @@ fn extract_definitions(bencher: divan::Bencher, name: &str) {
         .expect("the query compiles")
         .expect("a tags query")
         .expect("under the size cap and the parse budget");
-    bencher.bench_local(|| highlight::definitions(c, &text));
+    counted::local(bencher, || highlight::definitions(c, &text));
 }
 
 /// The outline of kernel/sched/fair.c over the range: both sides parsed,
 /// their definitions found and told apart.
-#[divan::bench]
+#[divan::bench(sample_count = 30)]
 fn file_outline(bencher: divan::Bencher) {
     let grammars = Registry::builtin();
     let outline = Outline::of(&FAIR_DIFF, &grammars).expect("the query compiles");
     assert!(!outline.items.is_empty(), "under the parse budget");
-    bencher.bench_local(|| Outline::of(&FAIR_DIFF, &grammars));
+    counted::local(bencher, || Outline::of(&FAIR_DIFF, &grammars));
 }
 
 /// The names that kernel/sched/fair.c's changes over the range use, given
@@ -458,7 +462,7 @@ fn file_mentions(bencher: divan::Bencher) {
     let grammars = Registry::builtin();
     let outline = Outline::of(&FAIR_DIFF, &grammars).expect("the query compiles");
     assert!(!outline.items.is_empty(), "under the parse budget");
-    bencher.bench_local(|| Mentions::of(&FAIR_DIFF, &outline, &grammars));
+    counted::local(bencher, || Mentions::of(&FAIR_DIFF, &outline, &grammars));
 }
 
 /// Each language's tags fixture but C's and Rust's, by its language. The
@@ -560,7 +564,7 @@ const LANGUAGES: [&str; 17] = [
 /// cap, with its throughput. The body leaves out the lines a file has only
 /// at its top (`package`, `import`, `<?php`), which parse as errors after
 /// it, and a parse recovering from errors would be measured instead.
-#[divan::bench(args = LANGUAGES)]
+#[divan::bench(args = LANGUAGES, sample_count = 30)]
 fn extract_definitions_of(bencher: divan::Bencher, language: &str) {
     const TOP: [&str; 4] = ["package ", "import ", "<?php", "use "];
     let fixture = FIXTURES
@@ -579,15 +583,17 @@ fn extract_definitions_of(bencher: divan::Bencher, language: &str) {
         .expect("the query compiles")
         .expect("a tags query")
         .expect("under the size cap and the parse budget");
-    bencher
-        .counter(divan::counter::BytesCount::new(text.len()))
-        .bench_local(|| highlight::definitions(lang, text.as_bytes()));
+    counted::local(
+        bencher.counter(divan::counter::BytesCount::new(text.len())),
+        || highlight::definitions(lang, text.as_bytes()),
+    );
 }
 
 /// A lookup from `mm/slab_common.c` at v6.1 once the index is built: a
 /// name defined in a few files, and one defined in thousands. The index is
-/// read from a symbol cache kept across runs in the temporary directory, so
-/// only the first run extracts definitions.
+/// read from a symbol cache kept across runs, in `DFFY_BENCH_SYMBOLS` or
+/// else the temporary directory, so only the first run extracts
+/// definitions.
 #[divan::bench(args = ["kmalloc_array", "pr_fmt"])]
 fn lookup_warm(bencher: divan::Bencher, name: &str) {
     use dffy_core::cache::Cache;
@@ -611,7 +617,11 @@ fn lookup_warm(bencher: divan::Bencher, name: &str) {
     };
     let nav =
         Navigator::new(&repo, &grammars, &Shared::new(), &diff, view::Side::New).expect("lists");
-    let cache = Cache::new(std::env::temp_dir().join("dffy-bench-symbols"), u64::MAX).symbols();
+    let dir = std::env::var_os("DFFY_BENCH_SYMBOLS").map_or_else(
+        || std::env::temp_dir().join("dffy-bench-symbols"),
+        PathBuf::from,
+    );
+    let cache = Cache::new(dir, u64::MAX).symbols();
     let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
     nav.build(&repo, &cache, threads, &AtomicBool::new(false), |_| {})
         .expect("the queries compile");
@@ -622,7 +632,7 @@ fn lookup_warm(bencher: divan::Bencher, name: &str) {
     let go = AtomicBool::new(false);
     nav.lookup(&repo, &cache, name, &origin, &go)
         .expect("looks up");
-    bencher.bench_local(|| nav.lookup(&repo, &cache, name, &origin, &go));
+    counted::local(bencher, || nav.lookup(&repo, &cache, name, &origin, &go));
 }
 
 /// Searching v6.1 for the uses of a name, asked from `mm/slab_common.c`,
@@ -684,5 +694,5 @@ fn references_kernel(bencher: divan::Bencher, case: &str) {
     };
     let (files, hits) = search();
     eprintln!("{case}: {files} files, {hits} lines listed");
-    bencher.bench_local(search);
+    counted::local(bencher, search);
 }

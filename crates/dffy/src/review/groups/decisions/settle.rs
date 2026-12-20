@@ -2,8 +2,9 @@
 //! is, whether it's as it was, and which went with it.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
-use dffy_core::annotation::Anchor;
+use dffy_core::annotation::{self, Anchor, Place};
 use dffy_core::bstr::{BStr, BString, ByteSlice as _};
 use dffy_core::diff::Text;
 use dffy_core::document::Side;
@@ -131,23 +132,25 @@ pub(super) fn other(raised: &Raised, settled: Option<&Settled>) -> Option<Decisi
 
 /// `raised`, its code as it was then.
 pub(super) fn as_raised((raised, unsaid): (&Raised, bool)) -> Decision {
-    let proof = raised.proof.iter().map(|pinned| {
-        let lines = pinned.start..pinned.start + pinned.anchor.lines.len();
-        proof(pinned, lines, pinned.anchor.clone())
-    });
     Decision {
         unsaid,
-        ..decision(raised, proof.collect(), raised.digest())
+        ..decision(
+            raised,
+            raised.proof.iter().map(was).collect(),
+            raised.digest(),
+        )
     }
 }
 
-fn proof(pinned: &Pinned, lines: std::ops::Range<usize>, code: Anchor) -> Proof {
+/// `pinned` as it was then.
+fn was(pinned: &Pinned) -> Proof {
     Proof {
         path: pinned.path.as_str().into(),
         side: pinned.side,
-        lines,
+        lines: pinned.start..pinned.start + pinned.anchor.lines.len(),
         note: pinned.note.clone(),
-        code,
+        code: pinned.anchor.clone(),
+        gone: false,
     }
 }
 
@@ -239,24 +242,43 @@ impl<'a> Code<'a> {
         let mut found = Vec::new();
         let mut of = Vec::new();
         for pinned in &raised.proof {
-            let Some((lines, code)) = self.place(pinned) else {
+            let Some(place) = self.place(raised, pinned) else {
                 continue;
             };
             there |= pinned.within.is_some();
             let path = pinned.path.as_bytes().as_bstr();
-            of.push((path, pinned.side, code.lines.clone()));
-            found.push(proof(pinned, lines, code));
+            let proof = match place {
+                At::Lines(lines, code) => Proof {
+                    lines,
+                    code,
+                    ..was(pinned)
+                },
+                At::Gone(_) => Proof {
+                    gone: true,
+                    ..was(pinned)
+                },
+            };
+            let says = if proof.gone {
+                Vec::new()
+            } else {
+                proof.code.lines.clone()
+            };
+            of.push((path, pinned.side, says));
+            found.push(proof);
         }
         there.then(|| decision(raised, found, digest(of.into_iter())))
     }
 
-    /// `raised` with its lines where they are now, but for those that are
-    /// gone.
+    /// `raised` with its lines where they are now, or likely were, but for
+    /// those of what doesn't change any more.
     pub(super) fn moved(&mut self, raised: &Raised) -> Raised {
         let proof = raised.proof.iter().filter_map(|pinned| {
-            let (lines, _) = self.place(pinned)?;
+            let start = match self.place(raised, pinned)? {
+                At::Lines(lines, _) => lines.start,
+                At::Gone(likely) => likely,
+            };
             Some(Pinned {
-                start: lines.start,
+                start,
                 ..pinned.clone()
             })
         });
@@ -266,9 +288,9 @@ impl<'a> Code<'a> {
         }
     }
 
-    /// Where the lines of `pinned` are now, and what they say: what has
-    /// taken their place, if they changed.
-    fn place(&mut self, pinned: &Pinned) -> Option<(std::ops::Range<usize>, Anchor)> {
+    /// Where the lines of `pinned`, of `raised`'s proof, are now; `None` when
+    /// what they're in doesn't change any more.
+    fn place(&mut self, raised: &Raised, pinned: &Pinned) -> Option<At> {
         // Of its definition, the line it started on and what it changes now.
         let mut home = None;
         if let Some(within) = &pinned.within {
@@ -276,21 +298,36 @@ impl<'a> Code<'a> {
             let definition = within.definition.as_ref();
             home = definition.map(|(id, was)| (*was, changes.get(id.as_str()).copied()));
         }
-        let text = self.text(pinned.path.as_bytes().as_bstr(), pinned.side)?;
-        let lines = match (pinned.anchor.place(text, pinned.start), home) {
-            (Some(lines), _) => lines,
+        let text = self.text(pinned.path.as_bytes().as_bstr(), pinned.side);
+        let text = text.filter(|text| !text.is_empty())?;
+        // A finding's comes from the comments file, which others write too.
+        let place = match raised.kind.found() {
+            Some(_) => pinned.anchor.place(text, pinned.start),
+            None => pinned.anchor.place_own(text, pinned.start),
+        };
+        let lines = match (place, home) {
+            (Place::Same(lines), _) => lines,
             // Its definition doesn't change any more, or isn't there.
-            (None, Some((_, None))) => return None,
-            (None, home) => {
-                let start = match home {
-                    Some((was, Some(Some(now)))) => (pinned.start + now).saturating_sub(was),
-                    _ => pinned.start,
-                };
-                let start = start.min(text.len().checked_sub(1)?);
-                start..(start + pinned.anchor.lines.len()).min(text.len())
+            (_, Some((_, None))) => return None,
+            (Place::Changed(lines, annotation::Since::Edited), _) => lines,
+            (Place::Changed(lines, annotation::Since::Removed), _) => {
+                return Some(At::Gone(lines.start));
             }
+            (Place::Lost, Some((was, Some(Some(now))))) => {
+                return Some(At::Gone((pinned.start + now).saturating_sub(was)));
+            }
+            (Place::Lost, _) => return Some(At::Gone(pinned.start)),
         };
         let said = Anchor::new(text, lines.clone());
-        Some((lines, said))
+        Some(At::Lines(lines, said))
     }
+}
+
+/// Where some lines of a file are, as it is now.
+enum At {
+    /// There, or others in their place, and what they say.
+    Lines(Range<usize>, Anchor),
+    /// Nowhere: they were removed, or can't be found. With where they'd
+    /// start if they were there.
+    Gone(usize),
 }

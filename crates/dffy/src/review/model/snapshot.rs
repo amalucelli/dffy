@@ -32,7 +32,8 @@ pub(crate) struct Snapshot {
 pub(crate) struct Hung<'a> {
     /// Its first comment, then its replies in the order they were added.
     pub thread: Vec<&'a Comment>,
-    /// [`At::File`], [`At::Line`] on the side shown, or [`At::Lost`].
+    /// [`At::File`], [`At::Line`] or [`At::Changed`] on the side shown, or
+    /// [`At::Lost`].
     pub at: At,
 }
 
@@ -125,14 +126,7 @@ impl Snapshot {
         roots
             .into_iter()
             .map(|root| {
-                let at = match placed.get(&root.id) {
-                    None => At::File,
-                    Some(Placement::Placed { side, lines, .. }) => At::Line {
-                        side: *side,
-                        lines: lines.clone(),
-                    },
-                    Some(Placement::Lost { .. }) => At::Lost,
-                };
+                let at = placed.get(&root.id).map_or(At::File, At::of);
                 let replies = self.replies.get(&root.id).into_iter().flatten();
                 Hung {
                     thread: std::iter::once(root)

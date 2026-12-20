@@ -248,7 +248,7 @@ Roles are theme names without `syntax-` ([themes.md](themes.md)): `keyword`, `st
 With `--show-comments`, each file has `annotations` before `hunks`: its review threads ([comments.md](comments.md)), placed on this diff by their anchors as the viewer places them.
 
 ```json
-{"id":"9f3c2a71b04e5d18","source":"comments","side":"new","start":13,"end":15,"lost":false,"thread":[{"id":"9f3c2a71b04e5d18","path":"src/lib.rs","side":"new",…,"text":"This can overflow.",…},{"id":"1b7e94c0d25a6f03","path":"src/lib.rs","text":"Fixed, thanks.",…,"in_reply_to":"9f3c2a71b04e5d18"}]}
+{"id":"9f3c2a71b04e5d18","source":"comments","side":"new","start":13,"end":15,"lost":false,"changed":null,"thread":[{"id":"9f3c2a71b04e5d18","path":"src/lib.rs","side":"new",…,"text":"This can overflow.",…},{"id":"1b7e94c0d25a6f03","path":"src/lib.rs","text":"Fixed, thanks.",…,"in_reply_to":"9f3c2a71b04e5d18"}]}
 ```
 
 | Field | Meaning |
@@ -256,8 +256,9 @@ With `--show-comments`, each file has `annotations` before `hunks`: its review t
 | `id` | The thread's first comment's `id`. |
 | `source` | `comments`, the only one so far. Skip unknown sources. |
 | `side` | `old` or `new` in this diff. With `-R`, opposite the side it was written on. |
-| `start`, `end` | Its lines on `side` now, following the code. `null` when lost. |
+| `start`, `end` | Its lines on `side` now, following the code, or with `changed` what's in their place. `null` when lost. |
 | `lost` | Its lines weren't found, or were found more than once. `side` is then as written. |
+| `changed` | `null`, unless the lines at `start` to `end` aren't the ones it was written on. `edited`: these are what became of them, and the thread may not hold for them. `removed`: nothing is, and this is the line next to where they were. |
 | `thread` | Its comments as the comments file holds them ([comments.md](comments.md#the-file-version-1)), unknown fields included, first then replies in order. Their own `start` and `end` are as written. |
 
 Threads come from `--comments <file>`, from the viewer's review session with `--session`, or else from the repository's comments file. Only threads on the current branch or on no branch are included ([comments.md](comments.md#branches)), ordered by the first line they were written on.

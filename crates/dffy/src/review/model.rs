@@ -23,7 +23,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use dffy_core::annotation::{Annotated, Annotation, AnnotationSet, Placement};
+use dffy_core::annotation::{Annotated, Annotation, AnnotationSet, Placement, Since};
 use dffy_core::bstr::BString;
 use dffy_core::document::{self, File, Side};
 use dffy_core::git::{FileDiff, Status};
@@ -31,7 +31,7 @@ use dffy_core::highlight::Scopes;
 use dffy_core::view::{Spans, Syntax};
 
 use self::reload::{Stamp, Stat};
-use self::snippet::{paint_lost, snippet};
+use self::snippet::{paint_gone, snippet};
 use self::text::{epoch, summary};
 use crate::review::{self, Comment, Review};
 
@@ -160,6 +160,14 @@ pub(crate) enum At {
     /// Under the row showing the last of `lines` (0-based) of `side`, in
     /// the line diff (a rendered view maps its rows to them).
     Line { side: Side, lines: Range<usize> },
+    /// Its lines changed since it was written: under the last of `lines`,
+    /// what's in their place, or where they were removed the line next to
+    /// them, which it isn't about.
+    Changed {
+        side: Side,
+        lines: Range<usize>,
+        since: Since,
+    },
     /// Its lines weren't found: under the file's last row.
     Lost,
     /// A general comment, on the review rather than a file: on the review's
@@ -168,6 +176,40 @@ pub(crate) enum At {
         kind: Option<String>,
         label: Option<String>,
     },
+}
+
+impl At {
+    /// Where the core placed a thread's lines.
+    pub(super) fn of(placement: &Placement) -> Self {
+        match placement {
+            Placement::Placed { side, lines, .. } => Self::Line {
+                side: *side,
+                lines: lines.clone(),
+            },
+            Placement::Changed {
+                side, lines, since, ..
+            } => Self::Changed {
+                side: *side,
+                lines: lines.clone(),
+                since: *since,
+            },
+            Placement::Lost { .. } => Self::Lost,
+        }
+    }
+
+    /// The lines it's under the last of, whether they're the ones it was
+    /// written on or not.
+    pub(crate) fn under(&self) -> Option<(Side, &Range<usize>)> {
+        match self {
+            Self::Line { side, lines } | Self::Changed { side, lines, .. } => Some((*side, lines)),
+            Self::File | Self::Lost | Self::Conversation { .. } => None,
+        }
+    }
+
+    /// Whether the lines it was written on aren't there as they were.
+    pub(crate) fn is_gone(&self) -> bool {
+        matches!(self, Self::Changed { .. } | Self::Lost)
+    }
 }
 
 /// A comment as its thread shows it.
@@ -227,7 +269,8 @@ pub(crate) struct Thread {
     pub comments: Vec<ThreadComment>,
     /// The commented lines' text, which a suggestion replaces.
     pub lines: Vec<String>,
-    /// For a thread whose lines weren't found, the code it was written on.
+    /// For a thread whose lines changed since or weren't found, the code it
+    /// was written on.
     pub snippet: Option<Snippet>,
     /// A draft of the local review's file, shown on a review session's
     /// diff.
@@ -253,20 +296,21 @@ impl Thread {
     }
 
     /// Whether applying takes back its last suggestion, applied already,
-    /// its lines where the thread is; lost, as after a discard, it applies
-    /// again.
+    /// its lines where the thread is; when they aren't, as after a discard,
+    /// it applies again.
     pub(crate) fn reverts(&self) -> bool {
-        self.at != At::Lost && self.suggestion().is_some_and(|n| n.applied)
+        !self.at.is_gone() && self.suggestion().is_some_and(|n| n.applied)
     }
 }
 
 /// The code a thread was written on, drawn at the top of its box when its
-/// lines weren't found: the commented lines between their context, with
-/// their numbers in the file as it was then.
+/// lines aren't there as they were, with their numbers in the file as it was
+/// then: those of one that's lost between their context, which the diff has
+/// around one whose lines changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Snippet {
-    /// What the heading says instead of `lines not found`: `line 145 not
-    /// found`, `old lines 140–141 not found`.
+    /// What became of the lines: `line 145 not found`, `old lines 140–141
+    /// changed since then`, `line 7 removed since then`.
     pub heading: String,
     pub rows: Vec<CodeRow>,
 }
@@ -289,22 +333,23 @@ pub(crate) struct Landed {
     /// The annotation set's generation they were placed at.
     pub generation: u64,
     pub placements: Vec<Placement>,
-    /// The syntax runs of each lost annotation's code, by its id, for its
-    /// thread's snippet; `None` while some are lost and their code isn't
-    /// parsed.
+    /// The syntax runs of the code of each annotation whose lines aren't
+    /// there as they were, by its id, for its thread's snippet; `None` while
+    /// there are some and their code isn't parsed.
     pub painted: Option<HashMap<String, Spans>>,
 }
 
 /// Places `annotated` on `diff`, a line diff, and with `paint` parses the
-/// code of those lost in their file's language. That takes milliseconds
-/// per lost annotation, so the diff of a file on screen is placed without
-/// it and a placement of its own paints after (see [`Comments::pending`]).
+/// code of those whose lines changed or are lost in their file's language.
+/// That takes milliseconds for each, so the diff of a file on screen is
+/// placed without it and a placement of its own paints after (see
+/// [`Comments::pending`]).
 pub(crate) fn land(annotated: &Annotated, diff: &FileDiff, paint: bool) -> Landed {
     let placements = dffy_core::annotation::place(&annotated.annotations, diff);
-    let lost = (placements.iter()).any(|p| matches!(p, Placement::Lost { .. }));
-    let painted = match (lost, paint) {
+    let gone = (placements.iter()).any(|p| At::of(p).is_gone());
+    let painted = match (gone, paint) {
         (false, _) => Some(HashMap::new()),
-        (true, true) => Some(paint_lost(&annotated.annotations, &placements)),
+        (true, true) => Some(paint_gone(&annotated.annotations, &placements)),
         (true, false) => None,
     };
     Landed {
@@ -325,8 +370,8 @@ pub(super) struct Placed {
     pub(super) threads: Arc<[Thread]>,
     /// Local drafts not placed yet: out of view.
     hidden: Vec<String>,
-    /// Local drafts whose lines weren't found: shown, but not posted, as the
-    /// review's diff has no lines to put them on.
+    /// Local drafts whose lines changed or weren't found: shown, but not
+    /// posted, as the review's diff doesn't have the lines they're about.
     lost_local: Vec<String>,
 }
 
@@ -478,9 +523,9 @@ impl Comments {
             && (self.placed_thread(c)).is_none_or(|(root, p)| p.hidden.contains(root))
     }
 
-    /// Whether `c` is a local draft whose lines weren't found: in view, but
-    /// posting leaves it in the local file, as the review's diff has no
-    /// lines to put it on.
+    /// Whether `c` is a local draft whose lines changed or weren't found: in
+    /// view, but posting leaves it in the local file, as the review's diff
+    /// doesn't have the lines it's about.
     pub(super) fn lost_local(&self, c: &Comment) -> bool {
         !self.from_local.is_empty()
             && self.from_local.contains(&c.id)
@@ -864,7 +909,7 @@ impl Comments {
             .collect();
         // No placement job can paint a file without a diff later.
         let painted = Some(if self.highlight {
-            paint_lost(&annotated.annotations, &placements)
+            paint_gone(&annotated.annotations, &placements)
         } else {
             HashMap::new()
         });
@@ -897,17 +942,12 @@ impl Comments {
                 let local = self.from_local.contains(&comment.id);
                 let at = match (comment.range(), found.get(comment.id.as_str())) {
                     (None, _) => At::File,
-                    (Some(_), Some(Placement::Placed { side, lines, .. })) => At::Line {
-                        side: *side,
-                        lines: lines.clone(),
-                    },
-                    // A branch draft's lines too: changed since, as when a
-                    // fix rewrites the code the thread was on.
-                    (Some(_), Some(Placement::Lost { .. })) => {
-                        if local {
+                    (Some(_), Some(placement)) => {
+                        let at = At::of(placement);
+                        if local && at.is_gone() {
                             lost_local.push(comment.id.clone());
                         }
-                        At::Lost
+                        at
                     }
                     (Some(_), None) if !local => continue,
                     (Some(_), _) => {
@@ -932,7 +972,8 @@ impl Comments {
     }
 
     /// The thread whose first comment is `root`, shown `at`. `painted`
-    /// colors the code of one whose lines weren't found (see [`land`]).
+    /// colors the code of one whose lines aren't there as they were (see
+    /// [`land`]).
     pub(super) fn thread_of(&self, root: &Comment, at: At, painted: Option<&Spans>) -> Thread {
         self.thread_from(root, self.thread(&root.id), at, painted)
     }
@@ -946,7 +987,7 @@ impl Comments {
         painted: Option<&Spans>,
     ) -> Thread {
         let local = self.from_local.contains(&root.id);
-        let lost = local && at == At::Lost;
+        let lost = local && at.is_gone();
         Thread {
             root: root.id.clone(),
             look: self.look(root),
@@ -974,7 +1015,7 @@ impl Comments {
                 .as_ref()
                 .map(|a| a.lines.clone())
                 .unwrap_or_default(),
-            snippet: (at == At::Lost).then(|| snippet(root, painted)).flatten(),
+            snippet: snippet(root, &at, painted),
             local,
             branch: None,
             at,
@@ -1395,12 +1436,12 @@ mod tests {
         assert_eq!(painted_count(), before);
     }
 
-    /// A branch draft whose lines the code changed since shows as lost,
-    /// under its file's last row as a review's own thread does, and counts:
-    /// the record of a range picked across both sides, with a reply, as the
-    /// viewer and MCP wrote them.
+    /// A branch draft whose lines a fix rewrote shows on what took their
+    /// place, with the code it was written on, and counts, but isn't posted
+    /// there: the record of a range picked across both sides, with a reply,
+    /// as the viewer and MCP wrote them.
     #[test]
-    fn a_branch_draft_whose_lines_changed_shows_lost_and_counts() {
+    fn a_branch_draft_whose_lines_changed_shows_there_and_stays() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (path, local) = (dir.path().join("7.json"), dir.path().join("local.json"));
         let branch = "amalucelli/eng-8180-lookup-for-groups-for-google-calendar";
@@ -1434,7 +1475,20 @@ mod tests {
         );
         let threads = comments.threads(file.as_bytes()).expect("placed");
         let shown: Vec<_> = threads.iter().map(|t| (t.root.as_str(), &t.at)).collect();
-        assert_eq!(shown, [("4d9ab2cd9bd04fab", &At::Lost)]);
+        let at = At::Changed {
+            side: Side::New,
+            lines: 222..223,
+            since: Since::Edited,
+        };
+        assert_eq!(shown, [("4d9ab2cd9bd04fab", &at)]);
+        let snippet = threads[0].snippet.as_ref().expect("its code");
+        assert_eq!(snippet.heading, "lines 225–229 changed since then");
+        assert_eq!(snippet.rows.len(), 5, "without the context the diff has");
+        let posting = threads[0].comments[0].posting.as_ref();
+        assert_eq!(
+            posting.map(|p| p.words.as_str()),
+            Some("stays on the branch: its lines aren't here")
+        );
         assert_eq!(threads[0].comments.len(), 2, "with its reply");
         assert_eq!(comments.counts().0, 1, "counted");
         let tally = comments.tally(file.as_bytes()).map(|(n, _)| n);

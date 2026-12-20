@@ -1,8 +1,9 @@
 //! Annotations: ranges of a file's lines that something outside the diff
 //! holds on to, each with the text it was made on, and where they land on a
 //! version of the file. An annotation records its lines as they were; when
-//! the file changed since, its anchor text finds them again, or tells they
-//! are gone. What an annotation says and how it's drawn is the host's: here
+//! the file changed since, its anchor text finds them again, or what's in
+//! their place, which it isn't known to hold for, or tells they're gone.
+//! What an annotation says and how it's drawn is the host's: here
 //! it's an id and the lines it's on. A suggestion made on anchored lines is
 //! applied to the working tree through the same placement.
 //!
@@ -64,15 +65,158 @@ impl Anchor {
     }
 
     /// Where the anchored lines are in `text`, recorded as starting at line
-    /// `at`: there when they still match, else wherever the lines and their
-    /// context appear exactly once within 1000 lines of it. `None` when
-    /// they're gone, found more than once, or there are none to find.
+    /// `at`, or what's in their place now. All of it is looked for within
+    /// 1000 lines of `at` and compared whole, and what's found twice isn't
+    /// found:
+    ///
+    /// 1. Where they are by [`Anchor::exact`].
+    /// 2. Between the lines of context, when those of both sides are still
+    ///    there in order with few enough lines between. That's where the
+    ///    lines were, whatever equals them elsewhere.
+    /// 3. Beside the context of one side, which is nowhere else. Else on
+    ///    their own, when they have a letter or a digit and neither side's
+    ///    context is left anywhere to say that they were there.
+    ///
+    /// Context counts in 2 and 3 only when it has two different words: a
+    /// blank line and an `end` or a brace are beside many lines. Without
+    /// context above, lines recorded as the file's first are between its
+    /// start and what's below. Its end never stands for context below: an
+    /// anchor that another program wrote may just have left that out (see
+    /// [`Anchor::place_own`]).
     #[must_use]
-    pub fn place(&self, text: &Text, at: usize) -> Option<Range<usize>> {
+    pub fn place(&self, text: &Text, at: usize) -> Place {
+        self.place_by(text, at, false)
+    }
+
+    /// [`Anchor::place`] of an anchor that [`Anchor::new`] is known to have
+    /// made: without context below, its lines were the file's last, so
+    /// they're between what's above and the file's end.
+    #[must_use]
+    pub fn place_own(&self, text: &Text, at: usize) -> Place {
+        self.place_by(text, at, self.after.is_empty())
+    }
+
+    /// [`Anchor::place`], of lines that were the file's `last` or not known
+    /// to be.
+    fn place_by(&self, text: &Text, at: usize, last: bool) -> Place {
+        match self.find(text, at) {
+            Ok(lines) => Place::Same(lines),
+            Err(Missing::Repeated) => Place::Lost,
+            Err(Missing::Gone) if self.lines.is_empty() || text.is_empty() => Place::Lost,
+            Err(Missing::Gone) => self.follow(text, at, last),
+        }
+    }
+
+    /// Where the anchored lines are in `text` by the rule for a caller that
+    /// writes there: at `at`, where they're recorded as starting, when they
+    /// still match, else wherever the lines and all their context appear
+    /// exactly once within 1000 lines of it.
+    #[must_use]
+    pub fn exact(&self, text: &Text, at: usize) -> Option<Range<usize>> {
         self.find(text, at).ok()
     }
 
-    /// [`Anchor::place`], with why nothing was found.
+    /// [`Anchor::place_by`] for lines that aren't where [`Anchor::exact`]
+    /// looks.
+    fn follow(&self, text: &Text, at: usize, last: bool) -> Place {
+        let len = self.lines.len();
+        let most = most_between(len);
+        let far = at.saturating_add(NEARBY);
+        let near = at.saturating_sub(NEARBY)..text.len().min(far.saturating_add(len + most)) + 1;
+        let whole = |side: &[String]| -> Vec<usize> {
+            if side.is_empty() {
+                return Vec::new();
+            }
+            (near.clone())
+                .filter(|&first| matches_at(text, first, side))
+                .collect()
+        };
+        let (above, below) = (whole(&self.before), whole(&self.after));
+
+        let end = [text.len()];
+        let ends = if last { &end[..] } else { &below };
+        if let Some(between) = self.between((at, most), &above, ends) {
+            let mut there = (between.clone()).filter(|&first| {
+                first + len <= between.end && matches_at(text, first, &self.lines)
+            });
+            let beside = |first| first == between.start || first + len == between.end;
+            return match (there.next(), there.next()) {
+                (Some(first), None) if beside(first) || has_word(&self.lines) => {
+                    Place::Same(first..first + len)
+                }
+                _ if between.is_empty() => {
+                    let next = between.start.saturating_sub(1);
+                    Place::Changed(next..next + 1, Since::Removed)
+                }
+                _ => Place::Changed(between, Since::Edited),
+            };
+        }
+
+        let all: Vec<usize> = (near.start..=far.min(text.len()))
+            .filter(|&first| matches_at(text, first, &self.lines))
+            .collect();
+        let under = |side: &[usize], first: usize| {
+            let start = first.checked_sub(self.before.len());
+            start.is_some_and(|start| side.binary_search(&start).is_ok())
+        };
+        let over = |side: &[usize], first: usize| side.binary_search(&(first + len)).is_ok();
+        let mut beside =
+            (all.iter().copied()).filter(|&first| under(&above, first) || over(&below, first));
+        let beside = (beside.next(), beside.next());
+
+        // The places of a side that can tell one from others.
+        let telling = |side: Vec<usize>, context: &[String]| {
+            let tells = tells(&[context]);
+            if tells { side } else { Vec::new() }
+        };
+        let above = telling(above, &self.before);
+        let below = telling(below, &self.after);
+        let sure = |first: usize| {
+            (above.len() == 1 && under(&above, first)) || (below.len() == 1 && over(&below, first))
+        };
+        match (beside, &all[..]) {
+            ((Some(first), None), _) if sure(first) => Place::Same(first..first + len),
+            (_, &[first]) if above.is_empty() && below.is_empty() && has_word(&self.lines) => {
+                Place::Same(first..first + len)
+            }
+            _ => Place::Lost,
+        }
+    }
+
+    /// The lines between the context of both sides, which is whole from each
+    /// of the lines `above` and `below` on, when that's so in one place
+    /// only. Where the sides share a line, as the blank ones around a
+    /// function taken out do, nothing is between them.
+    fn between(
+        &self,
+        (at, most): (usize, usize),
+        above: &[usize],
+        below: &[usize],
+    ) -> Option<Range<usize>> {
+        let top = self.before.is_empty() && at == 0;
+        // Both ends of the file are nowhere else.
+        let all = top && self.after.is_empty();
+        if !all && !tells(&[&self.before, &self.after]) {
+            return None;
+        }
+        let starts = if top { &[0][..] } else { above };
+        let mut found = None;
+        for &first in starts {
+            let end = first + self.before.len();
+            if end > at.saturating_add(NEARBY) {
+                break;
+            }
+            let from = below.partition_point(|&side| side < first + usize::from(!top));
+            for &side in below[from..].iter().take_while(|&&side| side <= end + most) {
+                if found.replace(end..side.max(end)).is_some() {
+                    return None;
+                }
+            }
+        }
+        found
+    }
+
+    /// Where the lines and all their context are, or why they aren't found.
     fn find(&self, text: &Text, at: usize) -> Result<Range<usize>, Missing> {
         let len = self.lines.len();
         if len == 0 {
@@ -105,6 +249,66 @@ enum Missing {
     Gone,
     /// Found more than once away from where they were recorded.
     Repeated,
+}
+
+/// The most lines taken for what `len` lines became: a fix may double them,
+/// and turns a single one into a small block, as a check with what to do
+/// when it fails. With more between, most of it would be other code.
+fn most_between(len: usize) -> usize {
+    2 * len + 8
+}
+
+/// Whether any of `lines` has a letter or a digit.
+fn has_word(lines: &[String]) -> bool {
+    words(lines).next().is_some()
+}
+
+/// Whether these lines of context have two different words, and so can tell
+/// one place in a file from others.
+fn tells(context: &[&[String]]) -> bool {
+    let mut words = context.iter().flat_map(|side| words(side));
+    (words.next()).is_some_and(|first| words.any(|word| word != first))
+}
+
+fn words(lines: &[String]) -> impl Iterator<Item = &str> {
+    let all = lines
+        .iter()
+        .flat_map(|line| line.split(|c: char| !c.is_alphanumeric()));
+    all.filter(|word| !word.is_empty())
+}
+
+/// Where [`Anchor::place`] finds an anchor's lines in a text. A caller that
+/// needs them as they were takes [`Place::same`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// These are the anchored lines.
+    Same(Range<usize>),
+    /// The anchored lines changed, and these are there in their place:
+    /// non-empty, also where they were removed.
+    Changed(Range<usize>, Since),
+    /// They aren't there, or can't be told from others.
+    Lost,
+}
+
+impl Place {
+    /// The lines, when they're the anchored ones.
+    #[must_use]
+    pub fn same(self) -> Option<Range<usize>> {
+        match self {
+            Self::Same(lines) => Some(lines),
+            Self::Changed(..) | Self::Lost => None,
+        }
+    }
+}
+
+/// What became of an annotation's lines since it was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since {
+    /// Others are between the lines that were around them.
+    Edited,
+    /// Nothing is: the annotation is on the line that was next to them, the
+    /// one above if there's one, which it isn't about.
+    Removed,
 }
 
 /// Why no suggestion can apply to `shown`'s file, from what the diff
@@ -146,8 +350,8 @@ pub struct Applied {
 /// when they no longer match.
 ///
 /// `at` is the first anchored line as recorded on `shown`'s new side. The
-/// file is read now and the lines placed on it as [`Anchor::place`] does:
-/// at `at` when they still match, else where they and their context appear
+/// file is read now and the lines found in it as [`Anchor::exact`] does: at
+/// `at` when they still match, else where they and their context appear
 /// once nearby. `replacement` holds lines without their endings; none
 /// removes the anchored lines.
 ///
@@ -242,7 +446,7 @@ pub struct Annotation {
 /// Where an annotation landed on a version of its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
-    /// Its lines are found.
+    /// Its lines are found, as they were when it was made.
     Placed {
         /// The annotation's.
         id: String,
@@ -250,6 +454,18 @@ pub enum Placement {
         side: Side,
         /// Where its lines are now; non-empty.
         lines: Range<usize>,
+    },
+    /// Its lines changed since it was made: it shows where they were, and
+    /// isn't known to hold for what's there now.
+    Changed {
+        /// The annotation's.
+        id: String,
+        /// Its side.
+        side: Side,
+        /// What's in their place, as [`Place::Changed`] has it; non-empty.
+        lines: Range<usize>,
+        /// What became of them.
+        since: Since,
     },
     /// Its lines aren't in this version, or can't be told apart.
     Lost {
@@ -263,7 +479,7 @@ impl Placement {
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
-            Self::Placed { id, .. } | Self::Lost { id } => id,
+            Self::Placed { id, .. } | Self::Changed { id, .. } | Self::Lost { id } => id,
         }
     }
 }
@@ -280,16 +496,19 @@ pub fn place(annotations: &[Annotation], diff: &FileDiff) -> Vec<Placement> {
             };
             let found = match &a.anchor {
                 Some(anchor) => anchor.place(text, a.lines.start),
-                None => (a.lines.end <= text.len()).then(|| a.lines.clone()),
+                None if a.lines.end <= text.len() => Place::Same(a.lines.clone()),
+                None => Place::Lost,
             };
-            let id = a.id.clone();
+            let (id, side) = (a.id.clone(), a.side);
             match found {
-                Some(lines) => Placement::Placed {
+                Place::Same(lines) => Placement::Placed { id, side, lines },
+                Place::Changed(lines, since) => Placement::Changed {
                     id,
-                    side: a.side,
+                    side,
                     lines,
+                    since,
                 },
-                None => Placement::Lost { id },
+                Place::Lost => Placement::Lost { id },
             }
         })
         .collect()

@@ -1,13 +1,13 @@
-//! What a thread whose lines weren't found shows of them: the code it was
-//! written on, parsed in its file's language as its comments are placed
-//! off the main thread ([`super::land`]), never while drawing.
+//! What a thread whose lines changed or weren't found shows of them: the code
+//! it was written on, parsed in its file's language as its comments are
+//! placed off the main thread ([`super::land`]), never while drawing.
 
 #[cfg(test)]
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use dffy_core::annotation::{Anchor, Annotation, Placement};
+use dffy_core::annotation::{Anchor, Annotation, Placement, Since};
 use dffy_core::diff::Text;
 use dffy_core::document::Side;
 use dffy_core::highlight;
@@ -15,22 +15,25 @@ use dffy_core::view::{Run, Spans, Syntax};
 
 #[cfg(test)]
 use super::annotation;
-use super::{CodeRow, Snippet};
+use super::{At, CodeRow, Snippet};
 use crate::review::{self, Comment, LineNumbers};
 
-/// The syntax runs of each lost annotation's anchored code (see [`super::land`]).
-pub(super) fn paint_lost(
+/// What's said above the code of a thread whose lines changed: right under
+/// the code as it is now, it would pass for that.
+pub(crate) const WRITTEN_ON: &str = "it was written on:";
+
+/// The syntax runs of the anchored code of each annotation whose lines
+/// aren't there as they were (see [`super::land`]).
+pub(super) fn paint_gone(
     annotations: &[Annotation],
     placements: &[Placement],
 ) -> HashMap<String, Spans> {
-    let lost: HashSet<&str> = (placements.iter())
-        .filter_map(|p| match p {
-            Placement::Lost { id } => Some(id.as_str()),
-            Placement::Placed { .. } => None,
-        })
+    let gone: HashSet<&str> = (placements.iter())
+        .filter(|p| At::of(p).is_gone())
+        .map(Placement::id)
         .collect();
     (annotations.iter())
-        .filter(|a| lost.contains(a.id.as_str()))
+        .filter(|a| gone.contains(a.id.as_str()))
         .filter_map(|a| {
             let anchor = a.anchor.as_ref()?;
             let path = match (a.side, &a.old_path) {
@@ -51,29 +54,32 @@ fn anchor_lines(anchor: &Anchor) -> Vec<&str> {
         .collect()
 }
 
-/// What a thread whose lines weren't found shows of them, from its first
-/// comment; `None` for a comment on the whole file. `painted`, the syntax
-/// runs of its anchor's lines with their context (see [`super::land`]),
-/// colors them.
+/// What a thread shown `at` shows of the lines it was written on, from its
+/// first comment, when they aren't there as they were; `None` for any other.
+/// `painted`, the syntax runs of its anchor's lines with their context (see
+/// [`super::land`]), colors them.
 ///
 /// A line's sign is its side's (`+` new, `-` old) unless the comment says
 /// it was unchanged: dffy numbers such a line on both sides. Hosts number
 /// one side only, so their threads always show the side's sign, and lines
 /// between a range's first and last take it unless both ends were
 /// unchanged.
-pub(crate) fn snippet(comment: &Comment, painted: Option<&Spans>) -> Option<Snippet> {
+pub(crate) fn snippet(comment: &Comment, at: &At, painted: Option<&Spans>) -> Option<Snippet> {
+    let became = match at {
+        At::Lost => "not found",
+        At::Changed { since, .. } => match since {
+            Since::Edited => "changed since then",
+            Since::Removed => "removed since then",
+        },
+        At::File | At::Line { .. } | At::Conversation { .. } => return None,
+    };
     let (side, range) = comment.range()?;
-    let (first, last) = (range.start + 1, range.end);
     let old = if side == review::Side::Old {
         "old "
     } else {
         ""
     };
-    let heading = if first == last {
-        format!("{old}line {first} not found")
-    } else {
-        format!("{old}lines {first}–{last} not found")
-    };
+    let heading = format!("{old}{} {became}", numbered(&range));
     let Some(anchor) = &comment.anchor else {
         return Some(Snippet {
             heading,
@@ -113,17 +119,27 @@ pub(crate) fn snippet(comment: &Comment, painted: Option<&Spans>) -> Option<Snip
                 pieces: pieces(text, painted.map(|s| s.line(i))),
             }
         })
+        .filter(|row| !row.context || *at == At::Lost)
         .collect();
     Some(Snippet { heading, rows })
 }
 
-/// [`snippet`] with its code parsed here, as [`land`] parses it.
+/// `line 7`, `lines 7–9`, of 0-based `lines`.
+pub(crate) fn numbered(lines: &Range<usize>) -> String {
+    match (lines.start + 1, lines.end) {
+        (first, last) if first == last => format!("line {first}"),
+        (first, last) => format!("lines {first}–{last}"),
+    }
+}
+
+/// [`snippet`] of a lost thread with its code parsed here, as
+/// [`super::land`] parses it.
 #[cfg(test)]
 pub(crate) fn painted_snippet(comment: &Comment) -> Option<Snippet> {
     let a = annotation(comment)?;
     let lost = [Placement::Lost { id: a.id.clone() }];
-    let painted = paint_lost(std::slice::from_ref(&a), &lost);
-    snippet(comment, painted.get(&a.id))
+    let painted = paint_gone(std::slice::from_ref(&a), &lost);
+    snippet(comment, &At::Lost, painted.get(&a.id))
 }
 
 #[cfg(test)]

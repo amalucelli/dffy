@@ -464,7 +464,7 @@ impl SortJob {
             let (repo, path) = (repo?, BStr::new(&name.path));
             let side = repo.side_at(self.side?, path).ok()??;
             let text = Text::new(repo.load(path, &side).ok()?);
-            Some(anchor.place(&text, lines.start)?.start)
+            Some(anchor.place(&text, lines.start).same()?.start)
         });
         Ok(Placing::new(Arc::clone(&self.files), sorted))
     }

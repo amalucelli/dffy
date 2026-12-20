@@ -240,15 +240,27 @@ Every run saves its tables in `target/perf/runs/<time>/`. The tasks never change
 
 ### Checking a change for regressions
 
-`task perf` builds the checkout, uncommitted changes included, and a baseline commit, `HEAD~1` unless you pass `--rev`. It fails when the checkout does more work, allocates more, is slower or uses more memory.
+`task perf` measures the checkout, uncommitted changes included, against a baseline commit, `HEAD~1` unless you pass `--rev`. It fails when the checkout does more work, allocates more, is slower or uses more memory.
 
 ```sh
-task perf -- --rev main --only frame,print   # against main, only those groups
-task perf:quick                              # instruction and allocation counts only (Linux), on every change
-task perf:full                               # every group, with fresh layout bands, before a release
+task perf:quick -- --rev main                # instruction and allocation counts (Linux), on every change
+task perf -- --rev main --only frame,print   # timings too, of those groups
+task perf:full -- --rev main                 # every group, with fresh layout bands, before a release
 ```
 
-A timing fails when the checkout was slower in 9 of 10 rounds and its median is more than 1% or the metric's layout band above the baseline's. An instruction count fails above 0.5%.
+Both sides are built once for their sources: a set of their programs is kept in `target/perf/sets/` and found again by any run with the same files, toolchain and flags. The checkout's set is the baseline's once its changes are committed.
+
+A run measures the groups its changes can affect, and prints which and why. A change to dffy's code runs `frame`, `pty`, `count`, `print`, `pager` and `comments`; one to dffy-core's or to the workspace's build files runs every group; one to a group's own program, such as `benches/frame.rs`, runs that group. Docs, `www/`, tests and plugins run nothing, and the run passes. A file the table doesn't place runs every group. `--only` names the groups instead, and `--full` runs all of them.
+
+#### What fails
+
+- **A timing or a peak memory** fails when the checkout was slower in enough rounds for a one-sided sign test to give p < 0.05, all 6 of `task perf`'s or 9 of `task perf:full`'s 10, and its median is more than 1% or the metric's layout band above the baseline's. Every metric gets the first 2 rounds; each round after runs only the metrics that can still fail, so the verdicts are those of every round. The 1% is Criterion's default noise threshold.
+- **A building block's timing doesn't fail.** A whole action, what a user does and waits for, gates as above. A building block is one step of actions that are timed too, and its timing is reported under "building blocks". A block no action benchmark times gates as an action does. Counts gate in both.
+- **An instruction count** fails when its median is more than 0.5% above the baseline's and every round of it above every round of the baseline's, which a count that holds still is when it grows and one with a helper process's background work in it must be.
+- **An allocation count or size** of a divan benchmark fails when it's above the baseline's largest of a round, and by more than 2 allocations and 0.1%, or 128 bytes and 0.2%.
+- `count_pass` fails on any file whose line count differs from its diff.
+
+`perf:quick` measures one round of counts. A metric that fails it gets two more rounds on both sides and is judged on all three. A divan suite runs once, every benchmark's instructions counted as it runs; against a baseline whose benches don't count that way, both sides run each benchmark alone. A side's first round is kept with its set and reused while the machine, the clone and its uncommitted changes, and xtask are the same; the summary says which side's was, and when it was measured.
 
 Layout bands hold only for the machine that measured them. dffy's own budgets are in [architecture.md](architecture.md#performance).
 
@@ -280,4 +292,4 @@ cargo xtask report target/perf/runs/<time>
 
 `task bench:compare` needs git, GNU diff and hyperfine. Each other tool is found on `PATH` or through `DELTA`, `DIFFT`, `DIFF_SO_FANCY`, `HUNK` or `LUMEN`, and skipped if it's missing.
 
-A full run takes about an hour. To update this page, run it on a quiet machine and copy the medians from the report.
+dffy's rows are measured on every run. Another tool's row is measured once and reused while its command, the versions of the programs in it, the machine, the clone and the runs are the same; the report lists the reused rows with the date they were measured. `task bench:compare -- --fresh` measures every row again, which takes about an hour. To update this page, run it with `--fresh` on a quiet machine and copy the medians from the report.

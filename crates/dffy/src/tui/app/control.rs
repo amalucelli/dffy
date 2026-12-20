@@ -253,10 +253,7 @@ impl App {
             reply.send(Err(Fault::new("not_found", missing)));
             return None;
         };
-        let path = comments.home_of(&root).unwrap_or_default();
-        let at = (comments.threads(path.as_bytes()))
-            .and_then(|threads| Some(threads.iter().find(|t| t.root == root)?.at.clone()));
-        self.apply_suggestion((&root, at.as_ref()), Some(id), Some(reply))
+        self.apply_suggestion(&root, Some(id), Some(reply))
     }
 
     /// The entry of the file at `path`, by its path or, renamed, its old

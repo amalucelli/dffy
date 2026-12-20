@@ -194,7 +194,7 @@ Takes `range`, `since_checkpoint`, `syntax` and `cursor`, plus:
 | `path` | required | The file. A renamed file's old path works too. |
 | `context` | 3 | Unchanged lines around each change, 0 to 10000. |
 | `max_lines` | 400 | Lines per result, across hunks, 1 to 20000. |
-| `comments` | `false` | Add the file's review threads as `annotations`, as `list_comments` lists them without arguments, each placed or `lost` ([json.md](json.md#annotations)). All go in a file's first part. |
+| `comments` | `false` | Add the file's review threads as `annotations`, as `list_comments` lists them without arguments, each placed, with whether its lines `changed`, or `lost` ([json.md](json.md#annotations)). All go in a file's first part. |
 | `session` | `false` | With `comments`, the threads of the viewer's open review session. |
 
 ```json
@@ -261,7 +261,7 @@ Reads the comments file on every call and never writes it. To write, use [`reply
     …
   ],
   "placed": {
-    "9f3c…": {"side": "new", "start": 15, "end": 17, "lost": false}
+    "9f3c…": {"side": "new", "start": 15, "end": 17, "lost": false, "changed": null}
   },
   "standing": {},
   "total_comments": 14,
@@ -272,14 +272,14 @@ Reads the comments file on every call and never writes it. To write, use [`reply
 | Field | Meaning |
 |---|---|
 | `comments` | Each comment as the file holds it ([comments.md](comments.md#the-file-version-1)), unknown fields included, in the order below. |
-| `placed` | Where each line thread starting on this page sits in the diff, by first comment `id`: `{"side","start","end","lost"}`, as a `--json` annotation. |
+| `placed` | Where each line thread starting on this page sits in the diff, by first comment `id`: `{"side","start","end","lost","changed"}`, as a `--json` annotation. |
 | `standing` | With `session`, by `id`: `posted` (on the host, with a `ref`), `draft` (yours, sent on posting) or `local` (kept here, shown `private`) ([comments.md](comments.md#drafts)). Empty otherwise. |
 | `notice` | The file's `notice`, such as that the comments are stale. Null without one. |
 | `total_comments` | Comments the filters select, on every page. |
 
 `comments` lists [general comments](comments.md#general-comments) first (left out with `path`), then threads by path and first line, file comments first. A thread is its first comment, then replies in order. A page may end mid-thread.
 
-In `placed`, a `lost` thread has null lines. There's no entry for file comments, replies, or files the diff doesn't change.
+In `placed`, a `lost` thread has null lines. One with `changed`, `edited` or `removed`, isn't on the lines it was written on ([json.md](json.md#annotations)). There's no entry for file comments, replies, or files the diff doesn't change.
 
 Without `range` or `placed: true`, `placed` is empty and nothing is diffed. Filling it costs a diff per file on the page with line threads. It's also empty outside a repository, and with `placed: true` when the uncommitted changes can't be diffed. A `range` that can't be diffed is an error.
 
@@ -557,9 +557,9 @@ M src/cli.rs +15 -22
   outside, new lines: 12, 889
 ```
 
-With `comments: true`, a file's text ends with its threads: each one's place (`a1 on new line 1:`, or `lines not found`), then each comment's author, time and text.
+With `comments: true`, a file's text ends with its threads: each one's place (`a1 on new line 1:`, `a1 on new line 1, which changed since then:`, or `lines not found`), then each comment's author, time and text.
 
-For `list_comments`, the text is the listing of `dffy comments` ([comments.md](comments.md#reading-dffy-comments)) under a count, with each placed thread headed by where it is now (`src/lib.rs:12-14, now :15-17`, or `lines not found`).
+For `list_comments`, the text is the listing of `dffy comments` ([comments.md](comments.md#reading-dffy-comments)) under a count, with each placed thread headed by where it is now (`src/lib.rs:12-14, now :15-17`, with `changed since then` when those aren't its lines any more, `removed since then`, or `lines not found`).
 
 For `thread_prompt`, the text is the prompt.
 

@@ -3,46 +3,61 @@
 //! `bench-noise` and `bench-layouts`.
 //!
 //! A set is a directory of release executables: `dffy`, the examples
-//! `count_pass`, `first_frame` and `first_paint`, and the divan benches
-//! `frame` and `engine`, with the commit in `REV`. Two sets, A and B, are
+//! `count_pass`, `first_frame` and `first_paint`, the divan benches `frame`
+//! and `engine`, and `helper`, the dffy the frame benches start as their
+//! navigator helper, with the commit in `REV`. Two sets, A and B, are
 //! measured round by round, alternating which goes first. A metric's value
 //! per side is the median of its per-round values.
 //!
 //! B fails a timing or peak-RSS metric when it was slower than A in enough
-//! rounds that a one-sided sign test gives p < 0.05 (9 of 10, or 5 of 5) and
-//! its median is above A's by more than 1% (criterion's default noise
-//! threshold) or the metric's layout band, whichever is larger: the largest
-//! relative difference between sets of one tree built with different code
-//! layouts, from `target/perf/layout.tsv` for `perf` and from A's
-//! `layout.tsv` for `bench-ab`. It also fails when its instruction count
-//! fails. On Linux, the user-space instructions of `count_pass`,
-//! `first_paint` and one more run of each hyperfine command are counted, and
-//! after the rounds the instructions per iteration of each divan benchmark
-//! whose timing failed or that `--instructions` names. A count fails when
-//! B's median is more than 0.5% above A's. Divan's allocation counts and
-//! bytes fail when B's median is above both A's largest value of a round and,
-//! when A has a `noise.tsv` from `bench-noise`, A's median plus its band
-//! there: the largest difference between the two sides of one round when A
-//! was compared with itself. `count_pass`
-//! finding a file whose count differs from its diff fails.
+//! of the rounds there can be that a one-sided sign test gives p < 0.05 (9
+//! of 10) and its median is above A's by more than 1% (criterion's default
+//! noise threshold) or the metric's layout band, whichever is larger: the
+//! largest relative difference between sets of one tree built with
+//! different code layouts, from `target/perf/layout.tsv` for `perf` and from
+//! A's `layout.tsv` for `bench-ab`. Every metric gets the first two rounds;
+//! after them a round runs only what can still fail, the metrics
+//! that weren't faster too often for the sign test to pass, which gives the
+//! verdicts every round would. A timing also fails when its instruction
+//! count fails. On Linux, the user-space instructions of `count_pass`,
+//! `first_paint` and, in the first three rounds, one more run of each
+//! hyperfine command are counted, and after the rounds the instructions per
+//! iteration of each divan benchmark whose timing failed or that
+//! `--instructions` names. A count fails when B's median is more than 0.5%
+//! above A's and every round of B above every round of A. Divan's allocation counts and bytes fail when B's median is
+//! above A's largest value of a round, above A's median plus its band in a
+//! `noise.tsv` from `bench-noise` when A has one (the largest difference
+//! between the two sides of one round when A was compared with itself), and
+//! above A's median by more than [`ALLOC_FLOOR`]. `count_pass` finding a file
+//! whose count differs from its diff fails.
 //!
 //! The quick tier keeps only the deterministic metrics: instruction and
-//! allocation counts, three rounds by default, the divan benchmarks each
-//! counted alone, and a subset of the kernel range in place of the whole one
-//! for print and pager.
+//! allocation counts, and a subset of the kernel range in place of the whole
+//! one for print and pager. It measures one round, and two more of just the
+//! metrics that failed it, whose verdicts take all three. A divan suite runs
+//! once a side, every benchmark's instructions per iteration counted as it
+//! runs ([`Runner::divan_counted`]), unless a side's benches predate that,
+//! when both count each benchmark alone ([`Runner::divan_alone`]). A side's
+//! first round is reused from an earlier run of the same set on the same
+//! machine and clone ([`Reuse`]).
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::comments;
 use crate::results::{Entry, Header, Results};
 use crate::{
-    ROOT, Result, Sandbox, TIME, Timing, USAGE, bench_repo, describe, expand_tilde, instructions,
-    median, now, peak_rss, quote, time_flag, which,
+    Instructions, ROOT, Result, Sandbox, TIME, Timing, USAGE, bench_repo, describe, expand_tilde,
+    instructions, median, now, peak_rss, quote, time_flag, which,
 };
 
 pub(crate) const GROUPS: [&str; 8] = [
@@ -52,18 +67,57 @@ pub(crate) const GROUPS: [&str; 8] = [
 /// The groups with only timings, which the quick tier leaves out.
 pub(crate) const TIMINGS_ONLY: [&str; 2] = ["pty", "comments"];
 
-/// A set's executables by cargo target kind and name. cargo also builds
-/// test harnesses for the `dffy` lib and bin when it builds the benches, so
-/// a match takes kind and name, and bin and example come only from the
-/// build, bench only from the bench build.
-pub(crate) const EXECUTABLES: [(&str, &str); 6] = [
-    ("bin", "dffy"),
-    ("example", "count_pass"),
-    ("example", "first_frame"),
-    ("example", "first_paint"),
-    ("bench", "frame"),
-    ("bench", "engine"),
+/// A set's executables: each one's file in the set, and the cargo target it
+/// is, kind and name. The first [`RELEASE`] come from the release build, the
+/// rest from the bench build, whose `dffy` the frame benches start as their
+/// navigator helper.
+pub(crate) const EXECUTABLES: [(&str, &str, &str); 7] = [
+    ("dffy", "bin", "dffy"),
+    ("count_pass", "example", "count_pass"),
+    ("first_frame", "example", "first_frame"),
+    ("first_paint", "example", "first_paint"),
+    ("frame", "bench", "frame"),
+    ("engine", "bench", "engine"),
+    ("helper", "bin", "dffy"),
 ];
+
+const RELEASE: usize = 4;
+
+/// The builds of a set: [`EXECUTABLES`] and nothing more.
+pub(crate) const BUILDS: [&[&str]; 2] = [
+    &[
+        "build",
+        "--release",
+        "-p",
+        "dffy",
+        "-p",
+        "dffy-core",
+        "--bin",
+        "dffy",
+        "--example",
+        "count_pass",
+        "--example",
+        "first_frame",
+        "--example",
+        "first_paint",
+    ],
+    &[
+        "bench",
+        "--no-run",
+        "-p",
+        "dffy",
+        "-p",
+        "dffy-core",
+        "--bench",
+        "frame",
+        "--bench",
+        "engine",
+    ],
+];
+
+/// The file in a set that names where its benches find `helper` when they
+/// predate `DFFY_BENCH_DFFY`: where cargo built it.
+const HELPER_AT: &str = "HELPER_AT";
 
 const SIDES: [&str; 2] = ["A", "B"];
 
@@ -171,7 +225,7 @@ pub(crate) fn main(cmd: &str, args: &[String]) -> Result<bool> {
     }
     let base = baseline(&dir)?;
     run(
-        &base,
+        (&base, None),
         rounds,
         &groups,
         tier,
@@ -262,7 +316,7 @@ fn sides(need: &Needs, has: [bool; 2], allow_missing_baseline: bool) -> Result<[
 }
 
 /// The set in `dir`, canonical, or how to build one.
-fn baseline(dir: &Path) -> Result<PathBuf> {
+pub(crate) fn baseline(dir: &Path) -> Result<PathBuf> {
     let missing = |what: String| {
         format!(
             "{}: {what}; build a set there with cargo xtask bench-baseline {}, or use cargo xtask perf, which builds its baselines",
@@ -273,23 +327,24 @@ fn baseline(dir: &Path) -> Result<PathBuf> {
     let base = fs::canonicalize(dir).map_err(|e| missing(e.to_string()))?;
     match EXECUTABLES
         .iter()
-        .find(|(_, name)| !base.join(name).is_file())
+        .find(|(file, ..)| !base.join(file).is_file())
     {
-        Some((_, name)) => Err(missing(format!("no {name}"))),
+        Some((file, ..)) => Err(missing(format!("no {file}"))),
         None => Ok(base),
     }
 }
 
-/// The checkout measured against the set in `base`, the A side, in `tier`:
-/// `normal` and `full` measure everything, `quick` only instruction and
-/// allocation counts, and `noise` measures `base` against itself and writes
-/// its bands to `noise.tsv`. Timings are held to the layout bands in
-/// `layout`. `counted` names divan benchmarks to count the instructions of
-/// whatever their timing's result; `allow_missing_baseline` runs the
-/// comments group on B alone when A can't open its file, which otherwise
-/// fails the run.
+/// The checkout, the set `candidate` or else one built here, measured
+/// against the set in `base`, the A side, in `tier`: `normal` and `full`
+/// measure everything, `quick` only instruction and allocation counts, and
+/// `noise` measures `base` against itself and writes its bands to
+/// `noise.tsv`. Timings are held to the layout bands in `layout`. `counted`
+/// names divan benchmarks to count the instructions of whatever their
+/// timing's result; `allow_missing_baseline` runs the comments group on B
+/// alone when A can't open its file, which otherwise fails the run.
+#[expect(clippy::too_many_lines, reason = "a run's steps, in order")]
 pub(crate) fn run(
-    base: &Path,
+    (base, candidate): (&Path, Option<&Path>),
     rounds: usize,
     groups: &[&str],
     tier: &str,
@@ -308,18 +363,24 @@ pub(crate) fn run(
                 .to_owned(),
         );
     }
-    let candidate = if noise {
-        base.clone()
-    } else {
-        let set = runner.sandbox.path("B");
-        snapshot(&set, None, None)?;
-        baseline(&set)?
+    let candidate = match candidate {
+        _ if noise => base.clone(),
+        Some(set) => set.to_path_buf(),
+        None => {
+            let set = runner.sandbox.path("B");
+            snapshot(&set, None, None)?;
+            baseline(&set)?
+        }
     };
-    if quick {
-        runner.plan_divan([&base, &candidate], groups)?;
-    }
-
-    let mut metrics = runner.rounds(rounds, [&base, &candidate], groups, allow_missing_baseline)?;
+    let sets = [base.as_path(), candidate.as_path()];
+    runner.prepare(sets, groups)?;
+    let mut metrics = if quick {
+        runner.quick(rounds, sets, groups, allow_missing_baseline)?
+    } else {
+        let plan = Plan::curtailed(rounds, !noise);
+        let open = |m: &Metric| m.timed() && plan.can_fail(m);
+        runner.rounds(&plan, open, sets, groups, allow_missing_baseline)?
+    };
     let noise_file = base.join("noise.tsv");
     let layout = read_bands(layout);
     if noise {
@@ -336,41 +397,12 @@ pub(crate) fn run(
         for name in counted.iter().filter(|n| !divan.contains(n)) {
             eprintln!("warning: --instructions {name}: no divan benchmark of that name measured");
         }
-        for name in &divan {
-            metrics.push(runner.divan_instructions(name, [&base, &candidate])?);
-        }
+        metrics.extend(runner.divan_instructions(&divan, sets)?);
     }
 
-    let mut summary = format!("# dffy A/B benchmark\n\n{}", header.markdown());
-    let b = if noise {
-        "the same set"
-    } else {
-        "the checkout"
-    };
-    let _ = writeln!(summary, "- Rounds: {rounds}; A: {}; B: {b}", base.display());
-    summary += "- Builds: every function and loop aligned to 64 bytes on both sides\n";
-    if quick {
-        summary += "- Quick: instruction and allocation counts only; print and pager on a subset of the range\n";
-    }
-    summary.push('\n');
     let (table, pass, verdicts) = table(&metrics, &read_bands(&noise_file), &layout, noise);
-    summary += &table;
-    if let Some((spread, name)) = largest_spread(&metrics).filter(|_| quick) {
-        let _ = write!(
-            summary,
-            "\nLargest spread of an instruction count over one side's rounds: {:.3}% ({name}).\n",
-            spread * 100.0
-        );
-    }
-    if noise {
-        let _ = write!(
-            summary,
-            "\nWrote the bands of {} metrics to {}.\n",
-            metrics.len(),
-            noise_file.display()
-        );
-    }
-    print!("{summary}");
+    let mut header = header;
+    header.took = Some(crate::STARTED.elapsed().as_secs_f64());
     let results = Results {
         header,
         metrics: metrics
@@ -389,6 +421,48 @@ pub(crate) fn run(
             .collect(),
         sections: Vec::new(),
     };
+    let mut summary = format!(
+        "# dffy A/B benchmark\n\n{}\n## Every metric\n\n{}",
+        crate::results::overview(&results, results.header.took),
+        results.header.markdown()
+    );
+    let b = if noise {
+        "the same set"
+    } else {
+        "the checkout"
+    };
+    let _ = writeln!(
+        summary,
+        "- Rounds: at most {rounds}; A: {}; B: {b}",
+        base.display()
+    );
+    summary += "- Builds: every function and loop aligned to 64 bytes on both sides\n";
+    if quick {
+        summary += "- Quick: instruction and allocation counts only; print and pager on a subset of the range\n";
+    }
+    for (side, set) in SIDES.iter().zip(sets) {
+        if let Some(from) = runner.reused.borrow().get(set) {
+            let _ = writeln!(summary, "- {side}'s first round: reused from {from}");
+        }
+    }
+    summary.push('\n');
+    summary += &table;
+    if let Some((spread, name)) = largest_spread(&metrics).filter(|_| quick) {
+        let _ = write!(
+            summary,
+            "\nLargest spread of an instruction count over one side's rounds: {:.3}% ({name}).\n",
+            spread * 100.0
+        );
+    }
+    if noise {
+        let _ = write!(
+            summary,
+            "\nWrote the bands of {} metrics to {}.\n",
+            metrics.len(),
+            noise_file.display()
+        );
+    }
+    print!("{summary}");
     results.write(&runner.raw, &summary)?;
     Ok(pass)
 }
@@ -399,24 +473,27 @@ pub(crate) fn run(
 pub(crate) fn snapshot(dest: &Path, layout: Option<usize>, worktree: Option<&Path>) -> Result<()> {
     fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     let tree = worktree.unwrap_or_else(|| Path::new(ROOT));
-    let mut found = artifacts(
-        cargo(layout, worktree.is_some()),
-        tree,
-        &["build", "--release", "--workspace", "--examples", "--bins"],
-        &["bin", "example"],
-    )?;
-    found.extend(artifacts(
-        cargo(layout, worktree.is_some()),
-        tree,
-        &["bench", "--workspace", "--no-run"],
-        &["bench"],
-    )?);
+    let (release, bench) = EXECUTABLES.split_at(RELEASE);
+    let mut found = Vec::new();
+    for (args, wanted) in BUILDS.iter().zip([release, bench]) {
+        found.extend(artifacts(
+            cargo(layout, worktree.is_some()),
+            tree,
+            args,
+            wanted,
+        )?);
+    }
     if found.len() != EXECUTABLES.len() {
         let names: Vec<&str> = found.iter().map(|(name, _)| *name).collect();
         return Err(format!(
             "cargo built {} of the set's executables",
             names.join(", ")
         ));
+    }
+    if let Some((_, helper)) = found.iter().find(|(name, _)| *name == "helper") {
+        let at = dest.join(HELPER_AT);
+        fs::write(&at, helper.as_os_str().as_encoded_bytes())
+            .map_err(|e| format!("{}: {e}", at.display()))?;
     }
     for (name, exe) in &found {
         let to = dest.join(name);
@@ -442,7 +519,7 @@ pub(crate) fn snapshot(dest: &Path, layout: Option<usize>, worktree: Option<&Pat
 /// Every function and loop of a measurement build starts on a 64-byte
 /// boundary, so a timing compares the code rather than where the linker
 /// happened to place it.
-const ALIGNMENT: [&str; 2] = [
+pub(crate) const ALIGNMENT: [&str; 2] = [
     "-Cllvm-args=-align-all-functions=6",
     "-Cllvm-args=-align-loops=64",
 ];
@@ -497,14 +574,14 @@ fn rustflags(set: &str, sep: char, flags: &[String]) -> String {
     }
 }
 
-/// The set's executables of the given kinds that `cmd args` built. The
-/// paths come from cargo's messages: target/release/deps keeps earlier
-/// builds' executables.
+/// Those of `wanted`, [`EXECUTABLES`], that `cmd args` built, by their file
+/// in the set. The paths come from cargo's messages: target/release/deps
+/// keeps earlier builds' executables.
 fn artifacts(
     mut cmd: Command,
     tree: &Path,
     args: &[&str],
-    kinds: &[&str],
+    wanted: &[(&'static str, &str, &str)],
 ) -> Result<Vec<(&'static str, PathBuf)>> {
     cmd.args(args)
         .arg("--message-format=json-render-diagnostics")
@@ -524,12 +601,10 @@ fn artifacts(
         ) else {
             continue;
         };
-        if let Some(&(_, name)) = EXECUTABLES
-            .iter()
-            .find(|&&(k, n)| k == kind && n == name && kinds.contains(&k))
-            && !found.iter().any(|(n, _)| *n == name)
+        if let Some(&(file, ..)) = wanted.iter().find(|&&(_, k, n)| k == kind && n == name)
+            && !found.iter().any(|(f, _)| *f == file)
         {
-            found.push((name, PathBuf::from(exe)));
+            found.push((file, PathBuf::from(exe)));
         }
     }
     Ok(found)
@@ -561,6 +636,12 @@ impl Unit {
             Self::Instructions => "instructions",
         }
     }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [Self::Time, Self::Bytes, Self::Count, Self::Instructions]
+            .into_iter()
+            .find(|u| u.name() == name)
+    }
 }
 
 /// A metric's value from one run; none for an instruction count where
@@ -574,6 +655,140 @@ struct Metric {
     values: [Vec<f64>; 2],
 }
 
+impl Metric {
+    /// Whether the timing rule judges it: a timing or a peak RSS.
+    fn timed(&self) -> bool {
+        self.unit == Unit::Time || self.name.ends_with(" peak RSS")
+    }
+
+    /// The divan benchmark it's of, as `--exact` names it: `frame::a::b`.
+    fn divan(&self) -> Option<String> {
+        let bench = [" instructions", " alloc count", " alloc bytes"]
+            .iter()
+            .find_map(|s| self.name.strip_suffix(s))
+            .unwrap_or(&self.name);
+        let (suite, _) = bench.split_once('/')?;
+        ["frame", "engine"]
+            .contains(&suite)
+            .then(|| bench.replace('/', "::"))
+    }
+}
+
+/// The rounds a run measures: `first` of everything, then up to `most` in
+/// all of what can still fail, when `curtail`.
+struct Plan {
+    first: usize,
+    most: usize,
+    curtail: bool,
+}
+
+impl Plan {
+    /// Up to `most` rounds, the first two of everything, a median's worth;
+    /// with `curtail` false, all of them.
+    fn curtailed(most: usize, curtail: bool) -> Self {
+        Self {
+            first: if curtail { most.min(2) } else { most },
+            most,
+            curtail,
+        }
+    }
+
+    /// The fewest of [`Self::most`] rounds B must be slower in to fail the
+    /// sign test.
+    fn needed(&self) -> usize {
+        (0..=self.most)
+            .find(|&k| {
+                let (tail, outcomes) = sign_test(k, self.most);
+                tail * 20 < outcomes
+            })
+            .unwrap_or(self.most + 1)
+    }
+
+    /// Whether `m` can still fail the timing rule in the rounds left: B
+    /// slower in all of them would make enough.
+    fn can_fail(&self, m: &Metric) -> bool {
+        let (slower, n) = slower_rounds(m);
+        n > 0 && slower + (self.most - n) >= self.needed()
+    }
+}
+
+/// Where a side's first quick round is kept for the next run of the same
+/// set: in the set, under a key of everything else its counts depend on
+/// (the machine, the clone and its state, and this xtask), so a key that
+/// differs is a round measured again.
+struct Reuse {
+    key: String,
+}
+
+impl Reuse {
+    fn path(&self, set: &Path, group: &str) -> PathBuf {
+        set.join("quick").join(format!("{}-{group}.json", self.key))
+    }
+
+    /// The rows kept for `group` of `set`, and when they were measured.
+    fn get(&self, set: &Path, group: &str) -> Option<(Vec<Row>, String)> {
+        let text = fs::read_to_string(self.path(set, group)).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let rows = (v["rows"].as_array()?.iter())
+            .map(|r| {
+                let unit = Unit::from_name(r["unit"].as_str()?)?;
+                Some((r["name"].as_str()?.to_owned(), unit, r["value"].as_f64()))
+            })
+            .collect::<Option<Vec<Row>>>()?;
+        Some((rows, v["date"].as_str()?.to_owned()))
+    }
+
+    fn put(&self, set: &Path, group: &str, rows: &[Row]) -> Result<()> {
+        let path = self.path(set, group);
+        let rows: Vec<_> = (rows.iter())
+            .map(|(name, unit, value)| serde_json::json!({"name": name, "unit": unit.name(), "value": value}))
+            .collect();
+        let text = serde_json::json!({"date": now(), "rows": rows}).to_string();
+        fs::create_dir_all(path.parent().unwrap_or(set))
+            .and_then(|()| fs::write(&path, text))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// What's been measured so far and how long it took, for the time left.
+#[derive(Default)]
+struct Progress {
+    /// Per group, the seconds its measurements took and how many there were.
+    took: RefCell<HashMap<String, (f64, f64)>>,
+}
+
+impl Progress {
+    /// The line said before measuring `step` of `steps`, the measurements
+    /// planned, by group: how far it is and, once every group planned has
+    /// been measured, the time left at the mean of each so far.
+    fn line(&self, step: usize, steps: &[String], what: &str) -> String {
+        let took = self.took.borrow();
+        let mean = |g: &String| took.get(g).map(|(sum, n)| sum / n);
+        let left: Option<f64> = steps[step..].iter().map(mean).sum();
+        let left = left.map_or_else(String::new, |s| format!(", about {} left", minutes(s)));
+        format!("[{}/{}{left}] {what}", step + 1, steps.len())
+    }
+
+    fn took(&self, group: &str, seconds: f64) {
+        let mut took = self.took.borrow_mut();
+        let (sum, n) = took.entry(group.to_owned()).or_default();
+        (*sum, *n) = (*sum + seconds, *n + 1.0);
+    }
+}
+
+/// `12 min`, `40 s`.
+fn minutes(seconds: f64) -> String {
+    if seconds >= 90.0 {
+        format!("{:.0} min", seconds / 60.0)
+    } else {
+        format!("{seconds:.0} s")
+    }
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what the machine and the sets can do, each on its own"
+)]
 struct Runner {
     sandbox: Sandbox,
     /// This run's directory under `target/perf/runs`.
@@ -586,8 +801,21 @@ struct Runner {
     counter: bool,
     /// `bench-ab --quick`: only instruction and allocation counts.
     quick: bool,
-    /// With `quick`, the divan benchmarks to count, from [`Self::plan_divan`].
+    /// Whether both sides' divan benches count their instructions as they
+    /// run ([`Self::divan_counted`]), from [`Self::prepare`].
+    counted: bool,
+    /// With `quick` and not `counted`, the divan benchmarks to count, from
+    /// [`Self::plan_divan`].
     divan: Vec<DivanBench>,
+    /// With `quick`, where a side's first round is kept.
+    reuse: Option<Reuse>,
+    /// The sets whose first round was reused, with when it was measured.
+    reused: RefCell<HashMap<PathBuf, String>>,
+    /// The round being measured, from 1.
+    round: Cell<usize>,
+    progress: Progress,
+    /// The sets [`Self::link`] has linked, in order.
+    linked: RefCell<Vec<PathBuf>>,
 }
 
 /// A divan benchmark that `--quick` counts, every round, by running it alone
@@ -628,6 +856,13 @@ impl Runner {
             }
             crate::output(cmd.stdout(out))?;
         }
+        let reuse = if quick {
+            Some(Reuse {
+                key: reuse_key(&sandbox)?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             sandbox,
             raw,
@@ -636,8 +871,48 @@ impl Runner {
             time,
             counter,
             quick,
+            counted: false,
             divan: Vec::new(),
+            reuse,
+            reused: RefCell::default(),
+            round: Cell::new(1),
+            progress: Progress::default(),
+            linked: RefCell::default(),
         })
+    }
+
+    /// Gets `sets` ready for `groups`: whether their divan benches count
+    /// instructions as they run, which both must for it to be used, and
+    /// with `quick` and not, the benchmarks to count alone. A set whose
+    /// benches predate that finds its helper where cargo built it.
+    fn prepare(&mut self, sets: [&Path; 2], groups: &[&str]) -> Result<()> {
+        let divan = groups.iter().any(|g| ["frame", "engine"].contains(g));
+        if !divan || !self.counter {
+            return Ok(());
+        }
+        let mut counts = [true; 2];
+        for (counts, set) in counts.iter_mut().zip(sets) {
+            *counts = self.counts_as_it_runs(set)?;
+            if !*counts {
+                restore_helper(set)?;
+            }
+        }
+        self.counted = counts == [true, true];
+        if self.quick && !self.counted {
+            eprintln!(
+                "quick: a side's divan benches can't count as they run; each benchmark runs alone on both"
+            );
+            self.plan_divan(sets, groups)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `set`'s divan benches answer `DFFY_BENCH_COUNTER`: one of the
+    /// engine's quickest, run so.
+    fn counts_as_it_runs(&self, set: &Path) -> Result<bool> {
+        let (_, counts) =
+            self.divan_counted("engine", set, "probe", &["engine::list_paths".to_owned()])?;
+        Ok(!counts.is_empty())
     }
 
     /// Lists the divan benchmarks of the suites in `groups` in both sets,
@@ -651,7 +926,7 @@ impl Runner {
             let mut times: Vec<(String, [Option<f64>; 2])> = Vec::new();
             for side in 0..2 {
                 eprintln!("listing {suite}, {}", SIDES[side]);
-                let mut cmd = self.command(sets[side].join(suite))?;
+                let mut cmd = self.suite(sets[side], suite)?;
                 // Three samples, so the median isn't the cold first one.
                 cmd.args(["--bench", "--threads", "1", "--sample-size", "1"])
                     .args(["--sample-count", "3", "--color", "never"])
@@ -685,9 +960,37 @@ impl Runner {
         Ok(())
     }
 
-    fn rounds(
+    /// The quick tier: a round of everything, and up to `rounds` in all of
+    /// the metrics that still fail.
+    fn quick(
         &self,
         rounds: usize,
+        sets: [&Path; 2],
+        groups: &[&str],
+        allow_missing_baseline: bool,
+    ) -> Result<Vec<Metric>> {
+        let plan = Plan {
+            first: 1,
+            most: rounds,
+            curtail: true,
+        };
+        let none = HashMap::new();
+        // One missing on a side has nothing to measure again there.
+        let fails = |m: &Metric| {
+            m.values.iter().all(|v| !v.is_empty())
+                && verdict(m, &[], &none, &none, false).starts_with("FAIL")
+        };
+        self.rounds(&plan, fails, sets, groups, allow_missing_baseline)
+    }
+
+    /// The rounds of `plan`, A against B, alternating which goes first.
+    /// After its first rounds, with `plan.curtail`, a round measures only
+    /// the metrics `open` says can still fail, and none is left after the
+    /// last of those.
+    fn rounds(
+        &self,
+        plan: &Plan,
+        open: impl Fn(&Metric) -> bool,
         sets: [&Path; 2],
         groups: &[&str],
         allow_missing_baseline: bool,
@@ -701,27 +1004,55 @@ impl Runner {
             let has = sets.map(|set| (need.has)(&set.join("dffy"), &dir));
             runs_on.insert(need.group, sides(need, has, allow_missing_baseline)?);
         }
+        let on = |group: &str| runs_on.get(group).copied().unwrap_or([true; 2]);
+        let all: Vec<(&str, Vec<String>)> = groups.iter().map(|&g| (g, Vec::new())).collect();
+        // The measurements planned so far, by group, for the progress line.
+        let steps_of = |todo: &[(&str, Vec<String>)], rounds: usize| -> Vec<String> {
+            let one: Vec<String> = (todo.iter())
+                .flat_map(|(g, _)| {
+                    std::iter::repeat_n((*g).to_owned(), on(g).iter().filter(|&&s| s).count())
+                })
+                .collect();
+            (0..rounds).flat_map(|_| one.clone()).collect()
+        };
+        let mut steps = steps_of(&all, plan.first);
+        let mut step = 0;
         let mut metrics: Vec<Metric> = Vec::new();
-        for round in 1..=rounds {
+        for round in 1..=plan.most {
+            let todo = if round <= plan.first || !plan.curtail {
+                if round > plan.first {
+                    steps.extend(steps_of(&all, 1));
+                }
+                all.clone()
+            } else {
+                let open: Vec<&Metric> = metrics.iter().filter(|m| open(m)).collect();
+                let todo = still_open(groups, &open);
+                if todo.is_empty() {
+                    break;
+                }
+                eprintln!(
+                    "round {round}: {} metrics can still fail, measured again: {}",
+                    open.len(),
+                    (todo.iter().map(|(g, _)| *g))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                steps.extend(steps_of(&todo, 1));
+                todo
+            };
+            self.round.set(round);
             let order = if round % 2 == 1 { [0, 1] } else { [1, 0] };
-            for group in groups {
+            for (group, only) in &todo {
                 for side in order {
-                    if runs_on.get(group).is_some_and(|on| !on[side]) {
+                    if !on(group)[side] {
                         continue;
                     }
-                    eprintln!("round {round}/{rounds}: {group}, {}", SIDES[side]);
-                    let tag = format!("{round}-{}", SIDES[side]);
-                    let mut rows = self.measure(group, sets[side], side, &tag)?;
-                    if self.quick {
-                        rows = counts_only(rows);
-                    }
-                    if rows.is_empty() {
-                        return Err(format!(
-                            "{group}: nothing parsed from {}'s output in {}",
-                            sets[side].display(),
-                            self.raw.display()
-                        ));
-                    }
+                    let what = format!("round {round}: {group}, {}", SIDES[side]);
+                    eprintln!("{}", self.progress.line(step, &steps, &what));
+                    let started = Instant::now();
+                    let rows = self.measure_side(group, sets[side], side, only)?;
+                    self.progress.took(group, started.elapsed().as_secs_f64());
+                    step += 1;
                     for (name, unit, value) in rows {
                         let i = metrics
                             .iter()
@@ -742,12 +1073,86 @@ impl Runner {
         Ok(metrics)
     }
 
-    /// Instructions per iteration of the divan benchmark `metric` in each
-    /// set, three measurements a side, alternating which goes first. A
-    /// measurement runs the benchmark alone at each of `DIVAN_ITERATIONS`
-    /// and divides the difference in instructions by the difference in
-    /// iterations, which cancels the fixture's loading and divan's start.
-    fn divan_instructions(&self, metric: &str, sets: [&Path; 2]) -> Result<Metric> {
+    /// `group`'s rows for `set`, side `side`, of the divan benchmarks
+    /// `only` names when it names any: kept from an earlier run in the
+    /// first round of the quick tier when [`Reuse`] has them.
+    fn measure_side(
+        &self,
+        group: &str,
+        set: &Path,
+        side: usize,
+        only: &[String],
+    ) -> Result<Vec<Row>> {
+        let round = self.round.get();
+        let reuse = self.reuse.as_ref().filter(|_| round == 1);
+        if let Some((rows, date)) = reuse.and_then(|r| r.get(set, group)) {
+            eprintln!("  reused, measured {date}");
+            self.reused.borrow_mut().insert(set.to_path_buf(), date);
+            return Ok(rows);
+        }
+        let tag = format!("{round}-{}", SIDES[side]);
+        let mut rows = self.measure(group, set, side, &tag, only)?;
+        if self.quick {
+            rows = counts_only(rows);
+        }
+        if rows.is_empty() {
+            return Err(format!(
+                "{group}: nothing parsed from {}'s output in {}",
+                set.display(),
+                self.raw.display()
+            ));
+        }
+        if let Some(reuse) = reuse {
+            reuse.put(set, group, &rows)?;
+        }
+        Ok(rows)
+    }
+
+    /// Instructions per iteration of the divan benchmarks `metrics` in each
+    /// set, three measurements a side, alternating which goes first: each
+    /// side's suite counted as it runs them, or else each one alone
+    /// ([`Self::divan_alone_instructions`]).
+    fn divan_instructions(&self, metrics: &[String], sets: [&Path; 2]) -> Result<Vec<Metric>> {
+        if !self.counted {
+            return (metrics.iter())
+                .map(|m| self.divan_alone_instructions(m, sets))
+                .collect();
+        }
+        let mut out: Vec<Metric> = (metrics.iter())
+            .map(|m| Metric {
+                name: format!("{m} instructions"),
+                unit: Unit::Instructions,
+                values: [Vec::new(), Vec::new()],
+            })
+            .collect();
+        for suite in ["frame", "engine"] {
+            let only: Vec<String> = (metrics.iter())
+                .filter(|m| m.starts_with(&format!("{suite}/")))
+                .map(|m| m.replace('/', "::"))
+                .collect();
+            for round in 1..=if only.is_empty() { 0 } else { 3 } {
+                let order = if round % 2 == 1 { [0, 1] } else { [1, 0] };
+                for side in order {
+                    let n = only.len();
+                    eprintln!("instructions {round}/3: {n} of {suite}, {}", SIDES[side]);
+                    let tag = format!("instructions-{round}-{}", SIDES[side]);
+                    let (rows, _) = self.divan_counted(suite, sets[side], &tag, &only)?;
+                    for (name, _, value) in rows.into_iter().filter(|r| r.1 == Unit::Instructions) {
+                        if let Some(m) = out.iter_mut().find(|m| m.name == name) {
+                            m.values[side].extend(value);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// [`Self::divan_instructions`] of one benchmark, `metric`, run alone at
+    /// each of `DIVAN_ITERATIONS`, the difference in instructions divided by
+    /// the difference in iterations, which cancels the fixture's loading and
+    /// divan's start.
+    fn divan_alone_instructions(&self, metric: &str, sets: [&Path; 2]) -> Result<Metric> {
         let mut values = [Vec::new(), Vec::new()];
         // Without a counter the metric has no values and shows as such.
         let rounds = if self.counter { 3 } else { 0 };
@@ -771,16 +1176,118 @@ impl Runner {
         })
     }
 
-    /// `--quick`'s rows of the divan suite `suite` in `set`, side `side`:
-    /// each benchmark's instructions per iteration and its allocations.
-    fn divan_counts(&self, suite: &str, set: &Path, side: usize, tag: &str) -> Result<Vec<Row>> {
+    /// The divan suite `suite` of `set` run once, every benchmark or those
+    /// `only` names, each one's instructions per iteration counted as its
+    /// loop marks them (`crates/dffy-core/benches/counted`): its rows with a
+    /// `<bench> instructions` row each, and those counts in the order the
+    /// benchmarks ran, none when its benches don't mark them.
+    fn divan_counted(
+        &self,
+        suite: &str,
+        set: &Path,
+        tag: &str,
+        only: &[String],
+    ) -> Result<(Vec<Row>, Vec<f64>)> {
+        let socket = self.sandbox.path("counter");
+        fs::remove_file(&socket).ok();
+        let listener = UnixListener::bind(&socket)
+            .and_then(|l| l.set_nonblocking(true).map(|()| l))
+            .map_err(|e| format!("{}: {e}", socket.display()))?;
+        let mut cmd = self.suite(set, suite)?;
+        cmd.env("DFFY_BENCH_COUNTER", &socket)
+            .args(["--bench", "--threads", "1", "--sample-count", "2"])
+            .args(["--sample-size", "2", "--color", "never"])
+            .args(["--bytes-format", "decimal"]);
+        if !only.is_empty() {
+            cmd.arg("--exact").args(only);
+        }
+        let (ended, end) = mpsc::channel::<()>();
+        let (give, take) = mpsc::channel::<Instructions>();
+        let server = thread::spawn(move || {
+            let mut counter = take.recv().map_err(|e| e.to_string())?;
+            serve(&listener, &mut counter, &end)
+        });
+        // Started after the server's thread, which it would count otherwise.
+        let counter = Instructions::start()?.ok_or("the instruction counter stopped opening")?;
+        give.send(counter).map_err(|e| e.to_string())?;
+        let out = self.run(&mut cmd, tag, &format!("{suite} counted"));
+        drop(ended);
+        let counts = server
+            .join()
+            .map_err(|_| "the counter's server panicked".to_owned())??;
+        let mut rows = parse_divan(suite, &out?.0)?;
+        let benches: Vec<String> = (rows.iter())
+            .filter(|r| r.1 == Unit::Time)
+            .map(|r| r.0.clone())
+            .collect();
+        if !counts.is_empty() && counts.len() != benches.len() {
+            return Err(format!(
+                "{}: {} benchmarks ran and {} were counted",
+                describe(&cmd),
+                benches.len(),
+                counts.len()
+            ));
+        }
+        for (bench, &n) in benches.iter().zip(&counts) {
+            rows.push((format!("{bench} instructions"), Unit::Instructions, Some(n)));
+        }
+        Ok((rows, counts))
+    }
+
+    /// The divan suite `suite` of `set`, in the emptied sandbox, with the
+    /// set's own helper and the definitions it keeps across runs, which
+    /// setups read and no benchmark measures but `lookup_warm`, whose index
+    /// is built from them either way.
+    fn suite(&self, set: &Path, suite: &str) -> Result<Command> {
+        let at = self.link(set)?;
+        let mut cmd = self.command(at.join(suite))?;
+        cmd.env("DFFY_BENCH_SYMBOLS", at.join("symbols"))
+            .env("DFFY_BENCH_DFFY", at.join("helper"));
+        // Where benches from before DFFY_BENCH_SYMBOLS keep them.
+        let old = self.sandbox.path("tmp/dffy-bench-symbols");
+        let kept = set.join("symbols");
+        fs::create_dir_all(&kept)
+            .and_then(|()| std::os::unix::fs::symlink(&kept, &old))
+            .map_err(|e| format!("{}: {e}", old.display()))?;
+        Ok(cmd)
+    }
+
+    /// A link to `set` in the sandbox, `s0` for the first set linked, `s1`
+    /// for the next: the benches' paths and environment have the same
+    /// length on every side, which counts of a few thousand instructions
+    /// move with.
+    fn link(&self, set: &Path) -> Result<PathBuf> {
+        let mut linked = self.linked.borrow_mut();
+        let k = (linked.iter().position(|s| s == set)).unwrap_or_else(|| {
+            linked.push(set.to_path_buf());
+            linked.len() - 1
+        });
+        let at = self.sandbox.path(&format!("s{k}"));
+        if !at.exists() {
+            std::os::unix::fs::symlink(set, &at).map_err(|e| format!("{}: {e}", at.display()))?;
+        }
+        Ok(at)
+    }
+
+    /// `--quick`'s rows of the divan suite `suite` in `set`, side `side`,
+    /// each benchmark run alone: its instructions per iteration and its
+    /// allocations.
+    fn divan_alone(
+        &self,
+        suite: &str,
+        set: &Path,
+        side: usize,
+        tag: &str,
+        only: &[String],
+    ) -> Result<Vec<Row>> {
         let mut rows = Vec::new();
         for bench in self
             .divan
             .iter()
             .filter(|b| b.metric.split('/').next() == Some(suite))
         {
-            if !bench.sides[side] {
+            let wanted = only.is_empty() || only.contains(&bench.metric.replace('/', "::"));
+            if !bench.sides[side] || !wanted {
                 continue;
             }
             let [short, long] = quick_runs(bench.added);
@@ -807,7 +1314,7 @@ impl Runner {
         let (suite, _) = metric.split_once('/').unwrap_or_default();
         // divan's path of the benchmark, which starts with the crate.
         let exact = metric.replace('/', "::");
-        let mut cmd = self.command(set.join(suite))?;
+        let mut cmd = self.suite(set, suite)?;
         cmd.args(["--bench", "--exact", &exact, "--threads", "1"])
             .args(["--sample-count", &count.to_string()])
             .args(["--sample-size", &size.to_string()])
@@ -864,14 +1371,31 @@ impl Runner {
         instructions(|| self.run(cmd, tag, name).map(|(out, _)| out))
     }
 
-    /// `group`'s rows for `set`, which is side `side`.
-    fn measure(&self, group: &str, set: &Path, side: usize, tag: &str) -> Result<Vec<Row>> {
+    /// `group`'s rows for `set`, which is side `side`; of a divan suite,
+    /// of the benchmarks `only` names when it names any.
+    #[expect(clippy::too_many_lines, reason = "an arm per group")]
+    fn measure(
+        &self,
+        group: &str,
+        set: &Path,
+        side: usize,
+        tag: &str,
+        only: &[String],
+    ) -> Result<Vec<Row>> {
         let mut rows = Vec::new();
         match group {
-            "frame" | "engine" if self.quick => rows = self.divan_counts(group, set, side, tag)?,
+            "frame" | "engine" if self.quick && self.counted => {
+                rows = self.divan_counted(group, set, tag, only)?.0;
+            }
+            "frame" | "engine" if self.quick => {
+                rows = self.divan_alone(group, set, side, tag, only)?;
+            }
             "frame" | "engine" => {
-                let mut cmd = self.command(set.join(group))?;
+                let mut cmd = self.suite(set, group)?;
                 cmd.args(["--bench", "--color", "never", "--bytes-format", "decimal"]);
+                if !only.is_empty() {
+                    cmd.arg("--exact").args(only);
+                }
                 rows = parse_divan(group, &self.run(&mut cmd, tag, group)?.0)?;
             }
             "pty" => {
@@ -984,7 +1508,7 @@ impl Runner {
 
     /// hyperfine's median for dffy with `args` and `input` as its stdin, run
     /// without a shell and with dffy's disk cache emptied before every run,
-    /// and the instructions of one more run.
+    /// and in the first [`COUNTED_ROUNDS`] the instructions of one more run.
     #[expect(clippy::too_many_arguments, reason = "one per hyperfine setting")]
     fn hyperfine(
         &self,
@@ -995,7 +1519,7 @@ impl Runner {
         set: &Path,
         args: &[&str],
         input: Option<&Path>,
-    ) -> Result<[Row; 2]> {
+    ) -> Result<Vec<Row>> {
         let json = self
             .raw
             .join(format!("{tag}-{}.json", name.replace([' ', '/'], "-")));
@@ -1018,10 +1542,11 @@ impl Runner {
         cmd.arg(words.join(" "));
         self.run(&mut cmd, tag, name)?;
         let time = Timing::read(&json)?.median * 1e9;
-        Ok([
-            (name.to_owned(), Unit::Time, Some(time)),
-            self.counted(tag, name, set, args, input)?,
-        ])
+        let mut rows = vec![(name.to_owned(), Unit::Time, Some(time))];
+        if self.round.get() <= COUNTED_ROUNDS {
+            rows.push(self.counted(tag, name, set, args, input)?);
+        }
+        Ok(rows)
     }
 
     /// The instructions of one run of dffy with `args` and `input` as its
@@ -1236,6 +1761,152 @@ fn added_iterations(iteration_ns: f64) -> u32 {
 /// divan benchmark adds.
 const ADDED_NS: f64 = 200e6;
 
+/// The rounds whose hyperfine commands get a counted run more: counts vary
+/// little, and a median of three takes one off.
+const COUNTED_ROUNDS: usize = 3;
+
+/// The instructions a counted benchmark's iterations should take in all,
+/// about 150ms of work, so its setup's share of what's counted is nothing.
+const COUNTED_INSTRUCTIONS: f64 = 5e8;
+
+/// The iterations a counted benchmark runs first, which count only when
+/// they take [`COUNTED_INSTRUCTIONS`] already.
+const WARMUP: u32 = 2;
+
+/// What a counted benchmark asking how many iterations next is told.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Next {
+    Run(u32),
+    /// It's done, at this many instructions per iteration.
+    Done(f64),
+}
+
+/// The answer to a benchmark's `asked`-th question, from 0, after `counted`
+/// instructions in the `iterations` it ran for the one before: [`WARMUP`]
+/// iterations first, then as many more as make [`COUNTED_INSTRUCTIONS`],
+/// decided from the instructions rather than the time so both sides run
+/// the same number. Even and a power of two, as [`added_iterations`].
+fn next_count(asked: u8, iterations: u32, counted: f64) -> Next {
+    let per = counted / f64::from(iterations.max(1));
+    match asked {
+        0 => Next::Run(WARMUP),
+        1 if counted < COUNTED_INSTRUCTIONS => {
+            let exponent = (COUNTED_INSTRUCTIONS / per.max(1.0)).log2().round();
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "clamped to 1..=18"
+            )]
+            let exponent = exponent.clamp(1.0, 18.0) as u32;
+            Next::Run(1 << exponent)
+        }
+        _ => Next::Done(per),
+    }
+}
+
+/// Answers the benchmarks of one process on `listener`, as
+/// `crates/dffy-core/benches/counted` asks, reading `counter` at each mark,
+/// until `end` closes: each benchmark's instructions per iteration, in the
+/// order they ran.
+fn serve(
+    listener: &UnixListener,
+    counter: &mut Instructions,
+    end: &mpsc::Receiver<()>,
+) -> Result<Vec<f64>> {
+    let mut counts = Vec::new();
+    loop {
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if end.try_recv() == Err(mpsc::TryRecvError::Disconnected) {
+                    return Ok(counts);
+                }
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(e) => return Err(format!("the counter's socket: {e}")),
+        };
+        stream
+            .set_nonblocking(false)
+            .map_err(|e| format!("the counter's socket: {e}"))?;
+        let (mut asked, mut iterations, mut sum, mut start) = (0, 0, 0.0, 0.0);
+        let mut message = [0];
+        while stream.read_exact(&mut message).is_ok() {
+            let answer = match message[0] {
+                b'N' => {
+                    let n = match next_count(asked, iterations, sum) {
+                        Next::Run(n) => {
+                            (asked, iterations, sum) = (asked + 1, n, 0.0);
+                            n
+                        }
+                        Next::Done(per) => {
+                            counts.push(per);
+                            (asked, iterations, sum) = (0, 0, 0.0);
+                            0
+                        }
+                    };
+                    n.to_le_bytes().to_vec()
+                }
+                b'S' => {
+                    start = counter.read()?;
+                    vec![0]
+                }
+                b'E' => {
+                    sum += counter.read()? - start;
+                    vec![0]
+                }
+                other => return Err(format!("the counter's socket: message {other}")),
+            };
+            stream
+                .write_all(&answer)
+                .map_err(|e| format!("the counter's socket: {e}"))?;
+        }
+    }
+}
+
+/// Puts `set`'s helper back where its frame benches, from before
+/// `DFFY_BENCH_DFFY`, look for it: where cargo built it, which a later build
+/// may have replaced. The file there is replaced, not written over, so
+/// cargo's own copy stays as it was.
+fn restore_helper(set: &Path) -> Result<()> {
+    let Ok(at) = fs::read_to_string(set.join(HELPER_AT)) else {
+        return Ok(());
+    };
+    let (at, helper) = (Path::new(at.trim()), set.join("helper"));
+    if fs::read(at).ok() == fs::read(&helper).ok() {
+        return Ok(());
+    }
+    eprintln!("{}: the helper of {}", at.display(), set.display());
+    fs::remove_file(at).ok();
+    fs::copy(&helper, at).map_err(|e| format!("{} to {}: {e}", helper.display(), at.display()))?;
+    Ok(())
+}
+
+/// [`Reuse`]'s key: the machine, the clone, what it has uncommitted, and
+/// this xtask.
+pub(crate) fn reuse_key(sandbox: &Sandbox) -> Result<String> {
+    let git = |args: &[&str]| crate::output(sandbox.command("git").args(args)).map(|(out, _)| out);
+    let untracked = git(&["ls-files", "--others", "--exclude-standard"])?;
+    let mut hash = sandbox.command("git");
+    hash.args(["hash-object", "--stdin-paths"]);
+    let untracked = crate::output_with(&mut hash, &untracked)?;
+    let (cpu, cores, os) = crate::results::machine();
+    let libc = crate::output(Command::new("getconf").arg("GNU_LIBC_VERSION"))
+        .map(|(out, _)| out)
+        .unwrap_or_default();
+    let xtask = std::env::current_exe().map_err(|e| format!("xtask: {e}"))?;
+    let mut hash = Command::new("git");
+    hash.arg("hash-object").arg(&xtask);
+    let text = format!(
+        "{cpu}\n{cores}\n{os}\n{libc}{}\n{}{}{untracked}{}",
+        sandbox.repo.display(),
+        git(&["rev-parse", "HEAD"])?,
+        git(&["diff", "HEAD", "--binary"])?,
+        crate::output(&mut hash)?.0,
+    );
+    crate::digest(&text)
+}
+
 /// The instruction count whose values on one side are furthest apart,
 /// relative to their median, and that distance.
 fn largest_spread(metrics: &[Metric]) -> Option<(f64, &str)> {
@@ -1333,7 +2004,8 @@ pub(crate) fn measure_layouts(
     for (k, set) in sets.iter().enumerate().skip(1) {
         runner.raw = raw.join(format!("layout-{k}"));
         fs::create_dir_all(&runner.raw).map_err(|e| format!("{}: {e}", runner.raw.display()))?;
-        for m in runner.rounds(rounds, [&sets[0], set], groups, false)? {
+        let plan = Plan::curtailed(rounds, false);
+        for m in runner.rounds(&plan, |_| true, [&sets[0], set], groups, false)? {
             let ((Some(a), Some(b)), false) = (medians(&m), m.name == COUNT_MISMATCH) else {
                 continue;
             };
@@ -1371,7 +2043,7 @@ pub(crate) fn measure_layouts(
 /// The one-sided sign test of B slower than A in `k` of `n` rounds: the
 /// p-value P(X ≥ k), X binomial with `n` trials of probability 1/2, as the
 /// number of outcomes at least that extreme and the number of outcomes, 2^n.
-fn sign_test(k: usize, n: usize) -> (u128, u128) {
+pub(crate) fn sign_test(k: usize, n: usize) -> (u128, u128) {
     let (mut tail, mut c) = (0, 1u128);
     for i in 0..=n {
         if i >= k {
@@ -1390,9 +2062,52 @@ fn slower(a: f64, b: f64, k: usize, n: usize, threshold: f64) -> bool {
     b > a * (1.0 + threshold) && tail * 20 < outcomes
 }
 
-/// Whether an instruction count grew: B's median more than 0.5% above A's.
-fn more_instructions(a: f64, b: f64) -> bool {
-    b > a * 1.005
+/// Whether an instruction count grew: B's median more than 0.5% above A's,
+/// and every round of B above every round of A. A count that holds still
+/// is above in every round when it grew; one that doesn't, as when a
+/// helper process works in the background of what's counted, must be.
+/// None without values.
+fn more_instructions(m: &Metric) -> Option<bool> {
+    let (Some(a), Some(b)) = medians(m) else {
+        return None;
+    };
+    let [most_a, least_b] = [
+        m.values[0].iter().copied().fold(a, f64::max),
+        m.values[1].iter().copied().fold(b, f64::min),
+    ];
+    Some(b > a * 1.005 && least_b > most_a)
+}
+
+/// How much more a divan benchmark may allocate than A before it fails, as
+/// allocations or bytes and as a fraction of A's: more than both fails. A
+/// change of a few allocations in thousands is a path taken once more, and
+/// divan prints bytes to four digits.
+const ALLOC_FLOOR: [(&str, f64, f64); 2] =
+    [(" alloc count", 2.0, 0.001), (" alloc bytes", 128.0, 0.002)];
+
+/// The allowance [`ALLOC_FLOOR`] gives a metric of A's median `a`.
+pub(crate) fn alloc_floor(name: &str, a: f64) -> f64 {
+    ALLOC_FLOOR
+        .iter()
+        .find(|(suffix, ..)| name.ends_with(suffix))
+        .map_or(0.0, |&(_, abs, rel)| abs.max(rel * a))
+}
+
+/// The groups of `open` metrics, with the divan benchmarks to run again of
+/// each divan suite.
+fn still_open<'a>(groups: &[&'a str], open: &[&Metric]) -> Vec<(&'a str, Vec<String>)> {
+    let mut todo = Vec::new();
+    for &group in groups {
+        // Every metric's name starts with its group's.
+        let of: Vec<&&Metric> = open.iter().filter(|m| m.name.starts_with(group)).collect();
+        if of.is_empty() {
+            continue;
+        }
+        let mut benches: Vec<String> = of.iter().filter_map(|m| m.divan()).collect();
+        benches.dedup();
+        todo.push((group, benches));
+    }
+    todo
 }
 
 /// The medians of A and B.
@@ -1431,10 +2146,10 @@ fn timing_fails(metric: &Metric, layout: &HashMap<String, f64>) -> bool {
 /// count when there is one.
 fn timing_result(metric: &Metric, metrics: &[Metric], layout: &HashMap<String, f64>) -> String {
     let counted = format!("{} instructions", metric.name);
-    let more = match metrics.iter().find(|i| i.name == counted).map(medians) {
-        Some((Some(a), Some(b))) => Some(more_instructions(a, b)),
-        _ => None,
-    };
+    let more = metrics
+        .iter()
+        .find(|i| i.name == counted)
+        .and_then(more_instructions);
     if more == Some(true) {
         return "FAIL (instructions)".to_owned();
     }
@@ -1446,15 +2161,63 @@ fn timing_result(metric: &Metric, metrics: &[Metric], layout: &HashMap<String, f
     if more == Some(false) {
         notes.push("instructions flat".to_owned());
     }
-    let result = if timing_fails(metric, layout) {
-        "FAIL"
-    } else {
-        "PASS"
+    // A building block's step is timed by the actions it names too.
+    let result = match timing_fails(metric, layout) {
+        true if !crate::results::gates(&metric.name) => "SLOWER (building block)",
+        true => "FAIL",
+        false => "PASS",
     };
     if notes.is_empty() {
         result.to_owned()
     } else {
         format!("{result} ({})", notes.join(", "))
+    }
+}
+
+/// The Result cell of `m`, one of `metrics`, as [`table`] takes them.
+fn verdict(
+    m: &Metric,
+    metrics: &[Metric],
+    bands: &HashMap<String, f64>,
+    layout: &HashMap<String, f64>,
+    measuring: bool,
+) -> String {
+    if m.name == COUNT_MISMATCH {
+        let sides = if measuring { 0..2 } else { 1..2 };
+        let any = m.values[sides].iter().flatten().any(|&n| n > 0.0);
+        return if any { "FAIL" } else { "PASS" }.to_owned();
+    }
+    match medians(m) {
+        (None, None) => "not measured".to_owned(),
+        (None, _) => "only in B".to_owned(),
+        (_, None) => "FAIL (missing in B)".to_owned(),
+        _ if m.unit == Unit::Instructions => match more_instructions(m) {
+            Some(true) => "FAIL",
+            _ => "PASS",
+        }
+        .to_owned(),
+        (Some(a), Some(b)) if alloc_floor(&m.name, a) > 0.0 => {
+            let band = bands.get(&m.name).copied().unwrap_or(0.0);
+            // A benchmark that allocates on threads moves between rounds of
+            // one build; a single-threaded one doesn't, so for it this is
+            // A's median.
+            let reached = m.values[0].iter().copied().fold(a, f64::max);
+            let floor = alloc_floor(&m.name, a);
+            let why = if b <= a + band {
+                (band > 0.0).then(|| format!("band {}", show(band, m.unit)))
+            } else if b <= reached {
+                Some("within A's rounds".to_owned())
+            } else if b <= a + floor {
+                Some(format!("under the floor of {}", show(floor, m.unit)))
+            } else {
+                return "FAIL".to_owned();
+            };
+            match why.filter(|_| !measuring) {
+                Some(why) => format!("PASS ({why})"),
+                None => "PASS".to_owned(),
+            }
+        }
+        _ => timing_result(m, metrics, layout),
     }
 }
 
@@ -1486,50 +2249,7 @@ fn table(
             _ => "—".to_owned(),
         };
         let (k, n) = slower_rounds(m);
-        let result = if m.name == COUNT_MISMATCH {
-            let sides = if measuring { 0..2 } else { 1..2 };
-            if m.values[sides].iter().flatten().any(|&n| n > 0.0) {
-                "FAIL"
-            } else {
-                "PASS"
-            }
-            .to_owned()
-        } else {
-            match (a, b) {
-                (None, None) => "not measured".to_owned(),
-                (None, _) => "only in B".to_owned(),
-                (_, None) => "FAIL (missing in B)".to_owned(),
-                (Some(a), Some(b)) if m.unit == Unit::Instructions => if more_instructions(a, b) {
-                    "FAIL"
-                } else {
-                    "PASS"
-                }
-                .to_owned(),
-                (Some(a), Some(b))
-                    if m.name.ends_with(" alloc count") || m.name.ends_with(" alloc bytes") =>
-                {
-                    let band = bands.get(&m.name).copied().unwrap_or(0.0);
-                    // A benchmark that allocates on threads moves between
-                    // rounds of one build; a single-threaded one doesn't, so
-                    // for it this is A's median and any increase still fails.
-                    let reached = m.values[0].iter().copied().fold(a, f64::max);
-                    if b <= a + band {
-                        if band > 0.0 && !measuring {
-                            format!("PASS (band {})", show(band, m.unit))
-                        } else {
-                            "PASS".to_owned()
-                        }
-                    } else if b <= reached && !measuring {
-                        "PASS (within A's rounds)".to_owned()
-                    } else if b <= reached {
-                        "PASS".to_owned()
-                    } else {
-                        "FAIL".to_owned()
-                    }
-                }
-                (Some(_), Some(_)) => timing_result(m, metrics, layout),
-            }
-        };
+        let result = verdict(m, metrics, bands, layout, measuring);
         let result = if measuring && m.name != COUNT_MISMATCH && result.starts_with("FAIL") {
             false_alarms += 1;
             "false alarm".to_owned()
@@ -1823,7 +2543,7 @@ frame                       fastest       │ slowest       │ median        �
     }
 
     #[test]
-    fn quick_fails_on_instructions_over_half_a_percent_or_any_new_allocation() {
+    fn quick_fails_on_instructions_over_half_a_percent_or_allocations_over_the_floor() {
         let metrics = [
             metric(
                 "frame/a instructions",
@@ -1837,7 +2557,7 @@ frame                       fastest       │ slowest       │ median        �
                 &[1e6; 3],
                 &[1.006e6; 3],
             ),
-            metric("frame/a alloc count", Unit::Count, &[87.0; 3], &[88.0; 3]),
+            metric("frame/a alloc count", Unit::Count, &[87.0; 3], &[90.0; 3]),
             metric("frame/b alloc count", Unit::Count, &[87.0; 3], &[88.0; 3]),
             metric(
                 "frame/a alloc bytes",
@@ -1873,7 +2593,7 @@ frame                       fastest       │ slowest       │ median        �
                 "frame/b alloc count",
                 Unit::Count,
                 &[1524.0, 1529.0, 1530.0],
-                &[1531.0; 3],
+                &[1534.0; 3],
             ),
         ];
         let (out, _, _) = table(&metrics, &HashMap::new(), &HashMap::new(), false);
@@ -1919,6 +2639,140 @@ frame                       fastest       │ slowest       │ median        �
             // Even, so a benchmark alternating two inputs runs both alike.
             assert!(short_size % 2 == 0 && long_size % 2 == 0);
         }
+    }
+
+    /// The rounds after the first two run only metrics that can still fail,
+    /// which gives the same verdict as every round would: for every
+    /// sequence of 10 rounds of B slower or not, the rounds measured end
+    /// with B slower in 9 or more exactly when all 10 do.
+    #[test]
+    fn later_rounds_run_what_can_fail_and_reach_the_verdict_of_all_of_them() {
+        let plan = Plan::curtailed(10, true);
+        assert_eq!((plan.first, plan.needed()), (2, 9));
+        for pattern in 0..1u32 << 10 {
+            let slower = |r: u32| pattern >> r & 1 == 1;
+            let mut m = metric("frame/a", Unit::Time, &[], &[]);
+            for r in 0..10 {
+                if r >= 2 && !plan.can_fail(&m) {
+                    break;
+                }
+                m.values[0].push(100.0);
+                m.values[1].push(if slower(r) { 101.0 } else { 99.0 });
+            }
+            let measured = slower_rounds(&m).0 >= 9;
+            assert_eq!(measured, pattern.count_ones() >= 9, "{pattern:010b}");
+        }
+        // Slower in 4 of the first 5 can still fail; in 3, it can't.
+        let four = metric("t", Unit::Time, &[1.0; 5], &[2.0, 2.0, 2.0, 2.0, 0.5]);
+        let three = metric("t", Unit::Time, &[1.0; 5], &[2.0, 2.0, 2.0, 0.5, 0.5]);
+        assert!(plan.can_fail(&four) && !plan.can_fail(&three));
+    }
+
+    /// The floor: more than 2 allocations and 0.1% of A's, or 128 bytes
+    /// and 0.2%, fails; less doesn't, unless the metric is small.
+    #[test]
+    fn allocations_fail_over_the_floor_only() {
+        let count = |a: f64, b: f64| metric("frame/x alloc count", Unit::Count, &[a], &[b]);
+        let bytes = |a: f64, b: f64| metric("frame/x alloc bytes", Unit::Bytes, &[a], &[b]);
+        let none = HashMap::new();
+        let result = |m: &Metric| verdict(m, &[], &none, &none, false);
+        assert!(result(&count(13_000.0, 13_002.0)).starts_with("PASS (under the floor"));
+        assert!(result(&count(13_000.0, 13_013.0)).starts_with("PASS"));
+        assert_eq!(result(&count(13_000.0, 13_014.0)), "FAIL");
+        assert_eq!(result(&count(97.0, 115.0)), "FAIL");
+        assert_eq!(result(&count(97.0, 100.0)), "FAIL");
+        assert!(result(&bytes(10_000.0, 10_128.0)).starts_with("PASS"));
+        assert_eq!(result(&bytes(10_000.0, 10_240.0)), "FAIL");
+        assert!(result(&bytes(1e6, 1.0019e6)).starts_with("PASS"));
+        assert_eq!(result(&bytes(1e6, 1.003e6)), "FAIL");
+    }
+
+    /// A count that varies from one round to the next fails only with every
+    /// round of B above every round of A: one with a helper's work in what's
+    /// counted.
+    #[test]
+    fn instructions_fail_with_every_round_above() {
+        let none = HashMap::new();
+        let count = |b: &[f64]| {
+            let m = metric(
+                "frame/x instructions",
+                Unit::Instructions,
+                &[1e9, 1.03e9, 1e9],
+                b,
+            );
+            verdict(&m, &[], &none, &none, false)
+        };
+        assert_eq!(count(&[1.02e9, 1.04e9, 1.02e9]), "PASS");
+        assert_eq!(count(&[1.04e9, 1.05e9, 1.04e9]), "FAIL");
+        let steady = metric(
+            "frame/y instructions",
+            Unit::Instructions,
+            &[1e9; 3],
+            &[1.006e9; 3],
+        );
+        assert_eq!(verdict(&steady, &[], &none, &none, false), "FAIL");
+    }
+
+    /// A counted benchmark runs its warmup, then iterations as many as make
+    /// the budget, decided from its count; a warmup that makes it already
+    /// is the count.
+    #[test]
+    fn counted_benchmarks_run_a_warmup_then_the_budget() {
+        assert_eq!(next_count(0, 0, 0.0), Next::Run(WARMUP));
+        // 1e6 instructions an iteration: 500 wanted, 512 the nearest.
+        assert_eq!(next_count(1, 2, 2e6), Next::Run(512));
+        assert_eq!(next_count(2, 512, 512e6), Next::Done(1e6));
+        assert_eq!(next_count(1, 2, 2e9), Next::Done(1e9));
+        assert_eq!(next_count(1, 2, 20.0), Next::Run(1 << 18));
+    }
+
+    /// The divan benchmark a metric is of, as `--exact` names it, and none
+    /// for another group's.
+    #[test]
+    fn metrics_name_their_divan_benchmark() {
+        let m = |name: &str| metric(name, Unit::Count, &[], &[]).divan();
+        assert_eq!(
+            m("frame/full_frame/fair.c renderer idle alloc count").as_deref(),
+            Some("frame::full_frame::fair.c renderer idle")
+        );
+        assert_eq!(
+            m("engine/list_paths instructions").as_deref(),
+            Some("engine::list_paths")
+        );
+        assert_eq!(m("print/range instructions"), None);
+    }
+
+    /// A side's first quick round is kept under the key of what else its
+    /// counts depend on, and found again only under that key.
+    #[test]
+    fn a_kept_round_is_found_under_its_key_only() {
+        let set = std::env::temp_dir().join(format!("xtask-reuse-{}", std::process::id()));
+        fs::remove_dir_all(&set).ok();
+        let rows = vec![
+            (
+                "frame/a instructions".to_owned(),
+                Unit::Instructions,
+                Some(1.5e6),
+            ),
+            ("frame/a alloc count".to_owned(), Unit::Count, Some(12.0)),
+            (
+                "paint/range instructions".to_owned(),
+                Unit::Instructions,
+                None,
+            ),
+        ];
+        let reuse = Reuse {
+            key: "k1".to_owned(),
+        };
+        assert!(reuse.get(&set, "frame").is_none());
+        reuse.put(&set, "frame", &rows).unwrap();
+        assert_eq!(reuse.get(&set, "frame").unwrap().0, rows);
+        assert!(reuse.get(&set, "engine").is_none());
+        let other = Reuse {
+            key: "k2".to_owned(),
+        };
+        assert!(other.get(&set, "frame").is_none());
+        fs::remove_dir_all(&set).ok();
     }
 
     #[cfg(not(target_os = "linux"))]

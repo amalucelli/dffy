@@ -267,6 +267,60 @@ fn an_applied_suggestion_moves_its_thread_and_applies_once() {
     );
 }
 
+/// Writing over lines takes more than showing a thread on them: a
+/// suggestion whose lines moved and have other lines beside them now, or
+/// changed, goes to the write as it was recorded, which refuses it.
+#[test]
+fn a_suggestion_is_written_by_the_strict_rule_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("comments.json");
+    let mut app = app(100, 30);
+    app.set_comments(path.clone());
+    screen(&mut app);
+    key(&mut app, 'S');
+    typed(&mut app, "Shorter");
+    press(&mut app, Key::Esc);
+    screen(&mut app);
+    let diff = {
+        let loaded = app.doc.document.file(app.doc.document.pos.file);
+        Arc::clone(model::line_diff(loaded.expect("shown")))
+    };
+    let root = read_comments(&path).comments[0].id.clone();
+    let line = |i: usize| {
+        let line = String::from_utf8_lossy(diff.new.line(i)).into_owned();
+        line.trim_end().to_owned()
+    };
+    let (moved, gone) = (line(3), "never there".to_owned());
+    for (lines, context, shows_at) in [
+        (moved, [line(2), "was here".to_owned()], Some(3)),
+        (gone, [line(1), line(3)], Some(2)),
+    ] {
+        let [before, after] = context;
+        let set = Op::Set {
+            target: Target::Id(root.clone()),
+            change: Box::new(Change {
+                anchor: Some(Anchor {
+                    before: vec![before],
+                    lines: vec![lines],
+                    after: vec![after],
+                }),
+                ..Change::default()
+            }),
+        };
+        review::apply(&path, vec![set]).expect("applies");
+        app.event(Event::Comments);
+        screen(&mut app);
+        let at = app.doc.threads()[0].at.clone();
+        assert_eq!(at.under().map(|(_, lines)| lines.start), shows_at, "{at:?}");
+        let Some(Action::ApplySuggestion(suggestion)) = press(&mut app, Key::Char('s')) else {
+            panic!("{}", status(&mut app));
+        };
+        assert_eq!(suggestion.at, 0, "as it was recorded");
+        assert_eq!(suggestion.anchor.exact(&diff.new, suggestion.at), None);
+        app.event(Event::Applied(Err("refused".to_owned())));
+    }
+}
+
 /// `s` on a thread applies its last suggestion to the lines it's on, as
 /// the loop writes them; an empty one deletes them, and a thread without
 /// one says so. Another `s` while one is applied waits.

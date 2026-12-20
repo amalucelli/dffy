@@ -1,0 +1,39 @@
+---
+source: crates/dffy/src/tui/view/tests.rs
+expression: "format!(\"{open}\\n--\\n{folded}\")"
+---
+@@ -1,5 +1,6 @@
+1 1  │ fn main() {
+2   -│     let total = count + 1;
+  2●+│     let total = items.len() + 1;
+     │  ┌ ▾ ana · 3h ago · line 2 changed since then ─────┐
+     │  │ it was written on:                              │
+     │  │ 2 +     let total = 0;                          │
+     │  │                                                 │
+     │  │ Count them.                                     │
+     │  └─────────────────────────────────────────────────┘
+3 3  │     println!("{total}");
+  4 +│     eprintln!("done");
+     │  ┌ ▾ ana · 3h ago · line 8 removed since then ─────┐
+     │  │ it was written on:                              │
+     │  │ 8 +     exit(1);                                │
+     │  │                                                 │
+     │  │ Why exit?                                       │
+     │  └─────────────────────────────────────────────────┘
+4 5  │ }
+5   -│ // a comment long enough to wrap in a narrow split c…
+  6 +│ // a comment long enough to wrap in a narrow split c…
+     │\ No newline at end of file
+--
+@@ -1,5 +1,6 @@
+1 1  │ fn main() {
+2   -│     let total = count + 1;
+  2●+│     let total = items.len() + 1;
+     │  │ ▸ ana · 3h ago · line 2 changed since then · C… │
+3 3  │     println!("{total}");
+  4 +│     eprintln!("done");
+     │  │ ▸ ana · 3h ago · line 8 removed since then · W… │
+4 5  │ }
+5   -│ // a comment long enough to wrap in a narrow split c…
+  6 +│ // a comment long enough to wrap in a narrow split c…
+     │\ No newline at end of file

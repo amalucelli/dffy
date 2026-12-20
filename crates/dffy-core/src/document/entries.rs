@@ -2862,10 +2862,13 @@ impl<P> Document<P> {
     ) -> bool {
         let mut any = false;
         for placement in placements {
-            if let Placement::Placed { side, lines, .. } = placement {
-                let around = REVEAL_CONTEXT;
-                any |= self.reveal_lines_in(file, *side, lines, around, false, &arrange);
-            }
+            let (side, lines) = match placement {
+                Placement::Placed { side, lines, .. } | Placement::Changed { side, lines, .. } => {
+                    (*side, lines)
+                }
+                Placement::Lost { .. } => continue,
+            };
+            any |= self.reveal_lines_in(file, side, lines, REVEAL_CONTEXT, false, &arrange);
         }
         any
     }

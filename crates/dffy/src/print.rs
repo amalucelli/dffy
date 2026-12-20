@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::{ControlFlow, Range};
 use std::path::{Component, Path, PathBuf};
 
+use dffy_core::annotation::Since;
 use dffy_core::bstr::{BString, ByteSlice};
 use dffy_core::cache::Cache;
 use dffy_core::diff::{self, Hunk, LineKind, Options, Text, emphasize_with};
@@ -1263,13 +1264,13 @@ fn file_parts(
     let boxes = |at: Hang, c: &mut Canvas| {
         for side in [Side::Old, Side::New] {
             for (t, _) in (threads.iter().zip(&hangs))
-                .filter(|(t, h)| **h == at && matches!(t.at, At::Line { side: s, .. } if s == side))
+                .filter(|(t, h)| **h == at && t.at.under().is_some_and(|(s, _)| s == side))
             {
                 thread_box(t, (width, true), now, c);
             }
         }
-        for (t, _) in (threads.iter().zip(&hangs))
-            .filter(|(t, h)| **h == at && !matches!(t.at, At::Line { .. }))
+        for (t, _) in
+            (threads.iter().zip(&hangs)).filter(|(t, h)| **h == at && t.at.under().is_none())
         {
             thread_box(t, (width, true), now, c);
         }
@@ -1326,9 +1327,9 @@ fn file_parts(
         // This hunk's threads on its lines, old side's first.
         let mut here: Vec<(Side, usize, &Hung)> = (threads.iter().zip(&hangs))
             .filter(|(_, h)| **h == Hang::Hunk(i))
-            .filter_map(|(t, _)| match &t.at {
-                At::Line { side, lines } => Some((*side, lines.end - 1, t)),
-                _ => None,
+            .filter_map(|(t, _)| {
+                let (side, lines) = t.at.under()?;
+                Some((side, lines.end - 1, t))
             })
             .collect();
         here.sort_by_key(|&(side, ..)| side == Side::New);
@@ -1413,7 +1414,7 @@ enum Hang {
 /// that no hunk shows hangs under the separator of the gap that hides it,
 /// as a block does in the viewer.
 fn hang(at: &At, hunks: &[Hunk]) -> Hang {
-    let At::Line { side, lines } = at else {
+    let Some((side, lines)) = at.under() else {
         return if *at == At::File {
             Hang::Top
         } else {
@@ -1453,18 +1454,6 @@ pub(crate) fn comments(
     placed: &[(String, At)],
     c: &mut Canvas,
 ) {
-    let place = |side: Side, lines: &Range<usize>| {
-        let (first, last) = (lines.start + 1, lines.end);
-        let mut place = if first == last {
-            format!(":{first}")
-        } else {
-            format!(":{first}-{last}")
-        };
-        if side == Side::Old {
-            place.push_str(" (old side)");
-        }
-        place
-    };
     let text = |c: &mut Canvas, indent: usize, text: &str| {
         let text = text.strip_suffix('\n').unwrap_or(text);
         if text.is_empty() {
@@ -1511,12 +1500,8 @@ pub(crate) fn comments(
                 }
                 (None, None) => {}
             }
-            match placed.get(comment.id.as_str()) {
-                Some(At::Line { side, lines }) => {
-                    c.push(Role::Dim, &format!(", now {}", place(*side, lines)));
-                }
-                Some(At::Lost) => c.push(Role::Warn, ", lines not found"),
-                _ => {}
+            if let Some(at) = placed.get(comment.id.as_str()) {
+                where_now(at, c);
             }
             if let Some(branch) = comment.branch.as_deref().filter(|b| Some(*b) != here) {
                 c.push(Role::Dim, &format!(", branch {}", one_line(branch)));
@@ -1551,21 +1536,53 @@ pub(crate) fn comments(
     }
 }
 
+/// `:12-14`, of 0-based `lines` of `side`.
+fn place(side: Side, lines: &Range<usize>) -> String {
+    let (first, last) = (lines.start + 1, lines.end);
+    let mut place = if first == last {
+        format!(":{first}")
+    } else {
+        format!(":{first}-{last}")
+    };
+    if side == Side::Old {
+        place.push_str(" (old side)");
+    }
+    place
+}
+
+/// Writes where the lines of a thread `at` its place are now, after where
+/// they were as it was written.
+fn where_now(at: &At, c: &mut Canvas) {
+    let now = |side: Side, lines: &Range<usize>, c: &mut Canvas| {
+        c.push(Role::Dim, &format!(", now {}", place(side, lines)));
+    };
+    match at {
+        At::Line { side, lines } => now(*side, lines, c),
+        At::Changed { side, lines, since } => match since {
+            Since::Edited => {
+                now(*side, lines, c);
+                c.push(Role::Warn, ", changed since then");
+            }
+            Since::Removed => c.push(Role::Warn, ", removed since then"),
+        },
+        At::Lost => c.push(Role::Warn, ", lines not found"),
+        At::File | At::Conversation { .. } => {}
+    }
+}
+
 /// Writes `hung`'s box, `width` columns wide: the first comment's author,
 /// age and the thread's state in its top border; each comment as plain
 /// text wrapped to fit, a reply under a blank row with a heading of its
 /// own; a suggested change after its comment; and for a thread whose lines
-/// are gone, the lines it was on, numbered as they were. With `apart`, the
-/// box isn't under its lines, so its border names them.
+/// changed or are gone, the lines it was on, numbered as they were. With
+/// `apart`, the box isn't under its lines, so its border names them.
 fn thread_box(hung: &Hung, (width, apart): (usize, bool), now: u64, c: &mut Canvas) {
     let Some(root) = hung.thread.first() else {
         return;
     };
     let width = width.max(24);
     let inner = width - 4;
-    let snippet = (hung.at == At::Lost)
-        .then(|| model::snippet::snippet(root, None))
-        .flatten();
+    let snippet = model::snippet::snippet(root, &hung.at, None);
     let mut tags: Vec<(Role, String)> = Vec::new();
     if root.resolved {
         tags.push((Role::Dim, "resolved".to_owned()));
@@ -1575,21 +1592,21 @@ fn thread_box(hung: &Hung, (width, apart): (usize, bool), now: u64, c: &mut Canv
     }
     match (&hung.at, &snippet) {
         (At::File, _) => tags.push((Role::Dim, "on the file".to_owned())),
-        (At::Lost, Some(s)) => tags.push((Role::Warn, s.heading.clone())),
+        (_, Some(s)) => tags.push((Role::Warn, s.heading.clone())),
         (At::Lost, None) => tags.push((Role::Warn, "lines not found".to_owned())),
-        (At::Line { side, lines }, _) if apart => {
-            let old = if *side == Side::Old { "old " } else { "" };
-            let (first, last) = (lines.start + 1, lines.end);
-            tags.push((
-                Role::Dim,
-                if first == last {
-                    format!("{old}line {first}")
-                } else {
-                    format!("{old}lines {first}–{last}")
-                },
-            ));
-        }
         _ => {}
+    }
+    if let Some((side, lines)) = hung.at.under().filter(|_| apart) {
+        let at = match &hung.at {
+            At::Changed { since, .. } => match since {
+                Since::Edited => "now ",
+                Since::Removed => "under ",
+            },
+            _ => "",
+        };
+        let old = if side == Side::Old { "old " } else { "" };
+        let lines = model::snippet::numbered(lines);
+        tags.push((Role::Dim, format!("{at}{old}{lines}")));
     }
     let body = |c: &mut Canvas, spans: &[(Ink, &str)]| {
         c.push(Role::Dim, "│ ");
@@ -1613,6 +1630,9 @@ fn thread_box(hung: &Hung, (width, apart): (usize, bool), now: u64, c: &mut Canv
             c.push(Role::Dim, &"─".repeat(width - 4 - used));
             c.line(Role::Dim, "┐");
             if let Some(snippet) = &snippet {
+                if matches!(hung.at, At::Changed { .. }) {
+                    body(c, &[(Role::Dim.into(), model::snippet::WRITTEN_ON)]);
+                }
                 let digits = (snippet.rows.iter().map(|r| r.number).max())
                     .map_or(1, |n| n.to_string().len());
                 for row in &snippet.rows {

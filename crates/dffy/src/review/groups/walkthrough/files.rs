@@ -78,7 +78,7 @@ impl Files<'_> {
                 return Err(self.no_file(&name.path));
             };
             if !anchor.lines.is_empty() {
-                let Some(now) = anchor.place(&text, lines.start) else {
+                let Some(now) = anchor.place(&text, lines.start).same() else {
                     return Err(format!("{}: they're gone", name.words()));
                 };
                 *lines = now;
@@ -130,7 +130,7 @@ impl Files<'_> {
                 if lines.end <= text.len() {
                     *anchor = Anchor::new(text, lines.clone());
                 }
-            } else if let Some(now) = anchor.place(text, lines.start) {
+            } else if let Some(now) = anchor.place(text, lines.start).same() {
                 *lines = now;
             }
         }

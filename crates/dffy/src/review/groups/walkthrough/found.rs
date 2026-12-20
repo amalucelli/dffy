@@ -208,7 +208,7 @@ impl<'a> File<'a> {
                 let now = if anchor.lines.is_empty() {
                     Some(lines.clone()).filter(|lines| lines.end <= text.len())
                 } else {
-                    anchor.place(text, lines.start)
+                    anchor.place(text, lines.start).same()
                 };
                 now.map_or_else(Vec::new, |now| self.on(*side, &now))
             }
@@ -411,7 +411,7 @@ impl Walkthrough {
             let mut taken = Lines::default();
             for &&(page, at, name) in &order {
                 if let Which::Unchanged { lines, anchor } = &name.which {
-                    let now = anchor.place(&diff.new, lines.start);
+                    let now = anchor.place(&diff.new, lines.start).same();
                     unchanged.extend(now.map(|now| (page, at, now.start)));
                     continue;
                 }

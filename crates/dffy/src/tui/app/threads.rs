@@ -894,7 +894,7 @@ impl App {
             }
             Act::AskAgent => self.ask_about((&thread.root, Some(thread.at.clone())), (None, None)),
             Act::ApplySuggestion => {
-                done = self.apply_suggestion((&thread.root, Some(&thread.at)), None, None);
+                done = self.apply_suggestion(&thread.root, None, None);
             }
             Act::FixWithAgent => self.fix(&thread.root),
             Act::Reply => {
@@ -1150,23 +1150,23 @@ impl App {
         })
     }
 
-    /// `s`: puts a suggestion of the thread with first comment `root`,
-    /// placed `at` on its diff when it is, in place of its lines in the
-    /// working tree: comment `id`'s, else the comment's last clicked when
+    /// `s`: puts a suggestion of the thread with first comment `root` in
+    /// place of its lines in the working tree, where [`Anchor::exact`] finds
+    /// them: comment `id`'s, else the comment's last clicked when
     /// it has one, else its last comment's with one. One applied already
     /// is taken back, putting the lines it replaced in place again. `reply`,
     /// a control API request, is answered with what came of it; that only
     /// applies, so one client can't undo what another applied.
     pub(super) fn apply_suggestion(
         &mut self,
-        (root, at): (&str, Option<&model::At>),
+        root: &str,
         id: Option<&str>,
         reply: Option<Reply>,
     ) -> Option<Action> {
         let picked = if self.editing {
             Err(STILL_EDITING.to_owned())
         } else {
-            self.suggestion((root, at), id, reply.is_none())
+            self.suggestion(root, id, reply.is_none())
         };
         let picked = picked.and_then(|picked| {
             if !picked.stale.is_empty() {
@@ -1204,12 +1204,7 @@ impl App {
     /// `toggle`, takes one applied already back. On the working tree's
     /// diff, an applied suggestion whose lines aren't where the thread is,
     /// as after a discard, applies again from the lines it replaced.
-    fn suggestion(
-        &self,
-        (root, at): (&str, Option<&model::At>),
-        id: Option<&str>,
-        toggle: bool,
-    ) -> Result<Picked, String> {
+    fn suggestion(&self, root: &str, id: Option<&str>, toggle: bool) -> Result<Picked, String> {
         let comments = self.comments.as_ref().ok_or("no comments file here")?;
         let thread = comments.thread(root);
         let clicked = id.or_else(|| {
@@ -1238,19 +1233,16 @@ impl App {
                     .to_owned(),
             );
         }
-        let at = match at {
-            Some(model::At::Line {
-                side: Side::New,
-                lines,
-            }) => lines.start,
-            _ => written.start,
-        };
         let file = (comments.home_of(root))
             .and_then(|path| comments.file_of(path.as_bytes()))
             .ok_or("its file isn't in this diff")?;
         let diff = (self.doc.document.file(file))
             .map(model::line_diff)
             .ok_or("its file's diff isn't loaded yet")?;
+        // Not where the thread shows: that may take less to find than
+        // writing over the lines does.
+        let at = anchor.exact(&diff.new, written.start);
+        let at = at.map_or(written.start, |lines| lines.start);
         // Writers other than dffy may end lines with CRLF, or end the last
         // line too; empty is no lines, which deletes them.
         let text = (picked.suggestion.as_deref().unwrap_or_default()).replace("\r\n", "\n");
@@ -1935,7 +1927,7 @@ fn take_back(applied: Suggestion, replaced: Option<&str>) -> Result<Picked, Stri
         applied.diff.change.new,
         Some(dffy_core::git::Side::Worktree { .. })
     );
-    if worktree && suggested.place(&applied.diff.new, applied.at).is_none() {
+    if worktree && suggested.exact(&applied.diff.new, applied.at).is_none() {
         let original = around(&old);
         let set = |id: &str, change: Change| Op::Set {
             target: Target::Id(id.to_owned()),

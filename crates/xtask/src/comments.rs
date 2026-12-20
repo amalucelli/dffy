@@ -10,7 +10,8 @@
 //! and its threads are the same on every run. Thread `i`'s first comment
 //! starts with `bench-<i>`, which the script waits for on screen; every
 //! third thread spans up to three lines, every fifth is resolved, every
-//! tenth is unplaced (its anchor's lines aren't in the file), and thread
+//! tenth is unplaced (neither its anchor's lines nor their context are in
+//! the file), and thread
 //! `i` has `i % 4` replies.
 
 use std::io::{Read as _, Write as _};
@@ -276,13 +277,21 @@ fn roots(targets: &[Target]) -> Result<Vec<Value>> {
                 start
             };
             let line = |n: usize| t.lines[n - 1].clone();
-            let lines: Vec<String> = if unplaced(i) {
-                vec![format!("{}: a line that isn't in the file", token(i))]
-            } else {
-                (start..=end).map(line).collect()
-            };
-            let before: Vec<String> = (start.saturating_sub(2).max(1)..start).map(line).collect();
-            let after: Vec<String> = (end + 1..=(end + 2).min(t.lines.len())).map(line).collect();
+            let mut lines: Vec<String> = (start..=end).map(line).collect();
+            let mut before: Vec<String> =
+                (start.saturating_sub(2).max(1)..start).map(line).collect();
+            let mut after: Vec<String> =
+                (end + 1..=(end + 2).min(t.lines.len())).map(line).collect();
+            // Its context gone too: with the context there, the lines read as removed.
+            if unplaced(i) {
+                let gone =
+                    |what: &str| vec![format!("{}: {what} that isn't in the file", token(i))];
+                (lines, before, after) = (
+                    gone("a line"),
+                    gone("the line above"),
+                    gone("the line below"),
+                );
+            }
             ops.push(json!({"op": "add", "comment": {
                 "path": t.path,
                 "side": "new",

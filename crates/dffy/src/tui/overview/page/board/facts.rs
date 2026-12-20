@@ -486,6 +486,7 @@ fn plain(sure: &[overview::Fact], under: Under, out: &mut Vec<Fact>) {
                 lines: Some(seen.lines.clone()),
                 note: None,
                 was: None,
+                gone: None,
             });
             let about = seen.about.as_deref().unwrap_or_default();
             to.about.push(escape(about.as_bytes()));
@@ -516,6 +517,7 @@ fn touched(what: Touch, paths: &[BString]) -> Fact {
                 lines: None,
                 note: None,
                 was: None,
+                gone: None,
             })
             .collect(),
         goes: Some(goes),
@@ -559,6 +561,7 @@ fn contract(sure: &[overview::Fact], under: Under) -> Option<Fact> {
                 lines: Some(seen.lines.clone()),
                 note: None,
                 was: None,
+                gone: None,
             })
             .collect(),
         about: places.iter().map(|_| String::new()).collect(),

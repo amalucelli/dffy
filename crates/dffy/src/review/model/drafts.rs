@@ -14,7 +14,7 @@ use super::text::epoch;
 use super::{Comments, Posting, Standing};
 use crate::review::{self, Comment, Op};
 
-/// Why posting leaves a local draft whose lines weren't found.
+/// Why posting leaves a local draft whose lines changed or weren't found.
 pub(crate) const NO_LINES: &str = "its lines aren't here";
 
 impl Comments {

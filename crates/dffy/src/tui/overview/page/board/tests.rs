@@ -172,6 +172,7 @@ fn decision(stake: &str, says: &str, wrong: &str, (path, lines): (&str, Range<us
             lines: Some(lines),
             note: None,
             was: None,
+            gone: None,
         }],
         merged: Vec::new(),
         parts: Vec::new(),
@@ -1356,6 +1357,7 @@ fn a_decisions_facts_are_apart_from_its_code() {
         lines: Some(lines),
         note: note.map(str::to_owned),
         was: None,
+        gone: None,
     };
     let none = Decision {
         places: vec![place(20..22, None)],

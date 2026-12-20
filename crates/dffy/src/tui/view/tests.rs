@@ -1731,6 +1731,68 @@ fn lost_threads_show_the_code_they_were_on() {
     assert!(card.contains("outdated · old lines 140–141"), "{card}");
 }
 
+/// Threads whose lines changed since: one on what took their place, and one
+/// under the line above those removed.
+fn changed() -> Arc<[Thread]> {
+    let thread = |line: usize, was: &str, (lines, since), text| {
+        let at = At::Changed {
+            side: document::Side::New,
+            lines,
+            since,
+        };
+        let number = Some(review::LineNumbers {
+            old: None,
+            new: Some(line),
+        });
+        let comment = review::Comment {
+            path: "src/main.rs".to_owned(),
+            start: number,
+            end: number,
+            anchor: Some(dffy_core::annotation::Anchor {
+                before: vec!["fn main() {".to_owned()],
+                lines: vec![was.to_owned()],
+                after: Vec::new(),
+            }),
+            ..review::Comment::default()
+        };
+        Thread {
+            root: String::from(text),
+            snippet: model::snippet::snippet(&comment, &at, None),
+            at,
+            look: Look::Open,
+            resolved: false,
+            outdated: false,
+            url: None,
+            comments: vec![thread_comment("x", "ana", "09:00", text, false)],
+            lines: Vec::new(),
+            local: false,
+            branch: None,
+        }
+    };
+    let edited = (1..2, Since::Edited);
+    let removed = (3..4, Since::Removed);
+    vec![
+        thread(1, "    let total = 0;", edited, "Count them."),
+        thread(7, "    exit(1);", removed, "Why exit?"),
+    ]
+    .into()
+}
+
+/// A thread whose lines changed hangs where they were and says so, folded
+/// too, with the code it was written on, not its context, which the diff
+/// has. The gutter marks what took their place, and no line for those that
+/// were removed.
+#[test]
+fn threads_whose_lines_changed_show_what_they_were_on() {
+    let mut doc = doc(layout(false, false), 200);
+    doc.now = NOW;
+    doc.set_threads(0, changed());
+    let open = tall_rows(&mut doc).join("\n");
+    doc.toggle_folds();
+    let folded = tall_rows(&mut doc).join("\n");
+    insta::assert_snapshot!("changed_snippets", format!("{open}\n--\n{folded}"));
+}
+
 /// Every row's height is the screen rows it draws, its threads' boxes
 /// with their code included, at any width and wrapped or not.
 #[test]

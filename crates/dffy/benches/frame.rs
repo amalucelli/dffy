@@ -15,11 +15,15 @@ use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::LazyLock;
+use std::thread::LocalKey;
 
 use dffy::bench::{AllFiles, Frame, Peeking, Picking, Trees};
 use dffy_core::cache::Cache;
 use dffy_core::diff::Options;
 use dffy_core::git::{FileChange, FileDiff, Repo};
+
+#[path = "../../dffy-core/benches/counted/mod.rs"]
+mod counted;
 
 // Allocation counts are deterministic, so `cargo xtask perf` gates on them
 // with no noise band. Only the benchmark thread is counted.
@@ -71,6 +75,44 @@ fn main() {
     divan::main();
 }
 
+/// The dffy that runs as the navigator helper: `DFFY_BENCH_DFFY`, or the
+/// one cargo built with this benchmark.
+fn helper() -> PathBuf {
+    std::env::var_os("DFFY_BENCH_DFFY")
+        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_dffy")), PathBuf::from)
+}
+
+/// A frame whose setup reads every file of the range, made once a process
+/// for the benchmarks that start from it.
+type Kept = LocalKey<RefCell<Option<Frame>>>;
+
+thread_local! {
+    static OVERVIEW: RefCell<Option<Frame>> = const { RefCell::new(None) };
+    static DETAILS: RefCell<Option<Frame>> = const { RefCell::new(None) };
+    static PAGES: RefCell<Option<Frame>> = const { RefCell::new(None) };
+}
+
+/// The overview's frame kept, of its `details` or not.
+fn overviews(details: bool) -> &'static Kept {
+    if details { &DETAILS } else { &OVERVIEW }
+}
+
+/// Runs `bench` on the frame kept in `slot`, made with `make` the first
+/// time. `bench` leaves it as it found it, but for what's on the screen.
+fn shared(slot: &'static Kept, make: impl FnOnce() -> Frame, bench: impl FnOnce(&mut Frame)) {
+    slot.with_borrow_mut(|kept| {
+        let frame = kept.get_or_insert_with(make);
+        bench(frame);
+        frame.invalidate();
+        frame.draw();
+    });
+}
+
+/// The frame kept in `slot`, for a benchmark that leaves it changed.
+fn taken(slot: &'static Kept, make: impl FnOnce() -> Frame) -> Frame {
+    slot.take().unwrap_or_else(make)
+}
+
 /// "renderer idle" has a renderer plugin configured for the file's type but
 /// not asked for.
 const CASES: [&str; 4] = [
@@ -105,7 +147,7 @@ fn frame(case: &str) -> Frame {
 #[divan::bench(args = CASES)]
 fn full_frame(bencher: divan::Bencher, case: &str) {
     let mut frame = frame(case);
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.invalidate();
         frame.draw()
     });
@@ -116,7 +158,7 @@ fn full_frame(bencher: divan::Bencher, case: &str) {
 fn scroll_by_one(bencher: divan::Bencher, case: &str) {
     let mut frame = frame(case);
     let mut down = true;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.scroll(down);
         down = !down;
         frame.draw()
@@ -134,15 +176,17 @@ fn prepare_file(bencher: divan::Bencher, case: &str) {
     } else {
         highlighted
     };
-    bencher
-        .with_inputs(|| diff.clone())
-        .bench_local_values(|diff| {
+    counted::values(
+        bencher,
+        || diff.clone(),
+        |diff| {
             Frame::prepare(
                 diff,
                 case.ends_with("highlighted"),
                 case.ends_with("syntax diff"),
             )
-        });
+        },
+    );
 }
 
 /// The scope job's share of opening a highlighted file, after the parse
@@ -151,7 +195,7 @@ fn prepare_file(bencher: divan::Bencher, case: &str) {
 fn scopes(bencher: divan::Bencher, _case: &str) {
     let (_, highlighted) = DIFFS.clone().expect("checked in main");
     let trees = Trees::new(highlighted);
-    bencher.bench_local(|| trees.scopes());
+    counted::local(bencher, || trees.scopes());
 }
 
 const FULL: [&str; 2] = ["table", "fair.c"];
@@ -176,7 +220,7 @@ fn full(case: &str) -> Frame {
 #[divan::bench(args = FULL)]
 fn full_text_frame(bencher: divan::Bencher, case: &str) {
     let mut frame = full(case);
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.invalidate();
         frame.draw()
     });
@@ -186,7 +230,7 @@ fn full_text_frame(bencher: divan::Bencher, case: &str) {
 fn full_text_scroll_by_one(bencher: divan::Bencher, case: &str) {
     let mut frame = full(case);
     let mut down = true;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.scroll(down);
         down = !down;
         frame.draw()
@@ -213,7 +257,7 @@ fn file_view(case: &str) -> Frame {
 #[divan::bench(args = FULL)]
 fn file_view_frame(bencher: divan::Bencher, case: &str) {
     let mut frame = file_view(case);
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.invalidate();
         frame.draw()
     });
@@ -223,7 +267,7 @@ fn file_view_frame(bencher: divan::Bencher, case: &str) {
 fn file_view_scroll_by_one(bencher: divan::Bencher, case: &str) {
     let mut frame = file_view(case);
     let mut down = true;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.scroll(down);
         down = !down;
         frame.draw()
@@ -235,7 +279,7 @@ fn file_view_scroll_by_one(bencher: divan::Bencher, case: &str) {
 #[divan::bench(args = FULL)]
 fn file_view_toggle(bencher: divan::Bencher, case: &str) {
     let mut frame = file_view(case);
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.press('l');
         frame.draw()
     });
@@ -250,7 +294,7 @@ fn search_keystroke(bencher: divan::Bencher, key: char) {
     frame.press('/');
     frame.draw();
     let mut typed = false;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         if typed {
             frame.backspace();
         } else {
@@ -272,7 +316,7 @@ fn search_next_match(bencher: divan::Bencher, key: char) {
     frame.enter();
     frame.draw();
     let mut next = true;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.press(if next { 'n' } else { 'N' });
         next = !next;
         frame.draw()
@@ -289,7 +333,7 @@ fn search_scan(bencher: divan::Bencher, key: char) {
         "{key}: {} matches in the table's hunks",
         Frame::search(&largest, &pattern)
     );
-    bencher.bench_local(|| Frame::search(&largest, &pattern));
+    counted::local(bencher, || Frame::search(&largest, &pattern));
 }
 
 /// The whole range in the file tree, showing fair.c.
@@ -303,7 +347,7 @@ fn tree() -> Frame {
 #[divan::bench]
 fn tree_frame(bencher: divan::Bencher) {
     let mut frame = tree();
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.invalidate();
         frame.draw()
     });
@@ -314,7 +358,7 @@ fn tree_frame(bencher: divan::Bencher) {
 fn tree_next_file(bencher: divan::Bencher) {
     let mut frame = tree();
     let mut next = true;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.press(if next { 'f' } else { 'F' });
         next = !next;
         frame.draw()
@@ -338,19 +382,21 @@ fn outline() -> Frame {
 fn outline_on(bencher: divan::Bencher) {
     let frame = RefCell::new(tree());
     let mut on = false;
-    bencher
-        .with_inputs(|| {
+    counted::values(
+        bencher,
+        || {
             if std::mem::replace(&mut on, true) {
                 let mut frame = frame.borrow_mut();
                 frame.press(':');
                 frame.draw();
             }
-        })
-        .bench_local_values(|()| {
+        },
+        |()| {
             let mut frame = frame.borrow_mut();
             frame.outline();
             frame.draw()
-        });
+        },
+    );
 }
 
 /// What the outline leaves for once its frame is out: the files to read.
@@ -358,8 +404,9 @@ fn outline_on(bencher: divan::Bencher) {
 fn outline_pass(bencher: divan::Bencher) {
     let frame = RefCell::new(tree());
     let mut on = false;
-    bencher
-        .with_inputs(|| {
+    counted::values(
+        bencher,
+        || {
             let mut frame = frame.borrow_mut();
             if std::mem::replace(&mut on, true) {
                 frame.press(':');
@@ -367,8 +414,9 @@ fn outline_pass(bencher: divan::Bencher) {
             }
             frame.outline();
             frame.draw();
-        })
-        .bench_local_values(|()| frame.borrow_mut().outline_pass());
+        },
+        |()| frame.borrow_mut().outline_pass(),
+    );
 }
 
 /// A screen of the outline's rows, what uses them and all.
@@ -377,7 +425,7 @@ fn outline_frame(bencher: divan::Bencher) {
     let mut frame = outline();
     frame.press('g');
     frame.draw();
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.invalidate();
         frame.draw()
     });
@@ -392,7 +440,7 @@ fn outline_next_change(bencher: divan::Bencher) {
     frame.press('j');
     frame.draw();
     let mut next = true;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         frame.press(if next { 'j' } else { 'k' });
         next = !next;
         frame.draw()
@@ -420,79 +468,109 @@ fn overview(details: bool) -> Frame {
 fn overview_on(bencher: divan::Bencher) {
     let frame = RefCell::new(tree());
     let mut on = false;
-    bencher
-        .with_inputs(|| {
+    counted::values(
+        bencher,
+        || {
             if std::mem::replace(&mut on, true) {
                 let mut frame = frame.borrow_mut();
                 frame.press('q');
                 frame.draw();
             }
-        })
-        .bench_local_values(|()| {
+        },
+        |()| {
             let mut frame = frame.borrow_mut();
             frame.press(':');
             frame.draw()
-        });
+        },
+    );
 }
 
 /// `q` in the overview, with every file read, to the frame the files are in
 /// again.
 #[divan::bench(sample_count = 10, sample_size = 1)]
 fn overview_off(bencher: divan::Bencher) {
-    let frame = RefCell::new(overview(false));
+    // The last of the overview's benchmarks.
+    overviews(true).take();
+    let frame = RefCell::new(taken(overviews(false), || overview(false)));
     let closed = std::cell::Cell::new(false);
-    bencher
-        .with_inputs(|| {
+    counted::values(
+        bencher,
+        || {
             if closed.replace(true) {
                 let mut frame = frame.borrow_mut();
                 frame.press(':');
                 frame.draw();
             }
-        })
-        .bench_local_values(|()| {
+        },
+        |()| {
             let mut frame = frame.borrow_mut();
             frame.press('q');
             frame.draw()
-        });
+        },
+    );
 }
 
 /// A screen of the overview, of what's selected and its code, and of its
 /// details.
 #[divan::bench(args = [false, true])]
 fn overview_frame(bencher: divan::Bencher, details: bool) {
-    let mut frame = overview(details);
-    frame.press('j');
-    bencher.bench_local(|| {
-        frame.invalidate();
-        frame.draw()
-    });
+    let bench = |frame: &mut Frame| {
+        frame.press('j');
+        counted::local(bencher, || {
+            frame.invalidate();
+            frame.draw()
+        });
+        frame.press('k');
+    };
+    // Without details, the overview keeps what it laid out for the entry
+    // drawn here, which would spare the benchmarks after it that work.
+    if details {
+        shared(overviews(details), || overview(details), bench);
+    } else {
+        bench(&mut overview(details));
+    }
 }
 
 /// `j` and `k` in turn between two of the overview's entries, each with its
 /// code beside it, or of its details'.
 #[divan::bench(args = [false, true])]
 fn overview_next_entry(bencher: divan::Bencher, details: bool) {
-    let mut frame = overview(details);
-    frame.press('j');
-    let mut next = true;
-    bencher.bench_local(|| {
-        frame.press(if next { 'j' } else { 'k' });
-        next = !next;
-        frame.draw()
-    });
+    shared(
+        overviews(details),
+        || overview(details),
+        |frame| {
+            frame.press('j');
+            let mut next = true;
+            counted::local(bencher, || {
+                frame.press(if next { 'j' } else { 'k' });
+                next = !next;
+                frame.draw()
+            });
+            if !next {
+                frame.press('k');
+            }
+            frame.press('k');
+        },
+    );
 }
 
 /// The overview laid out again, as for what a worker made of the change or
 /// a resized terminal, which this is.
 #[divan::bench(args = [false, true])]
 fn overview_laid_out(bencher: divan::Bencher, details: bool) {
-    let mut frame = overview(details);
-    let mut wide = false;
-    bencher.bench_local(|| {
-        frame.resize(SIZE.0 - usize::from(wide), SIZE.1);
-        wide = !wide;
-        frame.draw()
-    });
+    shared(
+        overviews(details),
+        || overview(details),
+        |frame| {
+            let mut wide = false;
+            counted::local(bencher, || {
+                frame.resize(SIZE.0 - usize::from(wide), SIZE.1);
+                wide = !wide;
+                frame.draw()
+            });
+            frame.resize(SIZE.0, SIZE.1);
+        },
+    );
 }
 
 /// The pages in [`groups`].
@@ -510,23 +588,27 @@ fn groups() -> Frame {
 /// frame that shows them.
 #[divan::bench(sample_size = 1)]
 fn groups_taken(bencher: divan::Bencher) {
-    let frame = RefCell::new(groups());
-    bencher
-        .with_inputs(|| frame.borrow_mut().sort(GROUPS))
-        .bench_local_values(|sorted| {
+    // The last of the pages' benchmarks.
+    let frame = RefCell::new(taken(&PAGES, groups));
+    counted::values(
+        bencher,
+        || frame.borrow_mut().sort(GROUPS),
+        |sorted| {
             let mut frame = frame.borrow_mut();
             frame.take_sorted(sorted);
             frame.draw()
-        });
+        },
+    );
 }
 
 /// A screen of the pages' rows, and the block saying what one is.
 #[divan::bench]
 fn groups_frame(bencher: divan::Bencher) {
-    let mut frame = groups();
-    bencher.bench_local(|| {
-        frame.invalidate();
-        frame.draw()
+    shared(&PAGES, groups, |frame| {
+        counted::local(bencher, || {
+            frame.invalidate();
+            frame.draw()
+        });
     });
 }
 
@@ -534,14 +616,19 @@ fn groups_frame(bencher: divan::Bencher) {
 /// that shows it in the diff.
 #[divan::bench]
 fn groups_next_change(bencher: divan::Bencher) {
-    let mut frame = groups();
-    frame.press('j');
-    frame.draw();
-    let mut next = true;
-    bencher.bench_local(|| {
-        frame.press(if next { 'j' } else { 'k' });
-        next = !next;
-        frame.draw()
+    shared(&PAGES, groups, |frame| {
+        frame.press('j');
+        frame.draw();
+        let mut next = true;
+        counted::local(bencher, || {
+            frame.press(if next { 'j' } else { 'k' });
+            next = !next;
+            frame.draw()
+        });
+        if !next {
+            frame.press('k');
+        }
+        frame.press('k');
     });
 }
 
@@ -566,7 +653,7 @@ fn picking() -> Picking {
 fn picker_keystroke_78k(bencher: divan::Bencher) {
     let mut picking = picking();
     let mut typed = false;
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         if typed {
             picking.backspace();
         } else {
@@ -585,7 +672,7 @@ fn picker_open_close_78k(bencher: divan::Bencher) {
     let repo = Repo::discover(&root).expect("bench repo opens");
     let mut picking = picking();
     picking.close();
-    bencher.bench_local(|| {
+    counted::local(bencher, || {
         picking.open(&repo);
         picking.close();
         picking.draw()
@@ -604,7 +691,7 @@ fn picker_score_78k(bencher: divan::Bencher) {
         scoring.run(),
         scoring.candidates()
     );
-    bencher.bench_local(|| scoring.run());
+    counted::local(bencher, || scoring.run());
 }
 
 /// The kernel's v6.1 files with the range's changes among them.
@@ -624,7 +711,7 @@ fn all_files() -> AllFiles {
 fn tree_all_files_switch(bencher: divan::Bencher) {
     let all = all_files();
     eprintln!("all files: {} rows", all.switch());
-    bencher.bench_local(|| all.switch());
+    counted::local(bencher, || all.switch());
 }
 
 /// The switch, then `drivers/` opened: its children made, about 30k
@@ -633,16 +720,25 @@ fn tree_all_files_switch(bencher: divan::Bencher) {
 fn tree_open_dir(bencher: divan::Bencher) {
     let all = all_files();
     eprintln!("drivers/ open: {} rows", all.open("drivers"));
-    bencher.bench_local(|| all.open("drivers"));
+    counted::local(bencher, || all.open("drivers"));
 }
 
 /// The file go to definition asks from, and the name: in its includes.
 const PEEK_FROM: &str = "mm/slab_common.c";
 const PEEK_NAME: &str = "kmalloc_array";
 
-/// A viewer of the range on `PEEK_FROM`, its definitions kept in `cache`,
-/// with `built` v6.1's index built.
+/// A viewer of the range on `PEEK_FROM`, its cache in `cache`, with `built`
+/// v6.1's index built. A built one keeps its definitions where
+/// `lookup_warm` does when `DFFY_BENCH_SYMBOLS` names a directory, so only
+/// the first process to find none there extracts them.
 fn peeking(cache: &tempfile::TempDir, built: bool) -> Peeking {
+    if built && let Some(kept) = std::env::var_os("DFFY_BENCH_SYMBOLS") {
+        let kept = Cache::new(kept.into(), u64::MAX).symbols();
+        let kept = kept.as_cache().dir();
+        std::fs::create_dir_all(kept).expect("the symbols directory can be made");
+        std::os::unix::fs::symlink(kept, cache.path().join("symbols"))
+            .expect("a link in an empty directory");
+    }
     let root = PathBuf::from(std::env::var_os("DFFY_BENCH_REPO").expect("checked in main"));
     let repo = Repo::discover(&root).expect("bench repo opens");
     let spec = repo
@@ -652,7 +748,7 @@ fn peeking(cache: &tempfile::TempDir, built: bool) -> Peeking {
     let cache = Cache::new(cache.path().to_owned(), 1 << 30);
     Peeking::new(
         CHANGES.clone(),
-        (&repo, PathBuf::from(env!("CARGO_BIN_EXE_dffy"))),
+        (&repo, helper()),
         snapshots,
         PEEK_FROM,
         (cache, built),
@@ -671,15 +767,17 @@ fn peek_open(bencher: divan::Bencher, case: &str) {
     if case == "built" {
         let mut peeking = peeking(&cache, true);
         eprintln!("peek: a frame is {} bytes", peeking.peek(PEEK_NAME));
-        bencher.bench_local(|| peeking.peek(PEEK_NAME));
+        counted::local(bencher, || peeking.peek(PEEK_NAME));
     } else {
-        bencher
-            .with_inputs(|| {
+        counted::values(
+            bencher,
+            || {
                 let cache = tempfile::tempdir().expect("tempdir");
                 let peeking = peeking(&cache, false);
                 (cache, peeking)
-            })
-            .bench_local_values(|(_cache, mut peeking)| peeking.peek(PEEK_NAME));
+            },
+            |(_cache, mut peeking)| peeking.peek(PEEK_NAME),
+        );
     }
 }
 
@@ -689,7 +787,7 @@ fn peek_frame(bencher: divan::Bencher) {
     let cache = tempfile::tempdir().expect("tempdir");
     let mut peeking = peeking(&cache, true);
     peeking.keep_open(PEEK_NAME);
-    bencher.bench_local(|| peeking.full_frame());
+    counted::local(bencher, || peeking.full_frame());
 }
 
 /// The tree's count pass over the range on the viewer's pool, from an
@@ -703,19 +801,20 @@ fn tree_count_pass(bencher: divan::Bencher, case: &str) {
         .resolve(&["v6.0", "v6.1"], false, false)
         .expect("tags resolve");
     let snapshots = spec.snapshots(false).expect("a range has snapshots");
-    bencher
-        .with_inputs(|| {
+    counted::values(
+        bencher,
+        || {
             let cache = tempfile::tempdir().expect("tempdir");
             let at = || Cache::new(cache.path().to_owned(), 1 << 30);
-            let program = PathBuf::from(env!("CARGO_BIN_EXE_dffy"));
             let navigator =
-                (case == "indexing").then(|| Frame::navigator(program, &repo, snapshots, &at()));
+                (case == "indexing").then(|| Frame::navigator(helper(), &repo, snapshots, &at()));
             (cache, navigator)
-        })
-        .bench_local_values(|(cache, navigator)| {
+        },
+        |(cache, navigator)| {
             let at = Cache::new(cache.path().to_owned(), 1 << 30);
             Frame::count_pass_beside(&repo, CHANGES.clone(), navigator.as_ref(), Some(at))
-        });
+        },
+    );
 }
 
 /// A narrowing keystroke over as many other files as the picker scores
@@ -731,5 +830,5 @@ fn picker_narrow_16k(bencher: divan::Bencher) {
         narrowed.run(),
         narrowed.candidates()
     );
-    bencher.bench_local(|| narrowed.run());
+    counted::local(bencher, || narrowed.run());
 }

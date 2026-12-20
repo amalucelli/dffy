@@ -2,13 +2,15 @@
 //! panel over the list [`crate::review::listing`] keeps. The threads are
 //! [`crate::review::model`]'s.
 //!
-//! The diff draws a placed thread under its last line, a comment on the
-//! whole file under the file's first row, and one whose lines are gone
-//! under its last row; [`thread_rows`] writes what goes there.
+//! The diff draws a placed thread under its last line, or under what took
+//! its lines' place, a comment on the whole file under the file's first row,
+//! and one whose lines are gone under its last row; [`thread_rows`] writes
+//! what goes there.
 
 use std::borrow::Cow;
 use std::ops::Range;
 
+use dffy_core::annotation::Since;
 use dffy_core::document::Side;
 use dffy_core::view::{Attributes, Syntax};
 
@@ -21,6 +23,7 @@ use crate::keys::{Action as Act, Keys};
 use crate::render::{Canvas, escape, plain};
 use crate::review::groups::walkthrough::Page;
 use crate::review::listing::{Absent, List, Listing, Row};
+use crate::review::model::snippet::WRITTEN_ON;
 use crate::review::model::text::{age, epoch};
 use crate::review::model::{
     self, At, Comments, Look, Posting, Snippet, Standing, Thread, ThreadComment,
@@ -457,7 +460,7 @@ fn tags<'a>(
     }
     match (&thread.at, &thread.snippet) {
         (At::File, _) => tag(Role::Dim, "on the file"),
-        (At::Lost, Some(snippet)) => tag(Role::Warn, &snippet.heading),
+        (At::Changed { .. } | At::Lost, Some(snippet)) => tag(Role::Warn, &snippet.heading),
         (At::Lost, _) => tag(Role::Warn, "lines not found"),
         (At::Conversation { kind, label }, _) => {
             if let Some(kind) = shown_kind(kind.as_deref()) {
@@ -467,7 +470,7 @@ fn tags<'a>(
                 out.push((Role::Hint, Cow::Owned(escape(label.as_bytes()))));
             }
         }
-        (At::Line { .. }, _) => {}
+        (At::Line { .. } | At::Changed { .. }, _) => {}
     }
     out
 }
@@ -567,6 +570,9 @@ pub(crate) fn thread_rows(
         if i == 0 {
             frame.top(&spans);
             if let Some(snippet) = &thread.snippet {
+                if matches!(thread.at, At::Changed { .. }) {
+                    frame.body(&[(Role::Dim, WRITTEN_ON)]);
+                }
                 frame.code(snippet);
             }
         } else {
@@ -1058,8 +1064,7 @@ fn list_row(c: &mut Canvas, (list, keys, opens): (&Listing, &Keys, bool), row: &
             let label = label.map(|l| escape(l.as_bytes()));
             let branch = thread.branch.as_deref().map(|b| escape(b.as_bytes()));
             let words = [
-                (thread.at == At::Lost && list.files[item.group].absent.is_none())
-                    .then_some((moved, "moved")),
+                became(&thread.at, list.files[item.group].absent).map(|word| (moved, word)),
                 branch.as_deref().map(|b| (ink(Role::Hint), b)),
                 thread.local.then_some((ink(Role::Hint), "branch draft")),
                 row_word(first.standing).map(|word| (ink(Role::Dim), word)),
@@ -1093,6 +1098,20 @@ fn list_row(c: &mut Canvas, (list, keys, opens): (&Listing, &Keys, bool), row: &
         }
     }
     c.end_line();
+}
+
+/// The panel's word for what became of the lines of a thread shown `at`,
+/// when they aren't there as they were; none for those of a file that's
+/// `absent` from the list, where they weren't looked for.
+fn became(at: &At, absent: Option<Absent>) -> Option<&'static str> {
+    match at {
+        At::Lost if absent.is_none() => Some("moved"),
+        At::Changed { since, .. } => Some(match since {
+            Since::Edited => "changed",
+            Since::Removed => "removed",
+        }),
+        _ => None,
+    }
 }
 
 /// The end of `text` that fits `width` columns, after `…` when that's not

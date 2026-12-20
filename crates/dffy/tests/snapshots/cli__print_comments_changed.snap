@@ -1,0 +1,36 @@
+---
+source: crates/dffy/tests/cli.rs
+expression: stdout(&out)
+---
+modified: steps.rs
+──────────────────
+⋯ 1 unchanged line  @@ -2,14 +2,14 @@ step 1;
+ 2  2 │ step 2;
+ 3  3 │ step 3;
+ 4  4 │ step 4;
+ 5    │-step 5;
+    5 │+step 5?;
+    6 │+check();
+┌ ada · 2024-03-01 · line 5 changed since then ────────────────────────────────┐
+│ it was written on:                                                           │
+│ 5 + step 5;                                                                  │
+│                                                                              │
+│ On step 5.                                                                   │
+└──────────────────────────────────────────────────────────────────────────────┘
+ 6  7 │ step 6;
+ 7  8 │ step 7;
+ 8  9 │ step 8;
+ 9 10 │ step 9;
+10 11 │ step 10;
+11 12 │ step 11;
+┌ ada · 2024-03-01 · line 12 removed since then ───────────────────────────────┐
+│ it was written on:                                                           │
+│ 12 + step 12;                                                                │
+│                                                                              │
+│ On step 12.                                                                  │
+└──────────────────────────────────────────────────────────────────────────────┘
+12    │-step 12;
+13 13 │ step 13;
+14 14 │ step 14;
+15 15 │ step 15;
+⋯ 15 unchanged lines

@@ -542,22 +542,29 @@ fn reply_in(review: &mut Review, root: &str, reply: Option<Comment>) -> Result<(
 }
 
 impl Raising {
-    /// Starts the thread, at the first of its code that's in `diff`, and
-    /// gives its first comment and the lines it's on.
+    /// Starts the thread, at the first of its code that's in `diff`, else on
+    /// the whole of the first file it was in, and gives its first comment and
+    /// the lines it's on.
     fn start(&self, repo: &Repo, diff: &Diff) -> Result<(String, Vec<String>), String> {
         let gone = || "its code isn't in the change any more".to_owned();
+        let on_file = |change: &FileChange| {
+            let at = compose::file_draft(change).map_err(str::to_owned)?;
+            Ok((self.add(at)?, Vec::new()))
+        };
         // What was asked for and isn't there has no code to be on.
         if self.proof.is_empty() {
-            let first = diff.changes.first().ok_or_else(gone)?;
-            let at = compose::file_draft(first).map_err(str::to_owned)?;
-            return Ok((self.add(at)?, Vec::new()));
+            return on_file(diff.changes.first().ok_or_else(gone)?);
         }
-        let found = self.proof.iter().find_map(|proof| {
+        let (lost, there): (Vec<&Proof>, Vec<_>) = self.proof.iter().partition(|of| of.gone);
+        let found = there.into_iter().chain(lost).find_map(|proof| {
             let path = proof.path.as_bstr();
             let change = (diff.changes.iter()).find(|change| is_at(change, path, proof.side))?;
             Some((proof, change))
         });
         let (proof, change) = found.ok_or_else(gone)?;
+        if proof.gone {
+            return on_file(change);
+        }
         let read = (repo.file_diff(change.clone(), &diff.options))
             .map_err(|e| format!("can't read {}: {e}", proof.path.to_str_lossy()))?;
         let text = match proof.side {
@@ -565,7 +572,7 @@ impl Raising {
             Side::New => &read.new,
         };
         // Lines may have come above it, or in its place, since it was shown.
-        let lines = proof.code.place(text, proof.lines.start);
+        let lines = proof.code.place(text, proof.lines.start).same();
         let lines = lines.ok_or("its code isn't as it was shown any more: look at it again")?;
         let on: Vec<String> = (lines.clone())
             .filter(|&line| line < text.len())
@@ -1039,7 +1046,14 @@ fn agents_words(decision: &Decision) -> String {
                 };
                 let path = proof.path.to_str_lossy();
                 let (first, last) = (proof.lines.start + 1, proof.lines.end);
-                let _ = write!(out, "\n\nSee also {path}:{first}-{last}{side}");
+                let _ = if proof.gone {
+                    write!(
+                        out,
+                        "\n\nSee also {path}{side}, whose lines {first}-{last} then are gone"
+                    )
+                } else {
+                    write!(out, "\n\nSee also {path}:{first}-{last}{side}")
+                };
                 if let Some(note) = note {
                     let _ = write!(out, ": {note}");
                 }

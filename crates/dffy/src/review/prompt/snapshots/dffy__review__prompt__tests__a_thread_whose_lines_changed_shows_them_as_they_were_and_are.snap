@@ -1,0 +1,56 @@
+---
+source: crates/dffy/src/review/prompt/tests.rs
+expression: "within(&fixed, 4..6, Since::Edited)"
+---
+A review thread on src/lib.rs:5-6 (the new version of the file).
+Language: rust
+
+The lines it was written on changed since then. Check whether what it says still holds for the code as it is now before you change anything for it.
+
+ana:
+  Why edit these?
+
+The commented lines as they were, marked >, and the lines around them then:
+
+```
+  3  line 3
+  4  line 4
+> 5  line 5 edited
+> 6  line 6
+  7  line 7
+  8  line 8
+```
+
+What's in their place now, marked >, and the lines around it:
+
+```
+   1  line 1
+   2  line 2
+   3  line 3
+   4  line 4
+>  5  line five
+>  6  line six
+   7  line 7
+   8  line 8
+   9  line 9
+  10  line 10
+  11  line 11
+```
+
+The file's changes near them:
+
+```diff
+@@ -2,8 +2,8 @@
+ line 2
+ line 3
+ line 4
+-line 5
+-line 6
++line five
++line six
+ line 7
+ line 8
+ line 9
+```
+
+Answer the thread's last comment.

@@ -183,7 +183,7 @@ const TOOLS: &str = r#"[
       "syntax": {"type": "boolean", "default": false, "description": "Diff by syntax: marks moved and reformatted lines."},
       "context": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 3, "description": "Unchanged lines around each change."},
       "max_lines": {"type": "integer", "minimum": 1, "maximum": 20000, "default": 400, "description": "Lines per result, across hunks."},
-      "comments": {"type": "boolean", "default": false, "description": "Add the file's review comment threads, as list_comments lists them by default, as annotations: each thread with the lines it's on in this diff, or lost when they're gone."},
+      "comments": {"type": "boolean", "default": false, "description": "Add the file's review comment threads, as list_comments lists them by default, as annotations: each thread with the lines it's on in this diff, changed when those aren't the ones it was written on any more, or lost when they're gone."},
       "session": {"type": "boolean", "default": false, "description": "With comments: true, the threads of the review session the user has open in the viewer, instead of the local ones."},
       "cursor": {"type": "string", "description": "next_cursor from the previous result."}
     },
@@ -238,7 +238,7 @@ const TOOLS: &str = r#"[
 {
   "name": "list_comments",
   "title": "Review comments",
-  "description": "List the review comments on the code: comments people left on lines or files of the diff, with their replies and whether each thread is resolved. By default the user's local comments on the current branch, and those on no branch; session: true lists the code review the user has open in the viewer instead. Comments come in threads, each thread's first comment then its replies, threads in path and line order. Each comment has id, path, the side (old or new) and start and end lines it was written on (1-based; none for a comment on a whole file or a reply), text, author (empty means the user), created, in_reply_to for a reply, resolved, and anchor, the commented lines' text. placed has, by the id of a thread's first comment, the lines it's on now in range's diff, for threads whose file that diff changes; lost when its lines are gone. It's filled with range, or with placed: true on the uncommitted changes; otherwise it's empty and nothing is diffed. Read-only. Paged: when next_cursor isn't null, call again with it as cursor and the same arguments.",
+  "description": "List the review comments on the code: comments people left on lines or files of the diff, with their replies and whether each thread is resolved. By default the user's local comments on the current branch, and those on no branch; session: true lists the code review the user has open in the viewer instead. Comments come in threads, each thread's first comment then its replies, threads in path and line order. Each comment has id, path, the side (old or new) and start and end lines it was written on (1-based; none for a comment on a whole file or a reply), text, author (empty means the user), created, in_reply_to for a reply, resolved, and anchor, the commented lines' text. placed has, by the id of a thread's first comment, the lines it's on now in range's diff, for threads whose file that diff changes; lost when its lines are gone, and changed when the lines there aren't the ones it was written on, which it may not hold for: edited since, or removed, and then it's on the line that was next to them. It's filled with range, or with placed: true on the uncommitted changes; otherwise it's empty and nothing is diffed. Read-only. Paged: when next_cursor isn't null, call again with it as cursor and the same arguments.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -260,7 +260,7 @@ const TOOLS: &str = r#"[
     "properties": {
       "notice": {"type": ["string", "null"], "description": "A note from the integration that keeps the comments, such as that they're stale."},
       "comments": {"type": "array", "items": {"type": "object"}, "description": "Comments as the comments file holds them (docs/comments.md)."},
-      "placed": {"type": "object", "additionalProperties": {"type": "object", "properties": {"side": {"type": "string"}, "start": {"type": ["integer", "null"]}, "end": {"type": ["integer", "null"]}, "lost": {"type": "boolean"}}}, "description": "Where the line threads starting on this page are in range's diff, by first comment id; empty without range or placed."},
+      "placed": {"type": "object", "additionalProperties": {"type": "object", "properties": {"side": {"type": "string"}, "start": {"type": ["integer", "null"]}, "end": {"type": ["integer", "null"]}, "lost": {"type": "boolean"}, "changed": {"type": ["string", "null"], "enum": ["edited", "removed", null]}}}, "description": "Where the line threads starting on this page are in range's diff, by first comment id; empty without range or placed."},
       "standing": {"type": "object", "additionalProperties": {"type": "string", "enum": ["posted", "draft", "local"]}, "description": "With session, where each comment on this page lives, by id: posted on the host, a draft of yours that posting sends, or local, kept here; empty without session."},
       "total_comments": {"type": "integer"},
       "next_cursor": {"type": ["string", "null"]}
@@ -272,7 +272,7 @@ const TOOLS: &str = r#"[
 {
   "name": "thread_prompt",
   "title": "A thread as a prompt",
-  "description": "One review comment thread as a prompt to answer: where it is (path, lines and side), its comments with their authors, any suggested change, the commented lines with the lines around them, and the file's changes near them. Takes the id of any comment in the thread, from list_comments. The thread is placed on the uncommitted changes, as plain dffy shows them; when they don't change its file, its lines come as written. At most 32 KiB, cut farthest from the thread first, every cut marked in the text. Read-only.",
+  "description": "One review comment thread as a prompt to answer: where it is (path, lines and side), its comments with their authors, any suggested change, the commented lines with the lines around them, and the file's changes near them. Takes the id of any comment in the thread, from list_comments. The thread is placed on the uncommitted changes, as plain dffy shows them; when they don't change its file, its lines come as written. When those lines changed since, it says so and has them both as written and as they are now. At most 32 KiB, cut farthest from the thread first, every cut marked in the text. Read-only.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -3576,14 +3576,21 @@ fn file_text(file: &Value, text: &mut String) {
     for annotation in annotations {
         let id = one_line(field(annotation, "id").as_str().unwrap_or_default());
         let side = field(annotation, "side").as_str().unwrap_or_default();
+        let since = match field(annotation, "changed").as_str() {
+            Some("removed") => ", its own lines removed since then",
+            Some(_) => ", which changed since then",
+            None => "",
+        };
         let _ = match (
             field(annotation, "start").as_usize(),
             field(annotation, "end").as_usize(),
         ) {
             (Some(first), Some(last)) if first == last => {
-                writeln!(text, "  {id} on {side} line {first}:")
+                writeln!(text, "  {id} on {side} line {first}{since}:")
             }
-            (Some(first), Some(last)) => writeln!(text, "  {id} on {side} lines {first}-{last}:"),
+            (Some(first), Some(last)) => {
+                writeln!(text, "  {id} on {side} lines {first}-{last}{since}:")
+            }
             _ => writeln!(text, "  {id} on the {side} side, lines not found:"),
         };
         for comment in field(annotation, "thread").as_array().unwrap_or_default() {

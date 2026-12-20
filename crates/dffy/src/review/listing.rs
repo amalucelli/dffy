@@ -241,10 +241,10 @@ impl Comments {
                 let Some(at) = threads.iter().position(|t| t.root == root.id) else {
                     continue;
                 };
-                let line = match (&threads[at].at, root.range()) {
-                    (At::Line { lines, .. }, _) => Some(lines.start + 1),
-                    (_, Some((_, lines))) => Some(lines.start + 1),
-                    (_, None) => None,
+                let line = match (threads[at].at.under(), root.range()) {
+                    (Some((_, lines)), _) => Some(lines.start + 1),
+                    (None, Some((_, lines))) => Some(lines.start + 1),
+                    (None, None) => None,
                 };
                 items.push(Item {
                     group: files.len(),

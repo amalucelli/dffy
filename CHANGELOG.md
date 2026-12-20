@@ -45,6 +45,7 @@ After upgrading, run `claude plugin update dffy@dffy` and `dffy agents setup`, t
 
 ### Fixed
 
+- A comment or a problem stays with its code when a fix changes the lines it's on or those beside them, and says when its own lines changed. The overview no longer marks other code for a problem whose lines are gone.
 - Staging, unstaging or discarding in a file that's partly staged no longer takes other lines that look the same.
 - `D` discards exactly what it asked about, or nothing if the file or the index changed while it asked. It refuses when it can't be sure which lines are meant.
 - `D` refuses a file where a git filter or line-ending setting would change more than the lines asked about, and keeps the file's permissions.

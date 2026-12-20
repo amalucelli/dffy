@@ -20,13 +20,14 @@ mod results;
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 const USAGE: &str = "\
 usage: cargo xtask perf [--quick | --full] [--rev REV] [--rounds N] [--only GROUP,...] [--allow-missing-baseline]
-       cargo xtask compare [--scenarios S,...] [--runs N] [--slow-runs N] [--mem-runs N]
+       cargo xtask compare [--scenarios S,...] [--runs N] [--slow-runs N] [--mem-runs N] [--fresh]
        cargo xtask report <run-dir>
        cargo xtask bump <version>
 advanced:
@@ -35,16 +36,18 @@ advanced:
        cargo xtask bench-noise <base-dir> [--rounds N] [--only GROUP,...]
        cargo xtask bench-layouts <base-dir> [--layouts N] [--rounds N] [--only GROUP,...]
 
-perf measures the checkout against a build of --rev (default HEAD~1), every
-group unless --only narrows it; --quick (Linux) only instruction and
-allocation counts, of every group; --full with fresh layout bands.
+perf measures the checkout against a build of --rev (default HEAD~1), the
+groups its changes can affect unless --only names them; --quick (Linux) only
+instruction and allocation counts; --full every group, 10 rounds in place of
+6, with fresh layout bands. --rounds is the most rounds a metric gets.
 A baseline that can't open the comments group's file fails the run unless
 --allow-missing-baseline runs that group on the checkout alone.
 GROUP is one of frame, engine, pty, count, paint, print, pager, comments.
 S is one of range, renames, file, syntax, tui; tui is every viewer table.
 compare's defaults come from SCENARIOS, RUNS (10), SLOW_RUNS (3) and
 MEM_RUNS (3), and its tools from DFFY, DELTA, DIFFT, DIFF_SO_FANCY, HUNK,
-LUMEN and HYPERFINE or else PATH; a missing tool is skipped.
+LUMEN and HYPERFINE or else PATH; a missing tool is skipped. Another tool's
+row measured before is reused unless --fresh.
 DFFY_BENCH_REPO names the kernel clone with tags v6.0 and v6.1.";
 
 /// Where cargo builds the benchmark executables.
@@ -52,7 +55,12 @@ const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 type Result<T, E = String> = std::result::Result<T, E>;
 
+/// When this process started, for how long a run took.
+static STARTED: std::sync::LazyLock<std::time::Instant> =
+    std::sync::LazyLock::new(std::time::Instant::now);
+
 fn main() -> ExitCode {
+    std::sync::LazyLock::force(&STARTED);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
         Some((cmd, rest)) if cmd == "perf" => perf::main(rest),
@@ -139,6 +147,42 @@ fn output(cmd: &mut Command) -> Result<(String, String)> {
     Ok((String::from_utf8_lossy(&out.stdout).into_owned(), stderr))
 }
 
+/// [`output`]'s stdout, with `input` as the command's stdin.
+fn output_with(cmd: &mut Command, input: &str) -> Result<String> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", describe(cmd)))?;
+    // A thread writes, so a command that answers as it reads can't block
+    // on a full pipe while this one waits to write.
+    let stdin = child.stdin.take();
+    let input = input.to_owned();
+    let writer = std::thread::spawn(move || stdin.map(|mut s| s.write_all(input.as_bytes())));
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("{}: {e}", describe(cmd)))?;
+    writer.join().ok();
+    if !out.status.success() {
+        return Err(format!(
+            "{}: {}\n{}",
+            describe(cmd),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The git object id of `text`, as a stable key of what it lists. Nothing
+/// is written to the repository.
+fn digest(text: &str) -> Result<String> {
+    let mut cmd = Command::new("git");
+    cmd.args(["hash-object", "--stdin"]).current_dir(ROOT);
+    Ok(output_with(&mut cmd, text)?.trim().to_owned())
+}
+
 fn date(args: &[&str]) -> String {
     output(Command::new("date").args(args))
         .map_or_else(|_| "?".to_owned(), |(s, _)| s.trim().to_owned())
@@ -211,31 +255,62 @@ impl Timing {
 /// `run`'s result and the user-space instructions retired while it ran by
 /// this thread and every thread and process it started, those that exited
 /// included. None off Linux, or when the kernel offers no hardware counter.
-#[cfg(target_os = "linux")]
 fn instructions<T>(run: impl FnOnce() -> Result<T>) -> Result<(T, Option<f64>)> {
-    use perf_event::{Builder, events::Hardware};
-    // pid 0 is the calling thread; with inherit, the processes it spawns
-    // add their counts to this counter when they exit.
-    let Ok(mut counter) = Builder::new(Hardware::INSTRUCTIONS).inherit(true).build() else {
+    let Some(mut counter) = Instructions::start()? else {
         return Ok((run()?, None));
     };
-    counter
-        .enable()
-        .map_err(|e| format!("instruction counter: {e}"))?;
     let out = run()?;
-    let n = counter
-        .read()
-        .map_err(|e| format!("instruction counter: {e}"))?;
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "counts stay far below 2^53, where f64 is exact"
-    )]
-    Ok((out, Some(n as f64)))
+    Ok((out, Some(counter.read()?)))
 }
 
+/// The user-space instructions retired by the thread that started it, and
+/// by the threads and processes that thread starts after, read at any time:
+/// a running child's count is read with the rest.
+#[cfg(target_os = "linux")]
+pub(crate) struct Instructions(perf_event::Counter);
+
+/// Off Linux there's no counter to start.
 #[cfg(not(target_os = "linux"))]
-fn instructions<T>(run: impl FnOnce() -> Result<T>) -> Result<(T, Option<f64>)> {
-    Ok((run()?, None))
+pub(crate) enum Instructions {}
+
+impl Instructions {
+    /// None off Linux, or when the kernel offers no hardware counter.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn start() -> Result<Option<Self>> {
+        use perf_event::{Builder, events::Hardware};
+        // pid 0 is the calling thread; with inherit, the processes it
+        // spawns add their counts to this counter.
+        let Ok(mut counter) = Builder::new(Hardware::INSTRUCTIONS).inherit(true).build() else {
+            return Ok(None);
+        };
+        counter
+            .enable()
+            .map_err(|e| format!("instruction counter: {e}"))?;
+        Ok(Some(Self(counter)))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[expect(clippy::unnecessary_wraps, reason = "Linux's can fail")]
+    pub(crate) fn start() -> Result<Option<Self>> {
+        Ok(None)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read(&mut self) -> Result<f64> {
+        let n = (self.0)
+            .read()
+            .map_err(|e| format!("instruction counter: {e}"))?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "counts stay far below 2^53, where f64 is exact"
+        )]
+        Ok(n as f64)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn read(&mut self) -> Result<f64> {
+        match *self {}
+    }
 }
 
 const TIME: &str = "/usr/bin/time";

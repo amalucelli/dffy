@@ -1413,8 +1413,60 @@ fn list_comments_places_threads_on_the_range() {
     let moved = server.call("list_comments", r#"{"path":"lib.rs","placed":true}"#);
     assert_eq!(
         placed(&moved),
-        r#"{"a1":{"side":"new","start":2,"end":2,"lost":false}}"#
+        r#"{"a1":{"side":"new","start":2,"end":2,"lost":false,"changed":null}}"#
     );
+}
+
+/// A thread whose lines an edit changed, or removed, is where they were and
+/// says so in every tool: an agent isn't told that the lines there are the
+/// ones it's about.
+#[test]
+fn a_thread_whose_lines_changed_says_so() {
+    let repo = repo();
+    let d = repo.path();
+    write(
+        d,
+        ".git/dffy/comments.json",
+        r#"{"version":1,"comments":[
+{"id":"c1","path":"lib.rs","side":"new","start":{"old":null,"new":1},"end":{"old":null,"new":1},"text":"Why i64?","author":"ana","created":"t1","resolved":false,"anchor":{"before":[],"lines":["pub fn add(a: i64, b: i64) -> i64 {"],"after":["    a + b","}"]}}
+]}"#,
+    );
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    for (now, place, says, asks) in [
+        (
+            "#[must_use]\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+            r#""c1":{"side":"new","start":1,"end":2,"lost":false,"changed":"edited"}"#,
+            [
+                "lib.rs:1, now :1-2, changed since then",
+                "c1 on new lines 1-2, which changed since then:",
+            ],
+            "The lines it was written on changed since then.",
+        ),
+        (
+            "    a + b\n}\n",
+            r#""c1":{"side":"new","start":1,"end":1,"lost":false,"changed":"removed"}"#,
+            [
+                "lib.rs:1, removed since then",
+                "c1 on new line 1, its own lines removed since then:",
+            ],
+            "The lines it was written on were removed since then.",
+        ),
+    ] {
+        write(d, "lib.rs", now);
+        let listed = server.call("list_comments", r#"{"placed":true}"#);
+        assert!(
+            listed.raw_structured().contains(place),
+            "{}",
+            listed.raw_structured()
+        );
+        let diff = server.call("file_diff", r#"{"path":"lib.rs","comments":true}"#);
+        let prompt = server.call("thread_prompt", r#"{"id":"c1"}"#);
+        let texts = [listed, diff, prompt].map(|call| call.text().to_owned());
+        for (text, says) in texts.iter().zip([says[0], says[1], asks]) {
+            assert!(text.contains(says), "{says}: {text}");
+        }
+    }
 }
 
 /// The repository stays open across calls, and each call sees it as it is

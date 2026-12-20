@@ -129,12 +129,14 @@ pub(crate) struct Proof {
     /// The file's on that side.
     pub path: BString,
     pub side: Side,
-    /// 0-based, one or more.
+    /// 0-based, one or more: where they were, of those that are `gone`.
     pub lines: Range<usize>,
     /// What to see there, in a line.
     pub note: Option<String>,
-    /// The lines, as they say now.
+    /// The lines, as they say now, or as they said.
     pub code: Anchor,
+    /// They were removed, or can't be found any more.
+    pub gone: bool,
 }
 
 /// What a run's two reads say of a decision.

@@ -140,11 +140,14 @@ impl Files {
         })
     }
 
-    /// Where the lines of `comment`, as it was written, are now.
+    /// Where the lines of `comment`, as it was written, are now: nowhere
+    /// once they changed, as what's found there since may be something else.
     fn now(&self, comment: &Comment) -> Option<Place> {
         let was = written(comment)?;
         let text = side_of(self.held.diff(&was.path, was.side)?, was.side);
-        let lines = comment.anchor.as_ref()?.place(text, was.lines.start)?;
+        let lines = (comment.anchor.as_ref()?)
+            .place(text, was.lines.start)
+            .same()?;
         Some(Place { lines, ..was })
     }
 

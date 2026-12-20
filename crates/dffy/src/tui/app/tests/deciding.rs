@@ -576,7 +576,8 @@ fn what_cant_be_shown_was_raised() {
 }
 
 /// Without a watch a file may change under what's shown of it: a decision's
-/// code is found by what it said, and where that's gone it says so.
+/// code is found by what it said, or is what took its place, and says so.
+/// Where it can't be found no other code shows for it.
 #[test]
 fn a_decisions_code_is_what_the_run_read() {
     let write = |f: &Fixture, text: &str| {
@@ -589,11 +590,19 @@ fn a_decisions_code_is_what_the_run_read() {
     f.has("src/flags.rs:5");
     f.has("fn alpha(x: u8) {}");
     f.lacks("Its code changed since");
-    write(&f, "pub fn flags(x: u8) {}\nfn other() {}\n");
+    write(
+        &f,
+        &FILES[1].2.replace("fn alpha(x: u8) {}", "fn other() {}"),
+    );
     f.app.overview.as_mut().expect("open").page().prove_again();
     f.settle();
     f.has("Its code changed since: this is what's there now.");
-    f.has("fn other() {}");
+    f.has("▌   2 +│ fn other() {}");
+    write(&f, "pub fn flags(x: u8) {}\nfn other() {}\n");
+    f.app.overview.as_mut().expect("open").page().prove_again();
+    f.settle();
+    f.has("line 2 not found any more");
+    f.lacks("fn other() {}");
 }
 
 /// Nothing asks an agent but the keys for that: not the page opening, or

@@ -3,11 +3,18 @@
 //! tables in `docs/benchmarks.md` and kept, with every run's numbers, in
 //! the run's `results.json`. The clone is never modified; the working-tree
 //! viewer table needs uncommitted changes in it and is skipped without them.
+//!
+//! A row of another tool is measured once for what it depends on: its
+//! command, the versions of the programs in it, the machine, the clone and
+//! its uncommitted changes, the runs asked for and this xtask. A run after
+//! finds it in `target/perf/compare` and shows it again, with the date it
+//! was measured in the table of reused rows; `--fresh` measures every row.
+//! dffy's rows are always measured.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -67,6 +74,20 @@ struct Compare {
     slow_runs: usize,
     mem_runs: usize,
     doc: RefCell<Doc>,
+    kept: Kept,
+}
+
+/// Where rows of other tools are kept between runs ([`Compare::kept_or`]).
+struct Kept {
+    dir: PathBuf,
+    /// `--fresh`: measure every row, and keep what's measured.
+    fresh: bool,
+    /// What every row depends on besides its command and programs.
+    context: String,
+    /// Each tool and what its `--version` says, from [`Compare::header`].
+    versions: RefCell<Vec<(String, String)>>,
+    /// The rows shown from earlier runs: table, row, when measured.
+    reused: RefCell<Vec<[String; 3]>>,
 }
 
 /// What a comparison has printed so far, as text and as the tables and
@@ -86,9 +107,14 @@ pub(crate) fn main(args: &[String]) -> Result<()> {
         ("SLOW_RUNS", env("SLOW_RUNS", "3")),
         ("MEM_RUNS", env("MEM_RUNS", "3")),
     ];
+    let mut fresh = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
+            "--fresh" => {
+                fresh = true;
+                continue;
+            }
             "--scenarios" => &mut scenarios,
             "--runs" => &mut counts[0].1,
             "--slow-runs" => &mut counts[1].1,
@@ -115,8 +141,11 @@ pub(crate) fn main(args: &[String]) -> Result<()> {
     }
     let tool =
         |var: &str, default: &str| which(&env(var, default)).map(|p| p.display().to_string());
+    let sandbox = Sandbox::new(bench_repo()?, true)?;
+    let (runs, slow_runs, mem_runs) = (runs?, slow_runs?, mem_runs?);
+    let kept = Kept::new(&sandbox, fresh, [runs, slow_runs, mem_runs])?;
     let compare = Compare {
-        sandbox: Sandbox::new(bench_repo()?, true)?,
+        sandbox,
         tools: Tools {
             dffy: tool("DFFY", "dffy"),
             delta: tool("DELTA", "delta"),
@@ -126,10 +155,11 @@ pub(crate) fn main(args: &[String]) -> Result<()> {
             lumen: tool("LUMEN", "lumen"),
         },
         hyperfine: tool("HYPERFINE", "hyperfine").ok_or("hyperfine not found")?,
-        runs: runs?,
-        slow_runs: slow_runs?,
-        mem_runs: mem_runs?,
+        runs,
+        slow_runs,
+        mem_runs,
         doc: RefCell::default(),
+        kept,
     };
     let dir = crate::results::run_dir()?;
     let header = Header::gather("compare", "", "", &scenarios);
@@ -159,6 +189,7 @@ pub(crate) fn main(args: &[String]) -> Result<()> {
             _ => compare.tui()?,
         }
     }
+    compare.reused();
     let doc = compare.doc.into_inner();
     let results = Results {
         header,
@@ -168,26 +199,37 @@ pub(crate) fn main(args: &[String]) -> Result<()> {
     results.write(&dir, &doc.text)
 }
 
-/// Waits until the one-minute load average is below 1, so a measurement
-/// doesn't start while the previous one's processes, or anything else,
-/// still load the machine. Gives up after five minutes on a machine that
-/// stays busy. Only where `/proc/loadavg` exists.
+/// Waits until less than a core's worth of the machine was busy over the
+/// last second, so a measurement doesn't start while the previous one's
+/// processes, or anything else, still load it. The load average would say
+/// so too, a minute or more after the machine is quiet. Gives up after five
+/// minutes on a machine that stays busy. Only where `/proc/stat` exists.
 fn idle() {
-    let load = || {
-        fs::read_to_string("/proc/loadavg")
-            .ok()?
-            .split_whitespace()
-            .next()?
-            .parse::<f64>()
-            .ok()
+    // The busy and total jiffies of every core, from `/proc/stat`'s first line.
+    let jiffies = || -> Option<(f64, f64)> {
+        let stat = fs::read_to_string("/proc/stat").ok()?;
+        let fields: Vec<f64> = (stat.lines().next()?.split_whitespace().skip(1))
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        let idle = fields.get(3)? + fields.get(4)?;
+        let total: f64 = fields.iter().take(8).sum();
+        Some((total - idle, total))
     };
+    let cores = thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let start = Instant::now();
-    while load().is_some_and(|l| l >= 1.0) {
-        if start.elapsed() >= Duration::from_secs(300) {
-            eprintln!("load average still at 1 or more after 5 minutes; measuring anyway");
+    loop {
+        let Some(before) = jiffies() else { return };
+        thread::sleep(Duration::from_secs(1));
+        let Some(after) = jiffies() else { return };
+        let busy = (after.0 - before.0) / (after.1 - before.1).max(1.0);
+        #[expect(clippy::cast_precision_loss, reason = "a count of cores")]
+        if busy * (cores as f64) < 1.0 {
             return;
         }
-        thread::sleep(Duration::from_secs(10));
+        if start.elapsed() >= Duration::from_secs(300) {
+            eprintln!("still a core or more busy after 5 minutes; measuring anyway");
+            return;
+        }
     }
 }
 
@@ -352,11 +394,81 @@ impl Compare {
             .replace('|', "\\|")
     }
 
-    /// The first line of a command's stdout, empty when it fails.
+    /// The first line of a command's stdout, empty when it fails, kept as
+    /// `program`'s version for [`Self::kept_or`].
     fn version(&self, program: &str, args: &[&str]) -> String {
-        output(self.sandbox.command(program).args(args))
+        let version = output(self.sandbox.command(program).args(args))
             .map(|(out, _)| first_line(&out).to_owned())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let mut versions = self.kept.versions.borrow_mut();
+        versions.push((program.to_owned(), version.clone()));
+        version
+    }
+
+    /// The table of the rows shown from earlier runs, when there are any.
+    fn reused(&self) {
+        let reused = self.kept.reused.take();
+        if reused.is_empty() {
+            return;
+        }
+        self.section(
+            "Rows reused from earlier runs",
+            "Measured then with the same versions, machine, clone, runs and command.",
+            &["Table", "Row", "Measured"],
+        );
+        for row in reused {
+            self.cells(row.to_vec());
+        }
+    }
+
+    /// Measures the row `name` of the current table, for `command`, with
+    /// `measure`; or, when it's another tool's and a run before measured it
+    /// with the same command, versions of the programs in it and [`Kept`]'s
+    /// context, shows that run's cells and numbers and lists it as reused.
+    fn kept_or(
+        &self,
+        name: &str,
+        command: &str,
+        measure: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if (self.tools.dffy.as_deref()).is_some_and(|dffy| command.contains(dffy)) {
+            return measure();
+        }
+        let title = (self.doc.borrow().sections.last())
+            .map(|s| s.title.clone())
+            .unwrap_or_default();
+        let row = [title.as_str(), name, &self.show(command)];
+        let key = crate::digest(&kept_key(
+            &self.kept.context,
+            row,
+            command,
+            &self.kept.versions.borrow(),
+        ))?;
+        let path = self.kept.dir.join(format!("{key}.json"));
+        if !self.kept.fresh
+            && let Some((rows, metrics, date)) = read_kept(&path)
+        {
+            for row in rows {
+                self.cells(row);
+            }
+            self.doc.borrow_mut().metrics.extend(metrics);
+            self.kept
+                .reused
+                .borrow_mut()
+                .push([title, name.to_owned(), date]);
+            return Ok(());
+        }
+        let (rows, metrics) = {
+            let doc = self.doc.borrow();
+            (
+                doc.sections.last().map_or(0, |s| s.rows.len()),
+                doc.metrics.len(),
+            )
+        };
+        measure()?;
+        let doc = self.doc.borrow();
+        let rows = (doc.sections.last()).map_or(&[][..], |s| &s.rows[rows..]);
+        write_kept(&path, rows, &doc.metrics[metrics..])
     }
 
     /// A command's stdout and stderr together, whatever its exit status.
@@ -437,8 +549,11 @@ impl Compare {
                 .unwrap_or_default();
             let version = script
                 .lines()
-                .find_map(|l| l.strip_prefix("my $VERSION = \"")?.strip_suffix("\";"));
-            self.say(&format!("  diff-so-fancy {}", version.unwrap_or_default()));
+                .find_map(|l| l.strip_prefix("my $VERSION = \"")?.strip_suffix("\";"))
+                .unwrap_or_default();
+            let mut versions = self.kept.versions.borrow_mut();
+            versions.push((dsf.clone(), version.to_owned()));
+            self.say(&format!("  diff-so-fancy {version}"));
         }
         if let Some(hunk) = &self.tools.hunk {
             self.say(&format!("  hunk {}", self.version(hunk, &["--version"])));
@@ -482,6 +597,11 @@ impl Compare {
         } else {
             format!("{input} | {cmd}")
         };
+        self.kept_or(name, &full, || self.measure_row(name, runs, &full))
+    }
+
+    fn measure_row(&self, name: &str, runs: usize, full: &str) -> Result<()> {
+        let full = full.to_owned();
         idle();
         let time = self.hyperfine(&full, usize::from(runs == self.runs), runs, true)?;
         idle();
@@ -694,14 +814,17 @@ impl Compare {
             }
             if let Some(difft) = &self.tools.difft {
                 let cmd = format!("DFT_COLOR=never {difft} {old} {new}");
-                idle();
-                let time = self.hyperfine(&cmd, 1, self.runs, false)?;
-                let memory = memory(&cmd)?;
-                // difftastic names a fallback in its file header, after the language.
-                let text = self.text(&cmd);
-                let header = first_line(&text);
-                let note = header.split_once(" --- ").map_or(header, |(_, note)| note);
-                row("difftastic", time, memory, note);
+                self.kept_or(&format!("{f}, difftastic"), &cmd, || {
+                    idle();
+                    let time = self.hyperfine(&cmd, 1, self.runs, false)?;
+                    let memory = memory(&cmd)?;
+                    // difftastic names a fallback in its file header, after the language.
+                    let text = self.text(&cmd);
+                    let header = first_line(&text);
+                    let note = header.split_once(" --- ").map_or(header, |(_, note)| note);
+                    row("difftastic", time, memory, note);
+                    Ok(())
+                })?;
             }
         }
         Ok(())
@@ -716,6 +839,17 @@ impl Compare {
         runs: usize,
         matched: &str,
         refusal: &str,
+        argv: &[&str],
+    ) -> Result<()> {
+        let measure = || self.measure_pty(name, runs, [matched, refusal], argv);
+        self.kept_or(name, &argv.join(" "), measure)
+    }
+
+    fn measure_pty(
+        &self,
+        name: &str,
+        runs: usize,
+        [matched, refusal]: [&str; 2],
         argv: &[&str],
     ) -> Result<()> {
         idle();
@@ -933,6 +1067,78 @@ impl Compare {
     }
 }
 
+impl Kept {
+    /// With a context of the machine, the clone and its uncommitted changes,
+    /// this xtask ([`crate::ab::reuse_key`]), and the `runs` asked for.
+    fn new(sandbox: &Sandbox, fresh: bool, runs: [usize; 3]) -> Result<Self> {
+        Ok(Self {
+            dir: Path::new(crate::ROOT).join("target/perf/compare"),
+            fresh,
+            context: format!("{}\nruns {runs:?}", crate::ab::reuse_key(sandbox)?),
+            versions: RefCell::default(),
+            reused: RefCell::default(),
+        })
+    }
+}
+
+/// What a kept row depends on, as text: `context`, its table, name and
+/// command as shown, and the versions of those of `versions` whose program
+/// is in `command`.
+fn kept_key(context: &str, row: [&str; 3], command: &str, versions: &[(String, String)]) -> String {
+    let versions: Vec<String> = (versions.iter())
+        .filter(|(program, _)| command.contains(program.as_str()))
+        .map(|(program, version)| format!("{program}: {version}"))
+        .collect();
+    format!("{context}\n{}\n{}\n", row.join("\n"), versions.join("\n"))
+}
+
+/// Keeps a row's cells and numbers in `path`, measured now.
+fn write_kept(path: &Path, rows: &[Vec<String>], metrics: &[Entry]) -> Result<()> {
+    let metrics: Vec<serde_json::Value> = (metrics.iter())
+        .map(|m| {
+            let runs = m.series.first().map(|s| &s.1);
+            serde_json::json!({"name": m.name, "unit": m.unit, "runs": runs})
+        })
+        .collect();
+    let text = serde_json::json!({"date": crate::now(), "rows": rows, "metrics": metrics});
+    fs::create_dir_all(path.parent().unwrap_or(path))
+        .and_then(|()| fs::write(path, text.to_string()))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A row [`Compare::kept_or`] kept in `path`: its cells, its numbers, and
+/// when it was measured; none when there's none or it doesn't read.
+fn read_kept(path: &Path) -> Option<(Vec<Vec<String>>, Vec<Entry>, String)> {
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    let strings = |v: &serde_json::Value| -> Option<Vec<String>> {
+        v.as_array()?
+            .iter()
+            .map(|s| Some(s.as_str()?.to_owned()))
+            .collect()
+    };
+    let rows = v["rows"]
+        .as_array()?
+        .iter()
+        .map(strings)
+        .collect::<Option<_>>()?;
+    let metrics = (v["metrics"].as_array()?.iter())
+        .map(|m| {
+            let runs = m["runs"]
+                .as_array()?
+                .iter()
+                .map(serde_json::Value::as_f64)
+                .collect::<Option<_>>()?;
+            Some(Entry {
+                name: m["name"].as_str()?.to_owned(),
+                unit: m["unit"].as_str()?.to_owned(),
+                series: vec![("runs".to_owned(), runs)],
+                result: String::new(),
+            })
+        })
+        .collect::<Option<_>>()?;
+    Some((rows, metrics, v["date"].as_str()?.to_owned()))
+}
+
 /// The machine's memory, from `/proc/meminfo` where there is one.
 fn ram() -> Option<String> {
     let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
@@ -944,4 +1150,66 @@ fn ram() -> Option<String> {
             .ok()
     })?;
     Some(format!("{:.1}GB", kb / 1_048_576.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row's key holds the versions of the programs in its command and no
+    /// others, so a new version of another tool keeps it.
+    #[test]
+    fn a_kept_row_goes_stale_with_its_programs_versions_only() {
+        let versions = |delta: &str| {
+            vec![
+                ("git".to_owned(), "git version 2.43.0".to_owned()),
+                ("/usr/bin/delta".to_owned(), delta.to_owned()),
+                ("/usr/bin/hunk".to_owned(), "0.25.0".to_owned()),
+            ]
+        };
+        let command = "git diff v6.0 v6.1 | /usr/bin/delta --paging=never";
+        let row = [
+            "The range",
+            "delta",
+            "git diff v6.0 v6.1 | delta --paging=never",
+        ];
+        let key = |context: &str, delta: &str| kept_key(context, row, command, &versions(delta));
+        assert_eq!(
+            key("machine", "delta 0.20.1"),
+            key("machine", "delta 0.20.1")
+        );
+        assert_ne!(
+            key("machine", "delta 0.20.1"),
+            key("machine", "delta 0.21.0")
+        );
+        assert_ne!(key("machine", "delta 0.20.1"), key("other", "delta 0.20.1"));
+        let hunk = |hunk: &str| {
+            let mut v = versions("delta 0.20.1");
+            v[2].1 = hunk.to_owned();
+            kept_key("machine", row, command, &v)
+        };
+        assert_eq!(hunk("0.25.0"), hunk("0.26.0"));
+    }
+
+    #[test]
+    fn a_kept_row_reads_back_as_it_was_kept() {
+        let path = std::env::temp_dir().join(format!("xtask-kept-{}.json", std::process::id()));
+        let rows = vec![vec![
+            "delta".to_owned(),
+            "`delta`".to_owned(),
+            "8.58s".to_owned(),
+        ]];
+        let metrics = vec![Entry {
+            name: "The range: delta, total".to_owned(),
+            unit: "s".to_owned(),
+            series: vec![("runs".to_owned(), vec![8.5, 8.6])],
+            result: String::new(),
+        }];
+        assert!(read_kept(&path).is_none());
+        write_kept(&path, &rows, &metrics).unwrap();
+        let (read_rows, read_metrics, date) = read_kept(&path).unwrap();
+        fs::remove_file(&path).ok();
+        assert_eq!((read_rows, read_metrics), (rows, metrics));
+        assert!(date.ends_with("UTC"), "{date}");
+    }
 }

@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use dffy_core::annotation::Anchor;
+use dffy_core::annotation::{self, Anchor, Since};
 use dffy_core::bstr::BString;
 use dffy_core::diff::{Emphasis, Hunk, Line, LineKind, Options, Whitespace, pair};
 use dffy_core::document::{self, File, Side, diff_line, file_header, hunk_header};
@@ -15,6 +15,7 @@ use dffy_core::view::{self, Attributes, LineState};
 
 use crate::columns::Columns as _;
 use crate::render::{Canvas, Layout, escape};
+use crate::review::model::snippet::numbered;
 use crate::term::Grid;
 use crate::theme::{Ink, Role, Theme};
 use crate::tui::tree::{fit_left, fit_right};
@@ -29,7 +30,7 @@ const MOST: usize = 80;
 /// The most columns of a note, which is read and not looked over.
 const MOST_NOTE: usize = 90;
 
-/// What's said of a place whose lines aren't in its file any more.
+/// What's said of a place whose lines changed since what's said of it came.
 const SINCE: &str = "Its code changed since: this is what's there now.";
 
 /// The columns left of the code, which has the mark of a line that matters.
@@ -48,6 +49,9 @@ pub(crate) struct Place {
     /// What those lines said as they were read, to find them again in a file
     /// that changed since.
     pub was: Option<Anchor>,
+    /// The lines were removed or can't be found, and these are where they
+    /// were.
+    pub gone: Option<Range<usize>>,
 }
 
 /// A place to read, with its file's change when the diff has it.
@@ -67,6 +71,9 @@ pub(crate) struct Excerpt {
     /// What's shown of it, or why nothing is.
     shown: Result<Shown, String>,
 }
+
+/// A place whose lines aren't in its file: its note, and what became of them.
+type Gone = (Option<String>, String);
 
 #[derive(Debug)]
 struct Shown {
@@ -122,26 +129,34 @@ impl Excerpt {
     fn all(
         path: &BString,
         places: &[&Place],
-        read: Result<Vec<Shown>, String>,
+        read: Result<(Vec<Shown>, Vec<Gone>), String>,
         grammars: Option<&Registry>,
     ) -> Vec<Self> {
         let path = escape(path);
-        let of = |mut shown: Result<Shown, String>| Self {
+        let of = |(notes, shown)| Self {
             path: path.clone(),
-            notes: match &mut shown {
-                Ok(shown) => std::mem::take(&mut shown.notes),
-                Err(_) => places.iter().filter_map(|of| of.note.clone()).collect(),
-            },
+            notes,
             shown,
         };
         match read {
-            Ok(mut shown) => {
+            Ok((mut shown, gone)) => {
                 if let Some(grammars) = grammars {
                     Shown::highlight(&mut shown, grammars);
                 }
-                shown.into_iter().map(|shown| of(Ok(shown))).collect()
+                let shown = shown.into_iter().map(|mut shown| {
+                    let notes = std::mem::take(&mut shown.notes);
+                    of((notes, Ok(shown)))
+                });
+                let gone = gone.into_iter().map(|(note, words)| {
+                    let note = note.into_iter().collect();
+                    of((note, Err(words)))
+                });
+                shown.chain(gone).collect()
             }
-            Err(why) => vec![of(Err(why))],
+            Err(why) => {
+                let notes = places.iter().filter_map(|of| of.note.clone());
+                vec![of((notes.collect(), Err(why)))]
+            }
         }
     }
 
@@ -162,7 +177,7 @@ impl Shown {
         places: &[&Place],
         repo: Option<&Repo>,
         whitespace: Whitespace,
-    ) -> Result<Vec<Self>, String> {
+    ) -> Result<(Vec<Self>, Vec<Gone>), String> {
         let change = change.ok_or("it isn't in this diff")?;
         let repo = repo.ok_or("there's no repository to read it from")?;
         // Whole, as what matters may be lines that don't change.
@@ -180,14 +195,16 @@ impl Shown {
         Ok(Self::of(&Arc::new(diff), &whole, places))
     }
 
-    /// The runs of `whole`, all the lines of `diff`, that `places` are.
-    fn of(diff: &Arc<FileDiff>, whole: &Hunk, places: &[&Place]) -> Vec<Self> {
+    /// The runs of `whole`, all the lines of `diff`, that `places` are, and
+    /// those of them whose lines aren't there.
+    fn of(diff: &Arc<FileDiff>, whole: &Hunk, places: &[&Place]) -> (Vec<Self>, Vec<Gone>) {
         let lines = &whole.lines;
         let mut matters = vec![false; lines.len()];
         // Where each note's place starts.
         let mut notes: Vec<(usize, &str)> = Vec::new();
+        let mut gone = Vec::new();
         for place in places {
-            let Some(range) = &place.lines else {
+            let Some(range) = place.gone.as_ref().or(place.lines.as_ref()) else {
                 let changed = lines.iter().position(|l| l.kind != LineKind::Context);
                 let first = changed.unwrap_or(0);
                 let run = lines[first..].iter();
@@ -201,12 +218,28 @@ impl Shown {
                 Side::Old => &diff.old,
                 Side::New => &diff.new,
             };
-            let found = (place.was.as_ref()).map(|was| was.place(text, range.start));
-            let since = found == Some(None);
-            let range = &found.flatten().unwrap_or_else(|| {
-                let start = range.start.min(text.len().saturating_sub(1));
-                start..start + range.len()
-            });
+            let mut since = false;
+            let range = &match place.was.as_ref().map(|was| was.place(text, range.start)) {
+                Some(annotation::Place::Same(now)) => now,
+                Some(annotation::Place::Changed(now, Since::Edited)) => {
+                    since = true;
+                    now
+                }
+                Some(annotation::Place::Changed(_, Since::Removed)) => {
+                    let words = format!("{} removed since then", numbered(range));
+                    gone.push((place.note.clone(), words));
+                    continue;
+                }
+                Some(annotation::Place::Lost) => {
+                    let words = format!("{} not found any more", numbered(range));
+                    gone.push((place.note.clone(), words));
+                    continue;
+                }
+                None => {
+                    let start = range.start.min(text.len().saturating_sub(1));
+                    start..start + range.len()
+                }
+            };
             let within = |line: &Line| {
                 range.contains(match place.side {
                     Side::Old => &line.old,
@@ -220,7 +253,7 @@ impl Shown {
             notes.extend(at.filter(|_| since).map(|at| (at, SINCE)));
             notes.extend(at.zip(place.note.as_deref()));
         }
-        runs(&matters)
+        let shown = runs(&matters)
             .into_iter()
             .map(|run| {
                 let shown = run.start..run.end.min(run.start + MOST);
@@ -255,8 +288,8 @@ impl Shown {
                     hunk,
                 }
             })
-            .map(Self::paired)
-            .collect()
+            .map(Self::paired);
+        (shown.collect(), gone)
     }
 
     fn paired(mut self) -> Self {

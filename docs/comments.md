@@ -57,9 +57,9 @@ The prompt has:
 
 - The thread's place, language and enclosing definitions.
 - Each comment under its author.
-- The commented lines, with up to 5 lines around them.
+- The commented lines, with up to 5 lines around them. When they changed since, it says so, and shows them as they were and what's there now.
 - The file's nearby changes.
-- An ask to answer the last comment and end with any change in a `suggestion` block.
+- An ask to answer the last comment and end with any change in a `suggestion` block, or, when the lines changed since, to check first whether the thread still holds.
 
 The same thread and diff always give the same prompt. An `id` no comment has exits with status 128.
 
@@ -275,11 +275,22 @@ A general comment is on the review as a whole, such as a pull request's descript
 
 `anchor` holds `lines`, the commented lines on `side`, and up to 2 lines `before` and `after`.
 
-Line numbers go stale, so dffy places a comment:
+Line numbers go stale, so dffy places a comment by its text, within 1000 lines of `start`:
 
 1. Where `lines` still are.
-2. Else where the whole anchor appears exactly once within 1000 lines of `start`.
-3. Otherwise at the end of its file. `--json` and MCP then report it `lost` ([json.md](json.md#annotations)).
+2. Else where the whole anchor appears exactly once.
+3. Else between `before` and `after`, when both are still there in that order, in one place only. `lines` may be there too, with more beside them. If not, they changed: the comment is on what's between now, and says so. With nothing between, they were removed, and the comment is on the line above them, or below at the start of the file.
+4. Else where `lines` appear beside the whole `before` or the whole `after`, when that's nowhere else.
+5. Else where `lines` appear exactly once, when they have a letter or a digit and neither side's context is left in the file.
+6. Otherwise at the end of its file. `--json` and MCP then report it `lost` ([json.md](json.md#annotations)).
+
+Some limits keep a comment off code it isn't about:
+
+- In 3 to 5, `before` and `after` count only with two different words, so a blank line, a brace or an `end` alone is no context.
+- In 3, at most twice as many lines as there were, and 8 more, are taken for what they became.
+- For lines that start at line 1, the start of the file stands for `before`. The end of the file never stands for `after`, as an anchor may leave that out.
+
+A comment whose lines changed isn't [posted](plugins.md#review-plugins) on what's there now. Only 1 and 2 count for applying its suggestion.
 
 ### Versions
 

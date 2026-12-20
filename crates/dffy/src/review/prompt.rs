@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use dffy_core::annotation::Anchor;
+use dffy_core::annotation::{Anchor, Since};
 use dffy_core::diff::{Hunk, LineKind, Text};
 use dffy_core::document::Side;
 use dffy_core::git::FileDiff;
@@ -249,6 +249,11 @@ fn thread_parts<'a>(
 ) -> Parts<'a> {
     let root = comments[0];
     let mut head = String::from("A review thread on ");
+    let written = || {
+        let (anchor, (_, lines)) = (root.anchor.as_ref()?, root.range()?);
+        Some(Code::from_anchor(anchor, lines.start))
+    };
+    let mut was = None;
     let mut code = None;
     let mut anchor = None;
     let mut hunks = Vec::new();
@@ -266,14 +271,25 @@ fn thread_parts<'a>(
             let _ = write!(head, "the whole file {}", one_line(&root.path));
             hunks = diff.map(|d| all_hunks(d, None)).unwrap_or_default();
         }
-        (At::Line { side, lines }, Some(diff)) => {
-            place(&mut head, &root.path, *side, lines);
-            code = Some(Code::from_text(side_text(diff, *side), lines.clone()));
+        (At::Line { side, lines } | At::Changed { side, lines, .. }, Some(diff)) => {
+            let since = match at {
+                At::Changed { since, .. } => Some(*since),
+                _ => None,
+            };
+            if let (Some(Since::Removed), Some((_, written))) = (since, root.range()) {
+                // The line it's on now isn't what it's about.
+                place(&mut head, &root.path, *side, &written);
+                head.push_str(", as written");
+            } else {
+                place(&mut head, &root.path, *side, lines);
+                code = Some(Code::from_text(side_text(diff, *side), lines.clone()));
+            }
+            was = since.and_then(|_| written());
             anchor = Some((*side, lines.clone()));
             hunks = all_hunks(diff, anchor.as_ref());
             syntax = Syntax::placed(diff, *side, lines, definitions);
         }
-        (At::Line { .. } | At::Lost, _) => {
+        (At::Line { .. } | At::Changed { .. } | At::Lost, _) => {
             match root.range() {
                 Some((side, lines)) => {
                     place(&mut head, &root.path, side_of(side), &lines);
@@ -282,10 +298,7 @@ fn thread_parts<'a>(
                     } else {
                         ", as written"
                     });
-                    code = root
-                        .anchor
-                        .as_ref()
-                        .map(|a| Code::from_anchor(a, lines.start));
+                    code = written();
                 }
                 None => head.push_str(&one_line(&root.path)),
             }
@@ -301,36 +314,64 @@ fn thread_parts<'a>(
     head.push_str(".\n");
     syntax.write(&mut head);
     head.push('\n');
+    if was.is_some() {
+        let _ = write!(
+            head,
+            "The lines it was written on {} since then. Check whether what it says still holds \
+             for the code as it is now before you change anything for it.\n\n",
+            if code.is_some() {
+                "changed"
+            } else {
+                "were removed"
+            }
+        );
+    }
     if says.elsewhere {
         head.push_str(
             "The files on disk aren't this review's version (HEAD isn't its head); rely on the \
              hunks quoted.\n\n",
         );
     }
-    let mut tail = String::from("Answer the thread's last comment.");
-    if code.is_some() {
-        tail.push_str(
-            " To propose a change to the commented lines, end with the lines that replace \
-             them in a fenced block opened with ```suggestion.",
-        );
-    }
-    tail.push('\n');
-    if let Some(asks) = asks_of(root, says) {
-        tail = asks;
-    }
+    // A suggestion replaces the lines as they were written: changed, it
+    // couldn't be applied.
+    let tail = closing(root, says, code.is_some() && was.is_none());
     Parts {
         head,
         comments,
-        code: code.map(|c| {
-            (
-                "The commented lines, marked >, and the lines around them:",
-                c,
-            )
-        }),
+        code: introduced(was, code),
         anchor,
         hunks,
         tail,
     }
+}
+
+/// The `code` a thread is on, after what it `was` when that changed since,
+/// each with the words before it.
+fn introduced(was: Option<Code>, code: Option<Code>) -> Vec<(&'static str, Code)> {
+    let intro = if was.is_some() {
+        "What's in their place now, marked >, and the lines around it:"
+    } else {
+        "The commented lines, marked >, and the lines around them:"
+    };
+    let then = "The commented lines as they were, marked >, and the lines around them then:";
+    let was = was.map(|code| (then, code));
+    was.into_iter().chain(code.map(|c| (intro, c))).collect()
+}
+
+/// What the prompt of the thread with first comment `root` ends by asking;
+/// with `suggests`, how to propose a change to its lines.
+fn closing(root: &Comment, says: Says, suggests: bool) -> String {
+    asks_of(root, says).unwrap_or_else(|| {
+        let mut tail = String::from("Answer the thread's last comment.");
+        if suggests {
+            tail.push_str(
+                " To propose a change to the commented lines, end with the lines that replace \
+                 them in a fenced block opened with ```suggestion.",
+            );
+        }
+        tail.push('\n');
+        tail
+    })
 }
 
 fn selection_within(
@@ -350,10 +391,10 @@ fn selection_within(
     Parts {
         head,
         comments: &[],
-        code: Some((
+        code: vec![(
             "The selected lines, marked >, and the lines around them:",
             Code::from_text(side_text(diff, side), lines),
-        )),
+        )],
         hunks: all_hunks(diff, anchor.as_ref()),
         anchor,
         tail: String::new(),
@@ -666,8 +707,9 @@ struct Parts<'a> {
     head: String,
     /// The thread, its first comment first; none for a selection.
     comments: &'a [&'a Comment],
-    /// The lines, and the words before them.
-    code: Option<(&'static str, Code)>,
+    /// The lines, as they were too when they changed since, each with the
+    /// words before them.
+    code: Vec<(&'static str, Code)>,
     /// The lines it's about, on their side, when the diff has them.
     anchor: Option<(Side, Range<usize>)>,
     /// The file's hunks, in file order.
@@ -715,10 +757,8 @@ impl Parts<'_> {
         if !fits(&t) {
             t.omitted = least(self.omittable().len(), |n| fits(&Trim { omitted: n, ..t }));
         }
-        let marked = (self.code.iter())
-            .flat_map(|(_, c)| &c.lines)
-            .filter(|(_, far, _)| *far == 0)
-            .count();
+        let marked = |(_, c): &(_, Code)| c.lines.iter().filter(|(_, far, _)| *far == 0).count();
+        let marked = self.code.iter().map(marked).max().unwrap_or(0);
         if !fits(&t) && marked > 2 {
             // Each end keeps at most all but one of the middle lines.
             let most = (marked - 1) / 2;
@@ -775,7 +815,7 @@ impl Parts<'_> {
                 );
             }
         }
-        if let Some((intro, code)) = &self.code {
+        for (intro, code) in &self.code {
             out.push_str(intro);
             out.push_str("\n\n");
             code.render(t.around, t.cut, &mut out);

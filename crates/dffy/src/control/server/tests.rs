@@ -234,6 +234,51 @@ fn a_registered_view_is_listed_until_its_connection_closes() {
     assert_eq!(views.load(Ordering::SeqCst), 0);
 }
 
+/// A viewer is handed what a listener takes, and the key it asks with stays
+/// with dffyd, which says once, for that working tree alone, whether the
+/// session it asked edited there.
+#[test]
+fn a_walkthroughs_key_says_once_whether_its_session_edited() {
+    let (_dir, path, attached) = start(me());
+    let mut claude = Peer::connect(&path);
+    claude.send(r#"{"version":1,"client":"claude"}"#);
+    claude.recv();
+    let listen = r#"{"id":"l","method":"comments/listen","params":{"worktree":"/w","key":"7","takes":["walkthrough"]}}"#;
+    claude.send(listen);
+    counted(&attached, 1);
+    let mut viewer = Peer::register(&path);
+    let mut client = Peer::open(&path);
+    let mut asked = |key: &str, worktree: &str| {
+        client.send(&format!(
+            r#"{{"id":1,"method":"walkthrough/asked","params":{{"key":"{key}","worktree":"{worktree}"}}}}"#
+        ));
+        let answer = client.recv();
+        answer.get("result").and_then(|r| r.get("edited")).cloned()
+    };
+    let (yes, no) = (Some(Value::Bool(true)), Some(Value::Bool(false)));
+    let mut hand = |key: &str| {
+        let (id, _, params) = viewer.handed();
+        assert_eq!(strings(params.get("takes")), ["walkthrough"]);
+        viewer.send(&format!(
+            r#"{{"id":{id},"result":{{"prompt":"explain","asked":"{key}"}}}}"#
+        ));
+    };
+    hand("k1");
+    let answer = claude.recv();
+    assert_eq!(answer.get("result").and_then(|r| r.get("asked")), None);
+    assert_eq!(asked("k1", "/w"), no, "it edited nothing");
+
+    claude.send(r#"{"id":2,"method":"comments/listening","params":{"key":"7","edited":true}}"#);
+    claude.recv();
+    claude.send(listen);
+    hand("k2");
+    claude.recv();
+    assert_eq!(asked("k1", "/w"), no);
+    assert_eq!(asked("k2", "/other"), no);
+    assert_eq!(asked("k2", "/w"), yes);
+    assert_eq!(asked("k2", "/w"), no, "it's good once");
+}
+
 /// A parked listener is answered `stopped` at once; one between requests
 /// gets it to its next. Both are listed with their pid when they gave it,
 /// and the answer to `listeners/stop` waits for them to hang up.

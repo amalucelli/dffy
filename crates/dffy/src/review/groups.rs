@@ -1,24 +1,23 @@
 //! What a coding agent makes of a diff, through the agent plugin
-//! ([`crate::plugin::agent`]). As [`Groups`], it sorts the changes into
-//! named groups by risk, explains each, and says what problems it found. As
-//! a [`Summary`], it reads the whole change and says what it is
-//! ([`summary`]) and what to decide before it goes in ([`decisions`]). This
-//! module owns the runs, the prompt the groups' sends ([`request`]), what it
-//! takes of the answer ([`answer`]), the results kept on disk ([`kept`]) and
-//! the threads the problems become. What the user looked at of a diff is
-//! kept beside those ([`looked`]).
+//! ([`crate::plugin::agent`]): as a [`Summary`], it reads the whole change
+//! and says what it is ([`summary`]) and what to decide before it goes in
+//! ([`decisions`]), and writes pages to read it by ([`walkthrough`]), which
+//! whoever wrote the change may have done before. This module owns the runs,
+//! what they take of an answer ([`answer`]) and the results kept on disk
+//! ([`kept`]). What the user read of a change is kept beside those
+//! ([`read`]).
 //!
-//! What's sorted is an [`Entry`], a change told apart by a hash of itself
-//! rather than by its place, so an answer holds for whatever of the diff
-//! stayed as it was. [`Sorted`] is the one way to read an answer, and it
-//! puts every entry somewhere.
+//! A change is an [`Entry`], told apart by a hash of itself rather than by
+//! its place, so what's said holds for whatever of the diff stayed as it
+//! was. [`sorted::Sorted`] is the one way to read a walkthrough, and it puts
+//! every entry somewhere.
 //!
 //! A frontend runs one so, and only when the user asks:
 //!
-//! 1. [`Grouping::start`] for the groups or [`Grouping::summarize`] for the
-//!    summary, with an id from [`super::ask::Asking::next_id`]. One runs at
-//!    a time, whichever it is. A summary's [`Reading::with`] takes what the
-//!    checks say ([`decisions::Check`]) and what was asked for.
+//! 1. [`Grouping::summarize`] with an id from
+//!    [`super::ask::Asking::next_id`]. One runs at a time. [`Reading::with`]
+//!    takes what the checks say ([`decisions::Check`]) and what was asked
+//!    for.
 //! 2. [`Reading::prepare`], on a thread of its own: it reads the diff, and
 //!    copies it where the agent can't read it in the working tree.
 //! 3. [`Grouping::ask`] with what that gave. It returns an [`Ask`] to hand
@@ -36,54 +35,57 @@
 //!    it writes files.
 //! 7. [`Grouping::taken`] with what came of it.
 //!
-//! [`Grouping::show`] and [`Grouping::show_summary`] bring back what was
-//! kept, which [`Subject::kept`] and [`Subject::kept_summary`] read,
-//! without a run.
+//! [`Grouping::show_summary`] brings back what was kept, which
+//! [`Subject::kept_summary`] reads, without a run.
 
 mod answer;
 pub(crate) mod decisions;
+pub(crate) mod findings;
 mod kept;
-pub(crate) mod looked;
+pub(crate) mod owners;
 pub(crate) mod pieces;
+pub(crate) mod read;
 mod readers;
 pub(crate) mod request;
+pub(crate) mod sorted;
 pub(crate) mod summary;
 pub(crate) mod took;
+pub(crate) mod walkthrough;
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use dffy_core::bstr::{BStr, BString, ByteSlice as _};
+use dffy_core::bstr::{BStr, BString};
 use dffy_core::cache::digest;
+use dffy_core::diff::LineKind;
 use dffy_core::document::Side;
 use dffy_core::git::{FileDiff, Head, Repo, Revisions, Snapshot};
-use dffy_core::outline::{self, Outline};
+use dffy_core::outline::{self, Outline, Place};
 
-use self::answer::Problem;
 use self::decisions::raised::Carried;
 use self::decisions::settle::Code;
 use self::decisions::{Deciding, Marks};
 use self::kept::Kept;
-use self::looked::{Looked, Marking};
+use self::owners::Owners;
 use self::readers::{Asks, run_of};
-use self::request::{Asked, Changes, Prepared, Reading};
+use self::request::{Prepared, Reading};
+use self::summary::pages::Paging;
 use self::summary::{Described, Summary, order};
 use self::took::Took;
-use super::model::{Comments, compose};
-use super::session::{Effect, Reviewing, plural, read_back};
-use super::{Change, Comment, Op, Target};
+use self::walkthrough::Walkthrough;
+use super::model::Comments;
+use super::session::{Effect, Reviewing};
 use crate::copy::ChangeCopy;
 use crate::encode;
 use crate::ours::Ours;
 use crate::plugin::agent::{self, Agent, Cwd, Request, Said, Used};
 use crate::plugin::json::Value;
 
-/// One of a diff's changes, which a group holds.
+/// One of a diff's changes, which a page may hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub path: BString,
@@ -95,12 +97,26 @@ pub(crate) struct Entry {
     /// Of all that changes in its file, the same whether or not its
     /// definitions could be read: another one, the file changed.
     file: u64,
+    /// How many lines change in its file, on both sides.
+    lines: usize,
+    /// Of its code after the change, or before it when it's gone: the same
+    /// however much of it a diff changes. 0 where nothing bounds that.
+    text: u64,
+    /// How many lines change on that side.
+    size: usize,
+    /// Of each line it takes out, ascending, of code that's still there.
+    gone: Arc<[u64]>,
 }
 
 impl Entry {
     /// Whether `other` is the same change, of the diff as it was before.
     pub(crate) fn is(&self, other: &Self) -> bool {
-        (&self.path, &self.id) == (&other.path, &other.id)
+        self.name() == other.name()
+    }
+
+    /// What it's the same change by.
+    pub(crate) fn name(&self) -> (&BStr, &str) {
+        (self.path.as_ref(), &self.id)
     }
 }
 
@@ -119,26 +135,84 @@ pub(crate) enum What {
 /// nothing. A type listed only to hold its members isn't a change.
 pub(crate) fn entries(diff: &FileDiff, outline: &Outline) -> Vec<Entry> {
     let file = outline::digest(diff, outline::changed_lines(diff));
-    let entry = |what, id: String, hash| Entry {
+    let lines = outline::changed_lines(diff).count();
+    let entry = |what, id: String, hash, (text, size)| Entry {
         path: diff.change.path.clone(),
         what,
         id,
         hash,
         file,
+        lines,
+        text,
+        size,
+        gone: Arc::default(),
+    };
+    let on = |side| {
+        let lines = outline::changed_lines(diff).filter(move |(of, _)| *of == side);
+        lines.map(|(_, line)| line).collect::<Vec<usize>>()
+    };
+    let (old, new) = (on(Side::Old), on(Side::New));
+    // A minified file has all of its items on one line.
+    let mut texts: HashMap<(bool, usize, usize), u64> = HashMap::new();
+    let mut code = |place: &Place| {
+        let (text, changed) = match place.side {
+            Side::Old => (&diff.old, &old),
+            Side::New => (&diff.new, &new),
+        };
+        let on = &place.lines;
+        let before = |line: usize| changed.partition_point(|&at| at < line);
+        let text = *(texts.entry((place.side == Side::New, on.start, on.end)))
+            .or_insert_with(|| hash(&text.bytes()[text.offset(on.start)..text.offset(on.end)]));
+        (text, before(on.end) - before(on.start))
     };
     let digests = outline::item_digests(diff, &outline.items);
     let items = outline.items.iter().zip(digests).enumerate();
     let mut out: Vec<Entry> = items
         .filter(|(_, (item, _))| item.mark.is_some())
-        .map(|(i, (item, hash))| entry(What::Item(i), encode::item_id(&item.id), hash))
+        .map(|(i, (item, hash))| {
+            let code = code(&item.place);
+            entry(What::Item(i), encode::item_id(&item.id), hash, code)
+        })
         .collect();
     if out.is_empty() {
-        out.push(entry(What::File, "file".to_owned(), file));
+        let now = if diff.new.is_empty() {
+            &diff.old
+        } else {
+            &diff.new
+        };
+        // A binary file's isn't there to tell by.
+        let text = if now.is_empty() { 0 } else { hash(now.bytes()) };
+        let code = (text, lines);
+        out.push(entry(What::File, "file".to_owned(), file, code));
     } else if !outline.outside.is_empty() {
         let lines = (outline.outside.iter())
             .flat_map(|place| place.lines.clone().map(|line| (place.side, line)));
+        let size = lines.clone().count();
         let hash = outline::digest(diff, lines);
-        out.push(entry(What::Outside, "outside".to_owned(), hash));
+        out.push(entry(What::Outside, "outside".to_owned(), hash, (0, size)));
+    }
+    if !(old.is_empty() || diff.new.is_empty()) {
+        let whats: Vec<What> = out.iter().map(|entry| entry.what).collect();
+        for (entry, gone) in out.iter_mut().zip(gone(diff, outline, &whats)) {
+            entry.gone = gone.into();
+        }
+    }
+    out
+}
+
+/// [`Entry::gone`] of each of a file's changes, `whats`.
+fn gone(diff: &FileDiff, outline: &Outline, whats: &[What]) -> Vec<Vec<u64>> {
+    let owners = Owners::new(diff, Some(outline), whats);
+    let mut out = vec![Vec::new(); whats.len()];
+    for line in diff.hunks.iter().flat_map(|hunk| &hunk.lines) {
+        if line.kind == LineKind::Removed
+            && let Some(at) = owners.of(line)
+        {
+            out[at].push(hash(diff.old.line(line.old)));
+        }
+    }
+    for gone in &mut out {
+        gone.sort_unstable();
     }
     out
 }
@@ -151,181 +225,16 @@ pub(crate) fn unread(path: BString) -> Entry {
         id: "file".to_owned(),
         hash: 0,
         file: 0,
+        lines: 0,
+        text: 0,
+        size: 0,
+        gone: Arc::default(),
     }
 }
 
 fn hash(bytes: &[u8]) -> u64 {
     let id = digest(bytes);
     (id.as_bytes().iter().take(8)).fold(0, |hash, &b| hash << 8 | u64::from(b))
-}
-
-/// How much a group could break, most first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Risk {
-    High,
-    Medium,
-    Low,
-}
-
-impl Risk {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::High => "high",
-            Self::Medium => "medium",
-            Self::Low => "low",
-        }
-    }
-
-    fn named(name: &str) -> Option<Self> {
-        [Self::High, Self::Medium, Self::Low]
-            .into_iter()
-            .find(|risk| risk.name() == name)
-    }
-}
-
-/// A group's words, the agent's: Markdown, which may hold anything.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Group {
-    pub title: String,
-    pub risk: Risk,
-    /// Why that risk, a sentence.
-    pub reason: String,
-    pub explanation: String,
-}
-
-/// What an agent made of a diff.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Groups {
-    /// Whose words they are.
-    pub agent: String,
-    /// How it ran, as its replies are labeled.
-    pub mark: Option<String>,
-    /// When it answered, RFC 3339.
-    pub at: String,
-    /// What of its answer wasn't used, a few words each.
-    pub dropped: Vec<String>,
-    /// The riskiest first.
-    listed: Vec<Group>,
-    /// Where it put each change it was told of.
-    put: Vec<Put>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Put {
-    path: String,
-    /// [`Entry::id`].
-    id: String,
-    /// [`Entry::hash`].
-    hash: u64,
-    /// [`Entry::file`]; `None` in what was kept without it.
-    file: Option<u64>,
-    to: To,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum To {
-    /// The group at this index.
-    Group(usize),
-    LeftOut,
-    NotSent,
-}
-
-/// Why no group holds a change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Why {
-    /// The agent put it in none.
-    LeftOut,
-    /// Its code didn't fit in what the agent was sent.
-    NotSent,
-    /// It's new, or it changed, since the agent answered.
-    Changed,
-}
-
-/// A diff's changes in an agent's groups, each in one of them or among the
-/// rest.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Sorted {
-    groups: Vec<(Group, Vec<usize>)>,
-    rest: Vec<(usize, Why)>,
-}
-
-impl Sorted {
-    /// `entries`, all the diff has now, sorted as `groups` has them. An
-    /// entry is in the group it was put in while its hash is the same; a
-    /// group none of whose entries are left isn't there.
-    ///
-    /// A file whose changes are all as they were is told so by its
-    /// [`Entry::file`], however its definitions were read then and now: one
-    /// read cut short has the whole file as its one entry. An entry not
-    /// among those put goes where its file's were, to the riskiest of
-    /// their groups, else among those left out or not sent.
-    pub(crate) fn new<'a>(groups: &Groups, entries: impl IntoIterator<Item = &'a Entry>) -> Self {
-        let put: HashMap<(&str, &str), &Put> = (groups.put.iter())
-            .map(|put| ((put.path.as_str(), put.id.as_str()), put))
-            .collect();
-        // By path, where the file's changes went, when they all were of the
-        // same file hash.
-        let mut files: HashMap<&str, Option<(u64, To)>> = HashMap::new();
-        for put in &groups.put {
-            let file = files
-                .entry(put.path.as_str())
-                .or_insert_with(|| put.file.map(|file| (file, put.to)));
-            *file = file
-                .filter(|&(file, _)| put.file == Some(file))
-                .map(|(file, to)| (file, riskier(to, put.to)));
-        }
-        let mut sorted: Vec<(Group, Vec<usize>)> = (groups.listed.iter())
-            .map(|group| (group.clone(), Vec::new()))
-            .collect();
-        let mut rest = Vec::new();
-        for (i, entry) in entries.into_iter().enumerate() {
-            let path = entry.path.to_str_lossy();
-            let to = (put.get(&(&*path, entry.id.as_str())))
-                .filter(|put| put.hash == entry.hash)
-                .map(|put| put.to)
-                .or_else(|| {
-                    let (file, to) = files.get(&*path).copied().flatten()?;
-                    (file == entry.file).then_some(to)
-                });
-            let why = match to {
-                Some(To::Group(group)) if group < sorted.len() => {
-                    sorted[group].1.push(i);
-                    continue;
-                }
-                Some(To::Group(_) | To::LeftOut) => Why::LeftOut,
-                Some(To::NotSent) => Why::NotSent,
-                None => Why::Changed,
-            };
-            rest.push((i, why));
-        }
-        sorted.retain(|(_, entries)| !entries.is_empty());
-        Self {
-            groups: sorted,
-            rest,
-        }
-    }
-
-    /// The groups, the riskiest first, each with its entries by index.
-    pub(crate) fn groups(&self) -> &[(Group, Vec<usize>)] {
-        &self.groups
-    }
-
-    /// The entries in none, by index: `Not sorted`.
-    pub(crate) fn rest(&self) -> &[(usize, Why)] {
-        &self.rest
-    }
-}
-
-/// Of two places changes went, the one a change of both goes: the riskier
-/// group, as groups are listed riskiest first.
-fn riskier(a: To, b: To) -> To {
-    match (a, b) {
-        (To::Group(a), To::Group(b)) => To::Group(a.min(b)),
-        (To::Group(_), _) => a,
-        (_, To::Group(_)) => b,
-        (To::LeftOut, _) | (_, To::LeftOut) => To::LeftOut,
-        (To::NotSent, To::NotSent) => To::NotSent,
-    }
 }
 
 /// What a diff lists.
@@ -338,7 +247,7 @@ pub(crate) struct Listing<'a> {
     pub paths: &'a [BString],
 }
 
-/// Which diff is sorted, and where what comes of it is kept.
+/// Which diff an agent reads, and where what comes of it is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Subject {
     key: String,
@@ -381,6 +290,28 @@ impl Subject {
         }
     }
 
+    /// The diff of `revisions` in `repo`, whose sides are `snapshots`, or the
+    /// one that a viewer gave this `name`: a command's.
+    pub(crate) fn of_command(
+        repo: &Repo,
+        (revisions, snapshots): (&Revisions, Option<[Snapshot; 2]>),
+        name: Option<String>,
+    ) -> Self {
+        let listing = Listing {
+            revisions,
+            snapshots,
+            paths: &[],
+        };
+        let key = name.unwrap_or_else(|| key(&listing, None, || checkout(repo)));
+        Self {
+            lineage: lineage(&listing, &key),
+            key,
+            store: super::shared_dir(repo),
+            ours: Ours::of(repo, None),
+            change: None,
+        }
+    }
+
     /// What's kept of it is kept as: its key, and of a piece, its change's.
     fn kept_as(&self) -> (&str, Option<&str>) {
         (&self.key, self.change.as_deref())
@@ -391,13 +322,25 @@ impl Subject {
         self.key.starts_with(REVIEW)
     }
 
-    /// The groups kept of it; `Err` when the file can't be read. It reads
-    /// and parses a file that holds other diffs' results too, so it's work
-    /// for another thread than one that draws.
-    pub(crate) fn kept(&self) -> Result<Option<Groups>, String> {
+    /// Whether it lists only the paths that a viewer was given.
+    pub(crate) fn is_of_paths(&self) -> bool {
+        // As [`key`] writes them, which no branch or review is named as.
+        self.key.contains(" -- \"")
+    }
+
+    /// Whether it's a piece of a change that's read in pieces.
+    pub(crate) fn is_piece(&self) -> bool {
+        self.change.is_some()
+    }
+
+    /// The pages that a run wrote of it, a piece; `Err` when the file can't
+    /// be read.
+    pub(crate) fn kept_pages(&self) -> Result<Option<Walkthrough>, String> {
         self.read()
     }
 
+    /// What's kept of it. It reads and parses a file that holds other diffs'
+    /// results too, so it's work for another thread than one that draws.
     fn read<T: Kept>(&self) -> Result<Option<T>, String> {
         Ok(self.read_as()?.map(|(result, _)| result))
     }
@@ -538,34 +481,30 @@ pub(crate) struct Ask {
     pub beside: Option<PathBuf>,
 }
 
-/// Where the groups of the diff shown stand, or its summary.
+/// Where the summary of the diff shown stands.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum State<'a, T = Groups> {
+pub(crate) enum State<'a> {
     /// None, and none asked for.
     Idle,
     /// What the run making it is doing: `asking claude… thinking…`.
     Asking(String),
-    Done(&'a T),
+    Done(&'a Summary),
     /// The last run failed, saying this; what's from before it stays.
     Failed(&'a str),
-}
-
-/// What a run makes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Job {
-    Groups,
-    Summary,
 }
 
 /// What agents made of the diff shown, and the run making more of it.
 #[derive(Default)]
 pub(crate) struct Grouping {
     shown: Option<Subject>,
-    groups: Made<Groups>,
-    summary: Made<Summary>,
-    looked: Looked,
-    /// The marks to keep, the first of which is being kept.
-    marking: VecDeque<Marking>,
+    summary: Made,
+    /// What an agent wrote to read the diff by, of whichever change it's of:
+    /// a file keeps it, and [`Grouping::walk`] says what that has.
+    walkthrough: Option<Arc<Walkthrough>>,
+    /// None of its pages has anything in the diff shown.
+    elsewhere: bool,
+    /// What a run wrote to read the piece shown by.
+    of_piece: Option<Arc<Walkthrough>>,
     /// What the user did about its decisions.
     marks: Marks,
     /// And of that what's to keep, the first of which is being kept.
@@ -576,32 +515,24 @@ pub(crate) struct Grouping {
     asks: Vec<Ask>,
 }
 
-/// What's known of one kind of result of the diff shown.
-struct Made<T> {
-    result: Option<Arc<T>>,
+/// What's known of the summary of the diff shown.
+#[derive(Default)]
+struct Made {
+    result: Option<Arc<Summary>>,
     /// Why the last run gave none.
     failed: Option<String>,
 }
 
-impl<T> Default for Made<T> {
-    fn default() -> Self {
-        Self {
-            result: None,
-            failed: None,
-        }
-    }
-}
-
-impl<T: PartialEq> Made<T> {
+impl Made {
     /// Takes what's `kept`, which another dffy may have asked for since.
-    fn show(&mut self, kept: Option<T>) {
+    fn show(&mut self, kept: Option<Summary>) {
         if let Some(kept) = kept.filter(|kept| self.result.as_deref() != Some(kept)) {
             self.result = Some(Arc::new(kept));
         }
     }
 
     /// Where it stands, `asking` being what the run making it does.
-    fn state(&self, asking: Option<String>) -> State<'_, T> {
+    fn state(&self, asking: Option<String>) -> State<'_> {
         match (asking, &self.failed, &self.result) {
             (Some(words), ..) => State::Asking(words),
             (_, Some(why), _) => State::Failed(why),
@@ -612,12 +543,8 @@ impl<T: PartialEq> Made<T> {
 }
 
 struct Run {
-    job: Job,
     id: u64,
     subject: Subject,
-    /// Where its problems' threads go, as the run started: the file, and
-    /// the branch they're on.
-    threads: Option<(PathBuf, Option<String>)>,
     stage: Stage,
     /// Whose words it gives.
     agent: Option<Agent>,
@@ -669,7 +596,6 @@ impl Run {
                 asks,
                 agent: self.agent.clone(),
                 subject: self.subject.clone(),
-                threads: self.threads.take(),
                 earlier: self.earlier.take(),
             }),
             stage => {
@@ -706,22 +632,19 @@ fn told(
 }
 
 impl Grouping {
-    /// The diff shown is `subject` from here, and `kept` what
-    /// [`Subject::kept`] said of it, which another dffy may have asked for
-    /// since.
-    pub(crate) fn show(&mut self, subject: Subject, kept: Option<Groups>) {
-        self.turn_to(subject);
-        self.groups.show(kept);
-    }
-
     /// The diff shown is `subject`, with nothing of another's.
-    fn turn_to(&mut self, subject: Subject) {
+    pub(crate) fn turn_to(&mut self, subject: Subject) {
         if !self.shows(&subject) {
-            (self.groups, self.summary) = (Made::default(), Made::default());
-            self.looked = Looked::default();
+            self.summary = Made::default();
+            self.of_piece = None;
             self.marks = Marks::default();
             self.shown = Some(subject);
         }
+    }
+
+    /// The diff shown, once what's kept of it was read.
+    pub(crate) fn shown_subject(&self) -> Option<&Subject> {
+        self.shown()
     }
 
     /// The diff shown.
@@ -734,47 +657,27 @@ impl Grouping {
         self.shown.as_ref() == Some(subject)
     }
 
-    /// Starts run `id` to sort the changes of `subject`, the diff shown,
-    /// whose problems become threads in `comments`' file; what's to be said
-    /// when one runs already.
-    pub(crate) fn start(
+    /// Starts run `id` to have an agent read `subject`, the diff shown,
+    /// whose review `comments` describe, and write the pages to read it by
+    /// unless somebody else did; what's to be said when one runs already.
+    /// What the checks say and what was asked for are [`Reading::with`]'s.
+    pub(crate) fn summarize(
         &mut self,
-        id: u64,
-        subject: Subject,
-        comments: Option<&Comments>,
-    ) -> Result<Reading, Vec<Effect>> {
-        self.begin(Job::Groups, id, subject, comments)
-    }
-
-    /// Starts run `id` to make `job` of `subject`.
-    fn begin(
-        &mut self,
-        job: Job,
         id: u64,
         subject: Subject,
         comments: Option<&Comments>,
     ) -> Result<Reading, Vec<Effect>> {
         if let Some(run) = &self.run {
-            let doing = match run.job {
-                Job::Groups => "sorting changes",
-                Job::Summary => "reading a change",
-            };
-            return Err(vec![Effect::Say(format!(
-                "{} is {doing} already",
-                run.name()
-            ))]);
+            let words = format!("{} is reading a change already", run.name());
+            return Err(vec![Effect::Say(words)]);
         }
         self.turn_to(subject.clone());
-        *self.failed(job) = None;
+        self.summary.failed = None;
+        let paging = self.paging();
         let stop = Arc::new(AtomicBool::new(false));
         self.run = Some(Run {
-            job,
             id,
             subject,
-            threads: comments.map(|c| {
-                let branch = c.others_branch().map(str::to_owned);
-                (c.file().to_owned(), branch)
-            }),
             stage: Stage::Reading(Arc::clone(&stop)),
             agent: None,
             at: super::timestamp(SystemTime::now()),
@@ -783,16 +686,33 @@ impl Grouping {
             earlier: self.summary.result.clone(),
         });
         let description = comments.and_then(Comments::description);
-        let reading = Reading::new(job, stop, description.map(str::to_owned));
+        let reading = Reading::new(stop, description.map(str::to_owned), paging);
         Ok(reading.after(self.summary.result.clone()))
     }
 
-    /// Why the last run that makes `job` gave nothing.
-    fn failed(&mut self, job: Job) -> &mut Option<String> {
-        match job {
-            Job::Groups => &mut self.groups.failed,
-            Job::Summary => &mut self.summary.failed,
-        }
+    /// What a run of the diff shown is to write pages with: none where
+    /// there's a walkthrough of the change that no run wrote, which is left
+    /// alone.
+    fn paging(&self) -> Option<Paging> {
+        self.writes_pages().then_some(())?;
+        let piece = self.shown.as_ref().filter(|subject| subject.is_piece());
+        Some(match piece {
+            Some(piece) => Paging::of_piece(piece, self.of_piece.clone()),
+            None => Paging::new(self.whole().cloned()),
+        })
+    }
+
+    /// Whether a run would write pages to read the diff shown by. Of a piece
+    /// they're kept by themselves.
+    pub(crate) fn writes_pages(&self) -> bool {
+        let piece = self.shown.as_ref().is_some_and(Subject::is_piece);
+        self.whole().is_none_or(|of| of.run) && (piece || self.other_walkthrough().is_none())
+    }
+
+    /// The walkthrough that no run wrote of the change shown, while the diff
+    /// has nothing that it names.
+    pub(crate) fn other_walkthrough(&self) -> Option<&Arc<Walkthrough>> {
+        (self.walkthrough.as_ref()).filter(|of| self.elsewhere && !of.run)
     }
 
     /// Run `id` read the diff, or couldn't: its first ask, of the default
@@ -887,16 +807,20 @@ impl Grouping {
             let why = why.to_owned();
             return (None, self.fail(why));
         }
-        if let Asked::Summary(described) = &asks.asked
-            && asks.unordered()
-        {
-            let at = run.at.clone();
+        if asks.unordered() {
+            let (at, described) = (run.at.clone(), &asks.described);
             let (said, _) = told(asks, described, ("", None), at, run.earlier.as_deref());
             let raised = said.raised().unwrap_or_default();
             let shares = asks.readers.iter().any(|reader| reader.share > 0);
             let several = shares || described.again.is_some();
-            if order::is_needed(raised, several) {
-                let ask = asks.order(id, raised);
+            let raised = if order::is_needed(raised, several) {
+                raised
+            } else {
+                &[]
+            };
+            let pages = asks.pages_to_join();
+            if !raised.is_empty() || !pages.is_empty() {
+                let ask = asks.order(id, raised, (&pages, &said.text));
                 self.asks.push(ask);
                 self.show_told();
                 return (None, vec![Effect::Redraw]);
@@ -935,15 +859,12 @@ impl Grouping {
         let Stage::Asked(asks) = &run.stage else {
             return false;
         };
-        let Asked::Summary(described) = &asks.asked else {
-            return false;
-        };
         if !asks.said_some() {
             return false;
         }
         let mark = run.agent.as_ref().and_then(|agent| agent.mark.as_deref());
         let (by, at) = ((run.name(), mark), run.at.clone());
-        let (said, carried) = told(asks, described, by, at, run.earlier.as_deref());
+        let (said, carried) = told(asks, &asks.described, by, at, run.earlier.as_deref());
         for Carried { id, was, digest } in carried {
             self.marks.carry(&id, was, digest);
         }
@@ -986,14 +907,8 @@ impl Grouping {
         }
     }
 
-    /// What came of the answers of the run that ask `id` is of. `comments`
-    /// is read again when that's the file its problems' threads went in.
-    pub(crate) fn taken(
-        &mut self,
-        id: u64,
-        taken: Result<Taken, String>,
-        comments: Option<&mut Comments>,
-    ) -> Vec<Effect> {
+    /// What came of the answers of the run that ask `id` is of.
+    pub(crate) fn taken(&mut self, id: u64, taken: Result<Taken, String>) -> Vec<Effect> {
         if !self.runs(id) {
             return Vec::new();
         }
@@ -1002,16 +917,7 @@ impl Grouping {
             Err(why) => return self.fail(why),
         };
         let run = self.run.take();
-        let mut out = Vec::new();
-        if let Some((file, roots)) = taken.threads
-            && let Some(comments) = comments.filter(|comments| comments.file() == file)
-        {
-            out.extend(read_back(comments.reread()));
-            if !roots.is_empty() {
-                out.push(Effect::NewThreads(roots));
-            }
-        }
-        out.push(Effect::Say(taken.words));
+        let mut out = vec![Effect::Say(taken.words)];
         if self.shown.as_ref() == run.as_ref().map(|run| &run.subject) {
             if taken.ended.is_some() {
                 self.summary.failed.clone_from(&taken.ended);
@@ -1019,9 +925,13 @@ impl Grouping {
             if let Some(marks) = taken.marks.filter(|_| self.deciding.is_empty()) {
                 self.marks = marks;
             }
-            match taken.result {
-                Answered::Groups(groups) => self.groups.result = Some(groups),
-                Answered::Summary(summary) => self.summary.result = Some(summary),
+            self.summary.result = Some(taken.summary);
+            if let Some(pages) = taken.pages {
+                if self.shown.as_ref().is_some_and(Subject::is_piece) {
+                    self.of_piece = Some(pages);
+                } else {
+                    (self.walkthrough, self.elsewhere) = (Some(pages), false);
+                }
             }
         }
         let failures = taken.ended.into_iter().chain(taken.failures);
@@ -1074,26 +984,86 @@ impl Grouping {
         matches!(stage, Some(Stage::Asked(_)))
     }
 
-    /// Where the groups stand.
-    pub(crate) fn state(&self) -> State<'_> {
-        self.groups.state(self.asking(Job::Groups))
+    /// The agent that the run asks, once the plugin said which.
+    pub(crate) fn reader(&self) -> Option<&str> {
+        Some(&self.run.as_ref()?.agent.as_ref()?.name)
     }
 
-    /// What the run is doing, if it makes `job`.
-    fn asking(&self, job: Job) -> Option<String> {
-        let run = self.run.as_ref().filter(|run| run.job == job)?;
+    /// What the run is doing.
+    pub(crate) fn asking(&self) -> Option<String> {
+        let run = self.run.as_ref()?;
         let shown = self.shows(&run.subject);
         Some(run.words(self.summary.result.as_deref().filter(|_| shown)))
     }
 
-    /// The groups of the diff shown, whatever a run is doing.
-    pub(crate) fn groups(&self) -> Option<&Groups> {
-        self.groups.result.as_deref()
+    /// How far the run's agents are, for a line that says whose they are and
+    /// what they found: `thinking…`.
+    pub(crate) fn step(&self) -> Option<String> {
+        match &self.run.as_ref()?.stage {
+            Stage::Asked(asks) => asks.step(),
+            Stage::Reading(_) | Stage::Taking => None,
+        }
     }
 
-    /// [`Grouping::groups`], to share with another thread.
-    pub(crate) fn shared(&self) -> Option<&Arc<Groups>> {
-        self.groups.result.as_ref()
+    /// That what the run's agents said is being put in order, or kept, once
+    /// that's all that's left of it.
+    pub(crate) fn ends(&self) -> Option<String> {
+        let run = self.run.as_ref()?;
+        match &run.stage {
+            Stage::Asked(asks) => asks.orders(Some(run.name())),
+            Stage::Taking => Some(run.words(None)),
+            Stage::Reading(_) => None,
+        }
+    }
+
+    /// What's kept to read the change shown by is this now. Returns whether
+    /// that's another than before.
+    pub(crate) fn walk(&mut self, kept: Option<Walkthrough>) -> bool {
+        if self.walkthrough.as_deref() == kept.as_ref() {
+            return false;
+        }
+        self.walkthrough = kept.map(Arc::new);
+        self.elsewhere = false;
+        true
+    }
+
+    /// Whether the diff shown has something that the walkthrough kept names:
+    /// not a later one on the same branch. Returns whether that's news.
+    pub(crate) fn set_elsewhere(&mut self, elsewhere: bool) -> bool {
+        std::mem::replace(&mut self.elsewhere, elsewhere) != elsewhere
+    }
+
+    /// What a run wrote to read the piece shown by is `kept`.
+    pub(crate) fn show_pages(&mut self, kept: Option<Walkthrough>) {
+        if self.of_piece.as_deref() != kept.as_ref() {
+            self.of_piece = kept.map(Arc::new);
+        }
+    }
+
+    /// The walkthrough of the change shown: of a piece, the pages a run
+    /// wrote of it, unless somebody else wrote one of all of the change.
+    pub(crate) fn walkthrough(&self) -> Option<&Arc<Walkthrough>> {
+        if self.shows_pages_of_piece() {
+            self.of_piece.as_ref()
+        } else {
+            self.whole()
+        }
+    }
+
+    /// What's kept to read the change shown by, though the diff may have
+    /// nothing that it names.
+    pub(crate) fn kept_walkthrough(&self) -> Option<&Arc<Walkthrough>> {
+        self.walkthrough.as_ref()
+    }
+
+    /// Whether [`Grouping::walkthrough`] is of the piece shown alone.
+    pub(crate) fn shows_pages_of_piece(&self) -> bool {
+        self.of_piece.is_some() && self.whole().is_none_or(|of| of.run)
+    }
+
+    /// The walkthrough of all of the change.
+    fn whole(&self) -> Option<&Arc<Walkthrough>> {
+        self.walkthrough.as_ref().filter(|_| !self.elsewhere)
     }
 
     /// The run, as work for the program status.
@@ -1108,7 +1078,7 @@ impl Grouping {
         };
         self.asks.clear();
         if self.shows(&run.subject) {
-            *self.failed(run.job) = Some(why.clone());
+            self.summary.failed = Some(why.clone());
         }
         vec![Effect::Fail(why), Effect::Redraw]
     }
@@ -1119,8 +1089,6 @@ pub(crate) struct Taking {
     asks: Box<Asks>,
     agent: Option<Agent>,
     subject: Subject,
-    /// [`Run::threads`].
-    threads: Option<(PathBuf, Option<String>)>,
     /// [`Run::earlier`].
     earlier: Option<Arc<Summary>>,
     took: Took,
@@ -1128,7 +1096,9 @@ pub(crate) struct Taking {
 
 /// What came of an answer.
 pub(crate) struct Taken {
-    result: Answered,
+    summary: Arc<Summary>,
+    /// What it wrote to read the change by.
+    pages: Option<Arc<Walkthrough>>,
     /// What's said of it.
     words: String,
     /// Why its run failed, after it said some of it.
@@ -1137,9 +1107,6 @@ pub(crate) struct Taken {
     marks: Option<Marks>,
     /// What of it isn't kept, and why.
     failures: Vec<String>,
-    /// The file its problems changed the threads of, and the new ones'
-    /// first comments.
-    threads: Option<(PathBuf, Vec<String>)>,
 }
 
 impl Taken {
@@ -1149,39 +1116,15 @@ impl Taken {
     }
 }
 
-/// An answer's result.
-enum Answered {
-    Groups(Arc<Groups>),
-    Summary(Arc<Summary>),
-}
-
 impl Taking {
-    /// Reads the answers, keeps the groups and leaves the problems as
-    /// threads, or keeps the summary; why there's nothing to keep. It waits
-    /// for the locks of the files it writes, so it's work for another
-    /// thread than one that draws.
+    /// Reads the answers, what the readers said in the order that the last
+    /// ask put it, and keeps that and the pages they wrote; why there's
+    /// nothing to keep. It waits for the locks of the files it writes, so
+    /// it's work for another thread than one that draws.
     pub(crate) fn take(self) -> Result<Taken, String> {
         let agent = self.agent.as_ref();
         let name = agent.map_or("the agent", |a| a.name.as_str());
-        match &self.asks.asked {
-            Asked::Groups(changes) => match &self.asks.readers[0].end {
-                Some(Ok(text)) => self.sorted(text, changes, agent, name),
-                Some(Err(why)) => Err(why.clone()),
-                None => Err(request::STOPPED.to_owned()),
-            },
-            Asked::Summary(described) => self.summed(described, agent, name),
-        }
-    }
-
-    /// [`Taking::take`] of what its readers said of what was `described`,
-    /// in the order that the last ask put it.
-    fn summed(
-        &self,
-        described: &Described,
-        agent: Option<&Agent>,
-        name: &str,
-    ) -> Result<Taken, String> {
-        let asks = &self.asks;
+        let (asks, described) = (&self.asks, &self.asks.described);
         if !asks.said_some() && described.again.is_none() {
             return Err(not_asked_for(name, &asks.readers[0].telling.why()));
         }
@@ -1199,13 +1142,31 @@ impl Taking {
         let at = super::timestamp(SystemTime::now());
         let (mut summary, carried) = told(asks, described, (name, mark), at, earlier.as_deref());
         summary.end(asks.in_order());
+        // Of the pages' alone: what's dropped of the summary keeps a change
+        // from being ready, and pages have no say in that.
+        let (mut unused, mut unpaged) = (Vec::new(), false);
+        let pages = asks.pages(name, &summary.text).and_then(|written| {
+            (unused, unpaged) = (written.dropped, written.none);
+            let pages = written.pages?;
+            match written.of.keep(&pages) {
+                Ok(true) => Some(Arc::new(pages)),
+                // Somebody wrote one meanwhile, which stays.
+                Ok(false) => None,
+                Err(e) => {
+                    failures.push(format!("{name}'s parts aren't kept: {e}"));
+                    Some(Arc::new(pages))
+                }
+            }
+        });
         let mut took = self.took;
         took.read = Some((described.lines, described.shares.len()));
         summary.took = Some(took);
         let some = if summary.is_partial() { "some of " } else { "" };
         let mut words = vec![format!("{name} read {some}the change")];
         words.extend(summary.gaps().iter().cloned());
-        words.extend(not_used(&summary.dropped));
+        unused.splice(..0, summary.dropped.iter().cloned());
+        words.extend(not_used(&unused));
+        words.extend(unpaged.then(|| "it wrote no parts to read it by".to_owned()));
         let marks = if carried.is_empty() {
             Ok(None)
         } else {
@@ -1228,76 +1189,12 @@ impl Taking {
             failures.push(format!("what {name} said isn't kept: {e}"));
         }
         Ok(Taken {
-            result: Answered::Summary(Arc::new(summary)),
+            summary: Arc::new(summary),
+            pages,
             words: words.join(" · "),
             ended: asks.failed().map(str::to_owned),
             marks,
             failures,
-            threads: None,
-        })
-    }
-
-    /// [`Taking::take`] of `agent`'s groups of `changes`, which `text` says.
-    fn sorted(
-        &self,
-        text: &str,
-        changes: &Changes,
-        agent: Option<&Agent>,
-        name: &str,
-    ) -> Result<Taken, String> {
-        let mut answer =
-            answer::parse(text, changes.sent.len()).map_err(|why| not_asked_for(name, &why))?;
-        let found = Found {
-            agent,
-            key: &self.subject.key,
-            problems: std::mem::take(&mut answer.problems),
-        };
-        let placed = found.placed(&changes.files);
-        answer.dropped.misplaced = placed.iter().filter(|of| of.is_none()).count();
-        let whole = answer.dropped.extra == 0;
-        let written = found.write(self.threads.as_ref(), placed, |c| {
-            whole && was_sent(c, changes)
-        });
-        let groups = Groups {
-            agent: name.to_owned(),
-            mark: agent.and_then(|a| a.mark.clone()),
-            at: super::timestamp(SystemTime::now()),
-            dropped: answer.dropped.words(),
-            listed: answer.groups,
-            put: (changes.sent.iter().zip(answer.to))
-                .chain(changes.left_out.iter().map(|entry| (entry, To::NotSent)))
-                .map(|(entry, to)| Put {
-                    path: entry.path.to_str_lossy().into_owned(),
-                    id: entry.id.clone(),
-                    hash: entry.hash,
-                    file: Some(entry.file),
-                    to,
-                })
-                .collect(),
-        };
-        let mut words = vec![groups.words(name)];
-        let mut failures = Vec::new();
-        let mut new = None;
-        match written {
-            Ok(written) => {
-                new = written.new;
-                words.extend(written.said);
-            }
-            Err(e) => failures.push(format!("{name}'s problems aren't kept: {e}")),
-        }
-        words.extend(not_used(&groups.dropped));
-        if let Err(e) = self.subject.keep(&groups) {
-            failures.push(format!("{name}'s groups aren't kept: {e}"));
-        }
-        Ok(Taken {
-            result: Answered::Groups(Arc::new(groups)),
-            words: words.join(" · "),
-            ended: None,
-            marks: None,
-            failures,
-            threads: (self.threads.as_ref())
-                .map(|(file, _)| file.clone())
-                .zip(new),
         })
     }
 }
@@ -1310,172 +1207,6 @@ fn not_asked_for(name: &str, why: &str) -> String {
 /// What's said of the `dropped` parts of an answer.
 fn not_used(dropped: &[String]) -> Option<String> {
     (!dropped.is_empty()).then(|| format!("not used: {}", dropped.join(", ")))
-}
-
-impl Groups {
-    /// For the benchmarks: `entries` in `n` groups, each taking its turn.
-    pub(crate) fn dealt<'a>(entries: impl IntoIterator<Item = &'a Entry>, n: usize) -> Self {
-        let words = "What it does, and why that may break what calls it. ".repeat(4);
-        Self {
-            agent: "bench".to_owned(),
-            mark: None,
-            at: "2026-01-01T00:00:00Z".to_owned(),
-            dropped: Vec::new(),
-            listed: (0..n)
-                .map(|i| Group {
-                    title: format!("Group {i}"),
-                    risk: Risk::Medium,
-                    reason: words.clone(),
-                    explanation: words.clone(),
-                })
-                .collect(),
-            put: (entries.into_iter().enumerate())
-                .map(|(i, entry)| Put {
-                    path: entry.path.to_str_lossy().into_owned(),
-                    id: entry.id.clone(),
-                    hash: entry.hash,
-                    file: Some(entry.file),
-                    to: To::Group(i % n),
-                })
-                .collect(),
-        }
-    }
-
-    /// `claude sorted 12 of 14 changes`.
-    fn words(&self, name: &str) -> String {
-        let sorted = (self.put.iter())
-            .filter(|put| matches!(put.to, To::Group(_)))
-            .count();
-        format!(
-            "{name} sorted {sorted} of {}",
-            plural(self.put.len(), "change")
-        )
-    }
-}
-
-/// The problems an agent found in a diff, to leave as threads.
-struct Found<'a> {
-    agent: Option<&'a Agent>,
-    /// [`Subject::key`], which marks them.
-    key: &'a str,
-    problems: Vec<Problem>,
-}
-
-/// A problem as a thread's first comment, with its line's index and the
-/// diff that has it; `None` when no file of the diff has that line.
-type Placed<'d> = Option<(Comment, usize, &'d FileDiff)>;
-
-/// What came of leaving problems as threads.
-#[derive(Default)]
-struct Written {
-    /// The new ones' first comments, if that changed the file.
-    new: Option<Vec<String>>,
-    /// What to say of it.
-    said: Option<String>,
-}
-
-impl Found<'_> {
-    /// Each problem, on its line of `files`.
-    fn placed<'d>(&self, files: &'d [FileDiff]) -> Vec<Placed<'d>> {
-        (self.problems.iter())
-            .map(|problem| self.comment(problem, files))
-            .collect()
-    }
-
-    /// Leaves each problem that's `placed` as a thread in the file `threads`
-    /// names, unless one already open there says it, and resolves those of
-    /// the same diff's earlier runs that nobody took up, on code that `sent`
-    /// says the agent was sent.
-    fn write(
-        &self,
-        threads: Option<&(PathBuf, Option<String>)>,
-        placed: Vec<Placed>,
-        sent: impl Fn(&Comment) -> bool,
-    ) -> Result<Written, String> {
-        let Some((file, branch)) = threads else {
-            return if placed.iter().all(Option::is_none) {
-                Ok(Written::default())
-            } else {
-                Err("there's no comments file".to_owned())
-            };
-        };
-        let _lock = super::lock(file)?;
-        let mut review = super::read(file)?;
-        let mut earlier: Vec<&Comment> = (review.comments.iter())
-            .filter(|c| c.problem.as_deref() == Some(self.key))
-            .filter(|c| c.in_reply_to.is_none() && !c.resolved)
-            .filter(|c| c.on_branch(branch.as_deref()))
-            .collect();
-        let mut ops = Vec::new();
-        let mut known = 0;
-        for (comment, line, diff) in placed.into_iter().flatten() {
-            if let Some(at) = (earlier.iter()).position(|c| says(c, &comment, line, diff)) {
-                earlier.remove(at);
-                known += 1;
-                continue;
-            }
-            ops.push(Op::Add {
-                comment: Box::new(Comment {
-                    branch: branch.clone(),
-                    ..comment
-                }),
-                reply_to: None,
-            });
-        }
-        let added = ops.len();
-        // One with a reply is being talked about, one without an author was
-        // made yours, and you asked for one that a decision is fixed by.
-        let untouched = (earlier.into_iter()).filter(|c| {
-            !c.author.is_empty()
-                && c.reference.is_none()
-                && c.purpose != Some(super::Purpose::Fix)
-                && sent(c)
-                && !(review.comments.iter()).any(|r| r.in_reply_to.as_ref() == Some(&c.id))
-        });
-        ops.extend(untouched.map(|c| Op::Set {
-            target: Target::Id(c.id.clone()),
-            change: Box::new(Change {
-                resolved: Some(true),
-                ..Change::default()
-            }),
-        }));
-        let resolved = ops.len() - added;
-        let words: Vec<String> = [
-            (added, "problem", "found"),
-            (known, "problem", "found before"),
-            (resolved, "earlier one", "resolved"),
-        ]
-        .into_iter()
-        .filter(|(n, ..)| *n > 0)
-        .map(|(n, what, how)| format!("{} {how}", plural(n, what)))
-        .collect();
-        let said = (!words.is_empty()).then(|| words.join(", "));
-        let mut written = Written { said, new: None };
-        if !ops.is_empty() {
-            let ids = review.apply(ops, SystemTime::now())?;
-            super::replace(file, review.encode().as_bytes())?;
-            written.new = Some(ids.into_iter().take(added).flatten().collect());
-        }
-        Ok(written)
-    }
-
-    /// `problem` on its line of `files`.
-    fn comment<'d>(&self, problem: &Problem, files: &'d [FileDiff]) -> Placed<'d> {
-        let line = problem.line.checked_sub(1)?;
-        let diff = having(files, &problem.path, problem.side)?;
-        let comment = compose::draft(&diff.change, diff, problem.side, line..line + 1).ok()?;
-        let comment = Comment {
-            text: problem.text.clone(),
-            author: self
-                .agent
-                .map_or_else(|| "agent".to_owned(), |a| a.name.clone()),
-            label: self.agent.and_then(|a| a.mark.clone()),
-            local_only: true,
-            problem: Some(self.key.to_owned()),
-            ..comment
-        };
-        Some((comment, line, diff))
-    }
 }
 
 /// The one of `files` that has `path` on `side`.
@@ -1492,56 +1223,5 @@ fn having<'d>(files: &'d [FileDiff], path: &str, side: Side) -> Option<&'d FileD
     }
 }
 
-/// Whether the agent was sent the code that the thread starting with `c` is
-/// on: all that changed in its file, with its lines among that. They aren't
-/// once they're committed. Lines no longer in the file are no problem any
-/// more, unless they're the old side's, which is then another.
-fn was_sent(c: &Comment, changes: &Changes) -> bool {
-    let path = c.path.as_bytes().as_bstr();
-    let mut files = changes.files.iter();
-    let diff = files.find(|diff| diff.change.path == path);
-    let Some(diff) = diff.filter(|_| changes.whole.contains(path)) else {
-        return false;
-    };
-    match (c.range(), place(c, diff)) {
-        (None, _) | (Some((super::Side::New, _)), None) => true,
-        (Some((super::Side::Old, _)), None) => false,
-        (Some((side, _)), Some(lines)) => diff.hunks.iter().any(|hunk| {
-            let (start, len) = match side {
-                super::Side::Old => (hunk.old_start, hunk.old_len),
-                super::Side::New => (hunk.new_start, hunk.new_len),
-            };
-            lines.start < start + len && start < lines.end
-        }),
-    }
-}
-
-/// Where the lines `c` was written on are in its side of `diff` now.
-fn place(c: &Comment, diff: &FileDiff) -> Option<Range<usize>> {
-    let (side, lines) = c.range()?;
-    let text = match side {
-        super::Side::Old => &diff.old,
-        super::Side::New => &diff.new,
-    };
-    c.anchor.as_ref()?.place(text, lines.start)
-}
-
-/// Whether the open thread starting with `earlier` says what `comment`
-/// does, on the same line, `line` of its side of `diff`. The words must be
-/// the same: another problem may be on the line.
-fn says(earlier: &Comment, comment: &Comment, line: usize, diff: &FileDiff) -> bool {
-    let Some((side, _)) = earlier.range() else {
-        return false;
-    };
-    let words = |text: &str| {
-        text.split_whitespace()
-            .map(str::to_lowercase)
-            .collect::<Vec<_>>()
-    };
-    (&earlier.path, side) == (&comment.path, comment.side)
-        && words(&earlier.text) == words(&comment.text)
-        && place(earlier, diff).is_some_and(|now| now.start == line)
-}
-
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

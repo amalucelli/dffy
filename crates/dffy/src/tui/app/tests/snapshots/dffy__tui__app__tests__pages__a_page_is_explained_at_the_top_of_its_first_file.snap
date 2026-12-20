@@ -1,0 +1,28 @@
+---
+source: crates/dffy/src/tui/app/tests/pages.rs
+expression: f.diff()
+---
+ modified · unstaged · src/flags.rs · +2 -2 ─────────────────────── @@ -1,2 +1,2 @@ ─┐
+     │  ┌ claude ──────────────────────────────────────────────────────────────────┐ │
+     │  │ Read flags early                                                         │ │
+     │  │                                                                          │ │
+     │  │ Because of Read flags early.                                             │ │
+     │  └──────────────────────────────────────────────────────────────────────────┘ │
+@@ -1,2 +1,2 @@                                                                      │
+1   -│ fn flags() {}                                                                 │
+2   -│ fn gone() {}                                                                  │
+  1❯+│ fn flags(x: u8) {}                                                            │
+  2 +│ pub fn early_flags() {}                                                       │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+ 2/4 · 1/1 hunk  it's of Read flags early ─────────────── enter opens it · tab diff ─┘

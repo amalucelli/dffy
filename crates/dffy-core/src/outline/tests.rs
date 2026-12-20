@@ -369,6 +369,63 @@ mod tests {
     }
 }
 
+/// The body of a new function is the lines that its signature and its end
+/// leave, in each language; nothing on a line with either is, and neither
+/// is anything in a language whose grammar marks no body.
+#[test]
+fn a_new_functions_body_is_whats_inside() {
+    let body = |path: &str, new: &str| -> Vec<String> {
+        let outline = outline(path, "", new);
+        let functions = outline
+            .items
+            .iter()
+            .filter(|item| is_function(item.id.kind));
+        let body = |item: &Item| match &item.body {
+            Some(lines) => format!("{} {}-{}", item.id.name, lines.start + 1, lines.end),
+            None => format!("{} none", item.id.name),
+        };
+        functions.map(body).collect()
+    };
+    let rust = "/// Says it.\nfn one(\n    a: u8,\n) -> u8\nwhere\n    u8: Copy,\n{\n    a;\n    a\n}\n\nfn two() {}\n\nfn three() { a(); }\n";
+    assert_eq!(body("a.rs", rust), ["one 8-9", "two none", "three none"]);
+    for (path, new) in [
+        (
+            "a.go",
+            "package a\n\nfunc One(a int) int {\n\ta++\n\treturn a\n}\n",
+        ),
+        ("a.c", "int\nOne(int a)\n{\n  a++;\n  return a;\n}\n"),
+        (
+            "a.ts",
+            "\nexport const One = (a: number) => {\n  a++;\n  return a;\n}\n",
+        ),
+        (
+            "a.java",
+            "class A {\n  int One(int a) {\n    a++;\n    return a;\n  }\n}\n",
+        ),
+        ("a.py", "\ndef One(a):\n    a += 1\n    return a\n"),
+        ("a.rb", "\ndef One(a)\n  a += 1\n  a\nend\n"),
+    ] {
+        let line = new
+            .lines()
+            .position(|line| line.contains("a +") || line.contains("a++"));
+        let line = line.expect("its first") + 1;
+        assert_eq!(
+            body(path, new),
+            [format!("One {line}-{}", line + 1)],
+            "{path}"
+        );
+    }
+    let python = "def one(a):\n    \"\"\"Says it.\n\n    Twice.\n    \"\"\"\n    a += 1\n    return a\n\n\ndef two():\n    'Says it.'\n\n\ndef three():\n    r'''It's one.'''\n    pass\n";
+    assert_eq!(body("a.py", python), ["one 6-7", "two none", "three 16-16"]);
+    // Names that start as a bracket of another language does.
+    let python = "def one():\n    download()\n    end = 1\n\n\ndef two():\n    do_work()\n\n\ndef three():\n    return {\n        1: 2,\n    }\n";
+    assert_eq!(body("a.py", python), ["one 2-3", "two 7-7", "three 11-13"]);
+    let ruby = "def one\n  download\n  a\nend\n";
+    assert_eq!(body("a.rb", ruby), ["one 2-3"]);
+    let edited = outline("a.rs", "fn f() {\n    1;\n}\n", "fn f() {\n    2;\n}\n");
+    assert_eq!(edited.items[0].body, None, "it isn't new");
+}
+
 /// Two definitions of one name, kind and type: the one whose text is the
 /// same is the same, and each keeps an id of its own when the other goes.
 #[test]

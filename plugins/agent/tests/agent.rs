@@ -541,7 +541,7 @@ fn pi_answers_with_its_last_message_through_its_read_only_recipe() {
     );
 }
 
-/// What dffy asks to group a diff's changes: a prompt of hundreds of
+/// What dffy asks of what it has to say itself: a prompt of hundreds of
 /// kilobytes, in an empty directory outside any repository. The JSON it's
 /// answered with comes back as it is, fence and words around it included,
 /// with nothing in it taken for a suggestion.
@@ -551,12 +551,12 @@ fn a_long_ask_outside_a_repository_gives_back_fenced_json_whole() {
     f.codex();
     f.put(
         "stub/codex/answer.jsonl",
-        include_str!("fixtures/codex-groups.jsonl"),
+        include_str!("fixtures/codex-fenced.jsonl"),
     );
     let prompt = "x".repeat((256 << 10) - 1) + "\n";
     let (_, answer) = f.ask("codex", &prompt);
     let m = messages(&f.path("bin"));
-    assert_eq!(answer, Ok(m["groups"]["result"].clone()));
+    assert_eq!(answer, Ok(m["fenced"]["result"].clone()));
     assert_eq!(f.read("stub/codex/stdin"), prompt);
     let left = fs::read_dir(f.work()).expect("the directory");
     assert_eq!(left.count(), 0, "nothing is written there");
@@ -1332,9 +1332,10 @@ fn a_failed_run_says_why() {
         include_str!("fixtures/claude-error.jsonl"),
     );
     f.put("stub/claude/status", "1");
+    let failed = include_str!("fixtures/codex-failed.jsonl");
     f.put(
         "stub/codex/answer.jsonl",
-        include_str!("fixtures/codex-failed.jsonl"),
+        &failed.replace("401 Unauthorized", "400 Bad Request"),
     );
     f.put("stub/codex/status", "1");
     assert_eq!(
@@ -1343,24 +1344,29 @@ fn a_failed_run_says_why() {
     );
     assert_eq!(
         f.ask("codex", "Why?").1,
-        Err(json!({"code": 1, "message": "codex failed: unexpected status 401 Unauthorized"}))
+        Err(json!({"code": 1, "message": "codex failed: unexpected status 400 Bad Request"}))
     );
 }
 
+/// By its CLI's status, or with a login that expired, which is still one to
+/// that, by what the run failed with.
 #[test]
 fn a_failed_run_while_logged_out_says_how_to_log_in() {
-    let f = Fixture::new();
-    f.claude().codex();
-    f.put(
-        "stub/codex/answer.jsonl",
-        include_str!("fixtures/codex-failed.jsonl"),
-    );
-    f.put("stub/codex/status", "1");
-    f.put("stub/codex/logged-out", "");
-    assert_eq!(
-        f.ask("codex", "Why?").1,
-        Err(json!({"code": 2, "message": "codex isn't logged in; run `codex login`"}))
-    );
+    let failed = include_str!("fixtures/codex-failed.jsonl");
+    let other = failed.replace("401 Unauthorized", "400 Bad Request");
+    for (answer, logged_out) in [(failed, false), (&*other, true)] {
+        let f = Fixture::new();
+        f.claude().codex();
+        f.put("stub/codex/answer.jsonl", answer);
+        f.put("stub/codex/status", "1");
+        if logged_out {
+            f.put("stub/codex/logged-out", "");
+        }
+        assert_eq!(
+            f.ask("codex", "Why?").1,
+            Err(json!({"code": 2, "message": "codex isn't logged in; run `codex login`"}))
+        );
+    }
 }
 
 /// A usage error says why on its first line, with a hint and the usage

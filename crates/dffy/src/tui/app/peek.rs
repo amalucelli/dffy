@@ -217,6 +217,8 @@ struct Land {
     /// The change of the outline they're of, whose lines are others once
     /// its file changed.
     change: Option<Held>,
+    /// All of them show, those in a gap too.
+    all: bool,
 }
 
 /// Go to definition's state in the viewer.
@@ -673,7 +675,7 @@ impl App {
         let file = self.doc.document.pos.file;
         let line = match attach {
             Attach::Line { side, line } => self.held_line(file, side, line),
-            Attach::Start | Attach::End => None,
+            Attach::Top | Attach::Start | Attach::End => None,
         };
         let entry = self.doc.document.files().get(file);
         self.navigation.shown = Some(Shown {
@@ -1345,6 +1347,7 @@ impl App {
             lines: c.start..c.start + 1,
             named: None,
             change: None,
+            all: false,
         });
         let opened = listed.or_else(|| {
             (self.unchanged_file(path.as_ref())).filter(|_| self.opened.get(&path) == Some(&side))
@@ -1575,6 +1578,22 @@ impl App {
             lines,
             named,
             change,
+            all: false,
+        });
+        self.peek_settle();
+    }
+
+    /// [`App::land_at`] `lines` of the newer version, every one of which
+    /// shows, wherever the diff hides some.
+    pub(super) fn land_at_all(&mut self, lines: Range<usize>) {
+        let shown = self.doc.document.files().get(self.doc.document.pos.file);
+        self.navigation.land = shown.map(|e| Land {
+            path: e.change().path.clone(),
+            side: Side::New,
+            lines,
+            named: None,
+            change: None,
+            all: true,
         });
         self.peek_settle();
     }
@@ -1671,6 +1690,9 @@ impl App {
         match entry.state() {
             State::Pending | State::Failed(_) => {}
             State::Loaded(_) => {
+                if land.all {
+                    self.doc.reveal_all(file, side, lines.clone());
+                }
                 if !self.doc.goto_lines(file, side, &lines) {
                     let version = self.version_name(side);
                     self.message(format!("no line {} in {version} here", lines.start + 1));

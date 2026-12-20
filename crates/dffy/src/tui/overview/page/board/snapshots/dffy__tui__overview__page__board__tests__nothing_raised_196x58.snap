@@ -1,13 +1,13 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
-assertion_line: 431
 expression: "shown(page, size).join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄▄▄▄▄▄
   YOUR CALL    Nothing left to decide: approve the review
 ▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-▸ Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+▸ WHAT'S THIS
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
   parcel is near.
 
   claude read it twice · nothing raised                              │   dffy can't say that it's ready: nothing was checked.
@@ -32,7 +32,6 @@ expression: "shown(page, size).join(\"\\n\")"
                                                                      │            │ + core/outline +2,378 │
                                                                      │            └───────────────────────┘
                                                                      │   Select a part to see what it imports and what imports it.
-                                                                     │
                                                                      │
                                                                      │
                                                                      │

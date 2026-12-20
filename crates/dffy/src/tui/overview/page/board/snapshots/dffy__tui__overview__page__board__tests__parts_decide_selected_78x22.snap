@@ -1,0 +1,26 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+  HOLD    4 decisions before this can go in                        CI ✓ passed
+
+  WHAT'S THIS
+  The shop sends its parcels with another company. Customers pick the day
+  theirs comes, and get a message when it's near.
+
+  IN 5 PARTS  some changed since claude wrote this                   by claude
+▹ 1 Picking a delivery day  2 to decide  customers choose when it comes
+  2 Handing a parcel over                each order is sent to the new company
+  3 Cancelling an order  1 to decide     takes its parcel back
+  ✓ Orders made before  1 to decide      moved over when it starts
+  5 Everything else it touches           renames and moved files
+
+  NOT COVERED  1 to decide  2 code files · 1 of tests
+
+  ! Customer data   Cancelling one order deletes all of that customer's
+                    parcels
+▸   Existing users  Everyone with a saved address has to enter it again
+    Database        Nobody can order while the migration runs
+  ↓ 4 more rows
+
+   a  accept   f  fix it   c  ask the author   l  its code

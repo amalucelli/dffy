@@ -1,6 +1,6 @@
 //! What the readers of a change said, as one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::order::{self, Order};
 use super::request::TURNS;
@@ -8,14 +8,6 @@ use super::{Described, Summary, Telling, unread};
 use crate::review::groups::decisions::raised::{Agreed, Dropped, Raised};
 use crate::review::groups::readers::Reader;
 use crate::review::session::plural;
-
-/// What one read of a change couldn't use.
-#[derive(Clone, Default)]
-struct Counted {
-    dropped: Dropped,
-    /// Parts not in the change, and with words missing.
-    unfit: [usize; 2],
-}
 
 impl Reader {
     /// Whether it said all it was to.
@@ -41,28 +33,11 @@ impl Summary {
             .map(|reader| reader.read + 1)
             .max()
             .unwrap_or(1);
-        let mut counted = vec![Counted::default(); reads];
-        let mut parts = HashMap::new();
+        let mut counted = vec![Dropped::default(); reads];
         for reader in readers {
-            let counted = &mut counted[reader.read];
-            let telling = &reader.telling;
-            counted.dropped += telling.dropped;
-            counted.unfit[0] += telling.unfit[0];
-            counted.unfit[1] += telling.unfit[1];
-            for (&part, words) in &telling.parts {
-                let part = described.parts[part].clone();
-                parts.entry(part).or_insert_with(|| words.clone());
-            }
+            counted[reader.read] += reader.telling.dropped;
         }
-        let most = |of: fn(&Counted) -> usize| counted.iter().map(of).max().unwrap_or(0);
-        let (unknown, unfinished) = (most(|of| of.unfit[0]), most(|of| of.unfit[1]));
-        let dropped = (counted.iter()).fold(Dropped::default(), |most, of| most.most(of.dropped));
-        let unfit = [
-            (unknown, "not in the change"),
-            (unfinished, "with words missing"),
-        ];
-        let unfit = unfit.into_iter().filter(|(n, _)| *n > 0);
-        let unfit = unfit.map(|(n, why)| format!("{} {why}", plural(n, "part")));
+        let dropped = (counted.into_iter()).fold(Dropped::default(), Dropped::most);
 
         let decisions = raised(readers, (agent, mark));
         let withdrawn = withdrawn(readers, &decisions);
@@ -78,7 +53,7 @@ impl Summary {
             agent: agent.to_owned(),
             mark: mark.map(str::to_owned),
             at,
-            dropped: unfit.chain(dropped.words()).collect(),
+            dropped: dropped.words().into_iter().collect(),
             withdrawn,
             took: None,
             ours: true,
@@ -95,7 +70,6 @@ impl Summary {
             text: tellings()
                 .find_map(|telling| telling.summary.clone())
                 .unwrap_or_default(),
-            parts,
             files: described.files.clone(),
             decisions: (decided || !decisions.is_empty()).then_some(decisions),
             unsaid: Vec::new(),
@@ -145,16 +119,15 @@ impl Summary {
         if self.text.is_empty() {
             self.text.clone_from(&before.text);
         }
-        for (part, words) in &before.parts {
-            let part = self.parts.entry(part.clone());
-            part.or_insert_with(|| words.clone());
-        }
     }
 
     /// Ends it: puts what's to decide as `order` says ([`order::put`]).
     pub(in crate::review::groups) fn end(&mut self, order: Option<&Order>) {
         let Some(decisions) = &mut self.decisions else {
-            self.dropped.push("no word on what to decide".to_owned());
+            // One cut short may not have come to that.
+            if !self.partial {
+                self.dropped.push("no word on what to decide".to_owned());
+            }
             return;
         };
         let lost = order::put(decisions, order);

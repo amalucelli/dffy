@@ -1,8 +1,8 @@
-use dffy_core::overview;
-
 use super::super::decisions::{Came, Check};
+use super::super::read::ReadMarks;
 use super::super::summary::Now;
 use super::super::summary::request::{Change, ENDS, Given, MAX_BYTES, Rules};
+use super::super::walkthrough::Of;
 use super::*;
 
 /// The prompt about `diffs`, for an agent told nothing of where it is.
@@ -19,9 +19,9 @@ fn given_prompt(diffs: &[FileDiff], given: &Given) -> String {
 }
 
 fn only_prompt(prepared: Result<Prepared, String>) -> String {
-    let mut prompts = prepared.expect("prepares").prompts;
-    assert_eq!(prompts.len(), 1);
-    prompts.remove(0)
+    let prompts = prepared.expect("prepares").prompts;
+    let [mut share] = <[_; 1]>::try_from(prompts).expect("one share");
+    share.remove(0)
 }
 
 fn check(name: &str, came: Came, other_code: bool) -> Check {
@@ -181,6 +181,7 @@ fn a_prompt_of_any_size_fits() {
         place: &"x".repeat(2000),
         numbered: true,
         rules: Some(&rules),
+        review: None,
     };
     let text = given_prompt(&diffs, &given);
     assert!(text.len() <= MAX_BYTES, "{}", text.len());
@@ -364,7 +365,7 @@ fn a_run_is_given_the_checks_and_what_was_asked() {
     let reading = Grouping::default()
         .summarize(1, f.subject(), None)
         .unwrap_or_else(|e| panic!("{e:?}"))
-        .with(vec![lint], Some("Make sums safe.".to_owned()));
+        .with(vec![lint], Some("Make sums safe.".to_owned()), None);
     let prepared = reading.prepare(&f.repo(), f.diff());
     let prompt = only_prompt(prepared);
     for words in ["\nlint: passed\n", "\n  Make sums safe.\n"] {
@@ -471,21 +472,7 @@ fn long_rules_are_cut_on_a_line() {
     );
 }
 
-/// The parts of a change of these files.
-fn parts(paths: &[&str]) -> Vec<overview::Part> {
-    let files = paths.iter().map(|path| {
-        let diff = diff(path, "", &functions(100));
-        let stat = dffy_core::git::Stat {
-            added: 100,
-            ..dffy_core::git::Stat::default()
-        };
-        overview::File::new(&diff.change, &stat, crate::grammars())
-    });
-    overview::Overview::new(files.collect()).parts().to_vec()
-}
-
-const SUMMARY: &str = r#"{"summary":"Sums are checked."}
-{"part":1,"name":"Checked sums","does":"Says when a sum doesn't fit."}
+pub(super) const SUMMARY: &str = r#"{"summary":"Sums are checked."}
 {"done":true}"#;
 
 impl Fixture {
@@ -607,54 +594,35 @@ fn an_agent_elsewhere_reads_a_copy() {
     // Which files it opened is told by where they are in the copy.
     grouping.said(1, claude());
     grouping.opened(1, vec!["src/sum.rs".to_owned()]);
-    taken(&mut grouping, 1, SUMMARY, None);
+    taken(&mut grouping, 1, SUMMARY);
     let read = grouping.summary().and_then(|s| s.read_files());
     assert_eq!(read.map(|read| (read.opened, read.of)), Some((1, 1)));
 }
 
 /// A run asks, says what it's doing, and its answer is the diff's summary,
 /// which comes back without another run, and says how many files changed
-/// since. It leaves the diff's groups.
+/// since.
 #[test]
 fn a_summary_comes_back_and_says_what_changed_since() {
     let f = Fixture::new();
-    let comments = f.comments();
     let mut grouping = Grouping::default();
-    f.run(&mut grouping, &comments, 1);
-    let text = answer(&[group("All", "low", "[1]")], "");
-    taken(&mut grouping, 1, &text, None);
-    assert_eq!(grouping.summary_state(), State::Idle);
-
     f.summarize(&mut grouping, 2);
     grouping.said(2, claude());
     assert_eq!(
         grouping.summary_state(),
         State::Asking("asking claude…".to_owned())
     );
-    assert!(matches!(grouping.state(), State::Done(_)), "the groups'");
-    let said = taken(&mut grouping, 2, SUMMARY, None);
-    assert_eq!(
-        said,
-        [
-            Effect::Say("claude read the change".to_owned()),
-            Effect::Redraw
-        ]
-    );
+    let said = taken(&mut grouping, 2, SUMMARY);
+    assert_eq!(said, [Effect::Say(READ_IT.to_owned()), Effect::Redraw]);
     let State::Done(summary) = grouping.summary_state() else {
         panic!("{:?}", grouping.summary_state());
     };
     let summary = summary.clone();
     assert_eq!(summary.text, "Sums are checked.");
-    let part = |path| summary.part(&parts(&[path])[0]).map(|w| w.name.as_str());
-    assert_eq!(part("src/sum.rs"), Some("Checked sums"));
-    assert_eq!(part("lib/mul.rs"), None, "not there then");
-    assert!(grouping.groups().is_some());
 
     let mut again = Grouping::default();
-    f.show(&mut again);
     f.show_summary(&mut again);
     assert_eq!(again.summary_state(), State::Done(&summary));
-    assert!(again.groups().is_some(), "kept too");
     let changed = |now: Vec<Entry>| {
         let now = now.iter().map(|entry| Now::of(entry, None));
         summary.changed_since(&now.collect::<Vec<_>>())
@@ -680,44 +648,20 @@ fn a_summary_comes_back_and_says_what_changed_since() {
     assert_eq!(changed(Vec::new()), 1, "gone");
 
     git(f.0.path(), &["checkout", "-qb", "other"]);
-    f.show(&mut again);
+    f.show_summary(&mut again);
     assert_eq!(again.summary_state(), State::Idle, "another diff's");
 }
 
-/// One run at a time, whichever it makes, and a failed one says why where
-/// its own result stands.
+/// An answer that says nothing of what was asked is none, and says so.
 #[test]
-fn one_run_goes_whatever_it_makes() {
+fn an_answer_of_something_else_says_why() {
     let f = Fixture::new();
-    let comments = f.comments();
     let mut grouping = Grouping::default();
-    let already = |said: &str| Some(vec![Effect::Say(said.to_owned())]);
-    f.summarize(&mut grouping, 1);
-    grouping.said(1, claude());
-    assert_eq!(grouping.job(), Some(Job::Summary));
-    let sorting = grouping.start(2, f.subject(), Some(&comments)).err();
-    assert_eq!(sorting, already("claude is reading a change already"));
-    let failed = || Said::Answered(Err("claude failed".to_owned()));
-    let (_, effects) = both_said(&mut grouping, 1, failed);
-    assert_eq!(
-        effects,
-        [Effect::Fail("claude failed".to_owned()), Effect::Redraw]
-    );
-    assert_eq!(grouping.summary_state(), State::Failed("claude failed"));
-    assert_eq!(grouping.state(), State::Idle);
-
-    f.run(&mut grouping, &comments, 3);
-    assert_eq!(grouping.job(), Some(Job::Groups));
-    let summing = grouping.summarize(4, f.subject(), None).err();
-    assert_eq!(summing, already("the agent is sorting changes already"));
-    assert_eq!(grouping.summary_state(), State::Failed("claude failed"));
-    grouping.stop();
-
     f.summarize(&mut grouping, 5);
-    let taken = taken(&mut grouping, 5, "Not JSON.", None);
+    let taken = taken(&mut grouping, 5, "Not JSON.");
     let why = "the agent's answer isn't what it was asked for: it has no JSON object";
     assert_eq!(taken, [Effect::Fail(why.to_owned()), Effect::Redraw]);
-    assert_eq!(grouping.job(), None);
+    assert!(!grouping.busy());
 }
 
 /// A run that's stopped asks nothing, nor does one of no change.
@@ -763,40 +707,33 @@ fn a_prompts_parts_say_what_they_import() {
     assert!(prompt_of(&ask).contains(map), "{}", prompt_of(&ask));
 }
 
-/// The groups and the marks kept before there were decisions still read,
-/// and keeping a summary and what's decided leaves them.
+/// Keeping a summary and what's decided leaves every other file there as it
+/// was, those that nothing reads any more too.
 #[test]
 fn what_was_kept_before_stays() {
     let f = Fixture::new();
     let dir = f.0.path().join(".git/dffy");
     fs::create_dir_all(&dir).expect("mkdir");
-    let before = r#"{"version":1,"results":[
-{"key":"branch main","agent":"claude","mark":null,"at":"2026-12-08T10:00:00Z","dropped":["1 number of no change"],"groups":[{"title":"One","risk":"high","reason":"R.","explanation":"E."}],"changes":[{"path":"src/sum.rs","id":"function:sum","hash":"00000000000000ff","to":0},{"path":"src/sum.rs","id":"outside","hash":"0000000000000001","to":"not_sent"}]}
-]}
-"#;
+    let other = "{\"version\":1,\"results\":[\n{\"key\":\"branch main\"}\n]}\n";
     let looked = r#"{"version":1,"results":[
 {"key":"branch main","places":[{"path":"src/sum.rs","hash":"00000000000000ff"}]}
 ]}
 "#;
-    fs::write(dir.join("groups.json"), before).expect("write");
+    fs::write(dir.join("groups.json"), other).expect("write");
     fs::write(dir.join("looked.json"), looked).expect("write");
-    let kept = f.subject().kept().expect("reads").expect("kept");
-    assert_eq!(
-        (kept.agent.as_str(), kept.listed.len(), kept.put.len()),
-        ("claude", 1, 2)
-    );
-    f.subject().kept_looked().expect("reads");
+    let of = Of::new(&f.repo(), (&Revisions::default(), false), None);
+    assert_eq!(of.read_marks(), Ok(ReadMarks::default()));
     assert_eq!(f.subject().kept_summary(), Ok(None));
     assert_eq!(f.subject().kept_marks(), Ok(Marks::default()));
     let mut grouping = Grouping::default();
     f.summarize(&mut grouping, 1);
-    taken(&mut grouping, 1, SUMMARY, None);
+    taken(&mut grouping, 1, SUMMARY);
     f.subject().decide(|_| ()).expect("kept");
     assert!(f.subject().kept_summary().expect("reads").is_some());
     let now = |name: &str| fs::read_to_string(dir.join(name)).expect("reads");
     assert_eq!(
         (now("groups.json"), now("looked.json")),
-        (before.to_owned(), looked.to_owned())
+        (other.to_owned(), looked.to_owned())
     );
 }
 
@@ -818,7 +755,7 @@ fn a_summary_kept_with_a_verdict_reads() {
     let mut grouping = Grouping::default();
     f.show_summary(&mut grouping);
     f.summarize(&mut grouping, 1);
-    taken(&mut grouping, 1, SUMMARY, None);
+    taken(&mut grouping, 1, SUMMARY);
     let kept = f.subject().kept_summary().expect("reads").expect("kept");
     assert_eq!(kept.raised(), Some(&[][..]));
 }
@@ -831,7 +768,7 @@ fn how_many_reads_there_were_is_kept() {
     let f = Fixture::new();
     let mut grouping = Grouping::default();
     f.summarize(&mut grouping, 1);
-    taken(&mut grouping, 1, SUMMARY, None);
+    taken(&mut grouping, 1, SUMMARY);
     let reads = |grouping: &Grouping| {
         grouping
             .sheet(&Around::default())
@@ -860,7 +797,7 @@ fn a_summary_that_isnt_kept_says_so() {
     f.summarize(&mut grouping, 1);
     let file = f.0.path().join(".git/dffy/summaries.json");
     fs::create_dir_all(&file).expect("mkdir");
-    let said = taken(&mut grouping, 1, SUMMARY, None);
+    let said = taken(&mut grouping, 1, SUMMARY);
     let failed = said.iter().any(|effect| {
         matches!(effect, Effect::Fail(why) if why.starts_with("what the agent said isn't kept: "))
     });

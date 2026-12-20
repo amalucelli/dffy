@@ -49,7 +49,7 @@ use dffy_core::highlight::Registry;
 
 use cli::{
     AskedAction, BranchArgs, Cli, Command, CommentsAction, CommentsArgs, CommonArgs, DaemonAction,
-    DiffArgs, ShowArgs, ViewArgs,
+    DiffArgs, ShowArgs, Takes, ViewArgs,
 };
 use config::{Config, DefaultDiff, Indicators, ModifiedLines, Paging, View, Warning};
 use output::{Output, Term};
@@ -246,6 +246,7 @@ impl Ctx {
             hunk_headers: self.config.hunk_headers,
             modified_lines: self.config.modified_lines == ModifiedLines::Changed,
             read_alone: false,
+            others: false,
         }
     }
 
@@ -696,8 +697,9 @@ fn comments(
         });
     }
     // It has no comments file, and runs outside a repository too.
-    if let Some(CommentsAction::Listen { name, key }) = &args.action {
-        return control::listen::listen(dir, name, key.as_deref());
+    if let Some(CommentsAction::Listen { name, key, takes }) = &args.action {
+        let explains = takes.contains(&Takes::Walkthrough);
+        return control::listen::listen(dir, (name, key.as_deref()), explains);
     }
     // An integration's `apply` on its own file, each batch, needs neither
     // the repository nor the branch.
@@ -933,6 +935,13 @@ fn run(cli: Cli, ctx: &Ctx) -> Result<ExitCode, Error> {
             Some(AskedAction::Rm { ids, all }) => asked::rm(dir, &ids, all),
             Some(AskedAction::Add { .. }) => unreachable!("run before the settings were read"),
         },
+        Some(Command::Findings(args)) => {
+            let at = (dir, cli.global.comments.as_deref());
+            review::groups::findings::command::run(at, args, ctx)
+        }
+        Some(Command::Walkthrough(args)) => {
+            review::groups::walkthrough::command::run(dir, args, ctx)
+        }
         Some(Command::Config {
             markdown: Some(page),
             ..

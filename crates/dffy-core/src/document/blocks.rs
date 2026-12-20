@@ -1,6 +1,6 @@
 //! Blocks: rows a host inserts among a file's rows. A block has an id, the
-//! place it hangs (under the file's first row, under the row showing a
-//! line, or under the file's last row), a height the host measures and
+//! place it hangs (above or under the file's first row, under the row showing
+//! a line, or under the file's last row), a height the host measures and
 //! plain text to search. Its rows are rows like any other: a [`super::Pos`]
 //! addresses each, moving, scrolling and search go through them, and
 //! [`super::Content::Block`] says which block and which of its rows. What a
@@ -9,7 +9,8 @@
 //! ([`super::Content::Parting`]).
 //!
 //! A block on a line a gap hides hangs under the gap's separator, and moves
-//! under the line once it's revealed. A block on a line no row shows (in a
+//! under the line once it's revealed; one on a line in a fold hangs under
+//! the fold's row, until it opens. A block on a line no row shows (in a
 //! binary file, or past the end of the side) has no rows.
 //!
 //! Heights are asked of the host, through [`Arrange::measure`], only for the
@@ -32,6 +33,8 @@ pub struct BlockId(pub u32);
 /// Where a block hangs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attach {
+    /// Above the entry's first row.
+    Top,
     /// Under the entry's first row, before the blocks on the lines it
     /// shows.
     Start,
@@ -67,9 +70,10 @@ pub trait Arrange: Copy {
     /// The arrangement of a hunk with these numbers (and no heading).
     fn arrangement(&self, header: &HunkHeader<'_>) -> Arrangement;
 
-    /// The width the host measures blocks at. Heights are kept per width:
-    /// a new width measures them again, so every call on a file with blocks
-    /// passes the same layout until it changes.
+    /// The width the host measures blocks at, or any number that's another
+    /// whenever one may take other rows. Heights are kept per width: a new
+    /// width measures them again, so every call on a file with blocks passes
+    /// the same layout until it changes.
     fn width(&self) -> usize {
         0
     }
@@ -317,8 +321,9 @@ impl Placed {
     ) -> Self {
         let hung = (blocks.list.iter().zip(0u32..))
             .filter_map(|(b, i)| match b.at {
-                Attach::Start if first => Some((own.min(1), (0, i), b.id)),
-                Attach::End if last => Some((own, (3, i), b.id)),
+                Attach::Top if first => Some((0, order(b.at, i), b.id)),
+                Attach::Start if first => Some((own.min(1), order(b.at, i), b.id)),
+                Attach::End if last => Some((own, order(b.at, i), b.id)),
                 _ => None,
             })
             .collect();
@@ -368,14 +373,15 @@ impl Placed {
 /// the host's order.
 pub(super) fn order(at: Attach, index: u32) -> (u8, u32) {
     let rank = match at {
-        Attach::Start => 0,
+        Attach::Top => 0,
+        Attach::Start => 1,
         Attach::Line {
             side: Side::Old, ..
-        } => 1,
+        } => 2,
         Attach::Line {
             side: Side::New, ..
-        } => 2,
-        Attach::End => 3,
+        } => 3,
+        Attach::End => 4,
     };
     (rank, index)
 }

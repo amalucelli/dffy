@@ -55,7 +55,7 @@ impl App {
         if let Some((selected, _)) = &mut self.selected {
             selected.clone_from(&revisions);
         }
-        self.check_groups();
+        self.check_kept();
         self.dirty = true;
         Action::Retarget {
             revisions: Some(revisions),

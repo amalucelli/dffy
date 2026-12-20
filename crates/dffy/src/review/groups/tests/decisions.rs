@@ -6,11 +6,14 @@ use super::super::decisions::marks::Then;
 use super::super::decisions::{
     Around, Basis, Came, Check, Deciding, Decision, Headline, Needs, Next, Settled, Sheet, State,
 };
+use super::super::findings::Others;
 use super::super::summary::Now;
 use super::summary::prompt_of;
 use super::*;
+use crate::plugin::json;
 use crate::plugin::review::{CheckState, HostCheck};
 use crate::review::session::{HostSays, Standing};
+use crate::review::{Change, Comment, Op, Target};
 
 fn check(name: &str, came: Came, other_code: bool) -> Check {
     Check {
@@ -52,11 +55,11 @@ impl Fixture {
         for id in [id, twin(id)] {
             grouping.opened(id, vec!["src/sum.rs".to_owned()]);
         }
-        taken(grouping, id, &lines.join("\n"), None)
+        taken(grouping, id, &lines.join("\n"))
     }
 
     /// What's so now of what's to decide.
-    fn settled(&self, grouping: &Grouping) -> Settled {
+    fn settled(&self, grouping: &Grouping, comments: Option<&Comments>) -> Settled {
         let (repo, diff) = (self.repo(), self.diff());
         let diffs: Vec<FileDiff> = (diff.changes.into_iter())
             .map(|change| repo.file_diff(change, &diff.options).expect("reads"))
@@ -76,7 +79,12 @@ impl Fixture {
             snapshots: spec.snapshots(false),
             now: &now.collect::<Vec<_>>(),
         };
-        Settled::read(&basis, grouping.summary().map(|summary| &**summary))
+        let others = comments.map_or_else(Others::default, |of| Others::of(of, None));
+        Settled::read(
+            &basis,
+            grouping.summary().map(|summary| &**summary),
+            &others,
+        )
     }
 
     fn sheet_of(
@@ -86,9 +94,10 @@ impl Fixture {
         checks: &[Check],
     ) -> Sheet {
         grouping.sheet(&Around {
-            settled: Some(&self.settled(grouping)),
+            settled: Some(&self.settled(grouping, comments)),
             checks,
             comments,
+            others: comments.map(|of| Others::of(of, None)).as_ref(),
             uncommitted: true,
             ..Around::default()
         })
@@ -157,7 +166,7 @@ fn a_decision_is_read() {
         1,
         &[SAYS, &with_proof("customer data", proof), DONE],
     );
-    assert_eq!(said[0], Effect::Say("claude read the change".to_owned()));
+    assert_eq!(said[0], Effect::Say(READ_IT.to_owned()));
     let sheet = f.sheet(&grouping);
     assert_eq!(
         (sheet.sentence.as_deref(), sheet.more.as_deref()),
@@ -239,7 +248,7 @@ fn whats_said_shows_as_it_comes() {
     assert_eq!(stakes(&now(&grouping)), ["API", "customer data"]);
 
     grouping.opened(1, vec!["src/sum.rs".to_owned()]);
-    taken(&mut grouping, 1, &format!("{data}\n{DONE}"), None);
+    taken(&mut grouping, 1, &format!("{data}\n{DONE}"));
     let sheet = f.sheet(&grouping);
     assert_eq!(stakes(&sheet), ["customer data", "API"]);
     assert!(!sheet.partial);
@@ -372,15 +381,15 @@ fn whats_said_comes_through_the_plugin() {
     let mut grouping = Grouping::default();
     let ask = f.summarize(&mut grouping, 1);
     grouping.said(1, claude());
-    let prompt = prompt_of(&ask).to_owned();
     let [other] = grouping.take_asks().try_into().expect("the other read");
-    assert_eq!(prompt_of(&other), prompt, "the same files");
+    let prompts = [&ask, &other].map(|ask| prompt_of(ask).to_owned());
+    assert!(prompts[0].starts_with(&prompts[1]), "the same files");
     let heard = |grouping: &Grouping| stakes(&f.sheet(grouping)).join(" ");
     let asks = [ask, other];
     let (shown, taking, sent) = f.through_the_plugin(&mut grouping, &asks, &events, heard);
-    assert_eq!(sent, prompt, "as it is");
+    assert!(prompts.contains(&sent), "as it is: {sent}");
     assert_eq!(shown.last().map(String::as_str), Some("API"), "{shown:?}");
-    grouping.taken(1, taking.expect("an answer").take(), None);
+    grouping.taken(1, taking.expect("an answer").take());
     let sheet = f.sheet(&grouping);
     assert_eq!(stakes(&sheet), ["API"]);
     assert_eq!(sheet.read.expect("known").words(), "1 file in the prompt");
@@ -638,7 +647,7 @@ fn your_call_says_why() {
     // That isn't known of every agent.
     f.summarize(&mut grouping, 3);
     grouping.said(3, claude());
-    taken(&mut grouping, 3, &format!("{SAYS}\n{DONE}"), None);
+    taken(&mut grouping, 3, &format!("{SAYS}\n{DONE}"));
     let sheet = f.sheet(&grouping);
     assert_eq!(
         (sheet.headline, sheet.read),
@@ -666,7 +675,7 @@ fn nothing_is_known_unread() {
     f.reads(&mut grouping, 1, &[SAYS]);
     let sheet = f.sheet(&grouping);
     assert_eq!(sheet.headline, Headline::NotRead);
-    assert_eq!(sheet.notes, ["no word on what to decide"]);
+    assert!(sheet.partial && sheet.notes.is_empty());
 }
 
 /// The checks on a review's host are what makes a change ready. One that
@@ -957,7 +966,7 @@ fn a_decision_to_fix_becomes_a_thread() {
         [Effect::Changed(vec!["src/sum.rs".into()]), Effect::Redraw]
     );
     let file = super::super::super::read(comments.file()).expect("reads");
-    let [thread] = &file.comments[..] else {
+    let [thread, _] = &file.comments[..] else {
         panic!("{file:?}");
     };
     let root = thread.id.clone();
@@ -971,7 +980,6 @@ fn a_decision_to_fix_becomes_a_thread() {
             thread.label.as_deref(),
             thread.local_only,
             thread.branch.as_deref(),
-            thread.problem.as_deref(),
             thread.purpose,
             thread.range(),
         ),
@@ -980,7 +988,6 @@ fn a_decision_to_fix_becomes_a_thread() {
             Some("read-only"),
             true,
             Some("main"),
-            Some("branch main"),
             Some(super::super::super::Purpose::Fix),
             Some((super::super::super::Side::New, 4..5)),
         )
@@ -997,11 +1004,13 @@ fn a_decision_to_fix_becomes_a_thread() {
         assert_eq!(sheet.headline, Headline::YourCall(why.to_owned()));
         assert_eq!(sheet.next, Next::SendFixes(vec![root.clone()]));
     }
-    // Neither a run that says nothing of it nor one that sorts resolves it.
+    // A run that says nothing of it doesn't resolve it.
     f.reads(&mut grouping, 2, &[SAYS, DONE]);
-    f.find((&mut grouping, &mut comments), 3, &[]);
-    assert_eq!(threads(&comments).len(), 1);
-    assert!(!threads(&comments)[0].2, "open");
+    let file = super::super::super::read(comments.file()).expect("reads");
+    assert!(
+        matches!(&file.comments[..], [thread, _] if !thread.resolved),
+        "{file:?}"
+    );
     f.reads(&mut grouping, 4, &[SAYS, &raised, DONE]);
     let again = sheet(&grouping, &comments);
     assert_eq!(states(&again), [("API", State::Fixing(root.clone(), None))]);
@@ -1029,12 +1038,13 @@ fn a_decision_to_fix_becomes_a_thread() {
 /// The thread to fix starts with what the agent said, under its name, and
 /// what the user says to do is their reply in it: the prompt an agent fixes
 /// it by has only that as `you:`, what it takes for the user's words, as
-/// the agent's may be a stranger's. Nothing but spaces is nothing said.
+/// the agent's may be a stranger's. With nothing but spaces said, that they
+/// want it fixed is.
 #[test]
 fn what_the_user_says_to_fix_is_theirs_alone() {
     use crate::review::model::At;
     use crate::review::prompt::{self, Definitions};
-    for (words, yours) in [("  Keep it.\n", Some("Keep it.")), (" \n", None)] {
+    for (words, yours) in [("  Keep it.\n", "Keep it."), (" \n", "Fix this.")] {
         let f = Fixture::new();
         let mut comments = f.comments();
         let mut grouping = Grouping::default();
@@ -1051,24 +1061,15 @@ fn what_the_user_says_to_fix_is_theirs_alone() {
             .map(|c| (c.author.as_str(), c.text.as_str()))
             .collect();
         let agents = ("claude", "Of API.\n\nIf it goes in as is: It wraps.");
-        let all: Vec<(&str, &str)> = std::iter::once(agents)
-            .chain(yours.map(|words| ("", words)))
-            .collect();
-        assert_eq!(said, all);
+        assert_eq!(said, [agents, ("", yours)]);
         assert!(file.comments.iter().all(|c| c.local_only), "never posted");
         let thread: Vec<&Comment> = file.comments.iter().collect();
-        let made = prompt::thread(&thread, &At::Lost, None, Definitions::Parse, false);
+        let says = prompt::Says::default();
+        let made = prompt::thread(&thread, &At::Lost, None, Definitions::Parse, says);
         assert!(made.text.contains("\nclaude:\n  Of API."), "{}", made.text);
-        let you = yours.map(|words| format!("\nyou:\n  {words}\n\n"));
-        assert_eq!(
-            made.text.matches("\nyou:").count(),
-            usize::from(yours.is_some()),
-            "{}",
-            made.text
-        );
-        if let Some(you) = you {
-            assert!(made.text.contains(&you), "{}", made.text);
-        }
+        let you = format!("\nyou:\n  {yours}\n\n");
+        assert_eq!(made.text.matches("\nyou:").count(), 1, "{}", made.text);
+        assert!(made.text.contains(&you), "{}", made.text);
     }
 }
 
@@ -1097,7 +1098,7 @@ fn a_question_for_the_author_is_a_draft() {
     grouping.opened(2, vec!["src/sum.rs".to_owned()]);
     let bare = raises("cost", "8").replace(r#""question":"Is it meant?","#, "");
     let text = format!("{SAYS}\n{}\n{bare}\n{DONE}", raises("API", "5"));
-    taken(&mut grouping, 2, &text, None);
+    taken(&mut grouping, 2, &text);
     let decisions = f.sheet(&grouping).decisions;
     for decision in &decisions {
         let asks = decision.asks();
@@ -1207,9 +1208,9 @@ fn a_thread_starts_at_the_code_that_was_shown() {
     assert_eq!(then.effects, [Effect::Fail(why.to_owned()), Effect::Redraw]);
     fix(&mut grouping, &format!("//! Sums.\n\n{}", SUM[1]));
     let file = super::super::super::read(comments.file()).expect("reads");
-    let lines: Vec<_> = file.comments.iter().map(Comment::range).collect();
     let side = super::super::super::Side::New;
-    assert_eq!(lines, [Some((side, 6..7))]);
+    assert_eq!(file.comments[0].range(), Some((side, 6..7)));
+    assert_eq!(file.comments.len(), 2, "one thread");
 }
 
 /// What the host of a review says keeps it from being ready.
@@ -1220,7 +1221,7 @@ fn what_the_host_says_holds_a_change() {
     f.reads(&mut grouping, 1, &[SAYS, DONE]);
     let why = "can't be merged: it conflicts with main";
     let sheet = grouping.sheet(&Around {
-        settled: Some(&f.settled(&grouping)),
+        settled: Some(&f.settled(&grouping, None)),
         checks: &[passed("lint")],
         held: &[why.to_owned()],
         ..Around::default()
@@ -1288,7 +1289,7 @@ fn a_run_cut_short_keeps_what_it_said() {
             assert!(cancelled.0.is_none() && cancelled.1.is_empty());
         }
         assert!(grouping.busy(), "until it's taken");
-        let effects = grouping.taken(2, taking.take(), None);
+        let effects = grouping.taken(2, taking.take());
         let failed = Effect::Fail("claude failed".to_owned());
         assert_eq!(effects.contains(&failed), !stopped, "{effects:?}");
         let state = grouping.summary_state();

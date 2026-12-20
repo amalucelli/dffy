@@ -1,0 +1,26 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "rows.join(\"\\n\")"
+---
+  HOLD    2 decisions before this can go in                        CI ✓ passed
+
+  Sends the shop's parcels with another company: customers pick a delivery
+  day, and get a message when the parcel is near.
+
+  Existing users: Everyone with a saved address has to enter it again
+
+  found in both readings
+  Its code changed since claude read it.
+
+  If it goes in as is: people give up at checkout on the first day.
+
+   a  accept   f  fix it   c  ask the author
+
+  WHERE IT SHOWS   1 of 3 · n next · N previous
+  ▾ checkout/address.ts:21
+    The form asks for the address again.
+▌  21 +│ line 21
+▌  22 +│ line 22
+  ↓ 3 more rows · J and K scroll
+  ▸ checkout/address.ts:61
+  ▸ checkout/address.ts:101

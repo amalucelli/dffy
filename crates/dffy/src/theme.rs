@@ -1072,7 +1072,7 @@ syntax-label = #953800",
         bg: "#eff1f5",
         fg: "#4c4f69",
         gutter: "#8c8fa1",
-        muted: "#9ca0b0",
+        muted: "#6c6f85",
         green: "#40a02b",
         red: "#d20f39",
         yellow: "#df8e1d",
@@ -1103,7 +1103,7 @@ syntax-label = #209fb5",
         bg: "#fbf1c7",
         fg: "#3c3836",
         gutter: "#a89984",
-        muted: "#928374",
+        muted: "#7c6f64",
         green: "#79740e",
         red: "#9d0006",
         yellow: "#b57614",
@@ -1134,7 +1134,7 @@ syntax-label = #9d0006",
         bg: "#fdf6e3",
         fg: "#657b83",
         gutter: "#93a1a1",
-        muted: "#93a1a1",
+        muted: "#839496",
         green: "#859900",
         red: "#dc322f",
         yellow: "#b58900",
@@ -1916,6 +1916,21 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Headings and notes are dim text: on a light background it reads, or
+    /// nearly as well as the theme's own text where that's faint.
+    #[test]
+    fn dim_text_reads_on_light_backgrounds() {
+        let rgb = |hex: &str| match Color::parse(hex) {
+            Some(Color::Rgb(r, g, b)) => (r, g, b),
+            other => panic!("{other:?}"),
+        };
+        for of in PALETTES.iter().filter(|of| color::is_light(rgb(of.bg))) {
+            let [dim, text] = [of.muted, of.fg].map(|fg| color::contrast(rgb(fg), rgb(of.bg)));
+            assert!(dim < text, "{}", of.name);
+            assert!(dim >= f64::min(4.2, text * 0.7), "{}: {dim}", of.name);
         }
     }
 

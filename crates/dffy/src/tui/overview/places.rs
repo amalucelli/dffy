@@ -10,7 +10,6 @@ use dffy_core::overview::{At, Because, Overview, Spot, State};
 
 use super::{file_name, file_names};
 use crate::render::{escape, thousands};
-use crate::review::groups::summary::Summary;
 use crate::review::session::plural;
 
 /// A place to look at, escaped.
@@ -25,9 +24,8 @@ pub(crate) struct Place {
     pub why: String,
 }
 
-/// `spots` of `overview` in words, the parts called as an agent's `summary`
-/// has them.
-pub(super) fn places(spots: &[Spot], overview: &Overview, summary: Option<&Summary>) -> Vec<Place> {
+/// `spots` of `overview` in words.
+pub(super) fn places(spots: &[Spot], overview: &Overview) -> Vec<Place> {
     let files: Vec<&BStr> = (spots.iter())
         .filter_map(|spot| match &spot.at {
             At::File(path) => Some(path.as_bstr()),
@@ -39,15 +37,15 @@ pub(super) fn places(spots: &[Spot], overview: &Overview, summary: Option<&Summa
         spot: spot.clone(),
         name: match &spot.at {
             At::File(path) => names[path.as_bstr()].clone(),
-            at => name(at, overview, summary),
+            at => name(at, overview),
         },
         means: means(spot, overview),
-        why: why(spot, overview, summary),
+        why: why(spot, overview),
     };
     spots.iter().map(place).collect()
 }
 
-fn name(at: &At, overview: &Overview, summary: Option<&Summary>) -> String {
+fn name(at: &At, overview: &Overview) -> String {
     match at {
         At::Definition { id, .. } => {
             let name = escape(id.name.as_bytes());
@@ -60,21 +58,17 @@ fn name(at: &At, overview: &Overview, summary: Option<&Summary>) -> String {
         At::Part(path) => {
             let parts = overview.parts();
             let part = parts.iter().position(|part| part.path() == *path);
-            part.map_or_else(|| escape(path), |part| part_name(part, overview, summary))
+            part.map_or_else(|| escape(path), |part| part_name(part, overview))
         }
     }
 }
 
-/// What part `part` is called: by an agent, or else by its folder.
-fn part_name(part: usize, overview: &Overview, summary: Option<&Summary>) -> String {
+/// What part `part` is called, by its folder.
+fn part_name(part: usize, overview: &Overview) -> String {
     let Some(part) = overview.parts().get(part) else {
         return "another part".to_owned();
     };
-    match (summary.and_then(|summary| summary.part(part)), &part.name) {
-        (Some(words), _) => escape(words.name.as_bytes()),
-        (None, Some(name)) => escape(name.as_bytes()),
-        (None, None) => "other files".to_owned(),
-    }
+    (part.name.as_ref()).map_or_else(|| "other files".to_owned(), |name| escape(name.as_bytes()))
 }
 
 /// How many of its lines changed.
@@ -105,7 +99,7 @@ fn means(spot: &Spot, overview: &Overview) -> String {
 
 /// Why `spot` is a place to look at, the strongest reason first. Its
 /// reasons are of what's in it.
-fn why(spot: &Spot, overview: &Overview, summary: Option<&Summary>) -> String {
+fn why(spot: &Spot, overview: &Overview) -> String {
     let reasons = &spot.reasons;
     let unreached = reasons
         .iter()
@@ -142,7 +136,7 @@ fn why(spot: &Spot, overview: &Overview, summary: Option<&Summary>) -> String {
                 None => silent(risk),
             },
             Because::Imports(part) => {
-                format!("now imports {}", part_name(part, overview, summary))
+                format!("now imports {}", part_name(part, overview))
             }
             Because::ImportedBy(1) => "new, and another part uses it".to_owned(),
             Because::ImportedBy(parts) => format!("new, and {parts} other parts use it"),

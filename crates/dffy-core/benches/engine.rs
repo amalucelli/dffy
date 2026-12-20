@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 
 use dffy_core::diff::{self, Options, Text, Whitespace};
+use dffy_core::document::{Document, File, Lines, Place, Settle, Source};
 use dffy_core::git::{DiffSpec, FileChange, FileDiff, Repo, Side, Status};
 use dffy_core::highlight::{self, Registry};
 use dffy_core::outline::{Mentions, Outline};
@@ -207,6 +208,126 @@ fn side_rows(bencher: divan::Bencher, side: &str) {
             shown += rows.len();
         }
         shown
+    });
+}
+
+/// Rows on a screen of [`draw_rows`].
+const SCREEN: usize = 60;
+
+fn unified(_: &view::HunkHeader<'_>) -> view::Arrangement {
+    view::Arrangement::Unified
+}
+
+/// Every fourth hunk of kernel/sched/fair.c as a place, last to first, so
+/// moving by change goes back up the file.
+fn places() -> Vec<Place> {
+    (FAIR_DIFF.hunks.iter().step_by(4).rev())
+        .map(|h| Place {
+            file: 0,
+            lines: Some(Lines::new(
+                Some(h.old_start..h.old_start + h.old_len),
+                Some(h.new_start..h.new_start + h.new_len),
+            )),
+        })
+        .collect()
+}
+
+/// kernel/sched/fair.c as a host holds it, `whole` or with [`places`] chosen
+/// and the other changed lines folded.
+fn fair(shown: &str) -> Document<()> {
+    let grammars = Registry::builtin();
+    let file = File::prepare(&grammars, None).file(FAIR_DIFF.clone(), Whitespace::Exact, false);
+    let mut doc = Document::default();
+    doc.push(FAIR_DIFF.change.clone(), Source::Repo);
+    let _ = doc.load(0, Ok(Box::new(file)));
+    let _ = doc.open(0, unified);
+    if shown == "chosen" {
+        doc.set_places(places(), unified);
+    }
+    doc
+}
+
+/// Reads a screen of rows from the top, as drawing a frame does, and the
+/// work missing for them. Returns how many there are.
+fn draw_rows(doc: &mut Document<()>) -> usize {
+    let first = doc.pos;
+    let mut pos = first;
+    let mut rows = 1;
+    while rows < SCREEN {
+        divan::black_box(doc.row(pos, unified));
+        if !doc.next_row(&mut pos, unified) {
+            break;
+        }
+        rows += 1;
+    }
+    rows + doc.missing(first, pos).count()
+}
+
+/// `n`, and past the last change `N` back to the first, each to the rows of
+/// the screen it shows.
+#[divan::bench(args = ["whole", "chosen"])]
+fn next_change(bencher: divan::Bencher, shown: &str) {
+    let mut doc = fair(shown);
+    let mut next = true;
+    bencher.bench_local(|| {
+        let settle = if shown == "chosen" {
+            let (first, mut last) = (doc.pos, doc.pos);
+            for _ in 1..SCREEN {
+                doc.next_row(&mut last, unified);
+            }
+            let from = doc.place(unified);
+            doc.next_unseen(from, (first, last), next, unified)
+        } else if next {
+            doc.next_change(unified)
+        } else {
+            doc.prev_change(unified)
+        };
+        match settle {
+            Some(Settle::Land(at)) => {
+                doc.pos = at;
+                doc.landed(at);
+            }
+            _ => next = !next,
+        }
+        divan::black_box(doc.place(unified));
+        draw_rows(&mut doc)
+    });
+}
+
+/// Moving a row down or up in the middle of the file, and the screen's rows.
+#[divan::bench(args = ["whole", "chosen"])]
+fn scroll_rows(bencher: divan::Bencher, shown: &str) {
+    let mut doc = fair(shown);
+    for _ in 0..SCREEN {
+        let mut pos = doc.pos;
+        doc.next_row(&mut pos, unified);
+        doc.pos = pos;
+    }
+    let mut down = true;
+    bencher.bench_local(|| {
+        let mut pos = doc.pos;
+        if down {
+            doc.next_row(&mut pos, unified);
+        } else {
+            doc.prev_row(&mut pos, unified);
+        }
+        down = !down;
+        doc.pos = pos;
+        draw_rows(&mut doc)
+    });
+}
+
+/// Choosing the places and showing the whole diff again in turn, each to the
+/// screen's rows.
+#[divan::bench]
+fn choose_places(bencher: divan::Bencher) {
+    let mut doc = fair("whole");
+    let mut chosen = false;
+    bencher.bench_local(|| {
+        let places = if chosen { Vec::new() } else { places() };
+        chosen = !chosen;
+        doc.set_places(places, unified);
+        draw_rows(&mut doc)
     });
 }
 

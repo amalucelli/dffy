@@ -288,7 +288,35 @@ pub(super) fn read_comments(path: &Path) -> review::Review {
     review::read(path).expect("reads")
 }
 
+/// `c`, pressed again once the last press is [`long_ago`].
+pub(super) fn again(app: &mut App, c: char) -> Option<Action> {
+    long_ago(app);
+    press(app, Key::Char(c))
+}
+
+/// Every key was last pressed too long ago for the next to be it, held.
+pub(super) fn long_ago(app: &mut App) {
+    let long = Duration::from_secs(2);
+    app.enters.age(long);
+    if let Some(of) = &mut app.armed.unfolded {
+        of.again.age(long);
+    }
+    for again in [&mut app.armed.deleting, &mut app.quit_armed]
+        .into_iter()
+        .flatten()
+    {
+        again.age(long);
+    }
+}
+
+/// `key`, pressed by somebody who sees what the last one did.
 pub(super) fn press(app: &mut App, key: Key) -> Option<Action> {
+    app.draw();
+    typed_ahead(app, key)
+}
+
+/// `key`, pressed before what the last one did shows.
+pub(super) fn typed_ahead(app: &mut App, key: Key) -> Option<Action> {
     app.event(Event::Input(Input::Key(key, Mods::NONE)))
 }
 

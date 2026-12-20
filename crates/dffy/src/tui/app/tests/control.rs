@@ -2,7 +2,7 @@ use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::support::*;
-use crate::control::viewer::{Command, Facts, Inbound, Listens, Reply};
+use crate::control::viewer::{Command, Facts, Inbound, Listens, Reply, Takes};
 use crate::review::model::text::now;
 
 /// A viewer of two files whose sides are a commit and the working tree.
@@ -357,6 +357,7 @@ fn listens(
             edited: at(edited),
             prompted: at(prompted),
         },
+        takes: Takes::Threads,
     };
     app.event(Event::Control(Inbound::Listens(listens, reply)));
     Session {
@@ -715,7 +716,7 @@ fn h_asks_before_it_sends_every_open_thread() {
     app.resize(160, 30);
     esc(&mut app);
     let _claude = listens(&mut app, (1, "claude"), IDLE);
-    let question = "send 4 threads to claude? enter sends · esc keeps";
+    let question = "send 4 threads to claude? enter sends · esc: no";
     let top = app.doc.document.pos;
     for other in [
         Input::Key(Key::Esc, Mods::NONE),
@@ -733,11 +734,11 @@ fn h_asks_before_it_sends_every_open_thread() {
         assert_eq!(app.doc.document.pos, top, "{other:?}");
     }
     key(&mut app, 'h');
-    press(&mut app, Key::Enter);
+    typed_ahead(&mut app, Key::Enter);
     assert!(app.take_handoff().is_none(), "before its question showed");
-
-    key(&mut app, 'h');
-    screen(&mut app);
+    // That isn't its answer, nor does it drop it.
+    assert!(status(&mut app).contains(question), "{}", status(&mut app));
+    app.enters.age(Duration::from_secs(2));
     press(&mut app, Key::Enter);
     assert_eq!(hands_over(&mut app).as_deref(), Some("claude"));
 }
@@ -755,11 +756,12 @@ fn h_asks_again_when_its_target_changed() {
         status(app)
     };
     let enter = |app: &mut App| {
+        app.enters.age(Duration::from_secs(2));
         press(app, Key::Enter);
         let handed = app.take_handoff().is_some();
         (handed, status(app))
     };
-    assert!(ask(&mut app).contains("start your agent on 4 threads? enter starts · esc keeps"));
+    assert!(ask(&mut app).contains("start your agent on 4 threads? enter starts · esc: no"));
     let claude = listens(&mut app, (1, "claude"), IDLE);
     let (handed, shown) = enter(&mut app);
     assert!(
@@ -791,6 +793,7 @@ fn h_asks_again_when_its_target_changed() {
         !handed && shown.contains("start your agent on 3 threads?"),
         "{shown}"
     );
+    app.enters.age(Duration::from_secs(2));
     press(&mut app, Key::Enter);
     assert_eq!(hands_over(&mut app).as_deref(), Some("an agent"));
 }

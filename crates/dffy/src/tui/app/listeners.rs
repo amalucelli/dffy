@@ -12,8 +12,9 @@ use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::explain::{Explains, Session};
 use super::{Action, App, Confirmed, Handed, Handoff, To, escape};
-use crate::control::viewer::{Facts, Listens, Reply};
+use crate::control::viewer::{Facts, Listens, Reply, Takes};
 use crate::keys::Action as Act;
 use crate::review::model::text::{ago, now};
 use crate::review::session::plural;
@@ -46,6 +47,7 @@ struct Listener {
     request: u64,
     client: Option<String>,
     facts: Facts,
+    takes: Takes,
     state: State,
 }
 
@@ -178,6 +180,31 @@ impl Listeners {
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.known.iter().filter_map(Listener::until).min()
     }
+
+    /// Those that edited files here and take a question for a walkthrough,
+    /// the most likely one first.
+    fn explainers(&self) -> Vec<&Listener> {
+        let takes = |l: &&Listener| l.facts.edited.is_some() && l.takes == Takes::Walkthrough;
+        self.ranked().into_iter().filter(takes).collect()
+    }
+
+    /// Whether the session `number` listens still.
+    pub(super) fn listens(&self, number: u64) -> bool {
+        self.number(number).is_some_and(Listener::live)
+    }
+
+    /// The request of the session `number` to answer, if it waits for one.
+    pub(super) fn take_reply(&mut self, number: u64) -> Option<Reply> {
+        let listener = self.known.iter_mut().find(|l| l.number == number)?;
+        let State::Asking(reply) = &listener.state else {
+            return None;
+        };
+        let taken = State::Taken(reply.watch());
+        match std::mem::replace(&mut listener.state, taken) {
+            State::Asking(reply) => Some(reply),
+            State::Taken(_) | State::Between(_) => None,
+        }
+    }
 }
 
 impl App {
@@ -188,12 +215,14 @@ impl App {
             listener: number,
             client,
             facts,
+            takes,
         } = listens;
         let listener = Listener {
             number,
             request,
             client,
             facts,
+            takes,
             state: State::Asking(reply),
         };
         let known = &mut self.listeners.known;
@@ -281,6 +310,8 @@ impl App {
     fn listeners_changed(&mut self) {
         let any = self.listeners.live().next().is_some();
         self.dirty |= std::mem::replace(&mut self.listeners.any, any) != any;
+        // Which says who can explain the change.
+        self.dirty |= self.overview_shown();
         if self.commands.is_some() {
             let (title, entries) = self.command_entries();
             if let Some(commands) = &mut self.commands {
@@ -305,7 +336,10 @@ impl App {
         };
         self.dirty = true;
         // Rows stay where they are: `enter` may be on its way down.
-        let ranked = self.listeners.ranked();
+        let ranked = match picker.picks {
+            Picks::Handoff(_) => self.listeners.ranked(),
+            Picks::Explainer => self.listeners.explainers(),
+        };
         let at = picker.rows.get(picker.cursor).map(|(number, _)| *number);
         picker
             .rows
@@ -348,30 +382,17 @@ impl App {
             To::Anyone => match self.listeners.target() {
                 Target::Nobody => return HandTo::Agent,
                 Target::Unclear => {
-                    let rows = (self.listeners.ranked().iter())
-                        .map(|l| (l.number, l.row()))
-                        .collect();
-                    self.listeners.picking = Some(Picker {
-                        handoff: handoff.clone(),
-                        rows,
-                        cursor: 0,
-                        scroll: 0,
-                        shown: None,
-                    });
-                    self.dirty = true;
+                    let picks = Picks::Handoff(Box::new(handoff.clone()));
+                    let picker = Picker::new(picks, &self.listeners.ranked());
+                    self.listeners.picking = Some(picker);
+                    self.comes_up();
                     return HandTo::Later;
                 }
                 Target::One(session) => session,
             },
         };
-        let mut known = self.listeners.known.iter_mut();
-        if let Some(listener) = known.find(|l| l.number == session.number)
-            && let State::Asking(reply) = &listener.state
-        {
-            let taken = State::Taken(reply.watch());
-            if let State::Asking(reply) = std::mem::replace(&mut listener.state, taken) {
-                return HandTo::Session(reply, session);
-            }
+        if let Some(reply) = self.listeners.take_reply(session.number) {
+            return HandTo::Session(reply, session);
         }
         if self.listeners.waiting.is_empty() {
             self.message(format!("waiting for {}…", session.name));
@@ -380,6 +401,16 @@ impl App {
             self.message(format!("still sending to {}; wait", session.name));
         }
         HandTo::Later
+    }
+
+    /// Nothing that waits to be handed over has the threads with these first
+    /// comments any more.
+    pub(super) fn call_back(&mut self, roots: &[String]) {
+        let has = |handoff: &Handoff| handoff.what.roots().iter().any(|of| roots.contains(of));
+        self.handoff.take_if(|handoff| has(handoff));
+        self.listeners.waiting.retain(|handoff| !has(handoff));
+        let picking = |picker: &mut Picker| matches!(&picker.picks, Picks::Handoff(of) if has(of));
+        self.listeners.picking.take_if(picking);
     }
 
     /// A hand-over whose session was called away as its checkpoint was
@@ -428,7 +459,7 @@ impl App {
     pub(super) fn ask_to_send(&mut self) {
         let Some(count) = self.open_to_send().and_then(|handoff| match handoff.what {
             Handed::Open { roots, .. } => Some(roots.len()),
-            Handed::Thread(_) | Handed::Threads(_) => None,
+            Handed::Thread(_) | Handed::Threads(_) | Handed::Check(_) => None,
         }) else {
             self.send_open_threads();
             return;
@@ -441,7 +472,7 @@ impl App {
             }
             Target::Nobody => (
                 To::NewAgent,
-                format!("start your agent on {threads}? enter starts · esc keeps"),
+                format!("start your agent on {threads}? enter starts · esc: no"),
             ),
             Target::One(session) => (
                 To::Session {
@@ -449,18 +480,12 @@ impl App {
                     name: session.name.clone(),
                 },
                 format!(
-                    "send {threads} to {}? enter sends · esc keeps",
+                    "send {threads} to {}? enter sends · esc: no",
                     session.shown()
                 ),
             ),
         };
-        self.message = None;
-        let asked = Confirmed::Send {
-            to,
-            count,
-            frame: self.frame,
-        };
-        self.confirm = Some((prompt, asked, NOTHING_SENT));
+        self.ask_user(prompt, Confirmed::Send { to, count }, NOTHING_SENT);
     }
 
     /// `enter` to [`App::ask_to_send`]'s question, asked of `count` threads
@@ -469,7 +494,7 @@ impl App {
         self.ask_to_send();
         let same = matches!(
             &self.confirm,
-            Some((_, Confirmed::Send { to: now, count: n, .. }, _)) if now == to && *n == count
+            Some((_, Confirmed::Send { to: now, count: n }, _)) if now == to && *n == count
         );
         if same {
             self.confirm = None;
@@ -513,8 +538,59 @@ impl App {
         None
     }
 
-    /// The hand-over the list is open for goes to the session its cursor is
-    /// on, and so does every one after.
+    /// Who can be asked to explain the change: a session that edited files
+    /// here, the one picked before where several did.
+    pub(super) fn explains(&self) -> Explains {
+        let session = |l: &Listener, several: bool| Session {
+            number: l.number,
+            name: l.name(),
+            told_apart: if several {
+                l.last_did().unwrap_or_default()
+            } else {
+                String::new()
+            },
+        };
+        let able = self.listeners.explainers();
+        let chosen = able
+            .iter()
+            .find(|l| Some(l.number) == self.listeners.chosen);
+        match (&able[..], chosen) {
+            ([one], _) => Explains::One(session(one, false)),
+            ([_, _, ..], Some(one)) => Explains::One(session(one, true)),
+            ([_, _, ..], None) => Explains::Several,
+            ([], _) => {
+                let ranked = self.listeners.ranked();
+                let mut edited = ranked.iter().filter(|l| l.facts.edited.is_some());
+                edited.next().map_or(Explains::Nobody, |l| {
+                    let name = l.name();
+                    Explains::Outdated(match l.takes {
+                        Takes::Unknown => format!(
+                            "run dffy daemon stop: the running dffyd is older than this dffy and can't ask {name}"
+                        ),
+                        Takes::Walkthrough | Takes::Threads => format!(
+                            "update {name}'s dffy plugin and start {name} again: it's too old to be asked (see docs/agents.md)"
+                        ),
+                    })
+                })
+            }
+        }
+    }
+
+    /// The list of the sessions to ask for a walkthrough.
+    pub(super) fn pick_explainer(&mut self) {
+        let picker = Picker::new(Picks::Explainer, &self.listeners.explainers());
+        self.listeners.picking = Some(picker);
+        self.comes_up();
+    }
+
+    /// The name that the session `number` gave.
+    pub(super) fn client_of(&self, number: u64) -> String {
+        let client = (self.listeners.number(number)).and_then(|l| l.client.clone());
+        client.unwrap_or_else(|| "agent".to_owned())
+    }
+
+    /// What the list is open for goes to the session its cursor is on, and
+    /// so does every hand-over after.
     fn pick_session(&mut self) {
         let Some(picker) = self.listeners.picking.take() else {
             return;
@@ -525,10 +601,19 @@ impl App {
         match session {
             Some((number, name, true)) => {
                 self.listeners.chosen = Some(number);
-                self.handoff = Some(Handoff {
-                    to: To::Session { number, name },
-                    ..picker.handoff
-                });
+                match picker.picks {
+                    Picks::Handoff(handoff) => {
+                        self.handoff = Some(Handoff {
+                            to: To::Session { number, name },
+                            ..*handoff
+                        });
+                    }
+                    Picks::Explainer => self.ask_session(Session {
+                        number,
+                        name,
+                        told_apart: String::new(),
+                    }),
+                }
             }
             Some((_, name, false)) => self.failed(stopped(&name)),
             None => {}
@@ -544,9 +629,17 @@ fn stopped(name: &str) -> String {
     format!("{name} stopped listening; send again")
 }
 
+/// What a session is picked for.
+enum Picks {
+    /// It's handed threads.
+    Handoff(Box<Handoff>),
+    /// It explains its change.
+    Explainer,
+}
+
 /// The sessions to hand something to.
 pub(super) struct Picker {
-    handoff: Handoff,
+    picks: Picks,
     /// Each session's number and row.
     rows: Vec<(u64, String)>,
     cursor: usize,
@@ -556,6 +649,16 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    fn new(picks: Picks, sessions: &[&Listener]) -> Self {
+        Self {
+            picks,
+            rows: sessions.iter().map(|l| (l.number, l.row())).collect(),
+            cursor: 0,
+            scroll: 0,
+            shown: None,
+        }
+    }
+
     /// The row at screen cell `(x, y)`.
     fn row_at(&self, (x, y): (usize, usize)) -> Option<usize> {
         let [(x0, y0), (width, height)] = self.shown?;
@@ -575,7 +678,14 @@ impl Picker {
         let width = if full { gw } else { 64.min(gw - 4) };
         let height = (self.rows.len() + 4).min(if full { gh } else { gh - 2 });
         let (x0, y0) = ((gw - width) / 2, (gh - height) / 2);
-        help::frame(grid, (x0, y0, width, height), " send to ", theme);
+        let (title, keys) = match self.picks {
+            Picks::Handoff(_) => (" send to ", "enter sends · j/k move · esc sends nothing"),
+            Picks::Explainer => (
+                " who explains the change ",
+                "enter asks · j/k move · esc asks nobody",
+            ),
+        };
+        help::frame(grid, (x0, y0, width, height), title, theme);
         let shown = height - 3;
         self.shown = Some([(x0 + 1, y0 + 1), (width - 2, shown)]);
         self.scroll = self
@@ -598,12 +708,6 @@ impl Picker {
             (self.rows.len(), self.scroll),
             dim,
         );
-        grid.put_str(
-            x,
-            y0 + height - 2,
-            right,
-            "enter sends · j/k move · esc sends nothing",
-            dim,
-        );
+        grid.put_str(x, y0 + height - 2, right, keys, dim);
     }
 }

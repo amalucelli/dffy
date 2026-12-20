@@ -1,5 +1,5 @@
 use super::super::decisions::raised::{Agreed, Raised};
-use super::super::decisions::{Agreement, Headline, MOST, Needs, Sheet};
+use super::super::decisions::{Agreement, Headline, Kind, MOST, Needs, Sheet};
 use super::super::summary::order::{self, Order};
 use super::decisions::{DONE, SAYS, stakes};
 use super::summary::prompt_of;
@@ -59,7 +59,7 @@ fn what_both_reads_raise_goes_first() {
         [&[SAYS, &cost, &api, DONE], &[SAYS, &api, DONE]],
     );
     assert!(order.is_none(), "nothing to tell apart");
-    grouping.taken(1, taking.expect("both ended").take(), None);
+    grouping.taken(1, taking.expect("both ended").take());
     for grouping in [&grouping, &f.opens()] {
         let sheet = f.sheet(grouping);
         let both = [("API", Agreement::Both), ("cost", Agreement::One)];
@@ -98,7 +98,7 @@ fn what_the_reads_say_the_opposite_of_is_one_decision() {
     }
     let text = r#"{"order":[[1],[2],[3]],"opposite":[[1],[2,3]]}"#;
     let (taking, _) = grouping.said(order.id, answered(text));
-    grouping.taken(1, taking.expect("all").take(), None);
+    grouping.taken(1, taking.expect("all").take());
     for grouping in [&grouping, &f.opens()] {
         let sheet = f.sheet(grouping);
         let disagree = |says: &str| Agreement::Disagree(says.to_owned());
@@ -129,7 +129,7 @@ fn what_the_reads_disagree_on_is_never_left_out() {
     let order = order.expect("an ask that puts them in order");
     let text = r#"{"order":[[2]],"leave":[1],"opposite":[[1]]}"#;
     let (taking, _) = grouping.said(order.id, answered(text));
-    grouping.taken(1, taking.expect("all").take(), None);
+    grouping.taken(1, taking.expect("all").take());
     let sheet = f.sheet(&grouping);
     let disagree = Agreement::Disagree("Old totals are thrown away.".to_owned());
     assert!(
@@ -158,7 +158,7 @@ fn what_is_merged_into_another_is_kept_with_it() {
     assert!(prompt.contains("3. privacy"), "{prompt}");
     let text = r#"{"order":[[1,3],[2]]}"#;
     let (taking, _) = grouping.said(order.id, answered(text));
-    grouping.taken(1, taking.expect("all").take(), None);
+    grouping.taken(1, taking.expect("all").take());
     for grouping in [&grouping, &f.opens()] {
         let sheet = f.sheet(grouping);
         let merged: Vec<(&str, Vec<(String, String)>)> = (sheet.decisions.iter())
@@ -180,6 +180,7 @@ fn what_is_merged_into_another_is_kept_with_it() {
 #[test]
 fn what_one_read_raises_goes_after_only_what_is_as_bad() {
     let of = |stake: &str, harm: usize, undo: bool, by: u8| Raised {
+        kind: Kind::Decision,
         id: stake.to_owned(),
         agent: "claude".to_owned(),
         mark: None,
@@ -232,7 +233,7 @@ fn only_what_could_be_the_opposite_is() {
     let text = r#"{"order":[[1],[2],[3],[4]],"opposite":[[1,4],[1,2],[1],[9]]}"#;
     assert!(Order::read(text, 4).is_some());
     let (taking, _) = grouping.said(order.id, answered(text));
-    grouping.taken(1, taking.expect("all").take(), None);
+    grouping.taken(1, taking.expect("all").take());
     let sheet = f.sheet(&grouping);
     let disagrees = sheet.decisions.iter();
     let disagrees = disagrees.filter(|of| matches!(of.reads, Agreement::Disagree(_)));
@@ -254,7 +255,7 @@ fn a_change_read_once_says_so() {
     assert!(grouping.said(1, answered(&text)).0.is_none());
     let why = Said::Answered(Err("it has no time left".to_owned()));
     let (taking, _) = grouping.said(twin(1), why);
-    grouping.taken(1, taking.expect("both ended").take(), None);
+    grouping.taken(1, taking.expect("both ended").take());
     let sheet = f.sheet(&grouping);
     assert_eq!(reads(&sheet), [("API", Agreement::Unknown)]);
     assert!(

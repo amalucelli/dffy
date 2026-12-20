@@ -210,6 +210,10 @@ pub struct Item {
     /// Its text is long enough, at 3 lines or 40 bytes that aren't
     /// whitespace, for equal text elsewhere to be it, moved.
     pub long: bool,
+    /// Of a new function, the lines of its body that say nothing of how it's
+    /// called: those inside its brackets, after a Python docstring. `None`
+    /// where the grammar marks no body, and for one that has no such line.
+    pub body: Option<Range<usize>>,
     /// The line its name is on.
     named: usize,
     /// It's a re-export that gives what it exports another name.
@@ -378,6 +382,69 @@ fn is_more_than_a_line(s: &Shape, text: &Text) -> bool {
     lines.filter(|line| last_word(line).is_some()).count() > 1
 }
 
+/// [`Item::body`] of `s`, marked `mark` on the side `half`.
+fn new_body(mark: Option<Mark>, s: &Shape, half: &Half) -> Option<Range<usize>> {
+    let new = mark == Some(Mark::New) && is_function(s.kind);
+    let Body::At(body) = (new.then_some(&s.body))? else {
+        return None;
+    };
+    let text = half.text;
+    let line_at = |at: usize| {
+        let lines = s.lines.clone();
+        lines.rev().find(|&line| text.offset(line) <= at)
+    };
+    let (first, last) = (line_at(body.start)?, line_at(body.end.checked_sub(1)?)?);
+    let inside = &text.bytes()[body.clone()];
+    // Python's has neither, so a line that looks like one is code.
+    let bracketed = &*half.language != "python";
+    let word = |of: &[u8], word: &[u8]| {
+        of.strip_prefix(word)
+            .is_some_and(|rest| !rest.first().is_some_and(is_word))
+    };
+    let opens = bracketed && (inside.starts_with(b"{") || word(inside, b"do"));
+    let before = &text.bytes()[text.offset(first)..body.start];
+    let mut start = first + usize::from(opens || !before.trim_ascii().is_empty());
+    let closes = text.line(last).trim_ascii_start();
+    let ends = bracketed && (closes.starts_with(b"}") || word(closes, b"end"));
+    let end = last + usize::from(!ends);
+    if !bracketed {
+        start = past_docstring(text, start..end);
+    }
+    (start < end).then_some(start..end)
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "what an iterator over bytes passes"
+)]
+fn is_word(b: &u8) -> bool {
+    b.is_ascii_alphanumeric() || *b == b'_'
+}
+
+/// The first of `lines`, a Python function's body, after the string it
+/// starts with, if it does.
+fn past_docstring(text: &Text, lines: Range<usize>) -> usize {
+    let Some(first) = lines.clone().next().map(|line| text.line(line)) else {
+        return lines.start;
+    };
+    let first = first.trim_ascii_start();
+    let string = first.trim_start_with(|c| "rRuU".contains(c));
+    let quote = match string.first() {
+        Some(quote @ (b'"' | b'\'')) => *quote,
+        _ => return lines.start,
+    };
+    if !string.starts_with(&[quote; 3]) {
+        return lines.start + 1;
+    }
+    let closes = |line: &[u8]| line.find([quote; 3]).is_some();
+    if closes(&string[3..]) {
+        return lines.start + 1;
+    }
+    let mut rest = lines.start + 1..lines.end;
+    let last = rest.find(|&line| closes(text.line(line)));
+    last.map_or(lines.end, |last| last + 1)
+}
+
 /// Whether a method called `name` is one that a language or its library
 /// calls by itself: a constructor, or how a value prints or compares.
 fn is_called_unnamed(name: &str) -> bool {
@@ -431,6 +498,18 @@ pub struct Outline {
     /// parse, so that a definition there may be missing. Macros do it to
     /// both sides; to the new side alone, it's likely code being written.
     pub parse_errors: [bool; 2],
+    /// [`text_of`] its diff.
+    text: u64,
+}
+
+/// A hash of the text of both sides of `diff`.
+fn text_of(diff: &FileDiff) -> u64 {
+    let mut hash = FxHasher::default();
+    for text in [&diff.old, &diff.new] {
+        hash.write(text.bytes());
+        hash.write_usize(text.bytes().len());
+    }
+    hash.finish()
 }
 
 /// A comparison of a file's two sides that takes longer than this is
@@ -438,6 +517,27 @@ pub struct Outline {
 const COMPARE_BUDGET: Duration = TAGS_PARSE_BUDGET;
 
 impl Outline {
+    /// The outline of a file for `group` that can't be read, `why` so.
+    #[must_use]
+    pub fn unread(group: Group, why: Unlisted) -> Self {
+        Self {
+            group,
+            items: Vec::new(),
+            outside: Vec::new(),
+            unlisted: Some(why),
+            parse_errors: [false; 2],
+            text: 0,
+        }
+    }
+
+    /// Whether `diff` has the text that this is the outline of. The file may
+    /// be read again for another diff and have changed on disk between the
+    /// two: the lines here then say nothing of it.
+    #[must_use]
+    pub fn is_of(&self, diff: &FileDiff) -> bool {
+        self.text == text_of(diff)
+    }
+
     /// The outline of `diff`'s file. It parses each side that has text, so
     /// it's work for a worker thread.
     ///
@@ -495,6 +595,7 @@ impl Outline {
             outside: Vec::new(),
             unlisted: None,
             parse_errors: [false; 2],
+            text: text_of(diff),
         };
         outline.unlisted = if diff.change.status == Status::Unmerged {
             Some(Unlisted::Conflicted)
@@ -1488,7 +1589,7 @@ impl<'a> Listing<'a> {
         push(&mut left, None, None);
         while let Some((at, parent)) = left.pop() {
             push(&mut left, Some(at), Some(items.len()));
-            let s = self.shape(at);
+            let (s, mark) = (self.shape(at), self.mark_of(at));
             let (nth, was) = match at.0 {
                 Side::New => (self.pairs.new_nth[at.1], self.pairs.old[at.1]),
                 Side::Old => (self.pairs.old_nth[at.1], Some(at.1)),
@@ -1508,17 +1609,13 @@ impl<'a> Listing<'a> {
                 }
                 add(&mut hash, self.new, s);
             }
-            let half = if at.0 == Side::Old {
-                self.old
-            } else {
-                self.new
+            let half = match at.0 {
+                Side::Old => self.old,
+                Side::New => self.new,
             };
             let printed = (half.definition(at.1).iter()).filter(|b| !b.is_ascii_whitespace());
             if let Some(out) = declarations.as_deref_mut()
-                && matches!(
-                    self.mark_of(at),
-                    Some(Mark::DeclarationChanged | Mark::Removed)
-                )
+                && matches!(mark, Some(Mark::DeclarationChanged | Mark::Removed))
                 && !s.test
                 && let Some(was) = was
             {
@@ -1534,7 +1631,7 @@ impl<'a> Listing<'a> {
                     name: s.name.as_str().into(),
                     nth,
                 },
-                mark: self.mark_of(at),
+                mark,
                 place: Place {
                     side: at.0,
                     lines: s.lines.clone(),
@@ -1545,6 +1642,7 @@ impl<'a> Listing<'a> {
                 hash: hash.0,
                 // Of a statement with other names, its own part is little.
                 long: !s.shared && (s.lines.len() >= 3 || printed.take(40).count() == 40),
+                body: new_body(mark, s, half),
                 named: s.named,
                 renames: s.original.is_some(),
                 twin: s.twin,

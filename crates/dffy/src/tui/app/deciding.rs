@@ -3,25 +3,34 @@
 //! user asked for and the places they looked at. What takes a file or a
 //! process is the loop's to do ([`Errand`]).
 
+use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dffy_core::bstr::{BStr, BString, ByteSlice as _};
+use dffy_core::document::Side;
 use dffy_core::git::{Repo, Revisions, Snapshot};
 
+use super::listeners::NOTHING_SENT;
+use super::marks::{Marking, ToRead};
 use super::overview::FirstAsked;
-use super::{Action, App, Handed, Reached};
+use super::walk::Walking;
+use super::{Action, App, Confirmed, Handed, Reached};
 use crate::asked::Asked;
 use crate::copy::ChangeCopy;
 use crate::keys::{Action as Act, Chord};
 use crate::plugin::agent;
 use crate::render::{escape, thousands};
+use crate::review::finding::{Answer, Check as Checked, Harm, Known, Outcome};
 use crate::review::groups::State;
 use crate::review::groups::decisions::{
-    self, Agreement, Around, By, Check, Deciding, Decision, Headline, Needs, Next, Sent, Sheet,
-    State as Decided, Wrote as Written,
+    self, Agreement, Around, By, Check, Deciding, Decision, Found as FoundBy, Headline, Kind,
+    LeftOf, Needs, Next, Sent, Sheet, State as Decided, Wrote as Written, Yours,
 };
-use crate::review::groups::looked::{Looked, Marking};
+use crate::review::groups::findings::Others;
+use crate::review::groups::findings::checks::From;
 use crate::review::groups::pieces::{self, Strong};
 use crate::review::groups::request::Diff;
 use crate::review::groups::summary::MAX_ASKED;
@@ -33,10 +42,18 @@ use crate::state;
 use crate::term::{Input, Key, Mods};
 use crate::theme::Role;
 use crate::tui::overview::page::board::{
-    self as said, Chip, Edits, Listed, Made, Ran, Said, Step, Writing,
+    self as said, Chip, ENTER, Edits, Listed, Made, Ran, Said, Step, Writing,
 };
 use crate::tui::overview::proof::Place;
-use crate::tui::overview::{self, Summed};
+use crate::tui::overview::{self, Paragraph, Summed};
+use crate::tui::tree::{LensOf, Progress};
+
+/// The sign of what's decided and still to be sent, or posted: one that was
+/// has a full one.
+const WAITS: &str = "○";
+
+/// The most characters of an agent's answer that a decision's pane has.
+const ANSWER: usize = 280;
 
 /// What the list of a change's pieces is made of: it's made again only once
 /// that's other.
@@ -46,12 +63,16 @@ pub(super) struct PiecesOf {
     made: u64,
     /// Of each piece, whether an agent reads it.
     reading: Vec<bool>,
+    /// Of each piece, who checks it and for how long.
+    checking: Vec<Option<(String, String)>>,
     checks: Vec<Check>,
     held: Vec<String>,
     comments: Option<u64>,
     uncommitted: bool,
     /// What the headline says of code the review has newer commits than.
     out_of_date: Option<String>,
+    /// Which files the user read, by how often that changed.
+    viewed: u64,
 }
 
 /// The list of a change's pieces, and of each whether it's ready and
@@ -70,9 +91,29 @@ struct Sum {
     unread: bool,
     changed: usize,
     failing: usize,
-    /// Decisions left, and the pieces they're in.
-    held: usize,
+    /// What's left that holds it, and the pieces that's in.
+    held: LeftOf,
     holding: usize,
+}
+
+/// The decisions that the user had fixed all at once, by id, and the threads
+/// of fixes that waited then.
+pub(super) struct FixingAll {
+    ids: Vec<String>,
+    waiting: Vec<String>,
+    /// Their threads are all started, and went to be handed over.
+    sent: bool,
+}
+
+/// Lines of a side of the file at a path.
+type Lines = (BString, Side, Range<usize>);
+
+/// Which parts of the walkthrough the decisions are in, by the code of each,
+/// as [`crate::tui::tree::Tree::pages_found`] was then.
+pub(super) struct InParts {
+    found: Option<u64>,
+    of: Vec<Vec<Lines>>,
+    parts: Vec<Vec<LensOf>>,
 }
 
 /// How often, while a check or an agent runs, how long it has been shows.
@@ -83,6 +124,11 @@ const QUIET: Duration = Duration::from_secs(30);
 
 /// The most prompts shown.
 const PROMPTS: usize = 3;
+
+/// The headline's word until an agent said what there's to decide, and that
+/// with a walkthrough, whose author read the change.
+const NOT_READ: &str = "NOT READ YET";
+const NOT_REVIEWED: &str = "NOT REVIEWED YET";
 
 /// What the loop does for the page once a frame is out.
 pub(crate) enum Errand {
@@ -96,11 +142,18 @@ pub(crate) enum Errand {
     /// Read what `diff` was asked for, on another thread, for
     /// [`App::asked_read`], once what the user `wrote` of it is kept.
     Asked { diff: Asking, wrote: Option<Wrote> },
+    /// Read the walkthrough kept of this change, and what's read of it, on
+    /// another thread, for [`App::walkthrough_read`] and
+    /// [`App::marks_kept`].
+    Walk(Walking),
     /// Keep a mark, on another thread, for [`App::marked`].
-    Mark(Marking),
+    Mark(Box<Marking>),
+    /// Read what changes in these files, on another thread, for
+    /// [`App::changes_read`].
+    Changes(Vec<ToRead>),
     /// Keep what the user did about a decision on the diff, on another
     /// thread, for [`App::decided`].
-    Decide(Deciding, Box<Diff>),
+    Decide(Deciding, Arc<Diff>),
     /// The user saw that their prompts are kept: remember that.
     Told,
     /// Look for the agent plugin so, on another thread, for
@@ -138,6 +191,8 @@ enum Does {
     /// A reply of the user's under what they posted to the author.
     Reply,
     Comment,
+    /// Another, in the thread of the one before.
+    AddComment,
     EditComment,
     /// A box for a question to the user's agent.
     Question,
@@ -152,7 +207,6 @@ fn chip_words(does: Does, decision: &Decision) -> (&'static str, &'static str) {
         Does::Undo => ("undo", "undo"),
         Does::RemoveComment => ("remove your comment", "remove"),
         Does::RemoveFollowUp => ("remove your follow-up", "remove"),
-        Does::Fix if decision.needs == Needs::You => ("say what to change", "change"),
         Does::Fix => ("fix it", "fix"),
         Does::MakeFix if kind == Some(Written::Ask) => {
             ("make your question the fix", "question as fix")
@@ -165,7 +219,7 @@ fn chip_words(does: Does, decision: &Decision) -> (&'static str, &'static str) {
         Does::EditDraft if kind == Some(Written::Suggest) => ("edit your suggestion", "edit"),
         Does::EditDraft => ("edit your question", "edit"),
         Does::Reply => ("reply to the author", "reply"),
-        Does::Comment => ("comment", "comment"),
+        Does::Comment | Does::AddComment => ("comment", "comment"),
         Does::EditComment => ("edit your comment", "edit"),
         Does::Question => ("ask your agent", "ask"),
     }
@@ -309,48 +363,8 @@ impl App {
 
     /// Whether the page says how long something has been running.
     pub(super) fn ticking(&self) -> bool {
-        self.overview_shown() && self.summing_up()
-    }
-
-    /// `v` on the page: the place selected is looked at, or not any more.
-    pub(super) fn mark_place(&mut self) {
-        let Some(overview) = &mut self.overview else {
-            return;
-        };
-        let Some(spot) = overview.page().place().cloned() else {
-            self.message("only a place to look at can be marked");
-            return;
-        };
-        if spot.digest.is_none() {
-            self.message("not all of its code could be read, so it can't be marked");
-            return;
-        }
-        let looked = !self.grouping.looked().at(&spot);
-        let keep = self.grouping.mark(&spot, looked);
-        let marks = self.grouping.looked().clone();
-        if looked {
-            overview.page().set_marked(marks);
-        } else {
-            overview.page().set_looked(marks);
-        }
-        self.errands.extend(keep.map(Errand::Mark));
-        self.dirty = true;
-    }
-
-    /// A mark was kept, or couldn't be.
-    pub(super) fn marked(&mut self, kept: Result<Option<Looked>, String>) {
-        let kept = kept.unwrap_or_else(|why| {
-            self.failed(format!("the mark isn't kept: {why}"));
-            None
-        });
-        let next = self.grouping.marked(kept);
-        self.errands.extend(next.map(Errand::Mark));
-        self.dirty |= self.overview_shown();
-    }
-
-    /// The marks that may not be kept yet, for a viewer that ends.
-    pub(crate) fn unkept_marks(&mut self) -> Vec<Marking> {
-        self.grouping.take_marking()
+        let waits = self.is_reading() || self.awaits_walkthrough() || self.is_checking();
+        self.overview_shown() && waits
     }
 
     /// Takes what `diff` was asked for, read once what the user wrote of it
@@ -456,14 +470,26 @@ impl App {
         let summary = self.grouping.summary();
         Summed {
             text: summary.map(|summary| escape(summary.text.as_bytes())),
-            notes: (sheet.by.as_ref()).map_or_else(Vec::new, |by| summed_by(by, &sheet.notes)),
+            notes: (sheet.by.as_ref()).map_or_else(Vec::new, |by| {
+                let withdrawn = sheet.withdrawn_words().map(|words| {
+                    let titles = sheet.withdrawn.iter();
+                    let titles: Vec<String> = titles.map(|(a, b)| title(a, b)).collect();
+                    format!("{}: {}", escape(words.as_bytes()), titles.join("; "))
+                });
+                let apart = sheet.merged_words().into_iter().chain(withdrawn);
+                let apart = apart.map(|words| (words, Role::Dim));
+                summed_by(by, &sheet.notes)
+                    .into_iter()
+                    .chain(apart)
+                    .collect()
+            }),
         }
     }
 
     /// Puts the decisions of `sheet` in the order the page has them: while
     /// an agent reads, in the one they came in, so that nothing moves.
     fn in_order(&mut self, sheet: &mut Sheet) {
-        let running = self.summing_up();
+        let running = self.is_reading();
         let Some(overview) = &mut self.overview else {
             return;
         };
@@ -476,12 +502,35 @@ impl App {
                 overview.came.push(decision.id.clone());
             }
         }
+        // What was found is listed apart, in an order of its own.
         let came = &overview.came;
-        (sheet.decisions).sort_by_key(|of| came.iter().position(|id| *id == of.id));
+        let decisions = sheet.decisions.iter();
+        let decisions = decisions.take_while(|of| of.kind == Kind::Decision).count();
+        (sheet.decisions[..decisions]).sort_by_key(|of| came.iter().position(|id| *id == of.id));
+    }
+
+    /// Has the overview hold what reviewers found in what it shows.
+    fn sync_others(&mut self) {
+        let checked = self.checked().cloned();
+        let Some(overview) = &mut self.overview else {
+            return;
+        };
+        let comments = self.comments.as_ref();
+        let others = comments.map_or_else(Others::default, |comments| {
+            Others::of(comments, checked.as_ref())
+        });
+        let others = match &overview.piece {
+            Some(piece) => others.only(&piece.files),
+            None => others,
+        };
+        if *overview.others != others {
+            overview.others = Arc::new(others);
+        }
     }
 
     /// What there's to decide, and what the page says of it.
     pub(super) fn page_says(&mut self) -> (Sheet, Said) {
+        self.sync_others();
         let overview = self.overview.as_ref();
         let checks = self.all_checks();
         let uncommitted = self.uncommitted_shown().is_some();
@@ -490,57 +539,33 @@ impl App {
             checks: &checks,
             held: &self.reviewing.held_back(),
             comments: self.comments.as_ref(),
+            others: overview.map(|overview| &*overview.others),
             uncommitted,
         });
-        // What's being kept is decided already.
         let deciding = overview.map_or_else(Vec::new, |overview| overview.deciding.clone());
-        for (id, made) in &deciding {
-            let state = match made {
-                Made::Fix => Decided::Fixing(String::new(), None),
-                Made::Ask | Made::Suggest => Decided::Asked(String::new()),
-                // Neither decides it.
-                Made::Note | Made::Question => continue,
-            };
-            let mut open = sheet.decisions.iter_mut();
-            let is = |of: &&mut Decision| of.id == *id && of.state == Decided::Open;
-            if let Some(decision) = open.find(is) {
-                decision.state = state;
-                sheet.left -= 1;
-            }
-        }
-        if !deciding.is_empty() {
-            (sheet.decisions).sort_by_key(|decision| decision.state != Decided::Open);
-            if let Headline::Hold(_) = sheet.headline {
-                sheet.headline = match sheet.left {
-                    0 => Headline::YourCall("what you decided isn't kept yet".to_owned()),
-                    left => Headline::Hold(left),
-                };
-            }
-        }
+        decide_in(&mut sheet, &deciding);
         self.in_order(&mut sheet);
         let nothing_left = sheet.left == 0 && deciding.is_empty();
-        let done = nothing_left && is_read(&sheet) && !self.summing_up();
-        let headline = self.headline(&sheet);
+        let done = nothing_left && is_read(&sheet) && !self.is_reading();
+        let what = self.says_what(&sheet, uncommitted);
+        let progress = what.walk.as_ref().and_then(|walk| walk.progress);
+        let all_read = progress.is_some_and(Progress::is_all);
         // `enter` on the change itself does that.
-        let next = done || headline.key.is_some();
+        let next = done || what.headline.key.is_some();
+        let mut decisions = self.decisions_in_parts(&sheet);
+        let more = fold_found(&sheet.decisions, &mut decisions);
         let said = Said {
-            headline,
-            sentence: (sheet.sentence.as_ref()).map(|text| escape(text.as_bytes())),
-            name: if uncommitted {
-                "Uncommitted changes".to_owned()
-            } else {
-                escape(self.description.as_bytes())
-            },
+            more,
+            found: found_by(&sheet),
+            asked: self.asked_heading(),
+            check: self.check_row(),
             failed: self.run_failed(&sheet),
-            withdrawn: (sheet.withdrawn.iter())
-                .map(|(stake, says)| title(stake, says))
-                .collect(),
-            read: is_read(&sheet) && !self.summing_up(),
+            read: is_read(&sheet) && !self.is_reading(),
             reading: self.several_read(),
             // As they read, what's from before says nothing of it.
             unread: sheet
                 .read
-                .filter(|_| !self.summing_up() || self.several_read() && sheet.partial)
+                .filter(|_| !self.is_reading() || self.several_read() && sheet.partial)
                 .map(|_| Arc::clone(&sheet.unread)),
             raised_none: if self.raised_nothing(&sheet) {
                 raised_none(&sheet)
@@ -549,7 +574,7 @@ impl App {
             },
             checks: self.checks_ran(),
             works: self.how_to_know_it_works(),
-            decisions: sheet.decisions.iter().map(|of| self.decision(of)).collect(),
+            decisions,
             // Nothing is to be done of these.
             gone: (sheet.gone.iter())
                 .map(|of| said::Decision {
@@ -563,10 +588,21 @@ impl App {
                     let why = escape(why.as_bytes());
                     Some(format!("dffy can't say that it's ready: {why}."))
                 }
+                // Nothing more to do here is said too.
+                _ if all_read && !next && !self.is_reading() && !is_read(&sheet) => {
+                    Some("You read all of it. There's nothing more to do here.".to_owned())
+                }
                 _ => None,
             },
             next: if done || sheet.left > 0 {
-                self.next_says(&sheet).into_iter().collect()
+                self.next_says(&sheet)
+            } else if all_read && what.headline.key.is_some() {
+                // What its key does, after all of it was read.
+                vec![Step {
+                    key: ENTER.to_owned(),
+                    says: what.headline.says.replacen("has ", "have ", 1),
+                    down: false,
+                }]
             } else {
                 Vec::new()
             },
@@ -574,6 +610,10 @@ impl App {
             deeper: (self.keys.overview_chords(Act::Open))
                 .min_by_key(|chord| (chord.key == Key::Enter) == next)
                 .map(Chord::name),
+            into_part: (self.keys.overview_chords(Act::Open))
+                .find(|chord| chord.key != Key::Enter)
+                .map(Chord::name),
+            marks: self.page_key(Act::MarkViewed),
             whole: self.page_key(Act::ShowMap),
             moves: (self.page_key(Act::NextProof), self.page_key(Act::PrevProof)),
             scrolls: (self.page_key(Act::ScrollProofDown))
@@ -581,23 +621,101 @@ impl App {
                 .map(|(down, up)| format!("{down} and {up}")),
             // The page's own, which no key table rebinds.
             back: Some("esc".to_owned()),
+            ..what
         };
         (sheet, said)
     }
 
+    /// What's over what was asked for, and whose words say that it was:
+    /// `YOU ASKED FOR`, `claude, of your prompts`.
+    fn asked_heading(&self) -> (String, String) {
+        let Some(asked) = self.checked().and_then(|checked| checked.asked.as_ref()) else {
+            return Default::default();
+        };
+        let walk = self.grouping.walkthrough();
+        let (heading, from) = match asked.from {
+            From::Prompts => ("YOU ASKED FOR", "your prompts".to_owned()),
+            From::Walkthrough => {
+                let agent = walk.map_or("its author", |walk| walk.agent.as_str());
+                ("YOU ASKED FOR", format!("{agent}'s words"))
+            }
+            From::Description => ("IT SET OUT TO", "its description".to_owned()),
+            From::Commits => ("IT SET OUT TO", "its commits".to_owned()),
+            From::Reviewer => {
+                let says = format!("as {} says", asked.by);
+                return ("YOU ASKED FOR".to_owned(), escape(says.as_bytes()));
+            }
+        };
+        let note = format!("{}, of {from}", asked.by);
+        (heading.to_owned(), escape(note.as_bytes()))
+    }
+
+    /// Those of `sheet` as the page has them, each with the parts of the
+    /// walkthrough it's in.
+    pub(super) fn decisions_in_parts(&mut self, sheet: &Sheet) -> Vec<said::Decision> {
+        let parts = self.in_parts(sheet);
+        (sheet.decisions.iter().zip(parts))
+            .map(|(of, parts)| said::Decision {
+                parts,
+                ..self.decision(of)
+            })
+            .collect()
+    }
+
+    /// The headline, and what the change is: all [`Said`] has over the list.
+    fn says_what(&self, sheet: &Sheet, uncommitted: bool) -> Said {
+        let mut headline = self.headline(sheet);
+        // One of all of the change is of more than a piece.
+        let of_piece = self.grouping.shows_pages_of_piece();
+        let walk = (self.walk.clone()).filter(|_| of_piece || !self.shows_piece());
+        let asks = self.asks_for_walk();
+        // How far that is, is said where its pages will be.
+        if asks.going.is_some() && self.is_reading() {
+            headline.says = self.reading_step().unwrap_or_default();
+        }
+        let reads = asks.does.as_ref().map(|(key, _)| key);
+        if headline.word == NOT_READ && headline.key.is_some() {
+            if headline.key.as_ref() == reads {
+                // The row under it has the key.
+                headline.key = None;
+                headline.says = String::new();
+            } else {
+                let agent = escape(self.agent_name().as_bytes());
+                headline.says = format!("has {agent} list what there's to decide");
+            }
+        }
+        // Whoever wrote the walkthrough did read it.
+        if walk.is_some() && headline.word == NOT_READ {
+            NOT_REVIEWED.clone_into(&mut headline.word);
+        }
+        Said {
+            headline,
+            reading_files: match &walk {
+                Some(walk) if walk.left.is_none() => self.walk_reading(),
+                _ => String::new(),
+            },
+            walk,
+            asks,
+            by: (sheet.by.as_ref()).map_or_else(String::new, |by| {
+                format!("by {}", escape(by.agent.as_bytes()))
+            }),
+            sentence: (sheet.sentence.as_ref()).map(|text| escape(text.as_bytes())),
+            name: if uncommitted {
+                "Nobody has described these changes yet.".to_owned()
+            } else {
+                escape(self.description.as_bytes())
+            },
+            ..Said::default()
+        }
+    }
+
     /// The fixes on the overview's decisions that wait to be handed over,
-    /// for the status bar: `2 fixes · S sends`; `None` with none.
+    /// for the status bar of the diff, where the key that sends them does
+    /// something else: `2 fixes to send on the overview`; `None` with none.
     pub(super) fn fixes_waiting(&self) -> Option<String> {
         let sheet = self.overview.as_ref()?.sheet.as_ref()?;
-        let fixes = match sheet.to_send.len() {
-            0 => return None,
-            1 => "1 fix".to_owned(),
-            n => format!("{n} fixes"),
-        };
-        Some(match self.page_key(Act::SendFixes) {
-            Some(key) => format!("{fixes} · {key} sends"),
-            None => fixes,
-        })
+        let waiting = sheet.to_send.len();
+        (waiting > 0).then(|| format!("{} to send on the overview", fixes_words(waiting)))
     }
 
     /// The page's first key for `action`, by name.
@@ -624,11 +742,15 @@ impl App {
             reading: (made.iter())
                 .map(|made| self.grouping.reads(&made.subject))
                 .collect(),
+            checking: (made.iter())
+                .map(|made| self.checks_of(&made.subject))
+                .collect(),
             checks: self.all_checks(),
             held: self.reviewing.held_back(),
             comments: self.comments.as_ref().map(Comments::generation),
             uncommitted: self.uncommitted_shown().is_some(),
             out_of_date: self.out_of_date(),
+            viewed: self.marks.viewed,
         };
         if overview
             .pieces_said
@@ -653,11 +775,17 @@ impl App {
             checks: &of.checks,
             held: &of.held,
             comments: self.comments.as_ref(),
+            others: self.overview.as_ref().map(|overview| &*overview.others),
             uncommitted: of.uncommitted,
         };
+        let files = self.doc.document.files().iter();
+        let viewed: HashSet<&BStr> = (files.filter(|entry| entry.viewed()))
+            .map(|entry| entry.change().path.as_ref())
+            .collect();
         let mut sum = Sum::default();
         let (mut ready, mut changed) = (Vec::new(), Vec::new());
-        let pieces = made.iter().zip(&of.reading).map(|(made, &reading)| {
+        let run = of.reading.iter().zip(&of.checking);
+        let pieces = made.iter().zip(run).map(|(made, (&reading, checking))| {
             let sheet = made.sheet(&around, reading);
             let since = made.changed_since(&sheet);
             changed.push(since);
@@ -674,10 +802,10 @@ impl App {
                 _ if since => ("changed since read", Role::Warn, String::new()),
                 _ if made.summary.is_none() => ("not read yet", Role::Dim, String::new()),
                 Headline::Ready => ("READY", Role::Ok, String::new()),
-                Headline::Hold(left) => {
-                    sum.held += left;
+                Headline::Hold(_) => {
+                    sum.held.add(sheet.left_by_kind());
                     sum.holding += 1;
-                    ("HOLD", Role::Warn, plural(*left, "decision"))
+                    ("HOLD", Role::Warn, sheet.left_words())
                 }
                 Headline::Failing(why) => {
                     sum.failing += 1;
@@ -687,12 +815,16 @@ impl App {
                     ("YOUR CALL", Role::Hint, String::new())
                 }
             };
+            let (word, role, more) = match checking {
+                Some((who, time)) if !reading => (&**who, Role::Hint, time.clone()),
+                _ => (word, role, more),
+            };
             said::Listing {
                 name: escape(made.piece.name.as_bytes()),
                 lines: made.piece.code,
                 state: (word.to_owned(), role),
                 more,
-                under: piece_under(made),
+                under: piece_under(made, &viewed),
             }
         });
         let pieces: Vec<said::Listing> = pieces.collect();
@@ -716,13 +848,11 @@ impl App {
             Some(Step {
                 key: key.name(),
                 says: says.to_owned(),
+                down: false,
             })
         };
         let read = step(Act::ReadChange, "reads the next one not read");
-        let next = [
-            step(Act::Open, "opens its decisions"),
-            read.filter(|_| sum.unread),
-        ];
+        let next = [step(Act::Open, "opens it"), read.filter(|_| sum.unread)];
         let listed = Listed {
             headline,
             pieces,
@@ -752,20 +882,21 @@ impl App {
             says,
             notes: self.checks_note().into_iter().collect(),
             key: None,
+            all: None,
         };
         if let Some(says) = self.out_of_date() {
             headline("OUT OF DATE", Role::Warn, says)
         } else if sum.failing > 0 {
             let says = format!("{} of {n} pieces fail", sum.failing);
             headline("FAILING", Role::Error, says)
-        } else if sum.held > 0 {
+        } else if sum.holding > 0 {
             let in_pieces = plural(sum.holding, "piece");
-            let decisions = plural(sum.held, "decision");
-            let says = format!("{decisions} before this can go in, in {in_pieces}");
+            let things = sum.held.words();
+            let says = format!("{things} before this can go in, in {in_pieces}");
             headline("HOLD", Role::Warn, says)
         } else if sum.unread {
             let how = match sum.changed {
-                0 => "in order, the first first".to_owned(),
+                0 => "read them from the first on".to_owned(),
                 changed => format!("{changed} of {n} pieces changed since read"),
             };
             let says = format!(
@@ -786,17 +917,17 @@ impl App {
     /// doesn't show.
     fn run_failed(&self, sheet: &Sheet) -> Vec<(String, Role)> {
         let mut out = Vec::new();
-        if let State::Failed(why) = self.grouping.summary_state() {
+        if let State::Failed(why) = self.grouping.summary_state()
+            && !self.says_why_unexplained()
+        {
             out.push((escape(why.as_bytes()), Role::Warn));
             let again = self.read_key();
             out.extend(again.map(|key| (format!("{key} asks again"), Role::Dim)));
         }
         let outdated = self.asking.outdated();
         out.extend(outdated.map(|words| (escape(words.as_bytes()), Role::Warn)));
-        if !self.summing_up() {
-            let notes = (sheet.merged_words().into_iter())
-                .chain(sheet.withdrawn_words())
-                .chain(sheet.notes.iter().cloned());
+        if !self.is_reading() {
+            let notes = sheet.notes.iter();
             out.extend(notes.map(|note| (escape(note.as_bytes()), Role::Warn)));
         }
         out
@@ -810,16 +941,17 @@ impl App {
         };
         let (mut key, mut notes) = (None, self.headline_notes(sheet));
         let (word, loud, says) = match &sheet.headline {
-            _ if self.summing_up() => ("READING", Some(Role::Hint), self.reading_says(sheet)),
+            _ if self.is_reading() => ("READING", Some(Role::Hint), self.reading_says(sheet)),
             _ if let Some(says) = self.out_of_date() => ("OUT OF DATE", Some(Role::Warn), says),
-            _ if !is_read(sheet) => {
+            // What was found holds it, whether anyone read it or not.
+            _ if !is_read(sheet) && !matches!(sheet.headline, Headline::Hold(_)) => {
                 notes.clear();
                 // It's known only once what's kept was read.
                 let kept = self.overview.as_ref().is_some_and(|o| o.kept);
                 match self.invite().filter(|_| kept) {
                     Some((with, says)) => {
                         key = with;
-                        ("NOT READ YET", Some(Role::Warn), says)
+                        (NOT_READ, Some(Role::Warn), says)
                     }
                     None => ("", None, String::new()),
                 }
@@ -828,13 +960,12 @@ impl App {
                 let words = escape(words.as_bytes());
                 let left = match sheet.left {
                     0 => String::new(),
-                    left => format!(" · {} left", plural(left, "decision")),
+                    _ => format!(" · {} left", sheet.left_words()),
                 };
                 ("FAILING", Some(Role::Error), format!("{words}{left}"))
             }
-            Headline::Hold(left) => {
-                let decisions = plural(*left, "decision");
-                let says = format!("{decisions} before this can go in");
+            Headline::Hold(_) => {
+                let says = format!("{} before this can go in", sheet.left_words());
                 ("HOLD", Some(Role::Warn), says)
             }
             Headline::Ready => ("READY", Some(Role::Ok), none_left()),
@@ -842,32 +973,216 @@ impl App {
                 ("YOUR CALL", Some(Role::Hint), none_left())
             }
         };
-        let fixes = match sheet.to_send.len() {
-            0 => None,
-            1 => Some("1 fix".to_owned()),
-            n => Some(format!("{n} fixes")),
-        };
-        if let Some(fixes) = fixes {
+        if !sheet.to_send.is_empty() {
             let key = self.keys.overview_chords(Act::SendFixes).next();
             let sends = key.map_or(String::new(), |key| format!(" · {} sends now", key.name()));
+            let fixes = fixes_words(sheet.to_send.len());
             notes.insert(0, (format!("{fixes} to send{sends}"), Role::Hint));
         }
+        let holds = matches!(sheet.headline, Headline::Hold(_) | Headline::Failing(_));
+        let all = (holds && !self.is_reading())
+            .then(|| self.fixes_all(sheet))
+            .flatten();
         said::Headline {
             word: word.to_owned(),
             loud,
             key,
             says,
+            all: all.map(|(key, them)| Chip {
+                key,
+                does: format!("has {} fix {them}", self.whom()),
+                short: match untouched(sheet).count() {
+                    1 if sheet.open() == 1 => "fixes it".to_owned(),
+                    n if n == sheet.open() => "fixes all".to_owned(),
+                    n => format!("fixes {n} of them"),
+                },
+                works: true,
+            }),
             notes,
         }
+    }
+
+    /// The key that has all of those of `sheet` fixed that nothing was done
+    /// about, and what they are: `them all`. `None` with none, or where
+    /// nothing can be fixed.
+    fn fixes_all(&self, sheet: &Sheet) -> Option<(String, String)> {
+        let them = match untouched(sheet).count() {
+            0 => return None,
+            1 if sheet.open() == 1 => "it".to_owned(),
+            n if n == sheet.open() => "them all".to_owned(),
+            n => nothing_said_of(n),
+        };
+        self.cant_fix().is_none().then_some(())?;
+        Some((self.page_key(Act::FixWithAgent)?, them))
+    }
+
+    /// `f` with no decision selected: asks whether to have all of those left
+    /// fixed that nothing was done about, or says why not.
+    fn ask_to_fix_all(&mut self) {
+        let Some(sheet) = self.overview.as_ref().and_then(|o| o.sheet.as_ref()) else {
+            return;
+        };
+        let asked: Vec<(String, String)> = untouched(sheet)
+            .map(|of| (of.id.clone(), of.says.clone()))
+            .collect();
+        let (left, waiting) = (sheet.open(), sheet.to_send.len());
+        if left == 0 || asked.is_empty() {
+            let sends = (self.page_key(Act::SendFixes)).filter(|_| waiting > 0);
+            let sends = sends.map_or_else(String::new, |key| {
+                format!(" · {key} sends the {}", fixes_words(waiting))
+            });
+            return self.message(if left == 0 {
+                format!("nothing is left to decide{sends}")
+            } else {
+                format!(
+                    "you asked about or commented on all that's left: go to one to fix it{sends}"
+                )
+            });
+        }
+        if let Some(why) = self.cant_fix() {
+            let suggests = self.cant_suggest().is_none();
+            let key = (self.page_key(Act::SuggestFix)).filter(|_| suggests);
+            let key = key.map_or_else(String::new, |key| {
+                format!(" · {key} on one suggests a fix to its author")
+            });
+            return self.message(format!("{why}{key}"));
+        }
+        let what = match asked.len() {
+            1 if left == 1 => "the one left".to_owned(),
+            n if n == left => format!("all {n}"),
+            n => nothing_said_of(n),
+        };
+        let too = match waiting {
+            0 => String::new(),
+            1 => ", with the fix that waits".to_owned(),
+            n => format!(", with the {n} fixes that wait"),
+        };
+        let question = format!(
+            "have {} fix {what}{too}? enter sends · esc: no",
+            self.whom()
+        );
+        self.ask_user(question, Confirmed::FixAll(asked), NOTHING_SENT);
+    }
+
+    /// Has the decisions that `asked` was about fixed, each as it says, and
+    /// once all their threads are started hands them over at once. Where
+    /// what's left is other by now, it's asked about again.
+    pub(super) fn fix_all(&mut self, asked: &[(String, String)]) {
+        let sheet = self.overview.as_ref().and_then(|o| o.sheet.as_ref());
+        let Some(sheet) = sheet else {
+            return;
+        };
+        let now: Vec<Decision> = untouched(sheet).cloned().collect();
+        let waiting = sheet.to_send.clone();
+        let same = now.len() == asked.len()
+            && (now.iter().zip(asked)).all(|(now, (id, says))| (&now.id, &now.says) == (id, says));
+        if !same || self.cant_fix().is_some() {
+            return self.ask_to_fix_all();
+        }
+        let (mut first, mut ids) = (None, Vec::new());
+        for decision in &now {
+            match self.grouping.fix(decision, "", self.comments.as_ref()) {
+                Ok(keep) => first = first.or(keep),
+                // The others are fixed all the same.
+                Err(why) => {
+                    self.message(format!("{}: {why}", text(&decision.says)));
+                    continue;
+                }
+            }
+            if let Some(overview) = &mut self.overview {
+                overview.deciding.push((decision.id.clone(), Made::Fix));
+            }
+            ids.push(decision.id.clone());
+        }
+        if ids.is_empty() {
+            return;
+        }
+        self.fixing_all = Some(FixingAll {
+            ids,
+            waiting,
+            sent: false,
+        });
+        self.keep_decision(first);
+        self.sync_deciding();
+    }
+
+    /// Hands all of them over once the last of their threads is started, with
+    /// the fixes that waited before.
+    fn send_all(&mut self) {
+        let (Some(all), Some(comments)) = (&mut self.fixing_all, &self.comments) else {
+            return;
+        };
+        if std::mem::replace(&mut all.sent, true) {
+            return;
+        }
+        let mut roots = all.waiting.clone();
+        roots.extend(self.grouping.unsent_fixes(&all.ids, comments));
+        if !roots.is_empty() {
+            self.send_fixes(roots);
+        }
+    }
+
+    /// `u` with no decision selected, right after [`App::fix_all`]: takes
+    /// back those of them that weren't handed over yet. False when that's not
+    /// what was done last.
+    fn take_all_back(&mut self) -> bool {
+        let (Some(all), Some(comments)) = (self.fixing_all.take(), &self.comments) else {
+            return false;
+        };
+        if !all.sent {
+            self.message("their threads are being started");
+            self.fixing_all = Some(all);
+            return true;
+        }
+        let mut roots = self.grouping.unsent_fixes(&all.ids, comments);
+        roots.retain(|root| self.taking_back(root).is_ok());
+        if roots.is_empty() {
+            self.message("they were sent already");
+            return true;
+        }
+        self.call_back(&roots);
+        let note = format!("{} taken back", fixes_words(roots.len()));
+        let gone = roots.iter().flat_map(|root| self.without(root));
+        let gone = gone.collect();
+        self.write_comments(gone, &note).ok();
+        true
+    }
+
+    /// What takes the thread with first comment `root` back. Of a fix, what
+    /// else the user wrote there stays, as their note again; a finding's
+    /// first comment, which isn't theirs, always does.
+    fn without(&self, root: &str) -> Vec<Op> {
+        let comments = self.comments.as_ref();
+        let thread = comments.map_or_else(Vec::new, |comments| comments.thread(root));
+        let rm = |id: &str| Op::Rm(Target::Id(id.to_owned()));
+        let Some((first, replies)) = thread.split_first() else {
+            return vec![rm(root)];
+        };
+        let yours = (replies.iter().copied()).filter(|of| of.author.is_empty());
+        let fixes = first.purpose == Some(Purpose::Fix);
+        let (gone, notes): (Vec<&Comment>, Vec<_>) =
+            yours.partition(|of| !fixes || of.purpose == Some(Purpose::Fix));
+        if notes.is_empty() && first.finding.is_none() {
+            return vec![rm(root)];
+        }
+        let open = Op::Set {
+            target: Target::Id(root.to_owned()),
+            change: Box::new(Change {
+                purpose: Some((!notes.is_empty()).then_some(Purpose::Note)),
+                ..Change::default()
+            }),
+        };
+        gone.iter().map(|of| rm(&of.id)).chain([open]).collect()
     }
 
     /// How far the agent that reads the change is: for how long it has
     /// been, and what it found.
     fn reading_says(&self, sheet: &Sheet) -> String {
         let agent = escape(self.agent_name().as_bytes());
+        // Until it said some, they're of the read before.
         let does = match sheet.decisions.len() {
-            0 => format!("{agent} is reading the change"),
-            n => format!("{} so far", plural(n, "decision")),
+            n if n > 0 && sheet.partial => format!("{} so far", plural(n, "decision")),
+            _ => format!("{agent} is reading the change"),
         };
         let mut out = vec![does];
         out.extend((self.read_for).map(|clock| text_of(clock.started.elapsed())));
@@ -914,12 +1229,13 @@ impl App {
 
     /// Whether several agents read the change now.
     fn several_read(&self) -> bool {
-        self.summing_up() && self.overview_reads().is_some_and(|reads| reads.readers > 1)
+        self.is_reading() && self.overview_reads().is_some_and(|reads| reads.readers > 1)
     }
 
     /// The agent that reads a change, by name if dffy knows it.
-    fn agent_name(&self) -> &str {
-        self.asking.default_agent().unwrap_or("an agent")
+    pub(super) fn agent_name(&self) -> &str {
+        let reads = self.grouping.reader();
+        (reads.or_else(|| self.asking.default_agent())).unwrap_or("an agent")
     }
 
     /// What's said beside the headline: whose words it all is, what the CI
@@ -928,12 +1244,17 @@ impl App {
         let mut out = Vec::new();
         let overview = self.overview.as_ref();
         if let State::Asking(words) = self.grouping.summary_state() {
+            if self.reading_to_explain().is_some() {
+                return out;
+            }
             return self.reading_notes(&words);
         }
         if let Some(by) = sheet.by.as_ref().filter(|_| sheet.partial) {
             let agent = escape(by.agent.as_bytes());
             out.push((format!("{agent} didn't finish"), Role::Warn));
-            if let Some((Some(key), says)) = self.invite() {
+            // Where the parts would be says the key then.
+            let invite = self.invite().filter(|_| !self.lacks_parts());
+            if let Some((Some(key), says)) = invite {
                 out.push((format!("{key} {says}"), Role::Hint));
             }
         }
@@ -961,7 +1282,11 @@ impl App {
 
     /// Whether an agent read the change, to the end, and raised nothing.
     fn raised_nothing(&self, sheet: &Sheet) -> bool {
-        sheet.said && !self.summing_up() && sheet.decisions.is_empty() && sheet.gone.is_empty()
+        sheet.said
+            && !self.is_reading()
+            && sheet.decisions.is_empty()
+            && sheet.gone.is_empty()
+            && sheet.lost == 0
     }
 
     /// What the review's CI says, when its host says anything.
@@ -999,7 +1324,25 @@ impl App {
         host.is_none().then(|| "no CI ran on this".to_owned())
     }
 
-    fn read_key(&self) -> Option<String> {
+    /// Whether an agent can read the change shown, as far as dffy knows.
+    pub(super) fn can_read(&self) -> bool {
+        self.agent_found && matches!(self.invite(), Some((Some(_), _)))
+    }
+
+    /// Whether the run that goes reads what's shown.
+    pub(super) fn reads_shown(&self) -> bool {
+        self.grouping.is_reading()
+    }
+
+    /// How many files were read so far, when that's known of readers that
+    /// go on.
+    pub(super) fn read_so_far(&self) -> Option<String> {
+        let sheet = self.overview.as_ref()?.sheet.as_ref()?;
+        let several = self.several_read() && sheet.partial;
+        Some(sheet.read.filter(|_| several)?.so_far())
+    }
+
+    pub(super) fn read_key(&self) -> Option<String> {
         let key = self.keys.overview_chords(Act::ReadChange).next();
         key.map(Chord::name)
     }
@@ -1025,10 +1368,14 @@ impl App {
 
     /// What the user wrote on `decision`, each under whose words to whom it
     /// is: `your question to the author`.
-    fn yours_said(&self, decision: &Decision) -> Vec<(String, String)> {
+    fn yours_said(&self, decision: &Decision) -> Vec<(String, Vec<Paragraph>)> {
         let agent = (self.asking.default_agent()).map(|agent| escape(agent.as_bytes()));
         let all = decision.yours.iter().chain(&decision.to_agent);
-        all.filter(|yours| !yours.text.trim().is_empty())
+        let said = |words: &String| vec![Paragraph::plain(text(words))];
+        let earlier = decision.yours.iter().flat_map(|yours| &yours.earlier);
+        let earlier = earlier.map(|words| ("your comment".to_owned(), said(words)));
+        let all = all
+            .filter(|yours| !yours.text.trim().is_empty())
             .map(|yours| {
                 let label = match (yours.kind, &decision.state) {
                     (Written::Comment, _) => "your comment".to_owned(),
@@ -1046,9 +1393,31 @@ impl App {
                         None => "your question to your agent".to_owned(),
                     },
                 };
-                (label, text(&yours.text))
-            })
-            .collect()
+                (label, said(&yours.text))
+            });
+        let answer = decision.to_agent.as_ref().and_then(|of| self.answer_to(of));
+        earlier.chain(all).chain(answer).collect()
+    }
+
+    /// What the user's agent last said to `asked`, a question of theirs, under
+    /// its name: a long one cut, with the key that opens its thread.
+    fn answer_to(&self, asked: &Yours) -> Option<(String, Vec<Paragraph>)> {
+        let thread = self.comments.as_ref()?.thread(&asked.root);
+        let from = thread
+            .iter()
+            .position(|of| Some(&of.id) == asked.id.as_ref())?;
+        let answer = thread[from + 1..]
+            .iter()
+            .rfind(|of| !of.author.is_empty())?;
+        let label = escape(crate::review::who(&answer.author).as_bytes());
+        let says = answer.text.trim();
+        let Some((end, _)) = says.char_indices().nth(ANSWER) else {
+            return Some((label, Paragraph::markdown(says)));
+        };
+        let cut = says[..end].rsplit_once(char::is_whitespace);
+        let mut says = Paragraph::markdown(cut.map_or("", |(cut, _)| cut));
+        says.push(Paragraph::plain("… (enter opens its thread)"));
+        Some((label, says))
     }
 
     /// `decision` as the page has it.
@@ -1058,24 +1427,8 @@ impl App {
         let suggested = yours.is_some_and(|yours| yours.kind == Written::Suggest);
         let posted = yours.is_some_and(|yours| yours.posted);
         let waits = yours.is_some_and(|yours| !yours.waiting.is_empty());
-        let made = match &decision.state {
-            Decided::Open => None,
-            Decided::Accepted => Some(("✓", Role::Ok, "accepted".to_owned())),
-            Decided::Fixing(_, None) if waits => {
-                Some(("●", Role::Hint, "sent · a follow-up to send".to_owned()))
-            }
-            Decided::Fixing(_, None) => Some(("●", Role::Hint, "to be fixed".to_owned())),
-            Decided::Fixing(_, Some(Sent { to, at })) => {
-                let to = escape(to.as_bytes());
-                // The hour and minute of RFC 3339's time.
-                let at = at.get(11..16).unwrap_or_default();
-                Some(("●", Role::Hint, format!("sent to {to} · {at}")))
-            }
-            Decided::Asked(_) if suggested => {
-                Some(("●", Role::Hint, "suggested a fix to the author".to_owned()))
-            }
-            Decided::Asked(_) => Some(("●", Role::Hint, "asked the author".to_owned())),
-        };
+        let came = decision.came();
+        let made = made_of(decision);
         let after = match &decision.state {
             Decided::Fixing(_, None) => {
                 let key = self.keys.overview_chords(Act::SendFixes).next();
@@ -1087,41 +1440,65 @@ impl App {
             Decided::Asked(_) => vec!["draft, not posted yet".to_owned()],
             _ => Vec::new(),
         };
-        let note = (decision.proof.first()).and_then(|proof| proof.note.as_deref());
         let who = escape(decision.agent.as_bytes());
         let before = decision.before.as_deref().map(text);
+        // A fix of what was found changes its code, as it was to.
+        let changed = decision.changed && !matches!(decision.state, Decided::Fixing(..));
         let doubts = [
-            (decision.changed).then(|| format!("Its code changed since {who} read it.")),
+            changed.then(|| format!("Its code changed since {who} read it.")),
             (decision.unsaid).then(|| format!("{who} read it again, and didn't raise this.")),
             before.map(|was| format!("You decided it when it said something else: {was}")),
         ];
         let doubts: Vec<String> = doubts.into_iter().flatten().collect();
         let asks = self.ask_key().filter(|_| decision.state == Decided::Open);
-        let mut reads = match &decision.reads {
+        let found = decision.kind.found();
+        let reads = match &decision.reads {
+            _ if let Some(found) = found => known_by(found, &who),
             Agreement::Unknown => Vec::new(),
-            Agreement::Both => vec![("raised by both reads".to_owned(), Role::Dim)],
-            Agreement::One => vec![("raised by one read".to_owned(), Role::Warn)],
+            Agreement::Both => vec![("found in both readings".to_owned(), Role::Dim)],
+            Agreement::One => vec![("found in one of two readings".to_owned(), Role::Warn)],
             Agreement::Disagree(other) => vec![
-                ("the reads disagree".to_owned(), Role::Warn),
+                ("the two readings disagree".to_owned(), Role::Warn),
                 (format!("one says: {}", text(&decision.says)), Role::Plain),
                 (format!("the other: {}", text(other)), Role::Plain),
             ],
         };
-        if decision.undo == Some(false) {
-            match reads.first_mut() {
-                Some((first, _)) => first.push_str(" · can't be undone"),
-                None => reads.push(("can't be undone".to_owned(), Role::Warn)),
-            }
-        }
         said::Decision {
+            group: match &decision.kind {
+                Kind::Decision => said::Group::Decides,
+                Kind::Asked(_) => said::Group::Asked,
+                Kind::Found(_) => said::Group::Found,
+            },
+            folded: false,
+            leads: match &decision.kind {
+                Kind::Asked(Answer::Extra) => "",
+                Kind::Asked(_) => "What's missing: ",
+                _ if decision.undo == Some(false) => "If it goes in as is, with no way back: ",
+                Kind::Decision | Kind::Found(_) => "If it goes in as is: ",
+            },
             id: decision.id.clone(),
             stake,
             says: text(&decision.says),
             yours: self.yours_said(decision),
-            note: note.map(text),
-            wrong: decision.wrong.as_deref().map(text),
+            lasts: decision.undo == Some(false),
+            wrong: (decision.wrong.as_deref().map(text)).or_else(|| {
+                let lasts = decision.undo == Some(false);
+                lasts.then(|| format!("{who} doesn't say what happens."))
+            }),
             doubt: (!doubts.is_empty()).then(|| doubts.join(" ")),
             reads,
+            short: match &decision.state {
+                Decided::Fixing(_, None) if waits => "follow-up to send".to_owned(),
+                Decided::Fixing(..) if let Some(came) = came => came.words().to_owned(),
+                Decided::Fixing(_, Some(Sent { at, .. })) => {
+                    format!("sent {}", at.get(11..16).unwrap_or_default())
+                }
+                Decided::Asked(_) if suggested => "fix suggested".to_owned(),
+                Decided::Accepted | Decided::Done => String::new(),
+                Decided::Open if yours.is_some() => "commented".to_owned(),
+                Decided::Open if let Some(found) = found => known_in_short(found),
+                _ => made.as_ref().map_or_else(String::new, |of| of.2.clone()),
+            },
             asks: asks.map(|key| format!("{key} asks: {}", text(&decision.asks()))),
             keys: self.decision_keys(decision),
             made,
@@ -1131,12 +1508,43 @@ impl App {
                     path: proof.path.clone(),
                     side: proof.side,
                     lines: Some(proof.lines.clone()),
+                    note: proof.note.as_deref().map(text),
+                    was: Some(proof.code.clone()),
                 })
                 .collect(),
             merged: (decision.merged.iter())
                 .map(|(stake, says)| title(stake, says))
                 .collect(),
+            parts: Vec::new(),
         }
+    }
+
+    /// Which parts of the walkthrough each of `sheet`'s decisions is in: those
+    /// whose changes its code is in. Found again only once that or the parts
+    /// are elsewhere.
+    pub(super) fn in_parts(&mut self, sheet: &Sheet) -> Vec<Vec<LensOf>> {
+        let of: Vec<Vec<Lines>> = (sheet.decisions.iter())
+            .map(|of| {
+                let proof = of.proof.iter();
+                proof
+                    .map(|at| (at.path.clone(), at.side, at.lines.clone()))
+                    .collect()
+            })
+            .collect();
+        let found = self.tree.pages_found();
+        let known = (self.overview.as_ref()).and_then(|overview| overview.in_parts.as_ref());
+        if let Some(known) = known.filter(|known| known.found == found && known.of == of) {
+            return known.parts.clone();
+        }
+        let parts: Vec<Vec<LensOf>> = of.iter().map(|of| self.tree.pages_with(of)).collect();
+        if let Some(overview) = &mut self.overview {
+            overview.in_parts = Some(InParts {
+                found,
+                of,
+                parts: parts.clone(),
+            });
+        }
+        parts
     }
 
     /// The keys for `decision`, what it needs most first, and what each
@@ -1166,6 +1574,7 @@ impl App {
             _ => &[
                 Act::EditDraft,
                 Act::FixWithAgent,
+                Act::AcceptDecision,
                 Act::CommentDecision,
                 Act::UndoDecision,
             ],
@@ -1219,6 +1628,7 @@ impl App {
             None => what.to_owned(),
         };
         match &decision.state {
+            Decided::Done => Err("it's done: there's nothing to settle".to_owned()),
             // What it was made is being kept, and its thread has no id yet.
             Decided::Fixing(root, _) | Decided::Asked(root) if root.is_empty() => {
                 Err("its thread is being started".to_owned())
@@ -1231,7 +1641,14 @@ impl App {
                     None => Ok(Does::Fix),
                 },
                 Act::CommentDecision if self.cant_ask().is_none() => Ok(Does::Ask),
-                Act::CommentDecision => self.cant_note().map_or(Ok(Does::Comment), Err),
+                Act::CommentDecision => {
+                    let does = if wrote(Written::Comment) {
+                        Does::AddComment
+                    } else {
+                        Does::Comment
+                    };
+                    self.cant_note().map_or(Ok(does), Err)
+                }
                 Act::EditDraft if wrote(Written::Comment) => Ok(Does::EditComment),
                 Act::AskAboutDecision => self.cant_question().map_or(Ok(Does::Question), Err),
                 Act::SuggestFix => self.cant_suggest().map_or(Ok(Does::Suggest), Err),
@@ -1270,6 +1687,10 @@ impl App {
             Decided::Fixing(_, Some(sent)) => match action {
                 Act::FixWithAgent if self.comments.is_some() => Ok(Does::FollowUp),
                 Act::EditDraft => Err(String::new()),
+                // The agent that had it changed nothing.
+                Act::AcceptDecision if decision.came() == Some(Outcome::Unclear) => {
+                    Ok(Does::Accept)
+                }
                 _ => Err(format!(
                     "it was sent to {} already",
                     escape(sent.to.as_bytes())
@@ -1305,7 +1726,7 @@ impl App {
             .map_or(String::new(), |yours| yours.text.clone());
         let root = match &decision.state {
             Decided::Fixing(root, _) | Decided::Asked(root) => Some(root.clone()),
-            Decided::Open | Decided::Accepted => None,
+            Decided::Open | Decided::Accepted | Decided::Done => None,
         };
         let root = (yours.as_ref().map(|yours| yours.root.clone())).or(root);
         let edit = || {
@@ -1337,25 +1758,16 @@ impl App {
                     };
                     self.take_back(root, what);
                 }
-                Decided::Open => {}
+                Decided::Open | Decided::Done => {}
             },
             Does::RemoveComment => {
-                if let Some(root) = root {
-                    let op = Op::Rm(Target::Id(root));
-                    self.write_comments(vec![op], "your comment removed").ok();
+                if let Some(yours) = yours {
+                    self.remove_comment(yours);
                 }
             }
             Does::RemoveFollowUp => {
                 let waiting = yours.map_or_else(Vec::new, |yours| yours.waiting);
-                if let Some(last) = waiting.last() {
-                    let op = Op::Rm(Target::Id(last.clone()));
-                    let removed = self.write_comments(vec![op], "your follow-up removed");
-                    // None waits any more: it's as it was handed over.
-                    if removed.is_ok() && waiting.len() == 1 {
-                        let keep = self.grouping.follow_up(decision, None);
-                        self.keep_decision(keep);
-                    }
-                }
+                self.remove_follow_up(decision, &waiting);
             }
             Does::MakeFix => self.make_fix(decision),
             Does::EditFix => {
@@ -1393,7 +1805,36 @@ impl App {
             Does::Suggest => self.write_new(Made::Suggest, ""),
             Does::Ask => self.write_new(Made::Ask, &decision.asks()),
             Does::Comment => self.write_new(Made::Note, ""),
+            Does::AddComment => {
+                let does = "enter adds it to your comment · esc cancels";
+                let edits = root.map(Edits::Reply);
+                self.write_decision(Made::Note, ("", edits), does.to_owned());
+            }
             Does::Question => self.write_new(Made::Question, ""),
+        }
+    }
+
+    /// Removes the last of the user's comments on a decision, and with the
+    /// only one its thread.
+    fn remove_comment(&mut self, yours: Yours) {
+        let (ops, note) = match yours.id.filter(|_| !yours.earlier.is_empty()) {
+            Some(last) => (vec![Op::Rm(Target::Id(last))], "your last comment removed"),
+            None => (self.without(&yours.root), "your comment removed"),
+        };
+        self.write_comments(ops, note).ok();
+    }
+
+    /// Removes the last of the follow-ups `waiting` in the fix of `decision`.
+    fn remove_follow_up(&mut self, decision: &Decision, waiting: &[String]) {
+        let Some(last) = waiting.last() else {
+            return;
+        };
+        let op = Op::Rm(Target::Id(last.clone()));
+        let removed = self.write_comments(vec![op], "your follow-up removed");
+        // None waits any more: it's as it was handed over.
+        if removed.is_ok() && waiting.len() == 1 {
+            let keep = self.grouping.follow_up(decision, None);
+            self.keep_decision(keep);
         }
     }
 
@@ -1443,7 +1884,7 @@ impl App {
     }
 
     /// Why nothing can be handed to an agent to fix, if it can't.
-    fn cant_fix(&self) -> Option<String> {
+    pub(super) fn cant_fix(&self) -> Option<String> {
         if self.comments.is_none() {
             return Some("there's no comments file to say what to fix in".to_owned());
         }
@@ -1637,6 +2078,7 @@ impl App {
         let step = |key: &str, says: String| Step {
             key: key.to_owned(),
             says,
+            down: false,
         };
         let left = self.pieces_left().filter(|&left| left > 0);
         if let Some(left) = left.filter(|_| sheet.next != Next::Decide) {
@@ -1650,7 +2092,14 @@ impl App {
                     1 => "the one thing to decide".to_owned(),
                     n => format!("the {n} things to decide, one key on each"),
                 };
-                return (down.map(|key| step(&key, things))).into_iter().collect();
+                let down = down.map(|key| Step {
+                    down: true,
+                    ..step(&key, things)
+                });
+                let all = self.fixes_all(sheet);
+                let all =
+                    all.map(|(key, them)| step(&key, format!("have {} fix {them}", self.whom())));
+                return down.into_iter().chain(all).collect();
             }
             Next::SendFixes(roots) if roots.len() == 1 => {
                 format!("send the fix to {}", self.whom())
@@ -1774,6 +2223,29 @@ impl App {
         }
     }
 
+    /// On to the `next` place of what's selected, or part, or back.
+    fn step(&mut self, next: bool) {
+        let Some(overview) = self.overview.as_mut() else {
+            return;
+        };
+        let page = overview.page();
+        let by = if next { 1 } else { -1 };
+        let went = if !page.decides() {
+            return;
+        } else if page.decision().is_some() {
+            page.step_proof(by)
+        } else if page.on_places() {
+            page.step_place(by)
+        } else {
+            if page.on_part() && !page.step_part(by) {
+                let end = if next { "last" } else { "first" };
+                self.message(format!("that's the {end} part"));
+            }
+            return;
+        };
+        self.say_stepped(went, next);
+    }
+
     /// A key that's the page's own.
     pub(super) fn decide(&mut self, action: Act) {
         self.dirty = true;
@@ -1787,11 +2259,7 @@ impl App {
             Act::ShowDetails => return page.turn(!page.decides()),
             Act::ScrollProofDown => return page.scroll_proof(SCROLL),
             Act::ScrollProofUp => return page.scroll_proof(-SCROLL),
-            Act::NextProof | Act::PrevProof => {
-                let next = action == Act::NextProof;
-                let went = (page.decides()).then(|| page.step_proof(if next { 1 } else { -1 }));
-                return self.say_stepped(went.flatten(), next);
-            }
+            Act::NextProof | Act::PrevProof => return self.step(action == Act::NextProof),
             _ => {}
         }
         if listing && page.decides() {
@@ -1806,6 +2274,12 @@ impl App {
             self.message("that changed just now: look at it again");
             return;
         }
+        if page.decides() && page.on_check() && action == Act::AcceptDecision {
+            if !self.turn_down_check() {
+                self.message("that's for something to decide: select one first");
+            }
+            return;
+        }
         let id = page.decision().filter(|_| page.decides());
         let id = id.map(|decision| decision.id.clone());
         let sheet = overview.sheet.as_ref();
@@ -1814,8 +2288,20 @@ impl App {
             decisions.find(|of| of.id == id).cloned()
         });
         let Some(decision) = decision else {
-            let back = self.key_for(false, Act::ScrollDown);
-            let details = !self.overview.as_mut().is_some_and(|o| o.page().decides());
+            let page = self.overview.as_mut().map(|overview| overview.page());
+            let (details, next) = page.map_or((true, false), |page| {
+                (!page.decides(), page.below_decides())
+            });
+            let down = self.key_for(false, Act::ScrollDown).filter(|_| next);
+            let sheet = self.overview.as_ref().and_then(|o| o.sheet.as_ref());
+            if !details && sheet.is_some_and(|sheet| is_read(sheet) || !sheet.decisions.is_empty())
+            {
+                match action {
+                    Act::FixWithAgent => return self.ask_to_fix_all(),
+                    Act::UndoDecision if self.take_all_back() => return,
+                    _ => {}
+                }
+            }
             let tab = (self.keys.overview_chords(Act::ShowDetails).next()).map(Chord::name);
             let sheet = self.overview.as_ref().and_then(|o| o.sheet.as_ref());
             let none = match sheet {
@@ -1823,7 +2309,7 @@ impl App {
                 Some(sheet) if is_read(sheet) => Some("nothing is left to decide"),
                 _ => Some("there's nothing to decide before an agent reads it"),
             };
-            return match (details, tab, back) {
+            return match (details, tab, down) {
                 (true, Some(key), _) => {
                     self.message(format!("{key} goes back to what there's to decide"));
                 }
@@ -1831,9 +2317,13 @@ impl App {
                 (false, _, Some(key)) => {
                     self.message(format!("{key} goes to the first thing to decide"));
                 }
-                _ => {}
+                (false, _, None) => {
+                    self.message("that's for something to decide: select one first");
+                }
+                (true, None, _) => {}
             };
         };
+        self.fixing_all.take_if(|all| all.sent);
         match self.does(&decision, action) {
             Ok(does) => self.act_on(&decision, does),
             Err(why) if !why.is_empty() => self.message(why),
@@ -1955,8 +2445,8 @@ impl App {
     }
 
     /// `enter` in the box: the user's words become a thread on the
-    /// decision's code. Empty, the box stays open but for a fix of one the
-    /// agent says what to do of.
+    /// decision's code. An empty one keeps nothing, but for a fix: what the
+    /// decision says is what to do.
     fn decision_written(&mut self) {
         let made = (self.overview.as_mut()).and_then(|o| {
             let writing = o.page().writing()?;
@@ -2005,10 +2495,7 @@ impl App {
             self.sync_deciding();
             return;
         }
-        // Empty, the box is nothing, but for a fix of one the agent says
-        // what to do of: its words alone.
-        let empty = text.text().trim().is_empty();
-        if empty && !(made == Made::Fix && decision.needs == Needs::Fix) {
+        if text.text().trim().is_empty() && made != Made::Fix {
             self.message("nothing written; nothing kept");
             return;
         }
@@ -2076,8 +2563,7 @@ impl App {
     fn take_back(&mut self, root: &str, note: &str) {
         match self.taking_back(root) {
             Ok(()) => {
-                let op = Op::Rm(Target::Id(root.to_owned()));
-                self.write_comments(vec![op], note).ok();
+                self.write_comments(self.without(root), note).ok();
             }
             Err(why) => self.message(why),
         }
@@ -2093,7 +2579,8 @@ impl App {
         let started = match &thread[1..] {
             [] => true,
             [reply] => first.purpose == Some(Purpose::Fix) && reply.author.is_empty(),
-            _ => false,
+            // Its thread was there before the user wrote in it.
+            replies => first.finding.is_some() && replies.iter().all(|of| of.author.is_empty()),
         };
         let unposted = thread.iter().all(|of| of.reference.is_none());
         if started && unposted {
@@ -2159,8 +2646,8 @@ impl App {
                 (op, "your edit is saved".to_owned())
             }
             Edits::Reply(root) => {
-                // A fix's thread is the user's agent's, never posted.
-                let local = made == Made::Fix;
+                // Neither's thread is ever posted.
+                let local = matches!(made, Made::Fix | Made::Note);
                 let reply = Comment {
                     text: words,
                     local_only: local,
@@ -2172,6 +2659,7 @@ impl App {
                 };
                 let sends = self.page_key(Act::SendFixes);
                 let note = match (local, sends) {
+                    _ if made == Made::Note => "comment kept".to_owned(),
                     (true, Some(key)) if follows_up => {
                         format!("follow-up added · {key} sends it to {}", self.whom())
                     }
@@ -2209,9 +2697,25 @@ impl App {
         self.dirty = true;
     }
 
+    /// Has `keep` kept, with the change that each thing waiting to be was
+    /// decided of: another, or another piece, may show by its turn.
     fn keep_decision(&mut self, keep: Option<Deciding>) {
-        if let Some(keep) = keep {
-            let diff = Box::new(self.diff_shown());
+        let waiting = self.grouping.deciding();
+        if self.decided_of.len() < waiting {
+            let diff = Arc::new(self.diff_shown());
+            self.decided_of.resize(waiting, diff);
+        }
+        self.keep_next(keep);
+    }
+
+    fn keep_next(&mut self, keep: Option<Deciding>) {
+        if let Some((keep, was)) = keep.zip(self.decided_of.front()) {
+            let shown = self.grouping.shows(keep.subject()) && self.knows_kept();
+            let diff = if shown {
+                Arc::new(self.diff_shown())
+            } else {
+                Arc::clone(was)
+            };
             self.errands.push(Errand::Decide(keep, diff));
         }
         self.dirty = true;
@@ -2220,6 +2724,7 @@ impl App {
     /// What the user did about a decision was kept, or couldn't be.
     pub(super) fn decided(&mut self, done: Result<decisions::Done, String>) {
         let then = self.grouping.decided(done, self.comments.as_mut());
+        self.decided_of.pop_front();
         // Kept in order, the one that's done first.
         if let Some(overview) = &mut self.overview
             && then.next.is_none()
@@ -2227,13 +2732,16 @@ impl App {
             overview.deciding.clear();
         }
         self.review_effects(then.effects);
+        if then.next.is_none() {
+            self.send_all();
+        }
         if let Some((root, replaces)) = then.suggest {
             self.write_suggestion(&root, replaces);
         }
         if let Some((root, copy)) = then.ask {
             self.ask_about_decision(&root, copy);
         }
-        self.keep_decision(then.next);
+        self.keep_next(then.next);
     }
 
     /// Has the default agent answer the user's question in the thread with
@@ -2296,6 +2804,171 @@ const SCROLL: isize = 3;
 fn is_read(sheet: &Sheet) -> bool {
     // Checks that fail are the headline either way.
     sheet.headline != Headline::NotRead && sheet.by.is_some()
+}
+
+/// Has `sheet` say what the decisions being kept are to be: `deciding`,
+/// each by its id and what it's made, is decided already.
+fn decide_in(sheet: &mut Sheet, deciding: &[(String, Made)]) {
+    for (id, made) in deciding {
+        let state = match made {
+            Made::Fix => Decided::Fixing(String::new(), None),
+            Made::Ask | Made::Suggest => Decided::Asked(String::new()),
+            // Neither decides it.
+            Made::Note | Made::Question => continue,
+        };
+        let mut open = sheet.decisions.iter_mut();
+        let is = |of: &&mut Decision| of.id == *id && of.state == Decided::Open;
+        if let Some(decision) = open.find(is) {
+            sheet.left -= usize::from(decision.is_left());
+            decision.state = state;
+        }
+    }
+    if deciding.is_empty() {
+        return;
+    }
+    sheet.sort();
+    if let Headline::Hold(_) = sheet.headline {
+        sheet.headline = match sheet.left {
+            0 => Headline::YourCall("what you decided isn't kept yet".to_owned()),
+            left => Headline::Hold(left),
+        };
+    }
+}
+
+/// The same in a word or two, or how many found it.
+fn known_in_short(found: &FoundBy) -> String {
+    let says = match found.finding.known {
+        _ if !found.finding.also.is_empty() => {
+            return format!("found by {}", found.finding.also.len() + 1);
+        }
+        Known::Ran => "ran it",
+        Known::Traced => "traced it",
+        Known::Suspects => "suspected",
+    };
+    says.to_owned()
+}
+
+/// What was decided of `decision`: its sign, in its color, and in words.
+fn made_of(decision: &Decision) -> Option<(&'static str, Role, String)> {
+    let yours = decision.yours.as_ref();
+    let waits = yours.is_some_and(|yours| !yours.waiting.is_empty());
+    let (sign, role, says) = match &decision.state {
+        Decided::Open => return None,
+        Decided::Accepted => ("✓", Role::Ok, "accepted"),
+        Decided::Done => ("✓", Role::Ok, "done"),
+        Decided::Fixing(..) if let Some(came) = decision.came() => {
+            let (sign, role) = match came {
+                Outcome::Tested | Outcome::Fixed => ("✓", Role::Ok),
+                Outcome::NotSo => ("✓", Role::Hint),
+                Outcome::Unclear => ("?", Role::Warn),
+            };
+            (sign, role, came.words())
+        }
+        Decided::Fixing(_, None) if waits => (WAITS, Role::Hint, "sent · a follow-up to send"),
+        Decided::Fixing(_, None) => (WAITS, Role::Hint, "to be fixed"),
+        Decided::Fixing(_, Some(Sent { to, at })) => {
+            let to = escape(to.as_bytes());
+            // The hour and minute of RFC 3339's time.
+            let at = at.get(11..16).unwrap_or_default();
+            return Some(("●", Role::Hint, format!("sent to {to} · {at}")));
+        }
+        Decided::Asked(_) => {
+            let posted = yours.is_some_and(|yours| yours.posted);
+            let says = if yours.is_some_and(|yours| yours.kind == Written::Suggest) {
+                "suggested a fix to the author"
+            } else {
+                "asked the author"
+            };
+            (if posted { "●" } else { WAITS }, Role::Hint, says)
+        }
+    };
+    Some((sign, role, says.to_owned()))
+}
+
+/// How whoever `found` it, `who`, knows that it's so, how bad it is, and
+/// when they found it.
+fn known_by(found: &FoundBy, who: &str) -> Vec<(String, Role)> {
+    let finding = &found.finding;
+    let (known, role) = match finding.known {
+        Known::Ran => ("ran the code and saw it", Role::Dim),
+        Known::Traced => ("followed the code to it", Role::Dim),
+        Known::Suspects => ("suspected it, and didn't check", Role::Warn),
+    };
+    let when = escape(text::age(&found.at, text::now()).as_bytes());
+    let harm = match finding.harm {
+        Harm::Loses => Some(("It loses work, or crashes.".to_owned(), Role::Warn)),
+        Harm::Wrong => None,
+        Harm::Minor => Some(("It's minor.".to_owned(), Role::Dim)),
+    };
+    let known = (format!("{who} {known} · {when}"), role);
+    std::iter::once(known).chain(harm).collect()
+}
+
+/// Who found what `sheet` has of that, and when the last of it was: `by
+/// claude and codex, 5m ago`.
+fn found_by(sheet: &Sheet) -> String {
+    let found = || sheet.decisions.iter().filter_map(|of| of.kind.found());
+    let mut names: Vec<&str> = Vec::new();
+    for name in found().flat_map(|found| &found.by) {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    let Some(last) = found().map(|found| found.at.as_str()).max() else {
+        return String::new();
+    };
+    let when = text::age(last, text::now());
+    escape(format!("by {}, {when}", decisions::listed(&names)).as_bytes())
+}
+
+/// The most of what was found that's listed; the rest is in a fold.
+const MOST_FOUND: usize = 10;
+
+/// Folds what's to make simpler of `said`, and of the rest that was found
+/// what's past the first [`MOST_FOUND`], the open ones first. Gives what the
+/// fold says: `3 to make simpler · 2 more`.
+fn fold_found(decisions: &[Decision], said: &mut [said::Decision]) -> String {
+    let check = |at: &usize| decisions[*at].kind.found().map(|of| &of.finding.check);
+    let simpler = |at: &usize| check(at) == Some(&Checked::Simpler);
+    let found = || (0..decisions.len()).filter(|at| check(at).is_some());
+    let mut rest: Vec<usize> = found().filter(|at| !simpler(at)).collect();
+    rest.sort_by_key(|&at| said[at].made.is_some());
+    let rest = rest.get(MOST_FOUND..).unwrap_or_default().to_vec();
+    let simple: Vec<usize> = found().filter(simpler).collect();
+    for &at in rest.iter().chain(&simple) {
+        said[at].folded = true;
+    }
+    let mut out = Vec::new();
+    if !simple.is_empty() {
+        out.push(format!("{} to make simpler", simple.len()));
+    }
+    if !rest.is_empty() {
+        out.push(format!("{} more", rest.len()));
+    }
+    out.join(" · ")
+}
+
+/// Those of `sheet` that are left and that the user did nothing about: a
+/// comment of theirs, or a question, is something.
+fn untouched(sheet: &Sheet) -> impl Iterator<Item = &Decision> {
+    (sheet.decisions.iter())
+        .filter(|of| of.state == Decided::Open && of.yours.is_none() && of.to_agent.is_none())
+}
+
+/// Those [`untouched`], where others are left too.
+fn nothing_said_of(n: usize) -> String {
+    match n {
+        1 => "the one you said nothing of".to_owned(),
+        n => format!("the {n} you said nothing of"),
+    }
+}
+
+/// `1 fix`, `3 fixes`.
+fn fixes_words(n: usize) -> String {
+    match n {
+        1 => "1 fix".to_owned(),
+        n => format!("{n} fixes"),
+    }
 }
 
 /// `text` escaped, its runs of spaces and line breaks each one space.
@@ -2381,9 +3054,9 @@ fn summed_by(by: &By, hidden: &[String]) -> Vec<(String, Role)> {
     out.into_iter().map(|words| (words, Role::Dim)).collect()
 }
 
-/// What's said under a piece in the list: `2 new powers · 41 untested ·
-/// a read: about 1m`.
-fn piece_under(made: &pieces::Made) -> String {
+/// What's said under a piece in the list: `you read 3 of 12 files · 2 new
+/// powers · 41 untested · a read: about 1m`.
+fn piece_under(made: &pieces::Made, viewed: &HashSet<&BStr>) -> String {
     let some = |n: usize, one: &str, many: &str| {
         let what = if n == 1 { one } else { many };
         format!("{} {what}", thousands(n))
@@ -2397,6 +3070,12 @@ fn piece_under(made: &pieces::Made) -> String {
             Strong::Dropped => some(n, "table dropped", "tables dropped"),
         })
         .collect();
+    let files = made.piece.files.iter();
+    let read = files.filter(|path| viewed.contains(path.as_bstr())).count();
+    if read > 0 {
+        let files = plural(made.piece.files.len(), "file");
+        out.insert(0, format!("you read {} of {files}", thousands(read)));
+    }
     out.extend(
         made.takes
             .as_ref()
@@ -2409,8 +3088,15 @@ fn piece_under(made: &pieces::Made) -> String {
 pub(super) fn about(takes: &Takes) -> String {
     match (takes.time.as_secs() + 30) / 60 {
         0 => "under 1m".to_owned(),
-        m if m < 60 => format!("about {m}m"),
-        m => format!("about {}h {}m", m / 60, m % 60),
+        m => format!("about {}", in_minutes(m)),
+    }
+}
+
+/// `7m`, or `1h 5m`.
+pub(super) fn in_minutes(minutes: u64) -> String {
+    match minutes {
+        m if m < 60 => format!("{m}m"),
+        m => format!("{}h {}m", m / 60, m % 60),
     }
 }
 
@@ -2461,7 +3147,7 @@ pub(super) fn dollars(cost: &Cost) -> String {
 }
 
 /// `took` in a word: `4s`, `2m 5s`.
-fn text_of(took: Duration) -> String {
+pub(super) fn text_of(took: Duration) -> String {
     match took.as_secs() {
         s if s < 60 => format!("{s}s"),
         s => format!("{}m {}s", s / 60, s % 60),

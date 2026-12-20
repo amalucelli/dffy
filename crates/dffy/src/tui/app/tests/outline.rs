@@ -24,7 +24,9 @@ fn app_of_files(files: &[FileDiff], (width, height): (usize, usize)) -> App {
         app.event(Event::Enumerated(fd.change.clone()));
     }
     app.event(Event::EnumerationDone(None));
-    let done = diffed(&app, 0, files[0].clone());
+    let mut listed = app.doc.document.files().iter();
+    let first = listed.position(|entry| entry.change().path == files[0].change.path);
+    let done = diffed(&app, first.expect("listed"), files[0].clone());
     app.event(Event::Diffed(done));
     app.draw();
     app
@@ -858,21 +860,22 @@ fn a_row_whose_name_is_everywhere_says_so() {
 /// version.
 #[test]
 fn an_answer_of_uses_is_for_the_outline_asked_about() {
-    let file = |new: &str| [edit("src/a.rs", "", new)];
+    let file = |new: &str| edit("src/b.rs", "", new);
     let (one, three) = (
         file("fn a() {}\n"),
         file("fn a() {}\nfn b() {}\nfn c() {}\n"),
     );
-    let mut app = app_of_files(&one, (120, 20));
+    // Not the first, which is diffed.
+    let mut app = app_of_files(&[diff("src/a.rs"), one.clone()], (120, 20));
     app.outline_at_once();
     let outline = |app: &App, fd: &FileDiff| {
         Event::Diffed(Done::Outline {
-            file: 0,
-            version: app.version(0),
+            file: 1,
+            version: app.version(1),
             result: read(fd),
         })
     };
-    let first = outline(&app, &one[0]);
+    let first = outline(&app, &one);
     app.event(first);
     app.draw();
     let asked = (app.jobs().into_iter()).find_map(|job| match job {
@@ -880,9 +883,9 @@ fn an_answer_of_uses_is_for_the_outline_asked_about() {
         _ => None,
     });
     let asked = asked.expect("asked of the first");
-    let second = outline(&app, &three[0]);
+    let second = outline(&app, &three);
     app.event(second);
-    typed(&mut app, "gjl");
+    typed(&mut app, "gjjl");
     app.event(Event::Diffed(Done::Uses {
         id: asked.id,
         answers: asked.links.answer(&asked.asks),
@@ -1136,21 +1139,23 @@ fn the_mouse_works_on_the_outlines_rows() {
     assert_eq!(rows[0], "Uses K");
     assert!(rows.contains(&"Mark viewed v".to_owned()), "{rows:?}");
     choose(&mut app, "Mark viewed");
-    assert!(app.doc.document.files()[0].viewed());
+    assert!(!app.doc.document.files()[0].viewed(), "only that change");
+    right_click(&mut app, "M late");
+    assert!(menu_rows(&app).contains(&"Mark unviewed v".to_owned()));
 }
 
 /// The row of the rest opens them in place and closes them again.
 #[test]
 fn the_more_row_opens_the_rest() {
-    let mut app = outline_app(120, 20);
-    app.outline_at_once();
-    let files = app.doc.document.files();
-    let version = files[0].version();
     let fd = edit(
         "src/lib.rs",
         "fn a() {}\nfn b() {}\n",
         "fn a(x: u8) {}\nfn b() { 1 }\n",
     );
+    let files = [fd.clone(), diff("src/more.rs"), diff("tests/api.rs")];
+    let mut app = app_of_files(&files, (120, 20));
+    app.outline_at_once();
+    let version = app.version(0);
     app.event(Event::Diffed(Done::Outline {
         file: 0,
         version,

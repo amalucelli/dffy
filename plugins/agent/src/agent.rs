@@ -619,6 +619,13 @@ fn is_busy(why: &str) -> bool {
     says.iter().any(|says| why.contains(says)) || words.any(|word| matches!(word, "429" | "529"))
 }
 
+/// Whether `why`, what an agent's CLI failed with, is that its service
+/// doesn't take its login: HTTP's 401, by its number or its name.
+fn is_unauthorized(why: &str) -> bool {
+    let mut words = why.split(|c: char| !c.is_alphanumeric());
+    words.any(|word| word == "401" || word.eq_ignore_ascii_case("unauthorized"))
+}
+
 fn kill_group(group: Pid) {
     // Gone already when it exited.
     rustix::process::kill_process_group(group, Signal::KILL).ok();
@@ -887,7 +894,12 @@ impl Agent {
                 said["read"] = json!(self.recipe.map(|_| stream.reads.files(cwd, beside)));
                 Ok(said)
             }
-            Err(_) if stderr.logged_out || self.logged_in(AUTH_TIMEOUT) == Ok(Some(false)) => {
+            // A login that expired is still one to its CLI's status.
+            Err(why)
+                if stderr.logged_out
+                    || self.recipe.is_some() && is_unauthorized(&why)
+                    || self.logged_in(AUTH_TIMEOUT) == Ok(Some(false)) =>
+            {
                 Err(Failure::new(LOGGED_OUT, self.log_in()))
             }
             Err(why) => Err(Failure::new(FAILED, format!("{} failed: {why}", self.name))),

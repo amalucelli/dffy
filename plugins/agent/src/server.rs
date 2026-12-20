@@ -25,7 +25,7 @@ const INVALID_PARAMS: i64 = -32602;
 const CANCELLED: i64 = -32800;
 /// The agent ran and failed; the message says why.
 pub(crate) const FAILED: i64 = 1;
-/// The agent failed and its CLI says it isn't logged in.
+/// The agent failed as it isn't logged in, or not any more.
 pub(crate) const LOGGED_OUT: i64 = 2;
 /// The agent isn't on PATH.
 pub(crate) const UNAVAILABLE: i64 = 3;

@@ -55,7 +55,7 @@ A comment a client adds is written through the viewer, to the comments file it s
 
 `comments/applySuggestion` applies the suggestion of comment `id`, or of the last comment in its thread with one, wherever `s` would. It never takes back an applied suggestion, and refuses while the viewer is asking an agent.
 
-`comments/listen` waits for any view of the working tree, including ones that register later, to hand threads over ([viewer.md](viewer.md#sending-to-a-running-session)). The first view to answer wins. A connection waits with one request at a time, and asks again after each answer.
+`comments/listen` waits for any view of the working tree, including ones that register later, to hand threads over ([viewer.md](viewer.md#sending-to-a-running-session)), or with `"takes":["walkthrough"]`, to ask for [a walkthrough](walkthrough.md#from-the-session-that-made-the-change) too. The first view to answer wins. A connection waits with one request at a time, and asks again after each answer.
 
 ## Protocol
 
@@ -84,8 +84,9 @@ Lines are 1-based. Times are seconds since 1970. A request on a view names it wi
 | `view/focusThread` | `view`, `id` | `{"view","thread","path","focused"}`. `thread` is the first comment. `focused` is false until its place has loaded. |
 | `comments/add` | `view`, `path`, `line`, `side`? (`new`), `text` | `{"view","id","path","line","side","listed"?}`. |
 | `comments/applySuggestion` | `view`, `id` | `{"view","thread","comment","path","start","end","lines"}`, once written. `start` and `end` are the replaced lines, `lines` how many replaced them. |
-| `comments/listen` | `worktree`, `key`?, `pid`? | `{"view","prompt"}`, once a viewer of `worktree` (its canonical root) hands threads over. |
+| `comments/listen` | `worktree`, `key`?, `pid`?, `takes`? | `{"view","prompt"}`, once a viewer of `worktree` (its canonical root) hands threads over or asks for what's in `takes`. |
 | `comments/listening` | `key`, `edited` | `{"listeners"}`, how many listen with that key. `edited` is true for an edit, false for a prompt. |
+| `walkthrough/asked` | `key`, `worktree` | `{"edited"}`, whether the session asked for a walkthrough with this key edited files there. A key is good once. False for one that isn't known. |
 | `listeners/list` | | `{"listeners":[{"client","pid","worktree"}]}`. |
 | `listeners/stop` | | `{"listeners":[…]}`, those stopped. Each one's `comments/listen` is answered `stopped`. |
 | `subscribe` | `view`, `events` | `{"view","events"}`. Events go to this connection until it closes. |
@@ -126,7 +127,7 @@ A viewer sends `views/register` with `pid`, `worktree`, `repository` and `diff`,
 
 | Message | When |
 |---|---|
-| `comments/listen` | For each listener in its working tree, with `listener`, `started`, `edited` and `prompted`. The viewer answers `{"prompt":"…"}` on a hand-over. |
+| `comments/listen` | For each listener in its working tree, with `takes`, `listener`, `started`, `edited` and `prompted`. The viewer answers `{"prompt":"…"}` on a hand-over, and `{"prompt":"…","asked":"<key>"}` to ask for a walkthrough. dffyd keeps the key for `walkthrough/asked`. |
 | `listener/changed` | `{"id","started","edited","prompted"}`, when a held listener's session edited or was prompted. |
 | `$/cancelRequest` | `{"id":…}`, for a request to drop. |
 | `subscriptions` | `{"events":[…]}`, when the subscribed events change. |

@@ -27,7 +27,9 @@ The code comes through `git fetch`. Your working tree stays as it is.
 
 ## See where it stands
 
-<kbd>:</kbd> opens the overview: what dffy is sure of in the change, and the state of the pull request's checks. `READY` needs them to pass.
+<kbd>:</kbd> opens the overview: what its author says the change is, what dffy is sure of in it, and the state of the pull request's checks. `READY` needs them to pass.
+
+To have it explained, press <kbd>R</kbd> there. Your agent reads the change, writes what it is and the parts to read it by, and lists what to decide. On each decision, <kbd>a</kbd> accepts it and <kbd>c</kbd> drafts your question to the author. dffy asks before it sends any code.
 
 <Terminal scene="pr" title="dffy pr 42" steps="under" />
 

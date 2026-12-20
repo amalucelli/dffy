@@ -532,6 +532,21 @@ pub enum Row {
         /// The lines hidden.
         n: u32,
     },
+    /// Both sides: a fold (see [`crate::document::Place`]), which stands for
+    /// changed lines of either that don't show, and the context among them.
+    Fold {
+        /// The first body line hidden.
+        from: usize,
+        /// The body lines hidden, from `from` on; 0 for one opened in place,
+        /// whose lines show below.
+        len: u32,
+        /// The changed lines it stands for, those in the later hunks it goes
+        /// on into included.
+        n: u32,
+        /// Why: 0 for lines in no place, and else which of the kinds the host
+        /// set aside, from 1 (see [`crate::document::Shows::aside`]).
+        kind: u8,
+    },
 }
 
 /// Appends the rows of a hunk body of `len` lines in `arrangement` to
@@ -545,8 +560,31 @@ pub fn rows(
     rows: &mut Vec<Row>,
 ) {
     match arrangement {
-        Arrangement::Split => split_rows(len, line, rows),
+        Arrangement::Split => split_rows(len, line, |_, _| false, rows),
         Arrangement::Unified => rows.extend((0..len).map(Row::Line)),
+    }
+}
+
+/// [`rows`] without the lines `hides` says are hidden. It's asked of every
+/// body line once, as rows reach it, and may add a row to come before the
+/// line's. Split view pairs a block's lines as it does with all of them
+/// shown, so a line beside a hidden one has an empty half.
+pub(crate) fn folded_rows(
+    arrangement: Arrangement,
+    len: usize,
+    line: impl Fn(usize) -> (Kind, bool),
+    mut hides: impl FnMut(usize, &mut Vec<Row>) -> bool,
+    rows: &mut Vec<Row>,
+) {
+    match arrangement {
+        Arrangement::Split => split_rows(len, line, hides, rows),
+        Arrangement::Unified => {
+            for i in 0..len {
+                if !hides(i, rows) {
+                    rows.push(Row::Line(i));
+                }
+            }
+        }
     }
 }
 
@@ -633,19 +671,29 @@ pub fn side_rows(
     }
 }
 
-/// Pairs the lines of a hunk into split rows.
-fn split_rows(len: usize, line: impl Fn(usize) -> (Kind, bool), rows: &mut Vec<Row>) {
+/// Pairs the lines of a hunk into split rows, but for those `hides` says
+/// are hidden (see [`folded_rows`]).
+fn split_rows(
+    len: usize,
+    line: impl Fn(usize) -> (Kind, bool),
+    mut hides: impl FnMut(usize, &mut Vec<Row>) -> bool,
+    rows: &mut Vec<Row>,
+) {
     let kind = |i| line(i).0;
     let mut i = 0;
     let mut added = Vec::new();
     while i < len {
         match kind(i) {
             Kind::Context => {
-                rows.push(Row::Pair(Some(i), Some(i)));
+                if !hides(i, rows) {
+                    rows.push(Row::Pair(Some(i), Some(i)));
+                }
                 i += 1;
             }
             Kind::NoNewline => {
-                rows.push(Row::Marker);
+                if !hides(i, rows) {
+                    rows.push(Row::Marker);
+                }
                 i += 1;
             }
             Kind::Removed | Kind::Added => {
@@ -656,22 +704,26 @@ fn split_rows(len: usize, line: impl Fn(usize) -> (Kind, bool), rows: &mut Vec<R
                 }
                 let removed = start..i;
                 added.clear();
-                let mut marker = false;
+                let mut markers = [None; 2];
                 while i < len && matches!(kind(i), Kind::Added | Kind::NoNewline) && continues(i) {
                     if kind(i) == Kind::Added {
                         added.push(i);
                     } else {
-                        marker = true;
+                        markers[usize::from(!added.is_empty())] = Some(i);
                     }
                     i += 1;
                 }
                 for k in 0..removed.len().max(added.len()) {
-                    rows.push(Row::Pair(
-                        Some(removed.start + k).filter(|r| removed.contains(r)),
-                        added.get(k).copied(),
-                    ));
+                    let old = Some(removed.start + k)
+                        .filter(|r| removed.contains(r))
+                        .filter(|&r| !hides(r, rows));
+                    let new = added.get(k).copied().filter(|&a| !hides(a, rows));
+                    if old.is_some() || new.is_some() {
+                        rows.push(Row::Pair(old, new));
+                    }
                 }
-                if marker {
+                let [old, new] = markers.map(|m| m.is_some_and(|m| !hides(m, rows)));
+                if old || new {
                     rows.push(Row::Marker);
                 }
             }

@@ -27,6 +27,7 @@ mod breaks;
 mod means;
 mod parts;
 mod places;
+mod suggest;
 mod sure;
 mod touches;
 mod weigh;
@@ -38,6 +39,7 @@ pub use means::Means;
 pub use parts::Part;
 use parts::Parts;
 pub use places::{At, Because, Checked, Spot};
+pub use suggest::{Cause, Check, suggest};
 pub use sure::{Evidence, Fact, Kind, Seen, Sure};
 pub use touches::{Touch, Touched, is_lock, keeps_secrets};
 

@@ -7,6 +7,8 @@
 - [mcp.md](mcp.md): `dffy mcp`, the Model Context Protocol server for coding agents.
 - [control.md](control.md): Drive a running viewer with `dffy ctl` and the control API.
 - [viewer.md](viewer.md): The full-screen viewer: layout, panels, search, copying and comments.
+- [walkthrough.md](walkthrough.md): A change explained by your agent, part by part: `dffy walkthrough` and its JSON.
+- [findings.md](findings.md): What reviewers found in a change: `dffy findings` and its JSON.
 - [keys.md](keys.md): Every action with its default keys, and how to rebind them.
 - [config.md](config.md): The config file, every setting, and remembered settings.
 - [themes.md](themes.md): Built-in themes, and how to write your own.

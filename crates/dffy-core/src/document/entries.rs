@@ -14,14 +14,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gix::bstr::BString;
 
 use super::blocks::{Arrange, At, Attach, Block, BlockId, Blocks, Placed};
+use super::folds::{Folding, Opened, Span};
 use super::{
-    Anchor, Content, Context, Counts, File, Gap, Headings, Hit, Mark, Match, Matches, Pos, Reading,
-    Reveal, Segment, Shape, Shown, Side, file_status,
+    Anchor, Content, Context, Counts, File, Headings, Hit, Lines, Mark, Match, Matches, Partly,
+    Place, Pos, Reading, Reveal, Segment, Shape, Shown, Shows, Side, file_status,
 };
 use crate::annotation::{Placement, REVEAL_CONTEXT};
 use crate::conflict::{Choice, Choices};
 use crate::diff::Emphasis;
-use crate::git::{FileChange, FileDiff, Status, Update};
+use crate::git::{FileChange, FileDiff, Picked, Status, Update};
 use crate::highlight::HunkSyntax;
 use crate::patch::Commit;
 use crate::structural::{Structural, Unavailable};
@@ -46,7 +47,17 @@ enum Spot {
 struct Look {
     structural: bool,
     full: bool,
-    reading: Option<Side>,
+    how: How,
+}
+
+/// Whether files show whole, with both sides.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    Whole,
+    /// On a side alone, whatever lines are chosen.
+    Read(Side),
+    /// With the lines chosen in some.
+    Chosen,
 }
 
 /// The side the entry of `change` from `source` is read on while `reading`
@@ -65,27 +76,32 @@ fn read_side<P>(reading: Side, change: &FileChange, source: &Source<P>) -> Optio
 }
 
 impl Look {
-    /// How entry `file`, of `change` from `source`, with `reveal`, its
-    /// hunks among `opened` and `blocks`, shows: a file the diff doesn't
+    /// How entry `file`, of `change` from `source`, with `reveal`, what
+    /// `folding` has of it and `blocks`, shows: a file the diff doesn't
     /// list, or one read on a side alone, shows whole, and on the side it
     /// has when it lacks the one read.
-    // Built for every row drawn or moved over: while both sides show, it
+    // Built for every row drawn or moved over: while everything shows, it
     // looks nothing up.
     fn shape<'a, P, A>(
         self,
         (file, change, source): (usize, &FileChange, &Source<P>),
-        (reveal, opened): (&'a [Reveal], &'a [Opened]),
+        (reveal, folding): (&'a [Reveal], &'a Folding),
         blocks: Option<&'a Blocks>,
         arrange: &'a A,
     ) -> Shape<'a, A> {
-        // Hunks are opened in place only while a side is read alone.
-        let reading = self
-            .reading
-            .and_then(|side| Some((read_side(side, change, source)?, opened_in(opened, file))));
+        let partly = match self.how {
+            How::Whole => None,
+            // Hunks are opened in place only while a side is read alone.
+            How::Read(side) => read_side(side, change, source)
+                .map(|side| Partly::Read(side, folding.opened_in(file))),
+            How::Chosen => folding.chosen(file).map(Partly::Chosen),
+        };
         Shape {
             structural: self.structural,
-            full: self.full || self.reading.is_some() || matches!(source, Source::Unchanged),
-            reading,
+            full: self.full
+                || matches!(self.how, How::Read(_))
+                || matches!(source, Source::Unchanged),
+            partly,
             reveal,
             arrange,
             blocks,
@@ -219,27 +235,8 @@ pub struct Entry<P> {
 // have lives on the document instead.
 const _: () = assert!(size_of::<Entry<()>>() <= 304);
 
-/// A file's hunks opened in place (see [`Document::set_opened`]).
-struct Opened {
-    /// The entry.
-    file: usize,
-    /// In order.
-    hunks: Vec<usize>,
-    /// The gaps around the hunks they were opened among. Kept here, as the
-    /// diff may be evicted before the one a reload brings: the numbers in
-    /// `hunks` are that one's only when its gaps are the same.
-    gaps: Box<[Gap]>,
-}
-
-/// The hunks of entry `file` opened in place, among `opened`.
-fn opened_in(opened: &[Opened], file: usize) -> &[usize] {
-    (opened.iter())
-        .find(|o| o.file == file)
-        .map_or(&[], |o| &o.hunks)
-}
-
 /// A version no entry has had (see [`Entry::version`]).
-fn next_version() -> u64 {
+pub(super) fn next_version() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -594,13 +591,12 @@ pub struct Document<P> {
     rendered: bool,
     /// Files show their full text, all but piped ones.
     pub full: bool,
-    /// The side files are read on alone, if any (see
-    /// [`Document::set_reading`]).
-    reading: Option<Side>,
-    /// The hunks opened in place while a side is read alone, by entry (see
-    /// [`Document::set_opened`]). Apart from the entries, which every pass
-    /// over the list goes through: few have any.
-    opened: Vec<Opened>,
+    /// Whether files show whole: kept at what `folding` and the side read
+    /// alone make of it.
+    how: How,
+    /// The lines chosen and what's opened in place, by entry. Apart from the
+    /// entries, which every pass over the list goes through: few have any.
+    folding: Folding,
     /// The change the view last landed on, and the position it took.
     landed: Option<(Pos, Pos)>,
     /// A file not diffed yet was opened by change at this position (see
@@ -626,8 +622,8 @@ impl<P> Default for Document<P> {
             structural: false,
             rendered: false,
             full: false,
-            reading: None,
-            opened: Vec::new(),
+            how: How::Whole,
+            folding: Folding::default(),
             landed: None,
             pending_land: None,
             search: None,
@@ -729,10 +725,8 @@ impl<P> Document<P> {
         let old = self.files.remove(file);
         self.release(old);
         self.counts_version = next_version();
-        self.unopen(file);
-        for o in &mut self.opened {
-            o.file -= usize::from(o.file > file);
-        }
+        (self.folding).remap(|f| (f != file).then(|| f - usize::from(f > file)));
+        self.fold_anew();
         if self.search.as_ref().is_some_and(|found| found.file == file) {
             self.search = None;
         } else if let Some(found) = self.search.as_mut().filter(|found| found.file > file) {
@@ -847,10 +841,8 @@ impl<P> Document<P> {
         if let Some(found) = &mut self.search {
             found.file = found.file.saturating_add_signed(moved);
         }
-        // The page has none opened: it's no diff.
-        for o in &mut self.opened {
-            o.file = o.file.saturating_add_signed(moved);
-        }
+        (self.folding).remap(|f| f.checked_add_signed(moved));
+        self.fold_anew();
         self.forget_positions();
         moved
     }
@@ -872,7 +864,7 @@ impl<P> Document<P> {
         if (self.files[head..end]).is_sorted_by(|a, b| a.change.path <= b.change.path) {
             return false;
         }
-        self.keeping_opened(|doc| {
+        self.keeping_folds(|doc| {
             let files = &mut doc.files[head..end];
             let anchor = (doc.pos.file >= head)
                 .then(|| files.get(doc.pos.file - head))
@@ -889,24 +881,34 @@ impl<P> Document<P> {
         true
     }
 
-    /// Runs `reorder`, which moves entries, keeping the hunks opened in
-    /// place with their files, found again by path, which names one entry.
-    fn keeping_opened<R>(&mut self, reorder: impl FnOnce(&mut Self) -> R) -> R {
-        if self.opened.is_empty() {
+    /// Runs `reorder`, which moves entries, keeping the lines chosen and
+    /// what's opened in place with their files, found again by path, which
+    /// names one entry.
+    fn keeping_folds<R>(&mut self, reorder: impl FnOnce(&mut Self) -> R) -> R {
+        let named = self.folding.named();
+        if named.is_empty() {
             return reorder(self);
         }
-        let held: Vec<(BString, Opened)> = std::mem::take(&mut self.opened)
-            .into_iter()
-            .filter_map(|o| Some((self.files.get(o.file)?.change.path.clone(), o)))
+        let paths: HashMap<usize, BString> = (named.into_iter())
+            .filter_map(|file| Some((file, self.files.get(file)?.change.path.clone())))
             .collect();
         let result = reorder(self);
-        self.opened = (held.into_iter())
-            .filter_map(|(path, o)| {
-                let file = self.files.iter().position(|e| e.change.path == path)?;
-                Some(Opened { file, ..o })
-            })
-            .collect();
+        let mut at = HashMap::with_capacity(self.files.len());
+        for (file, entry) in self.files.iter().enumerate() {
+            at.entry(&entry.change.path).or_insert(file);
+        }
+        (self.folding).remap(|file| at.get(paths.get(&file)?).copied());
+        self.fold_anew();
         result
+    }
+
+    /// Puts [`Document::how`] in step with the lines chosen.
+    fn fold_anew(&mut self) {
+        self.how = match self.how {
+            How::Read(side) => How::Read(side),
+            How::Whole | How::Chosen if self.folding.chooses() => How::Chosen,
+            How::Whole | How::Chosen => How::Whole,
+        };
     }
 
     /// Drops the change landed on and [`Document::pending_land`], which
@@ -928,7 +930,7 @@ impl<P> Document<P> {
     /// the host opens it ([`Settle::Open`]). Positions held in files are
     /// dropped ([`Document::forget_positions`]).
     pub fn replace(&mut self, update: &Update) -> Option<usize> {
-        self.keeping_opened(|doc| doc.replace_list(update))
+        self.keeping_folds(|doc| doc.replace_list(update))
     }
 
     fn replace_list(&mut self, update: &Update) -> Option<usize> {
@@ -1084,10 +1086,12 @@ impl<P> Document<P> {
             entry.reveal.clear();
             entry.host_reveal.clear();
         }
-        self.opened.retain(|o| {
-            let same = || !rendered && result.as_ref().is_ok_and(|new| *o.gaps == *new.gaps());
+        let gaps = result.as_ref().ok().map(|new| new.gaps());
+        self.folding.opened.retain(|o| {
+            let same = || !rendered && gaps.is_some_and(|gaps| *o.gaps == *gaps);
             o.file != file || same()
         });
+        self.folding.loaded(file, gaps);
         entry.stale = false;
         entry.recount = false;
         self.counts_version = next_version();
@@ -1313,8 +1317,11 @@ impl<P> Document<P> {
 
     /// No hunk of `file` stays opened in place: the rendered view and the
     /// line diff number their hunks apart, and an entry gone has none.
+    /// The folds of the one to show are made again: what's revealed of it
+    /// changed.
     fn unopen(&mut self, file: usize) {
-        self.opened.retain(|o| o.file != file);
+        self.folding.opened.retain(|o| o.file != file);
+        self.folding.refold(file);
     }
 
     /// [`Entry::drop_render`] for `file`, which closes the rendered view's
@@ -1464,7 +1471,7 @@ impl<P> Document<P> {
             Source::Piped(_) => false,
             Source::Unchanged => true,
             Source::Repo | Source::Commit(_) | Source::Page { .. } => {
-                self.full || self.reading.is_some()
+                self.full || self.reading().is_some()
             }
         }
     }
@@ -1474,7 +1481,10 @@ impl<P> Document<P> {
     #[inline]
     #[must_use]
     pub fn reading(&self) -> Option<Side> {
-        self.reading
+        match self.how {
+            How::Read(side) => Some(side),
+            How::Whole | How::Chosen => None,
+        }
     }
 
     /// The side `file` is read on while a side is read alone: the other
@@ -1483,7 +1493,7 @@ impl<P> Document<P> {
     /// list, which shows its one side either way, and past the last entry.
     #[must_use]
     pub fn reading_of(&self, file: usize) -> Option<Side> {
-        self.read_on(file, self.reading)
+        self.read_on(file, self.reading())
     }
 
     /// The side `file` would be read on with `reading` read alone, as
@@ -1500,7 +1510,7 @@ impl<P> Document<P> {
         Look {
             structural: self.structural,
             full: self.full,
-            reading: self.reading,
+            how: self.how,
         }
     }
 
@@ -1520,7 +1530,7 @@ impl<P> Document<P> {
         };
         let shape = (self.look()).shape(
             (file, &entry.change, &entry.source),
-            (&entry.reveal, &self.opened),
+            (&entry.reveal, &self.folding),
             entry.blocks.as_deref(),
             &(),
         );
@@ -1544,11 +1554,12 @@ impl<P> Document<P> {
         };
         let shape = look.shape(
             (file, &entry.change, &entry.source),
-            (&entry.reveal, &self.opened),
+            (&entry.reveal, &self.folding),
             entry.blocks.as_deref(),
             arrange,
         );
         let before = loaded.bytes();
+        loaded.ensure_folds(&shape);
         let result = f(loaded, &shape);
         self.loaded_bytes += loaded.bytes() - before;
         Some(result)
@@ -1626,7 +1637,9 @@ impl<P> Document<P> {
         }
     }
 
-    /// Rows in part `part` of `file`, its blocks' included; at least 1.
+    /// Rows in part `part` of `file`, its blocks' included: at least 1, but
+    /// for a part all in a fold that starts above it, which has none (see
+    /// [`Place`]).
     #[inline]
     pub fn rows(&mut self, file: usize, part: usize, arrange: impl Arrange) -> usize {
         self.rows_in(file, part, &arrange)
@@ -1664,11 +1677,12 @@ impl<P> Document<P> {
         };
         let shape = look.shape(
             (pos.file, &entry.change, &entry.source),
-            (&entry.reveal, &self.opened),
+            (&entry.reveal, &self.folding),
             entry.blocks.as_deref(),
             &arrange,
         );
         let before = file.bytes();
+        file.ensure_folds(&shape);
         file.ensure_part(&shape, pos.part);
         self.loaded_bytes += file.bytes() - before;
         file.row(&shape, pos)
@@ -1745,9 +1759,33 @@ impl<P> Document<P> {
             };
         }
         pos.part = pos.part.min(self.parts(pos.file) - 1);
-        pos.row = pos.row.min(self.rows(pos.file, pos.part, arrange) - 1);
+        match self.rows_in(pos.file, pos.part, &arrange) {
+            0 => pos = self.last_of(pos, &arrange),
+            rows => pos.row = pos.row.min(rows - 1),
+        }
         self.pos = pos;
         true
+    }
+
+    /// The last row of the part with rows that `pos`'s is in.
+    fn last_of<A: Arrange>(&mut self, pos: Pos, arrange: &A) -> Pos {
+        let at = self.with_file(pos.file, arrange, |f, shape| f.part_shown(shape, pos.part));
+        let part = at.unwrap_or(pos.part);
+        Pos {
+            part,
+            row: self.rows_in(pos.file, part, arrange).saturating_sub(1),
+            ..pos
+        }
+    }
+
+    /// The last row of `file`, offset 0.
+    pub fn bottom(&mut self, file: usize, arrange: impl Arrange) -> Pos {
+        let last = Pos {
+            file,
+            part: self.parts(file) - 1,
+            ..Pos::default()
+        };
+        self.last_of(last, &arrange)
     }
 
     /// Puts the position at the top of the file shown.
@@ -1760,12 +1798,14 @@ impl<P> Document<P> {
     }
 
     /// Shows `file`; returns whether it moved there. The file shown until
-    /// now keeps its place for when it comes back, if it was opened.
+    /// now keeps its place for when it comes back, if it was opened; with
+    /// places, the one it had before them.
     fn show(&mut self, file: usize) -> bool {
         if file >= self.files.len() || file == self.pos.file {
             return false;
         }
-        if let Some(entry) = self.files.get_mut(self.pos.file)
+        if self.folding.places.is_none()
+            && let Some(entry) = self.files.get_mut(self.pos.file)
             && entry.placed
         {
             entry.saved = Some(self.pos);
@@ -1779,9 +1819,17 @@ impl<P> Document<P> {
 
     /// Shows `file` where it was left, or the first time it has a diff at
     /// its first change ([`Settle::Open`]); `None` when it's the file shown
-    /// or there's no such entry. The host normalizes the position, then
-    /// settles.
+    /// or there's no such entry. One with places (see
+    /// [`Document::set_places`]) shows at its next one instead. The host
+    /// normalizes the position, then settles.
     pub fn goto_file(&mut self, file: usize) -> Option<Settle> {
+        if file != self.pos.file
+            && let Some(places) = &mut self.folding.places
+            && let Some(i) = places.enter(file)
+        {
+            places.at = Some(i);
+            return Some(self.enter(file, false));
+        }
         if !self.show(file) {
             return None;
         }
@@ -1854,6 +1902,10 @@ impl<P> Document<P> {
     /// goes on to its files). `arrange` is the arrangement of
     /// [`Document::change_file`]. `None` at the last change of the last
     /// file.
+    ///
+    /// With lines chosen, only changes that show count, and the one fold of
+    /// a file that shows none of its own. Places have an order of their own,
+    /// which [`Document::next_unseen`] follows.
     pub fn next_change(&mut self, arrange: impl Arrange) -> Option<Settle> {
         let start = self.change_cursor();
         if start.file >= self.files.len() {
@@ -1865,41 +1917,39 @@ impl<P> Document<P> {
             return Some(Settle::Land(at));
         }
         let next = (start.file + 1..self.files.len()).find(|&f| !self.files[f].is_commit())?;
-        let pending = matches!(self.files[next].state, State::Pending);
-        if self.files[next].placed {
-            self.open_at_top(next);
-            return Some(if pending {
-                Settle::Wait {
-                    file: next,
-                    last: false,
-                }
+        Some(self.enter(next, false))
+    }
+
+    /// Shows `file`, another than the one shown, to land on its first (or
+    /// `last`) change.
+    fn enter(&mut self, file: usize, last: bool) -> Settle {
+        let pending = matches!(self.files[file].state, State::Pending);
+        if last || self.files[file].placed {
+            self.open_at_top(file);
+            return if pending {
+                Settle::Wait { file, last }
             } else {
-                Settle::Edge {
-                    file: next,
-                    last: false,
-                }
-            });
+                Settle::Edge { file, last }
+            };
         }
         if pending {
             // Opened as any file is the first time, once diffed.
-            self.show(next);
-            return Some(Settle::Wait {
-                file: next,
-                last: false,
-            });
+            self.show(file);
+            return Settle::Wait { file, last };
         }
-        self.files[next].placed = true;
-        self.show(next);
-        Some(Settle::Open {
-            file: next,
+        self.files[file].placed = true;
+        self.show(file);
+        Settle::Open {
+            file,
             landing: true,
-        })
+        }
     }
 
     /// The previous block of changed lines: in the file shown, or before
     /// its first the previous file's last, which this shows. Before the
     /// first file's first change, the position goes to its top and this
-    /// returns `None`. `arrange` is as for [`Document::next_change`].
+    /// returns `None`. `arrange` is as for [`Document::next_change`], and so
+    /// is what counts with lines chosen.
     pub fn prev_change(&mut self, arrange: impl Arrange) -> Option<Settle> {
         let start = self.change_cursor();
         if start.file >= self.files.len() {
@@ -1916,23 +1966,478 @@ impl<P> Document<P> {
             self.top();
             return None;
         };
-        self.open_at_top(prev);
-        Some(if matches!(self.files[prev].state, State::Pending) {
-            Settle::Wait {
-                file: prev,
-                last: true,
-            }
-        } else {
-            Settle::Edge {
-                file: prev,
-                last: true,
-            }
+        Some(self.enter(prev, true))
+    }
+
+    /// The first (or `last`) block of changes of `file`; with places in it,
+    /// of the one last gone to, or else of the next there.
+    pub fn edge(&mut self, file: usize, last: bool, arrange: impl Arrange) -> Option<Pos> {
+        let placed = self.folding.places.as_ref();
+        if let Some(i) = placed.and_then(|places| places.enter(file)) {
+            let pos = self.place_edge(i, last, &arrange);
+            self.went_to(i, pos);
+            return Some(pos);
+        }
+        self.with_file(file, &arrange, |f, shape| f.edge(shape, file, last))?
+    }
+
+    /// Shows the changes of `places` alone, in their order, or with none of
+    /// them the whole diff again. The other changed lines of every file fold
+    /// (see [`Place`]). A line can be in several places, and a file in places
+    /// apart. Lines of a place that are set aside fold still
+    /// ([`Document::set_aside`]).
+    ///
+    /// [`Document::next_unseen`] goes through the places then, and
+    /// [`Document::next_file`] through their files. Only what a file shows
+    /// is worked out, as it shows: files not diffed yet can have places.
+    ///
+    /// The position stays on its line, or goes to the fold its line is in.
+    /// Files shown meanwhile don't keep where they're left, so without the
+    /// places each is where it was, or at its top when it wasn't shown
+    /// before. The host then normalizes the position, and moves to a place
+    /// with [`Document::goto_place`].
+    ///
+    /// The host gives the places again once a file's lines have other
+    /// numbers, as after a reload that changed it. Files where the same lines
+    /// are chosen as before stay as they are, with the folds opened in them,
+    /// the search's matches and the place the view is in. A place past the
+    /// last entry is left out, and so is one whose file leaves the list.
+    pub fn set_places(&mut self, places: Vec<Place>, arrange: impl Arrange) {
+        let entries = self.files.len();
+        let places: Vec<Place> = (places.into_iter())
+            .filter(|place| place.file < entries)
+            .collect();
+        if places.is_empty() && self.folding.places.is_none() {
+            return;
+        }
+        if self.folding.places.is_none()
+            && let Some(entry) = self.files.get_mut(self.pos.file)
+            && entry.placed
+        {
+            entry.saved = Some(self.pos);
+        }
+        self.refold(self.pos.file, &arrange, |folding| {
+            folding.set_places(places);
+        });
+        let kept = |entry: &Entry<P>| !entry.host_reveal.is_empty();
+        let revealed: Vec<usize> = (0..entries).filter(|&f| kept(&self.files[f])).collect();
+        for file in revealed {
+            self.reveal_kept(file, &arrange);
+        }
+    }
+
+    /// The places shown, in order.
+    #[must_use]
+    pub fn places(&self) -> &[Place] {
+        (self.folding.places.as_ref()).map_or(&[], |p| &p.listed.places)
+    }
+
+    /// The place the view is in, as an index into [`Document::places`]: the
+    /// one last gone to while the view is on it, else the last above the row
+    /// at the top, and in a file without any, the one last gone to. `None`
+    /// before any. Looks at the file's places once scrolled away, and only
+    /// at the one gone to before that.
+    pub fn place(&mut self, arrange: impl Arrange) -> Option<usize> {
+        self.place_at(self.change_cursor(), &arrange)
+    }
+
+    fn place_at<A: Arrange>(&mut self, pos: Pos, arrange: &A) -> Option<usize> {
+        let places = self.folding.places.as_ref()?;
+        if places.went == Some(pos) {
+            return places.at;
+        }
+        let (at, listed) = (places.at, Arc::clone(&places.listed));
+        let found = self.with_file(pos.file, arrange, |f, shape| {
+            let (first, last) = f.spot_at(shape, pos);
+            let spans = (listed.of(pos.file).iter()).filter_map(|&i| {
+                let lines = listed.places[i].lines.as_ref();
+                Some((i, f.place_span(shape.structural, lines)?))
+            });
+            let above = spans.filter(|(_, (from, _))| *from <= last);
+            // One it's on, the one gone to before others; else the nearest.
+            above.max_by_key(|&(i, (from, to))| {
+                let on = first <= to;
+                (on, on && at == Some(i), from)
+            })
+        });
+        found.flatten().map(|(i, _)| i).or(at)
+    }
+
+    /// The first changed row of place `i`, or with `last` its last: past
+    /// blank lines and folded ones while there are others. The top of its
+    /// file when it has no changed line there, as a binary file's.
+    fn place_edge<A: Arrange>(&mut self, i: usize, last: bool, arrange: &A) -> Pos {
+        let places = self.folding.places.as_mut();
+        let afresh = places.is_some_and(|places| std::mem::take(&mut places.afresh));
+        if afresh && let Some(pos) = self.unseen_in_place(i, arrange, |_| true) {
+            return pos;
+        }
+        let found = [false, true].into_iter().find_map(|loosely| {
+            self.find_in_place(i, (!last, loosely), 0..usize::MAX, arrange, |_| true)
+        });
+        let file = self.places()[i].file;
+        found.unwrap_or_else(|| Pos {
+            file,
+            part: self.first_part(file),
+            ..Pos::default()
         })
     }
 
-    /// The first (or `last`) block of changes of `file`.
-    pub fn edge(&mut self, file: usize, last: bool, arrange: impl Arrange) -> Option<Pos> {
-        self.with_file(file, &arrange, |f, shape| f.edge(shape, file, last))?
+    /// [`File::place_row`] of place `i`.
+    fn find_in_place<A: Arrange>(
+        &mut self,
+        i: usize,
+        how: (bool, bool),
+        parts: Range<usize>,
+        arrange: &A,
+        is: impl Fn(Pos) -> bool,
+    ) -> Option<Pos> {
+        let listed = Arc::clone(&self.folding.places.as_ref()?.listed);
+        let Place { file, lines } = &listed.places[i];
+        self.with_file(*file, arrange, |f, shape| {
+            f.place_row(shape, (*file, lines.as_ref(), None), parts, how, is)
+        })?
+    }
+
+    /// The first changed row of place `i` for which `is` holds that has a line
+    /// that wasn't on screen.
+    fn unseen_in_place<A: Arrange>(
+        &mut self,
+        i: usize,
+        arrange: &A,
+        is: impl Fn(Pos) -> bool,
+    ) -> Option<Pos> {
+        let places = self.folding.places.as_ref()?;
+        let listed = Arc::clone(&places.listed);
+        let Place { file, lines } = &listed.places[i];
+        let seen = places.seen(*file).cloned();
+        let of = (*file, lines.as_ref(), seen.as_ref());
+        self.with_file(*file, arrange, |f, shape| {
+            f.place_row(shape, of, 0..usize::MAX, (true, false), is)
+        })?
+    }
+
+    /// Whether place `i` has changed rows, all of which were on screen; not
+    /// while its file has no diff.
+    fn is_seen<A: Arrange>(&mut self, i: usize, arrange: &A) -> bool {
+        let file = self.places()[i].file;
+        let places = self.folding.places.as_ref();
+        places.is_some_and(|places| places.seen(file).is_some())
+            && (self.find_in_place(i, (true, false), 0..usize::MAX, arrange, |_| true)).is_some()
+            && (self.unseen_in_place(i, arrange, |_| true)).is_none()
+    }
+
+    /// Notes that the rows from `first` to `last` of the file shown were on
+    /// screen: [`Document::next_unseen`] passes over the lines of places on
+    /// them from then on, until [`Document::forget_seen`]. A rendered view's
+    /// rows aren't noted.
+    pub fn saw(&mut self, (first, last): (Pos, Pos), arrange: impl Arrange) {
+        if self.folding.places.is_none() {
+            return;
+        }
+        let plain = self.with_file(first.file, &arrange, |f, _| {
+            f.rendered().is_none() && !f.is_resolution()
+        });
+        if plain != Some(true) {
+            return;
+        }
+        let (mut pos, mut sides) = (first, [Vec::new(), Vec::new()]);
+        while pos.file == first.file && pos <= last {
+            for (side, line) in sides.iter_mut().zip(self.row_lines(pos, arrange)) {
+                side.extend(line.map(|line| line..line + 1));
+            }
+            if !self.next_row(&mut pos, arrange) {
+                break;
+            }
+        }
+        let [old, new] = sides;
+        if let Some(places) = &mut self.folding.places {
+            places.saw(first.file, &Lines::new(old, new));
+        }
+    }
+
+    /// Nothing of the places was on screen yet.
+    pub fn forget_seen(&mut self) {
+        if let Some(places) = &mut self.folding.places {
+            places.forget_seen();
+        }
+    }
+
+    /// The diff of `file` is `now`, and was `before`: what was on screen of it
+    /// goes with its text, and what changed wasn't.
+    pub fn seen_reloaded(&mut self, file: usize, before: &FileDiff, now: &FileDiff) {
+        if let Some(places) = &mut self.folding.places {
+            places.reloaded(file, before, now);
+        }
+    }
+
+    /// The view is on place `i` while the position stays.
+    pub fn rest_on(&mut self, i: usize) {
+        let cursor = self.change_cursor();
+        self.went_to(i, cursor);
+    }
+
+    /// The first changed row of the place last gone to.
+    pub fn place_start(&mut self, arrange: impl Arrange) -> Option<Pos> {
+        let i = self.folding.places.as_ref()?.at?;
+        Some(self.place_edge(i, false, &arrange))
+    }
+
+    /// Goes on reading the places: to the next changed row that wasn't on
+    /// screen yet ([`Document::saw`]), after those of place `from` that are,
+    /// or with `forward` false to the one before what's on it. `screen` has
+    /// the first and the last row that show whole, in the file shown. Without
+    /// `from` it's the first of any place.
+    ///
+    /// What's on screen is passed over, so that a host that puts the row at
+    /// the edge of the screen goes through the places by the screenful, with
+    /// none of their rows left out. Folded lines don't count, and neither do
+    /// blank ones, unless a place has nothing else. `None` once there's
+    /// nothing more: the last place, or the first, is then the one gone to.
+    pub fn next_unseen(
+        &mut self,
+        from: Option<usize>,
+        screen: (Pos, Pos),
+        forward: bool,
+        arrange: impl Arrange,
+    ) -> Option<Settle> {
+        if forward {
+            self.saw(screen, arrange);
+        }
+        let (first, last) = screen;
+        let shown = first.file;
+        let n = self.places().len();
+        let mut next = match from {
+            None if !forward => return None,
+            None => 0,
+            Some(i) => {
+                let here = self.places().get(i)?.file == shown;
+                let found = if !here {
+                    None
+                } else if forward {
+                    self.unseen_in_place(i, &arrange, |pos| pos > last)
+                } else {
+                    let before = |pos: Pos| pos < first;
+                    self.find_in_place(i, (false, false), 0..first.part + 1, &arrange, before)
+                };
+                if let Some(pos) = found {
+                    self.went_to(i, pos);
+                    return Some(Settle::Land(pos));
+                }
+                if forward { i + 1 } else { i.wrapping_sub(1) }
+            }
+        };
+        while next < n {
+            if forward && self.is_seen(next, &arrange) {
+                next += 1;
+                continue;
+            }
+            if self.places()[next].file != shown {
+                if let Some(places) = &mut self.folding.places {
+                    places.afresh = forward;
+                }
+                return self.go(next, !forward, &arrange);
+            }
+            if forward && let Some(to) = self.unseen_in_place(next, &arrange, |_| true) {
+                self.went_to(next, to);
+                return Some(Settle::Land(to));
+            }
+            let on = |pos: Pos| (first..=last).contains(&pos);
+            let way = (forward, false);
+            let off = self.find_in_place(next, way, 0..usize::MAX, &arrange, |pos| !on(pos));
+            // One with nothing to read is gone to all the same.
+            let to = off.unwrap_or_else(|| self.place_edge(next, !forward, &arrange));
+            if !on(to) {
+                self.went_to(next, to);
+                return Some(Settle::Land(to));
+            }
+            next = if forward {
+                next + 1
+            } else {
+                next.wrapping_sub(1)
+            };
+        }
+        let cursor = self.change_cursor();
+        self.went_to(if forward { n - 1 } else { 0 }, cursor);
+        None
+    }
+
+    fn went_to(&mut self, i: usize, pos: Pos) {
+        if let Some(places) = &mut self.folding.places {
+            (places.at, places.went) = (Some(i), Some(pos));
+        }
+    }
+
+    /// How many of the changed lines of place `i` that show, blank ones
+    /// aside, are above the row at `pos` or on it, and how many there are.
+    /// `None` while its file isn't the one at `pos`, or isn't diffed.
+    pub fn place_progress(
+        &mut self,
+        i: usize,
+        pos: Pos,
+        arrange: impl Arrange,
+    ) -> Option<(usize, usize)> {
+        let listed = Arc::clone(&self.folding.places.as_ref()?.listed);
+        let place = listed.places.get(i).filter(|of| of.file == pos.file)?;
+        self.with_file(pos.file, &arrange, |f, shape| {
+            f.place_progress(shape, place.lines.as_ref(), pos)
+        })
+    }
+
+    /// Goes to the first block of place `i`, showing its file (see
+    /// [`Document::set_places`]); `None` when there's no such place.
+    pub fn goto_place(&mut self, i: usize, arrange: impl Arrange) -> Option<Settle> {
+        if let Some(places) = &mut self.folding.places {
+            places.afresh = false;
+        }
+        self.go(i, false, &arrange)
+    }
+
+    fn go<A: Arrange>(&mut self, i: usize, last: bool, arrange: &A) -> Option<Settle> {
+        let places = self.folding.places.as_mut()?;
+        let file = places.listed.places.get(i)?.file;
+        places.at = Some(i);
+        if file != self.pos.file {
+            return Some(self.enter(file, last));
+        }
+        if matches!(self.files[file].state, State::Pending) {
+            return Some(Settle::Wait { file, last });
+        }
+        self.files[file].placed = true;
+        let pos = self.place_edge(i, last, arrange);
+        self.went_to(i, pos);
+        Some(Settle::Land(pos))
+    }
+
+    /// Shows the next file, or with `forward` false the previous one, as
+    /// [`Document::goto_file`] does: the next in the list, or with places,
+    /// the next of another file than the one shown, or the first of those
+    /// going back. `None` past the last.
+    pub fn next_file(&mut self, forward: bool, arrange: impl Arrange) -> Option<Settle> {
+        let shown = self.pos.file;
+        if self.folding.places.is_none() {
+            let file = if forward {
+                shown + 1
+            } else {
+                shown.checked_sub(1)?
+            };
+            return self.goto_file(file);
+        }
+        let at = self.place(arrange);
+        let listed = Arc::clone(&self.folding.places.as_ref()?.listed);
+        let file = |i: usize| listed.places[i].file;
+        let i = if forward {
+            (at.map_or(0, |at| at + 1)..listed.places.len()).find(|&i| file(i) != shown)?
+        } else {
+            let last = (0..at?).rev().find(|&i| file(i) != shown)?;
+            let run = (0..last).rev().take_while(|&i| file(i) == file(last));
+            last - run.count()
+        };
+        self.go(i, false, &arrange)
+    }
+
+    /// Folds the changed lines of `file` that are in `aside`, or with none
+    /// has them all show again: a row for each run of one kind of them, which
+    /// says the kind ([`crate::view::Row::Fold`]). With places, what's in
+    /// none of them folds as before, and those lines of theirs too.
+    ///
+    /// Positions in the file stay on their lines, or go to the fold their
+    /// line is in, and folds opened in place close. The search's matches in
+    /// it are dropped. The host then normalizes the position. It gives the
+    /// lines again once they have other numbers, as after a reload that
+    /// changed the file.
+    pub fn set_aside(&mut self, file: usize, aside: &Arc<[Lines]>, arrange: impl Arrange) {
+        if file < self.files.len() && *self.folding.aside(file) != **aside {
+            self.refold(file, &arrange, |folding| folding.set_aside(file, aside));
+            self.reveal_kept(file, &arrange);
+        }
+    }
+
+    /// Whether the fold that line `line` of `side` was in, in `file`, was
+    /// opened in place.
+    #[must_use]
+    pub fn is_opened(&self, file: usize, side: Side, line: usize) -> bool {
+        let chosen = self.folding.chosen(file);
+        chosen.is_some_and(|chosen| chosen.opens(side, line))
+    }
+
+    /// Reveals the lines of `file`'s gaps the host asked for that stayed
+    /// hidden as the gap was in a fold, where none has it now.
+    fn reveal_kept<A: Arrange>(&mut self, file: usize, arrange: &A) {
+        let entry = &self.files[file];
+        let Some(loaded) = entry.file().filter(|f| f.rendered().is_none()) else {
+            return;
+        };
+        let mut kept = Vec::new();
+        for (reveal, gap) in entry.host_reveal.iter().zip(loaded.gaps()) {
+            let edges = [0..reveal.top, gap.len - reveal.bottom..gap.len];
+            let lines = edges.into_iter().chain(reveal.windows.iter().cloned());
+            let lines = lines.filter(|lines| !lines.is_empty());
+            kept.extend(lines.map(|lines| gap.new + lines.start..gap.new + lines.end));
+        }
+        for lines in kept {
+            self.reveal_lines_in(file, Side::New, &lines, 0, false, arrange);
+        }
+    }
+
+    /// Which changed lines of `file`, diffed or not, show by its places and
+    /// what's set aside; `None` while they all do.
+    #[must_use]
+    pub fn chosen(&self, file: usize) -> Option<&Shows> {
+        Some(self.folding.chosen(file)?.shows())
+    }
+
+    /// Changes what folds in `file`, at least, as `change` does, keeping its
+    /// positions, and the search's matches while what shows of their file is
+    /// the same.
+    fn refold<A: Arrange>(&mut self, file: usize, arrange: &A, change: impl FnOnce(&mut Folding)) {
+        let change = |doc: &mut Self| {
+            change(&mut doc.folding);
+            doc.fold_anew();
+        };
+        if file >= self.files.len() {
+            change(self);
+            return;
+        }
+        self.keep_place(file, arrange, change);
+        if let Some(found) = self.search.take() {
+            let same = self.reading_in(found.file) == found.reading;
+            self.search = same.then_some(found);
+        }
+    }
+
+    /// How many added and removed lines of `file` show, of
+    /// [`Entry::counts`], the lines of folds opened in place included; `None`
+    /// until it's diffed.
+    #[must_use]
+    pub fn shown_counts(&self, file: usize) -> Option<Counts> {
+        let (loaded, shape) = self.view(file)?;
+        Some(loaded.shown_counts(&shape))
+    }
+
+    /// The changed lines of hunk `hunk` of `file`'s line diff that what acts
+    /// on the hunk takes, and those of them that the host is to show and say
+    /// before it does: the ones that closed folds hide, for
+    /// [`Document::open_folds`], and those in no place.
+    ///
+    /// Those set aside go with the hunk, as they're only out of sight. Those
+    /// in no place are left out, whether they show or not, but for what a
+    /// removed line would be lost or come twice without: the other version of
+    /// a line edited into another, and the whole of a block where a removed
+    /// line was edited into none of those added. A side read alone shows every
+    /// line, and the same go.
+    #[must_use]
+    pub fn taken_lines(&self, file: usize, hunk: usize) -> Option<(Picked, Lines)> {
+        let (loaded, shape) = self.view(file)?;
+        loaded.taken_lines(&shape, self.chosen(file), hunk)
+    }
+
+    /// The lines that the closed fold with its row at `pos` hides; `None`
+    /// for any other row.
+    pub fn lines_folded_at(&mut self, pos: Pos, arrange: impl Arrange) -> Option<Lines> {
+        let fold = self.with_file(pos.file, &arrange, |f, shape| f.fold_at(shape, pos));
+        let ([old, new], opened) = fold??;
+        (!opened).then(|| Lines::new([old], [new]))
     }
 
     /// The first block of changes of `file` whose new-side line number
@@ -1972,22 +2477,23 @@ impl<P> Document<P> {
         })?
     }
 
-    /// How much of gap `gap` of `file` shows.
+    /// How much of gap `gap` of `file` shows: no rows when it's in a fold.
     #[must_use]
     pub fn shown(&self, file: usize, gap: usize) -> Option<Shown<'_>> {
         let (loaded, shape) = self.view(file)?;
         Some(loaded.shown(&shape, gap))
     }
 
-    /// The new lines the gaps of `file` hide under their separators, in
-    /// order, for [`super::find`]; `None` until it's diffed.
+    /// The new lines the gaps of `file` hide, under their separators or in a
+    /// fold, in order, for [`super::find`]; `None` until it's diffed.
     #[must_use]
     pub fn hidden_lines(&self, file: usize) -> Option<Vec<Range<usize>>> {
         let (loaded, shape) = self.view(file)?;
         Some(loaded.hidden_lines(&shape))
     }
 
-    /// The row of `file` showing match `m`.
+    /// The row of `file` showing match `m`, or the row of the fold its line
+    /// is in.
     pub fn match_pos(&mut self, file: usize, m: &Match, arrange: impl Arrange) -> Option<Pos> {
         self.with_file(file, &arrange, |f, shape| f.match_pos(shape, file, m))?
     }
@@ -2006,8 +2512,25 @@ impl<P> Document<P> {
         }
     }
 
-    /// `pos` moved to the row showing `anchor` now.
-    fn unanchor<A: Arrange>(&mut self, pos: Pos, anchor: Anchor, arrange: &A) -> Pos {
+    /// `pos` moved to the row showing `anchor` now. With `refolded`, a block
+    /// may hang in another part than `pos`'s.
+    fn unanchor<A: Arrange>(
+        &mut self,
+        pos: Pos,
+        anchor: Anchor,
+        refolded: bool,
+        arrange: &A,
+    ) -> Pos {
+        if refolded
+            && let Anchor::Block { id, line, .. } = anchor
+            && let Some((at, rows)) = self.block_row(pos.file, id, arrange)
+        {
+            return Pos {
+                part: at.part,
+                row: at.row + line.min(rows - 1),
+                ..pos
+            };
+        }
         if let Some(pos) =
             self.with_file(pos.file, arrange, |f, shape| f.unanchor(shape, pos, anchor))
         {
@@ -2015,6 +2538,8 @@ impl<P> Document<P> {
         }
         let row = self.with_layout(pos.file, pos.part, arrange, |placed| match anchor {
             Anchor::Own(own) | Anchor::Line(own) => placed.row(own),
+            // Of a hunk, and without a diff there's none.
+            Anchor::Body { .. } => pos.row,
             Anchor::Block { id, line, after } => match placed.block(id) {
                 Some(block) => block.top + line.min(block.rows - 1),
                 None => placed.row(after.saturating_sub(1)),
@@ -2025,27 +2550,34 @@ impl<P> Document<P> {
 
     /// Runs `change` on the document, then puts the position, `file`'s
     /// saved place and the change the view landed on in it back on the
-    /// rows they showed: a gap's line, a block's row, else the same row of
-    /// their part.
+    /// rows they showed: a line, or the row of the fold it's in, a block's
+    /// row, else the same row of their part. A place saved before there were
+    /// places stays, as it's of rows without them.
     fn keep_place<A: Arrange>(&mut self, file: usize, arrange: &A, change: impl FnOnce(&mut Self)) {
+        let folded = self.folding.chooses();
         // The saved place's index is stale once the list moved under it
         // (a page put first, a re-sort).
-        let saved = self.files[file].saved.map(|p| Pos { file, ..p });
+        let saved = (self.files[file].saved)
+            .filter(|_| self.folding.places.is_none())
+            .map(|p| Pos { file, ..p });
         let here = (self.pos.file == file).then(|| self.anchor(self.pos, arrange));
         let there = saved.map(|p| (p, self.anchor(p, arrange)));
         let landed = (self.landed)
             .filter(|(change, _)| change.file == file)
             .map(|(c, v)| ((c, self.anchor(c, arrange)), (v, self.anchor(v, arrange))));
         change(self);
+        let refolded = folded || self.folding.chooses();
         if let Some(anchor) = here {
-            self.pos = self.unanchor(self.pos, anchor, arrange);
+            self.pos = self.unanchor(self.pos, anchor, refolded, arrange);
         }
-        if let Some((saved, anchor)) = there {
-            self.files[file].saved = Some(self.unanchor(saved, anchor, arrange));
+        if let Some((saved, anchor)) = there
+            && self.folding.places.is_none()
+        {
+            self.files[file].saved = Some(self.unanchor(saved, anchor, refolded, arrange));
         }
         if let Some(((change, c), (view, v))) = landed {
-            let change = self.unanchor(change, c, arrange);
-            self.landed = Some((change, self.unanchor(view, v, arrange)));
+            let change = self.unanchor(change, c, refolded, arrange);
+            self.landed = Some((change, self.unanchor(view, v, refolded, arrange)));
         }
     }
 
@@ -2108,12 +2640,8 @@ impl<P> Document<P> {
                 (Some(line), _) => (prefer, line),
                 (None, Some(line)) => (prefer.other(), line),
                 (None, None) => {
-                    if let Some((side, lines)) = self.mark(at, *arrange) {
-                        return Some(Spot::Line {
-                            side,
-                            line: lines.start,
-                            down,
-                        });
+                    if let Some((side, line)) = self.hidden_at(at, arrange) {
+                        return Some(Spot::Line { side, line, down });
                     }
                     down += usize::from(!self.in_block(at, *arrange));
                     if !self.next_row(&mut at, *arrange) {
@@ -2125,6 +2653,21 @@ impl<P> Document<P> {
             return Some(Spot::Line { side, line, down });
         }
         None
+    }
+
+    /// A line the row at `pos` stands for: the first of those it marks as
+    /// hidden, or of a fold's.
+    fn hidden_at<A: Arrange>(&mut self, pos: Pos, arrange: &A) -> Option<(Side, usize)> {
+        if let Some((side, lines)) = self.mark(pos, *arrange) {
+            return Some((side, lines.start));
+        }
+        let fold = self.with_file(pos.file, arrange, |f, shape| f.fold_at(shape, pos))?;
+        let ([old, new], _) = fold.filter(|(_, opened)| !opened)?;
+        Some(if new.is_empty() {
+            (Side::Old, old.start)
+        } else {
+            (Side::New, new.start)
+        })
     }
 
     /// The row of `file` showing `spot` as `arrange` lays rows out.
@@ -2173,6 +2716,7 @@ impl<P> Document<P> {
             let entry = &mut doc.files[file];
             entry.reveal.resize(gaps, Reveal::default());
             entry.reveal[gap] = reveal;
+            doc.folding.refold(file);
         });
     }
 
@@ -2194,10 +2738,11 @@ impl<P> Document<P> {
 
     /// Reveals the lines of `side` in `lines` (0-based) of `file` that its
     /// gaps hide, with `context` lines around them, leaving the rest of
-    /// each gap hidden. Positions in the gaps stay on their lines, as with
-    /// [`Document::expand`]. Hunks and piped files are left as they are.
-    /// While the rendered view shows, the lines are kept for the line diff
-    /// behind it and the view is left as it is. They show whenever the line
+    /// each gap hidden, and opens the folds the lines are in. Positions in
+    /// the gaps stay on their lines, as with [`Document::expand`]. Hunks
+    /// without folds and piped files' gaps are left as they are.
+    /// While the rendered view shows, a gap's lines are kept for the line diff
+    /// behind it, whose folds stay, and the view is left as it is. They show whenever the line
     /// diff comes back from the rendered view, which drops what
     /// [`Document::expand`] revealed. Returns whether any line was hidden
     /// in the view shown; the host then normalizes the position.
@@ -2209,15 +2754,18 @@ impl<P> Document<P> {
         context: usize,
         arrange: impl Arrange,
     ) -> bool {
-        self.reveal_lines_in(file, side, &lines, context, &arrange)
+        self.reveal_lines_in(file, side, &lines, context, true, &arrange)
     }
 
+    /// [`Document::reveal_lines`], which without `open` leaves folds closed,
+    /// and the gaps in them to [`Document::reveal_kept`].
     fn reveal_lines_in<A: Arrange>(
         &mut self,
         file: usize,
         side: Side,
         lines: &Range<usize>,
         context: usize,
+        open: bool,
         arrange: &A,
     ) -> bool {
         let Some(entry) = self.files.get(file) else {
@@ -2228,11 +2776,14 @@ impl<P> Document<P> {
             (State::Loaded(loaded), _) => (loaded, true),
             (State::Pending | State::Failed(_), _) => return false,
         };
+        let view = self.view(file).filter(|_| !open);
+        let folds = (view.as_ref()).and_then(|(loaded, shape)| loaded.folds(shape));
+        let folded = |gap| (folds.as_ref()).is_some_and(|f| f.hiding_gap(gap).is_some());
         let gaps = loaded.gaps().len();
         let revealed: Vec<_> = (0..gaps)
             .filter_map(|g| {
                 let host = loaded.reveal_lines(entry.host_reveal.get(g), g, side, lines, context);
-                let shown = on_lines
+                let shown = (on_lines && !folded(g))
                     .then(|| loaded.reveal_lines(entry.reveal.get(g), g, side, lines, context))
                     .flatten();
                 (host.is_some() || shown.is_some()).then_some((g, host, shown))
@@ -2250,13 +2801,59 @@ impl<P> Document<P> {
                 any = true;
             }
         }
-        any
+        // After the gaps: a fold over one that shows is two.
+        let [old, new] = match side {
+            Side::Old => [Some(lines.clone()), None],
+            Side::New => [None, Some(lines.clone())],
+        };
+        any | (open && self.open_folds(file, &Lines::new(old, new), arrange))
+    }
+
+    /// Opens the folds of `file` that any of `lines` is in, as
+    /// [`Document::set_opened`] does from their rows. Returns whether there
+    /// were any.
+    pub fn open_folds<A: Arrange>(&mut self, file: usize, lines: &Lines, arrange: &A) -> bool {
+        if self.how != How::Chosen {
+            return false;
+        }
+        let found = self.view(file).and_then(|(loaded, shape)| {
+            let folds = loaded.folds(&shape)?;
+            let on = |fold: &&Span| {
+                [Side::Old, Side::New]
+                    .into_iter()
+                    .any(|side| lines.overlaps(side, &fold[side.index()]))
+            };
+            let spans: Vec<Span> = folds.closed.iter().filter(on).cloned().collect();
+            (!spans.is_empty()).then_some(spans)
+        });
+        let Some(spans) = found else {
+            return false;
+        };
+        for span in spans {
+            self.set_fold(file, span, true, arrange);
+        }
+        true
+    }
+
+    /// Opens the folds of `file` with a line of `span`, or folds its lines
+    /// again.
+    fn set_fold<A: Arrange>(&mut self, file: usize, span: Span, open: bool, arrange: &A) {
+        let gaps = self.file(file).map_or(&[][..], File::gaps).to_vec();
+        self.refold(file, arrange, |folding| {
+            folding.set_open(file, &gaps, span, open);
+        });
+        if open && file < self.files.len() {
+            self.reveal_kept(file, arrange);
+        }
     }
 
     /// Reveals the lines of each annotation `placements` places on `file`
-    /// that its gaps hide, with two lines around them, as
-    /// [`Document::reveal_lines`] does, so the annotation shows under its
-    /// own line. Returns whether any line was hidden in the view shown.
+    /// that its gaps hide, with two lines around them, so the annotation
+    /// shows under its own line. No fold opens: one on a folded line stays
+    /// under its fold's row, and a gap in a fold shows the lines once it's in
+    /// none. Going to an annotation opens its fold with
+    /// [`Document::reveal_lines`]. Returns whether any line was hidden in the
+    /// view shown.
     pub fn reveal_annotations(
         &mut self,
         file: usize,
@@ -2266,7 +2863,8 @@ impl<P> Document<P> {
         let mut any = false;
         for placement in placements {
             if let Placement::Placed { side, lines, .. } = placement {
-                any |= self.reveal_lines_in(file, *side, lines, REVEAL_CONTEXT, &arrange);
+                let around = REVEAL_CONTEXT;
+                any |= self.reveal_lines_in(file, *side, lines, around, false, &arrange);
             }
         }
         any
@@ -2283,7 +2881,7 @@ impl<P> Document<P> {
         }
         let anchor = self.anchor(self.pos, &arrange);
         self.full = !self.full;
-        self.pos = self.unanchor(self.pos, anchor, &arrange);
+        self.pos = self.unanchor(self.pos, anchor, self.folding.chooses(), &arrange);
         true
     }
 
@@ -2310,14 +2908,16 @@ impl<P> Document<P> {
         after: impl Arrange,
     ) -> bool {
         let pos = self.pos;
+        if reading == self.reading() {
+            return pos.file < self.files.len();
+        }
+        let how = reading.map_or(How::Whole, How::Read);
         if pos.file >= self.files.len() {
-            self.reading = reading;
+            self.how = how;
+            self.fold_anew();
             return false;
         }
-        if reading == self.reading {
-            return true;
-        }
-        let prefer = reading.or(self.reading).unwrap_or(Side::New);
+        let prefer = (reading.or_else(|| self.reading())).unwrap_or(Side::New);
         // The lines a mark stood for show above its line once their side
         // does: the position goes to them, so they're in view.
         let shown = (self.mark(pos, before))
@@ -2328,8 +2928,9 @@ impl<P> Document<P> {
                 down: 0,
             });
         let spot = shown.or_else(|| self.spot(pos, &before, prefer));
-        self.reading = reading;
-        self.opened.clear();
+        self.how = how;
+        self.fold_anew();
+        self.folding.opened.clear();
         self.search = None;
         self.landed = None;
         if let Some(entry) = self.files.get_mut(pos.file)
@@ -2362,16 +2963,33 @@ impl<P> Document<P> {
     /// to show; opened from an edited line at the top, the line it was
     /// edited from goes to the top. A screen row within the top row stays
     /// only on the same line. Hunks open until the side read changes.
-    /// Returns whether anything changed.
+    ///
+    /// With lines chosen and both sides shown, it's the fold the row at
+    /// `from` stands for that opens: its row stays, above its lines, and the
+    /// position goes from it to the first of them. Folded again, from its
+    /// row or any in it, the position goes from its lines to its row. It
+    /// stays open until other lines are chosen. Returns whether anything
+    /// changed.
     pub fn set_opened(&mut self, from: Pos, open: bool, arrange: impl Arrange) -> bool {
         let file = self.pos.file;
+        if self.how == How::Chosen {
+            let fold = self.with_file(file, &arrange, |f, shape| f.fold_at(shape, from));
+            let Some(Some((span, opened))) = fold else {
+                return false;
+            };
+            if from.file != file || opened == open {
+                return false;
+            }
+            self.set_fold(file, span, open, &arrange);
+            return true;
+        }
         let Some(Segment::Hunk(hunk)) = self.segment(file, from.part) else {
             return false;
         };
-        if self.files.get(file).is_none() || self.reading.is_none() {
+        if self.files.get(file).is_none() || self.reading().is_none() {
             return false;
         }
-        let at = opened_in(&self.opened, file).binary_search(&hunk);
+        let at = self.folding.opened_in(file).binary_search(&hunk);
         if from.file != file || at.is_ok() == open {
             return false;
         }
@@ -2396,17 +3014,17 @@ impl<P> Document<P> {
         };
         let before = self.row_lines(top, arrange);
         self.relayout(arrange, arrange, |doc| {
-            let held = doc.opened.iter().position(|o| o.file == file);
+            let held = doc.folding.opened.iter().position(|o| o.file == file);
             let held = held.unwrap_or_else(|| {
                 let gaps = doc.file(file).map_or(&[][..], File::gaps).into();
-                doc.opened.push(Opened {
+                doc.folding.opened.push(Opened {
                     file,
                     hunks: Vec::new(),
                     gaps,
                 });
-                doc.opened.len() - 1
+                doc.folding.opened.len() - 1
             });
-            let opened = &mut doc.opened[held].hunks;
+            let opened = &mut doc.folding.opened[held].hunks;
             match at {
                 Ok(i) => {
                     opened.remove(i);
@@ -2414,7 +3032,7 @@ impl<P> Document<P> {
                 Err(i) => opened.insert(i, hunk),
             }
             if opened.is_empty() {
-                doc.opened.swap_remove(held);
+                doc.folding.opened.swap_remove(held);
             }
         });
         let spot = paired.map(|(side, line)| Spot::Line {
@@ -2436,20 +3054,30 @@ impl<P> Document<P> {
     /// order (see [`Document::set_opened`]).
     #[must_use]
     pub fn opened(&self, file: usize) -> &[usize] {
-        opened_in(&self.opened, file)
+        self.folding.opened_in(file)
     }
 
-    /// How `file` is read alone, for a search of it (see [`find`]): the
-    /// side, as [`Document::reading_of`] says, the hunks opened in place,
-    /// and the syntax diff's hunks while they show. `None` while both sides
-    /// show.
+    /// How `file` is read when not whole with both sides, for a search of
+    /// it (see [`find`]): the side read alone, as [`Document::reading_of`]
+    /// says, and the hunks opened in place, or else the lines folded, and
+    /// the syntax diff's hunks while they show. `None` while every line of
+    /// both sides shows.
     ///
     /// [`find`]: super::find
     #[must_use]
     pub fn reading_in(&self, file: usize) -> Option<Reading> {
+        let side = self.reading_of(file);
+        let folded = if side.is_some() {
+            Arc::default()
+        } else {
+            let (loaded, shape) = self.view(file)?;
+            let folds = loaded.folds(&shape)?;
+            (!folds.closed.is_empty()).then(|| Arc::clone(&folds.closed))?
+        };
         Some(Reading {
-            side: self.reading_of(file)?,
+            side,
             opened: self.opened(file).to_vec(),
+            folded,
             structural: self.file(file).and_then(|f| {
                 let hunks = f.shown_structural(self.structural)?;
                 Some((Arc::clone(f.diff()), Arc::clone(hunks)))
@@ -2476,11 +3104,12 @@ impl<P> Document<P> {
         };
         let shape = look.shape(
             (pos.file, &entry.change, &entry.source),
-            (&entry.reveal, &self.opened),
+            (&entry.reveal, &self.folding),
             entry.blocks.as_deref(),
             &arrange,
         );
         let before = loaded.bytes();
+        loaded.ensure_folds(&shape);
         loaded.ensure_part(&shape, pos.part);
         self.loaded_bytes += loaded.bytes() - before;
         loaded.context(&shape, pos, &mut self.headings)
@@ -2557,7 +3186,7 @@ impl<P> Document<P> {
                     },
                     ..b.clone()
                 }),
-                Attach::Start | Attach::End => Some(b.clone()),
+                Attach::Top | Attach::Start | Attach::End => Some(b.clone()),
             })
             .collect()
     }
@@ -2567,14 +3196,15 @@ impl<P> Document<P> {
         let entry = self.files.get(file)?;
         let Some(loaded) = entry.file() else {
             let edges = entry.is_sheet() || !matches!(entry.state, State::Loaded(_));
-            return (edges && matches!(block.at, Attach::Start | Attach::End)).then_some(0);
+            return (edges && !matches!(block.at, Attach::Line { .. })).then_some(0);
         };
+        let (_, shape) = self.view(file)?;
         match block.at {
-            Attach::Start => Some(loaded.first_part()),
-            Attach::End => Some(loaded.parts() - 1),
+            Attach::Top | Attach::Start => Some(loaded.first_part()),
+            Attach::End => Some(loaded.part_shown(&shape, loaded.parts() - 1)),
             Attach::Line { side, line } => {
                 let line = loaded.shown_line(side, line)?;
-                loaded.line_part(self.structural, side, line)
+                loaded.line_part(&shape, side, line)
             }
         }
     }
@@ -2595,6 +3225,25 @@ impl<P> Document<P> {
         self.block_row(file, id, &arrange)
     }
 
+    /// Makes `file`'s folds, for queries that build no rows.
+    fn fold(&mut self, file: usize) {
+        let look = self.look();
+        if look.how != How::Chosen {
+            return;
+        }
+        if let Some(entry) = self.files.get_mut(file)
+            && let State::Loaded(loaded) = &mut entry.state
+        {
+            let folding = (&entry.reveal[..], &self.folding);
+            loaded.ensure_folds(&look.shape(
+                (file, &entry.change, &entry.source),
+                folding,
+                None,
+                &(),
+            ));
+        }
+    }
+
     /// Block `id`'s first row and its rows.
     fn block_row<A: Arrange>(
         &mut self,
@@ -2602,6 +3251,7 @@ impl<P> Document<P> {
         id: BlockId,
         arrange: &A,
     ) -> Option<(Pos, usize)> {
+        self.fold(file);
         let block = self.files.get(file)?.blocks.as_deref()?.get(id)?;
         let part = self.block_part(file, block)?;
         let block = self.with_layout(file, part, arrange, |p| p.block(id))??;
@@ -2634,6 +3284,7 @@ impl<P> Document<P> {
     /// The blocks of `file` with their first rows, in the order they show.
     /// Only the parts holding blocks are laid out.
     fn placed_blocks<A: Arrange>(&mut self, file: usize, arrange: &A) -> Vec<(Pos, BlockId)> {
+        self.fold(file);
         let blocks = self.blocks(file);
         let mut parts: Vec<usize> = (blocks.iter())
             .filter_map(|b| self.block_part(file, b))
@@ -2715,11 +3366,21 @@ impl<P> Document<P> {
     /// The overview's marks of `file` (see [`File::marks`]); none while it
     /// has no diff.
     pub fn marks(&mut self, file: usize, modified: bool) -> &[(usize, Mark)] {
-        let structural = self.structural;
-        match self.files.get_mut(file).map(|e| &mut e.state) {
-            Some(State::Loaded(loaded)) => loaded.marks(structural, modified),
-            _ => &[],
-        }
+        let look = self.look();
+        let Some(entry) = self.files.get_mut(file) else {
+            return &[];
+        };
+        let State::Loaded(loaded) = &mut entry.state else {
+            return &[];
+        };
+        let shape = look.shape(
+            (file, &entry.change, &entry.source),
+            (&entry.reveal, &self.folding),
+            None,
+            &(),
+        );
+        loaded.ensure_folds(&shape);
+        loaded.marks(&shape, modified)
     }
 
     /// The work missing for the rows from `first` to `last` of one file, as
@@ -2735,22 +3396,28 @@ impl<P> Document<P> {
             .filter(|_| first.file == last.file && first <= last);
         let view = self.view(first.file).filter(|_| entry.is_some());
         let loaded = view.as_ref().map(|(file, _)| *file);
-        let parts = match loaded {
-            Some(_) => first.part..last.part + 1,
-            None => 0..0,
+        // Those with rows: a fold may go on over thousands.
+        let parts = move || {
+            std::iter::successors(view.map(|_| first.part), move |&part| {
+                let (file, shape) = view.as_ref()?;
+                file.next_part(shape, part)
+            })
+            .take_while(move |&part| part <= last.part)
         };
-        let emphasis = parts
-            .clone()
-            .filter_map(move |part| match loaded?.segment(part)? {
-                Segment::Hunk(h) if loaded?.wants_emphasis(h) => Some(Missing::Emphasis(h)),
-                _ => None,
-            });
-        let gaps = parts.filter_map(move |part| {
+        let emphasis = parts().filter_map(move |part| {
+            let (file, shape) = view.as_ref()?;
+            let Segment::Hunk(h) = file.segment(part)? else {
+                return None;
+            };
+            let wanted = file.wants_emphasis(h) && file.hiding_hunk(shape, h).is_none();
+            wanted.then_some(Missing::Emphasis(h))
+        });
+        let gaps = parts().filter_map(move |part| {
             let (file, shape) = view.as_ref()?;
             let Segment::Gap(g) = file.segment(part)? else {
                 return None;
             };
-            let side = shape.reading.map_or(Side::New, |(side, _)| side);
+            let side = shape.read().unwrap_or(Side::New);
             if !file.wants_gap_syntax(g, side) {
                 return None;
             }

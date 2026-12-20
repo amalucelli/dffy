@@ -1,16 +1,18 @@
-//! The asks that a run makes of agents: one, or when several read a change,
-//! one for each of these readers, some of them at once, and a last one that
-//! puts what they raised in order. A change is read twice, by readers given
-//! the same files that know nothing of each other: what one read raises is
-//! a sample, and what both do is more likely so.
+//! The asks that a run makes of agents: one for each of the readers of a
+//! change, some of them at once, and a last one that puts what they raised
+//! in order and makes their pages one walkthrough. A change is read twice,
+//! by readers given the same files that know nothing of each other: what one
+//! read raises is a sample, and what both do is more likely so. Pages need
+//! one telling, so only the first read writes them.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use super::Ask;
-use super::request::{Asked, Prepared};
+use super::request::Prepared;
 use super::summary::order::{self, Order};
-use super::summary::{self, Telling};
+use super::summary::pages::{self, Draft, Story, Written};
+use super::summary::{Described, Telling};
 use crate::copy::ChangeCopy;
 use crate::plugin::agent::{Cwd, Ends, Request, Used};
 use crate::review::groups::decisions::raised::Raised;
@@ -18,10 +20,6 @@ use crate::review::session::plural;
 
 /// How many readers read at once.
 const AT_ONCE: usize = 6;
-
-/// How many times a change is read, each share of it by a reader of its
-/// own.
-const READS: usize = 2;
 
 /// The asks of a run have its id, each with its number from 0 above this
 /// many bits, which no run's id comes to.
@@ -40,19 +38,21 @@ fn ask_id(run: u64, number: usize) -> u64 {
 /// What a run asks.
 pub(super) struct Asks {
     /// What its answers are taken by.
-    pub(super) asked: Asked,
+    pub(super) described: Box<Described>,
     /// One at least.
     pub(super) readers: Vec<Reader>,
     last: Last,
     /// What the agent of that used, if that's known.
     last_used: Option<Used>,
+    /// What a reader's prompt ends with.
+    ends: Ends,
     cwd: Cwd,
     /// For as long as a reader is still to be asked.
     copy: Option<ChangeCopy>,
     beside: Option<PathBuf>,
 }
 
-/// Who reads a change, or sorts it.
+/// Who reads a change.
 #[derive(Default)]
 pub(super) struct Reader {
     /// Until it's asked.
@@ -79,38 +79,37 @@ impl Reader {
     }
 }
 
-/// The ask that puts in order what they raised.
+/// The ask that puts in order what they raised, and the pages they wrote.
 enum Last {
     /// Not made.
     No,
-    /// About this many.
-    Asked(usize),
-    /// What it said, if that's of use.
-    Ended(Option<Order>),
+    /// About this many decisions and this many pages, none of what needs no
+    /// order.
+    Asked { raised: usize, pages: usize },
+    /// What it said of each, if that's of use.
+    Ended(Option<Order>, Option<Story>),
 }
 
 impl Asks {
     pub(super) fn new(prepared: Prepared) -> Self {
-        let reads = match prepared.asked {
-            Asked::Summary(_) => READS,
-            Asked::Groups(_) => 1,
-        };
         // The reads of a share side by side, so that both have said what
         // they raise of it about as early.
         let shares = prepared.prompts.into_iter().enumerate();
-        let readers = shares.flat_map(|(share, prompt)| {
-            (0..reads).map(move |read| Reader {
-                prompt: Some(prompt.clone()),
+        let readers = shares.flat_map(|(share, prompts)| {
+            let prompts = prompts.into_iter().enumerate();
+            prompts.map(move |(read, prompt)| Reader {
+                prompt: Some(prompt),
                 share,
                 read,
                 ..Reader::default()
             })
         });
         Self {
-            asked: prepared.asked,
+            described: prepared.described,
             readers: readers.collect(),
             last: Last::No,
             last_used: None,
+            ends: prepared.ends,
             cwd: prepared.cwd,
             copy: prepared.copy,
             beside: prepared.beside,
@@ -121,10 +120,6 @@ impl Asks {
     /// once.
     pub(super) fn next(&mut self, run: u64) -> Vec<Ask> {
         let going = self.readers.iter().filter(|r| r.is_going()).count();
-        let ends = match &self.asked {
-            Asked::Summary(_) => summary::request::ENDS,
-            Asked::Groups(_) => Ends::default(),
-        };
         let mut out = Vec::new();
         for (number, reader) in self.readers.iter_mut().enumerate() {
             if going + out.len() == AT_ONCE {
@@ -133,7 +128,7 @@ impl Asks {
             if let Some(prompt) = reader.prompt.take() {
                 out.push(Ask {
                     id: ask_id(run, number),
-                    request: ask(prompt, ends),
+                    request: ask(prompt, self.ends),
                     cwd: self.cwd,
                     copy: self.copy.clone(),
                     beside: self.beside.clone(),
@@ -144,12 +139,54 @@ impl Asks {
         out
     }
 
-    /// The ask of run `run` that has an agent put those `raised` in order.
-    pub(super) fn order(&mut self, run: u64, raised: &[Raised]) -> Ask {
-        self.last = Last::Asked(raised.len());
+    /// The pages that the last ask is to make one walkthrough of: those of
+    /// several readers, or of a run before and this one. One reader's are
+    /// one telling already.
+    pub(super) fn pages_to_join(&self) -> Vec<Draft> {
+        let drafts = pages::drafts(&self.readers, &self.described);
+        let first = drafts.first().map(|draft| draft.from);
+        if drafts.iter().all(|draft| Some(draft.from) == first) {
+            return Vec::new();
+        }
+        drafts
+    }
+
+    /// What its readers wrote to read the change by, if they were asked to:
+    /// as the last ask has it, or else as they did. What several wrote is
+    /// none yet while that's still to answer: each knew only its own files.
+    /// `agent` is whose words they are, and `sentence` what it said the
+    /// change is.
+    pub(super) fn pages(&self, agent: &str, sentence: &str) -> Option<Written<'_>> {
+        let story = match &self.last {
+            Last::Ended(_, story) => story.as_ref(),
+            Last::No | Last::Asked { .. } if self.pages_to_join().is_empty() => None,
+            Last::No | Last::Asked { .. } => return pages::unjoined(&self.described),
+        };
+        pages::written(&self.readers, &self.described, (agent, sentence, story))
+    }
+
+    /// The ask of run `run` that has an agent put those `raised` in order,
+    /// and make one telling of these `pages` of what `sentence` says.
+    pub(super) fn order(
+        &mut self,
+        run: u64,
+        raised: &[Raised],
+        (pages, sentence): (&[Draft], &str),
+    ) -> Ask {
+        self.last = Last::Asked {
+            raised: raised.len(),
+            pages: pages.len(),
+        };
+        let mut prompt = String::new();
+        if !raised.is_empty() {
+            prompt.push_str(&order::prompt(raised));
+        }
+        if !pages.is_empty() {
+            pages::to_join(&mut prompt, pages, (&self.described.about, sentence));
+        }
         Ask {
             id: ask_id(run, self.readers.len()),
-            request: ask(order::prompt(raised), Ends::default()),
+            request: ask(prompt, Ends::default()),
             cwd: Cwd::Empty,
             copy: None,
             beside: None,
@@ -160,7 +197,7 @@ impl Asks {
     pub(super) fn going(&self, run: u64) -> Vec<u64> {
         let readers = self.readers.iter().enumerate();
         let going = readers.filter(|(_, reader)| reader.is_going());
-        let last = matches!(self.last, Last::Asked(_)).then_some(self.readers.len());
+        let last = matches!(self.last, Last::Asked { .. }).then_some(self.readers.len());
         going
             .map(|(number, _)| number)
             .chain(last)
@@ -178,11 +215,8 @@ impl Asks {
     /// Ask `number` said `words`; whether that says anything new of a
     /// change.
     pub(super) fn hear(&mut self, number: usize, words: &str) -> bool {
-        let Asked::Summary(described) = &self.asked else {
-            return false;
-        };
         let reader = self.readers.get_mut(number).filter(|r| r.is_going());
-        reader.is_some_and(|reader| reader.telling.hear(words, described))
+        reader.is_some_and(|reader| reader.telling.hear(words, &self.described))
     }
 
     /// Ask `number` was stopped at its turns.
@@ -217,21 +251,21 @@ impl Asks {
     /// Ask `number` ended so. False for one that had already.
     pub(super) fn end(&mut self, number: usize, end: Result<String, String>) -> bool {
         if number == self.readers.len() {
-            let Last::Asked(count) = self.last else {
+            let Last::Asked { raised, pages } = self.last else {
                 return false;
             };
-            let order = end.ok().and_then(|text| Order::read(&text, count));
-            self.last = Last::Ended(order);
+            let text = end.unwrap_or_default();
+            let order = (raised > 0).then(|| Order::read(&text, raised)).flatten();
+            let story = (pages > 0).then(|| Story::read(&text, pages)).flatten();
+            self.last = Last::Ended(order, story);
             return true;
         }
         let reader = self.readers.get_mut(number).filter(|r| r.is_going());
         let Some(reader) = reader else {
             return false;
         };
-        if let Asked::Summary(described) = &self.asked {
-            let answer = end.as_ref().ok().map(String::as_str);
-            reader.telling.end(answer, described);
-        }
+        let answer = end.as_ref().ok().map(String::as_str);
+        reader.telling.end(answer, &self.described);
         reader.end = Some(end);
         true
     }
@@ -266,8 +300,8 @@ impl Asks {
 
     pub(super) fn in_order(&self) -> Option<&Order> {
         match &self.last {
-            Last::Ended(order) => order.as_ref(),
-            Last::No | Last::Asked(_) => None,
+            Last::Ended(order, _) => order.as_ref(),
+            Last::No | Last::Asked { .. } => None,
         }
     }
 
@@ -275,47 +309,79 @@ impl Asks {
     /// `opened` how many files of how many they opened and `raised` how many
     /// decisions there are so far.
     pub(super) fn words(&self, agent: Option<&str>, opened: Option<&str>, raised: usize) -> String {
-        if let Last::Asked(count) = self.last {
-            let agent = agent.unwrap_or("the agent");
-            return format!("{agent} puts {} in order…", plural(count, "decision"));
+        if let Some(orders) = self.orders(agent) {
+            return orders;
         }
-        let mut words = match agent {
+        let asking = match agent {
             Some(agent) => format!("asking {agent}…"),
             None => "asking…".to_owned(),
         };
-        // Of one share, read twice, what the first read does says it.
-        if self.readers.iter().all(|reader| reader.share == 0) {
-            if let Some(progress) = self.readers.iter().find_map(|r| r.progress.as_ref()) {
-                words.push(' ');
-                words.push_str(progress);
-            }
-            return words;
+        let Some(step) = self.step() else {
+            return asking;
+        };
+        if self.is_one_share() {
+            return format!("{asking} {step}");
         }
-        let of = self.readers.len();
+        format!("{asking} {}", progress(self.counts(), opened, raised))
+    }
+
+    /// That what they said is being put in order, once that's all that's
+    /// left.
+    pub(super) fn orders(&self, agent: Option<&str>) -> Option<String> {
+        let Last::Asked { raised, pages } = self.last else {
+            return None;
+        };
+        let agent = agent.unwrap_or("the agent");
+        let order = format!("{} in order", plural(raised, "decision"));
+        let parts = format!("the parts together, from {}", plural(pages, "draft"));
+        Some(match (raised, pages) {
+            (_, 0) => format!("{agent} is putting {order}…"),
+            (0, _) => format!("{agent} is putting {parts}…"),
+            _ => format!("{agent} is putting {parts}, and {order}…"),
+        })
+    }
+
+    /// How far they are: what the first says that it's doing, or of several
+    /// shares, how many are done.
+    pub(super) fn step(&self) -> Option<String> {
+        if self.is_one_share() {
+            return self.readers.iter().find_map(|r| r.progress.clone());
+        }
+        Some(done(self.counts()))
+    }
+
+    /// How many readers go on and how many are done, of how many.
+    fn counts(&self) -> (usize, usize, usize) {
         let going = self.readers.iter().filter(|r| r.is_going()).count();
         let done = self.readers.iter().filter(|r| r.end.is_some()).count();
-        words.push(' ');
-        words.push_str(&progress((going, done, of), opened, raised));
-        words
+        (going, done, self.readers.len())
+    }
+
+    /// One share, read twice: what the first read does says it.
+    fn is_one_share(&self) -> bool {
+        self.readers.iter().all(|reader| reader.share == 0)
     }
 }
 
 /// How far several readers are, `going` and `done` of `of`, with what they
 /// `opened` and how many decisions they `raised`: `1 reader, 17/18 done ·
 /// 69 files in the prompt, 1 more opened, of 70 · 8 decisions so far`.
-/// Short, as a status bar
-/// cuts the end, which is the decisions.
+/// Short, as a status bar cuts the end, which is the decisions.
 pub(super) fn progress(
-    (going, done, of): (usize, usize, usize),
+    counts: (usize, usize, usize),
     opened: Option<&str>,
     raised: usize,
 ) -> String {
-    let mut out = format!("{}, {done}/{of} done", plural(going, "reader"));
+    let mut out = done(counts);
     if let Some(opened) = opened {
         let _ = write!(out, " · {opened}");
     }
     let _ = write!(out, " · {} so far", plural(raised, "decision"));
     out
+}
+
+fn done((going, done, of): (usize, usize, usize)) -> String {
+    format!("{}, {done}/{of} done", plural(going, "reader"))
 }
 
 fn ask(prompt: String, ends: Ends) -> Request {

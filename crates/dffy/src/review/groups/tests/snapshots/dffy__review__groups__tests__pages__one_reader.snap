@@ -1,0 +1,21 @@
+---
+source: crates/dffy/src/review/groups/tests/pages.rs
+expression: "pages::ask(true)"
+---
+
+Besides that, and only after it, write the pages that the person reads this change by. The decisions come first: read for them, and say each, as if nothing were asked here. Write no page before you've said every `decision` you're sure of, and open no file for one. A page is a line of JSON too, with the made-up change from above:
+
+{"what":"You can now book a room for a colleague. Assistants had to do it from the colleague's own account before."}
+{"page":{"title":"Booking for others","line":"The form asks who a booking is for.","text":"Whoever books picks a colleague, and the booking is kept in that person's name. `book` checks first that the two work at the same company.","changes":[{"path":"src/booking.ts","lines":"12-48"},{"path":"src/form.ts"},{"path":"src/people/"}],"diagram":{"boxes":[{"label":"the form","path":"src/form.ts"},{"label":"book","path":"src/booking.ts","lines":"12-48"}],"arrows":[["the form","book"]]}}}
+
+- Write 3 to 7 pages, fewer for a change that's about one thing.
+- A page's `changes` are what it's about, in the order to read them: a file by its `path`, all that changes in a folder by its path with a `/` at the end, or some `lines` of a file that change, numbered as in a `proof`. Add `"side":"old"` for lines that were removed.
+- `what` says what's different now for whoever uses it, and why, in one or two sentences of everyday words. No names of functions, files or tools there, nor in a page's `title` and `line`.
+- Write for a person who has never seen this code and hasn't heard of the project's parts.
+- Order the pages so that each needs only the ones before it.
+- A page's `title` names what it's about, and its `line` says the most important thing about it beside that in a list.
+- A page's `text` is one to three sentences: what this part does and why it's there. Explain a name from the code when you use one.
+- Say what's risky, unfinished or not tested instead of selling the change. What breaks something gets a page of its own, whose `line` says so.
+- Cover the change. What's mechanical, such as renames, goes on one page that says so.
+- A `diagram` helps where one part hands something to another. It has at most 8 boxes, each of something the page names, and `arrows` from one box's label to another's.
+- The longest each text can be, in characters: `what` 300, `title` 40, `line` 70, `text` 600, a box's `label` 24.

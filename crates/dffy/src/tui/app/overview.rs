@@ -2,18 +2,18 @@
 //! for it, and the outline it opens into. The tree is the outline under
 //! it, whose background read of every file it shares.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use dffy_core::bstr::BString;
 use dffy_core::document::Source;
 use dffy_core::git::Revisions;
-use dffy_core::overview::Size;
+use dffy_core::overview::{At, Cause, Check, Size};
 
-use super::deciding::PiecesSaid;
-use super::groups::{Sorting, Then};
+use super::deciding::{InParts, PiecesSaid};
+use super::groups::{RunWork, Then};
 use super::jumps::Place;
 use super::{Action, App, Errand, Pane};
 use crate::asked;
@@ -21,15 +21,18 @@ use crate::keys::{Action as Act, Chord};
 use crate::render::{escape, thousands};
 use crate::review::groups::Subject;
 use crate::review::groups::decisions::{Reads, Settled, Sheet};
+use crate::review::groups::findings::Others;
 use crate::review::groups::pieces::{self, Dropping, Piece};
 use crate::review::groups::summary::Summary;
+use crate::review::groups::took::Pace;
+use crate::review::session::plural;
 use crate::term::{Input, Key, Mods};
 use crate::tui::overview::output::Output;
 use crate::tui::overview::page::board::Made;
 use crate::tui::overview::page::{Goes, Page, Way};
 use crate::tui::overview::proof::{Excerpt, Proof, Wanted};
-use crate::tui::overview::{Facts, Gather, Model, Purpose, Sides};
-use crate::tui::tree::Here;
+use crate::tui::overview::{Facts, Gather, Model, Purpose, Sides, markdown};
+use crate::tui::tree::{Here, Item, drop_later};
 use crate::tui::worker::{Changed, Job, OverviewJob, Read};
 
 /// Why a piped diff has no overview.
@@ -71,6 +74,9 @@ pub(super) struct Overview {
     /// As the page was left: how many places there were to jump back to.
     /// Back from there is the page.
     left_at: usize,
+    /// What's selected opened code of its own, not a part's, which `esc`
+    /// comes back from.
+    opened: bool,
     gather: Arc<Gather>,
     /// What files read now find their imports among.
     sides: Arc<Sides>,
@@ -93,9 +99,14 @@ pub(super) struct Overview {
     /// the page say.
     pub(super) settled: Option<Settled>,
     pub(super) sheet: Option<Sheet>,
+    /// What else there is to settle, and what of that a worker was given to
+    /// find in the code.
+    pub(super) others: Arc<Others>,
+    others_told: Arc<Others>,
     /// The decisions being kept, and whether each is to be fixed or asked
     /// about: it's decided already as far as the user is concerned.
     pub(super) deciding: Vec<(String, Made)>,
+    pub(super) in_parts: Option<InParts>,
     /// The decisions of the run that goes, in the order they came.
     pub(super) came: Vec<String>,
     /// The files are as they were as it was found, and as the places to
@@ -135,6 +146,8 @@ pub(super) struct Overview {
     pub(super) size: Size,
     /// What a run of the diff shown would let go of what's kept of others.
     pub(super) dropping: Option<Dropping>,
+    /// What the runs kept here took, of this change and others.
+    pub(super) pace: Option<Pace>,
 }
 
 /// Whether the user sees for the first time that what they ask for is kept.
@@ -188,9 +201,10 @@ fn on_page(action: Act) -> On {
         | Act::CycleOverview
         | Act::ShowOverview
         | Act::ShowOutline
-        | Act::SortOutline
+        | Act::ExplainChange
         | Act::StopAgent
         | Act::ReadChange
+        | Act::CheckChange
         | Act::AcceptDecision
         | Act::CommentDecision
         | Act::AskAboutDecision
@@ -224,12 +238,11 @@ fn on_page(action: Act) -> On {
         | Act::ToggleLineNumbers
         | Act::ToggleHunkHeaders
         | Act::ToggleCopyDecorations
-        | Act::ToggleWrap
         | Act::ToggleSyntax
-        | Act::ToggleFull
         | Act::CycleLayout
         | Act::CycleIndicators
         | Act::CycleModifiedLines
+        | Act::CycleShows
         | Act::CycleTheme => On::Page,
         Act::Search
         | Act::Comments
@@ -256,6 +269,7 @@ impl Overview {
             shown: true,
             from,
             left_at: 0,
+            opened: false,
             gather: Arc::new(Gather::default()),
             sides: Arc::new(sides),
             given: 0,
@@ -268,7 +282,10 @@ impl Overview {
             summary: None,
             settled: None,
             sheet: None,
+            others: Arc::default(),
+            others_told: Arc::default(),
             deciding: Vec::new(),
+            in_parts: None,
             came: Vec::new(),
             is_settled: true,
             places_settled: true,
@@ -289,6 +306,7 @@ impl Overview {
             piece: None,
             size: Size::default(),
             dropping: None,
+            pace: None,
         }
     }
 
@@ -385,20 +403,52 @@ impl Overview {
         &mut self.page
     }
 
-    /// Whether the entry selected is a part, which opens its files.
-    pub(super) fn opens_part(&self) -> bool {
-        matches!(self.page.goes(), Some(Goes::Part { .. }))
+    /// The places to look at.
+    pub(super) fn places(&self) -> Vec<At> {
+        self.page.places().map(|spot| spot.at.clone()).collect()
     }
 
-    /// Whether what's selected opens anything, and its code isn't what comes
-    /// first.
+    /// The files of the part of the change at `path`.
+    pub(super) fn part_files(&self, path: &BString) -> Option<Arc<HashSet<BString>>> {
+        self.page.part_files(path)
+    }
+
+    /// Whether the row selected is the one that gets the change explained.
+    pub(super) fn explains(&self) -> bool {
+        matches!(self.page.goes(), Some(Goes::Explain))
+    }
+
+    /// What the change is worth checking for.
+    pub(super) fn suggests(&self) -> Option<&(Check, Vec<Cause>)> {
+        self.page.suggests()
+    }
+
+    /// Whether the row selected is the one that gets it checked.
+    pub(super) fn checks(&self) -> bool {
+        matches!(self.page.goes(), Some(Goes::Check))
+    }
+
+    /// Whether what's selected opens anything, and what it says isn't what
+    /// comes first.
     pub(super) fn opens_something(&self) -> bool {
-        self.page.goes().is_some() && !self.page.has_deeper()
+        let (covers, _) = self.page.has_deeper();
+        self.page.goes().is_some() && !covers
     }
 
-    /// Whether `esc` selects the change itself, which has the map.
-    pub(super) fn esc_shows_map(&self) -> bool {
-        self.page.esc_shows_map()
+    /// What `enter` does with what's selected, after `opens`.
+    pub(super) fn opens(&self) -> &'static str {
+        match self.page.goes() {
+            Some(Goes::Part { .. }) => " its files",
+            Some(Goes::Decision(_)) => " it here",
+            _ if self.page.has_deeper().1 => " its places",
+            _ if self.page.decides() => " it in the diff",
+            _ => "",
+        }
+    }
+
+    /// The hint of `esc`: what it goes back to.
+    pub(super) fn esc_goes(&self) -> String {
+        format!("esc {}", self.page.esc_goes())
     }
 
     /// Whether the page shows what there's to decide, and not the details.
@@ -527,7 +577,8 @@ impl App {
         };
         overview.piece = Some(piece);
         overview.forget_said();
-        self.sorting.push(Sorting::Kept(Then::Opened));
+        self.forget_explained();
+        self.run_work.push(RunWork::Kept(Then::Opened));
         self.dirty = true;
     }
 
@@ -538,8 +589,9 @@ impl App {
             overview.forget_said();
             overview.page.turn(true);
         }
+        self.forget_explained();
         // What shows is the change as a whole again, not the piece left.
-        self.sorting.push(Sorting::Kept(Then::Opened));
+        self.run_work.push(RunWork::Kept(Then::Opened));
         self.dirty = true;
     }
 
@@ -591,6 +643,7 @@ impl App {
         let left_at = self.jumps.len();
         if let Some(overview) = &mut self.overview {
             (overview.shown, overview.left_at) = (false, left_at);
+            overview.opened = false;
             overview.output = None;
         }
         self.dirty = true;
@@ -603,6 +656,11 @@ impl App {
             overview.sides.stop();
             drop_later((overview.gather, overview.sides));
             self.tree.read_whole(false);
+            if overview.piece.is_some() {
+                // What shows is the change as a whole again.
+                self.run_work.push(RunWork::Kept(Then::Opened));
+                self.forget_explained();
+            }
             self.dirty = true;
         }
     }
@@ -629,6 +687,13 @@ impl App {
         self.dirty = true;
         self.kept = false;
         true
+    }
+
+    /// Whether `esc` goes back to the overview once nothing nearer is left to
+    /// back out of: it opened the code that shows, and no jump was made since.
+    pub(super) fn esc_leads_back(&self) -> bool {
+        let overview = self.overview.as_ref().filter(|o| !o.shown && o.opened);
+        self.lens.is_none() && overview.is_some_and(|o| self.jumps.len() <= o.left_at)
     }
 
     /// Whether [`App::back_to_overview`] would go there.
@@ -740,18 +805,20 @@ impl App {
         // have changed what's kept of it.
         let said = summary.filter(|_| !overview.lists_pieces());
         let due = if whole {
-            overview.given > overview.told || !same(overview.summary.as_ref(), summary)
+            overview.given > overview.told
+                || !same(overview.summary.as_ref(), summary)
+                || overview.others != overview.others_told
         } else {
             overview.list_given > overview.joined
         };
-        // What takes the longest waits until something shows it.
-        let shows = !overview.page.decides() || summary.is_none();
-        let places = whole && !due && overview.given > overview.placed && shows;
+        // What takes the longest comes after the rest.
+        let places = whole && !due && overview.given > overview.placed;
         if overview.asking.is_none() && (due || places) {
             overview.joined = overview.given;
             if whole {
                 overview.told = overview.given;
                 overview.summary = summary.cloned();
+                overview.others_told = Arc::clone(&overview.others);
             }
             if places {
                 overview.placed = overview.given;
@@ -772,6 +839,7 @@ impl App {
                 subject: overview.subject.clone(),
                 only: (overview.piece.as_ref())
                     .map(|piece| Arc::new(piece.files.iter().cloned().collect())),
+                others: Arc::clone(&overview.others),
             });
         }
         let files = listed().count();
@@ -807,6 +875,7 @@ impl App {
         let Some(overview) = &mut self.overview else {
             return;
         };
+        self.tree.set_to_decide(said.to_decide());
         overview.sheet = Some(sheet);
         let listing = overview.lists_pieces();
         let page = &mut overview.page;
@@ -820,9 +889,6 @@ impl App {
         }
         let lost = page.lost_writing();
         page.set_layout(layout);
-        if page.looked() != self.grouping.looked() {
-            page.set_looked(self.grouping.looked().clone());
-        }
         if lost {
             self.message("the decision you were writing of is gone; nothing decided");
         }
@@ -974,8 +1040,9 @@ impl App {
         }
         overview.page.set_model(model, counted);
         self.dirty |= overview.shown;
+        self.sync_looked();
         // One asked for before how much it sends was known.
-        self.sort_once_listed();
+        self.run_once_listed();
     }
 
     /// Takes a worker's answer of what the change is for.
@@ -1027,7 +1094,7 @@ impl App {
                     && page.click(x, y)
                     && matches!(input, Input::Click { .. })
                 {
-                    self.open_entry();
+                    return self.open_entry();
                 }
             }
             Input::Scroll {
@@ -1100,7 +1167,7 @@ impl App {
             Act::Cancel | Act::JumpBack if page.shows_map() => drop(page.shallower()),
             Act::Cancel | Act::JumpBack if !page.decides() => page.turn(true),
             Act::Cancel | Act::JumpBack if page.shallower() => {}
-            Act::Cancel | Act::JumpBack if page.select_change() => {}
+            Act::Cancel | Act::JumpBack if page.esc_shows_map() => drop(page.select_change()),
             Act::Cancel | Act::JumpBack if self.shows_piece() => self.back_to_pieces(),
             Act::Cancel | Act::JumpBack => self.close_overview(),
             Act::Quit if !mods.contains(Mods::CTRL) => self.close_overview(),
@@ -1114,12 +1181,21 @@ impl App {
     /// for the change itself what's next, or the map.
     fn open_selected(&mut self, enter: bool) -> Option<Action> {
         let overview = self.overview.as_mut()?;
-        if overview.page.decides() && overview.lists_pieces() {
-            let at = overview.page.piece();
+        let pieces = overview.page.decides() && overview.lists_pieces();
+        if let Some(at) = overview.page.piece().filter(|_| pieces) {
             self.open_piece(at);
             return None;
         }
         let page = overview.page();
+        let explains = matches!(page.goes(), Some(Goes::Explain | Goes::Check));
+        if page.decides() && (page.on_part() || explains) && enter {
+            return self.open_entry();
+        }
+        // Only `enter` asks for a run.
+        if page.decides() && explains {
+            page.deeper();
+            return None;
+        }
         if page.decides() && page.on_change() {
             if enter && page.said().done {
                 return self.next_step();
@@ -1132,10 +1208,10 @@ impl App {
             page.deeper();
             return None;
         }
-        if !(page.decides() && page.deeper()) {
-            self.open_entry();
+        if page.decides() && page.deeper() {
+            return None;
         }
-        None
+        self.open_entry()
     }
 
     /// A key while what's said of the change shows whole.
@@ -1187,29 +1263,59 @@ impl App {
     }
 
     /// `enter` on the page: the outline, on what the selected entry is.
-    fn open_entry(&mut self) {
+    fn open_entry(&mut self) -> Option<Action> {
         let listed = self
             .overview
             .as_ref()
             .filter(|o| o.page.decides() && o.lists_pieces());
-        if let Some(at) = listed.map(|overview| overview.page.piece()) {
+        if let Some(at) = listed.and_then(|overview| overview.page.piece()) {
             self.open_piece(at);
-            return;
+            return None;
         }
-        let goes = self.overview.as_mut().and_then(|o| o.page().goes());
-        let Some(goes) = goes else {
-            return;
-        };
+        let goes = self.overview.as_mut()?.page().goes()?;
+        if let Goes::Page(page, name) = goes {
+            let named = page.map(|at| {
+                let overview = self.overview.as_mut()?;
+                Some(overview.page().part_named(at)?.to_owned())
+            });
+            let opened = match &named {
+                Some(None) => false,
+                Some(Some(title)) => self.open_page(Some(title), name),
+                None => self.open_page(None, None),
+            };
+            if !opened {
+                let why = format!("{} for that", self.walk_reading());
+                self.message(why);
+            } else if self.tree.item() == Some(Item::Beside) {
+                return self.open_beside(true);
+            }
+            return None;
+        }
+        if matches!(goes, Goes::Explain) {
+            self.explain_or_read();
+            return None;
+        }
+        if matches!(goes, Goes::Check) {
+            self.check_change();
+            return None;
+        }
+        if let (Goes::Decision(id), Some(overview)) = (&goes, &mut self.overview) {
+            overview.page().select_decision(id);
+            return None;
+        }
         if let (Goes::Words, Some(overview)) = (&goes, &mut self.overview) {
             let (title, lines) = overview.page.words();
             overview.output = Some(Output::of(title.to_owned(), lines));
-            return;
+            return None;
         }
         self.leave_overview();
-        // The entries are of files, not of an agent's groups.
+        if let Some(overview) = &mut self.overview {
+            overview.opened = !matches!(goes, Goes::Outline);
+        }
+        // The entries are of files, not of a walkthrough's pages.
         if !matches!(goes, Goes::Outline) {
-            self.by_group = false;
-            self.show_groups();
+            self.by_page = false;
+            self.show_pages();
         }
         self.tree.set_commented(None);
         self.tree.set_filter("");
@@ -1237,7 +1343,7 @@ impl App {
                     self.land_at(side, line..line + 1, None);
                 }
             }
-            Goes::Words => {}
+            Goes::Words | Goes::Page(..) | Goes::Decision(_) | Goes::Explain | Goes::Check => {}
             Goes::Change { path, id, place } => {
                 let file = self.listed_entry(path.as_ref());
                 if self.land_in_outline(file, Some(&id)) {
@@ -1245,10 +1351,12 @@ impl App {
                 }
             }
         }
+        None
     }
 
-    /// Shows `file` in the diff and, with the keys, in the outline, on its
-    /// change called `id`. False when it isn't in the diff any more.
+    /// Shows `file` in the diff and in the outline, on its change called `id`.
+    /// The outline has the keys where it's beside the diff. False when the
+    /// file isn't in the diff any more.
     fn land_in_outline(
         &mut self,
         file: Option<usize>,
@@ -1264,11 +1372,25 @@ impl App {
         self.doc.goto_file(file);
         self.show_outline();
         (self.tree).show_change(file, &self.doc.document.files()[file], id);
+        // It would be over the code. A part's files are there to choose from.
+        if !self.side_tree() && !self.tree.limited() {
+            self.leave_panel();
+        }
         true
     }
 
-    /// `y` on the page: the map as Markdown, for a pull request.
+    /// `y` on the page: the walkthrough as Markdown, for a pull request, or
+    /// the map where there's none.
     pub(super) fn copy_map(&mut self) -> Option<Action> {
+        let shown = self.walk.as_ref().filter(|_| !self.shows_piece());
+        if let (Some(shown), Some(walk)) = (shown, self.grouping.walkthrough()) {
+            let text = markdown::walkthrough(walk, shown.left.as_ref());
+            let parts = plural(walk.pages.len(), "part");
+            return Some(Action::Copy {
+                text: text.into_bytes(),
+                note: format!("copied the walkthrough as Markdown: {parts}"),
+            });
+        }
         match self.overview.as_ref()?.page.map_markdown() {
             Ok((text, note)) => Some(Action::Copy {
                 text: text.into_bytes(),
@@ -1307,11 +1429,4 @@ impl App {
 /// Whether `a` and `b` are one and the same summary, or neither is any.
 fn same(a: Option<&Arc<Summary>>, b: Option<&Arc<Summary>>) -> bool {
     a.map(Arc::as_ptr) == b.map(Arc::as_ptr)
-}
-
-/// Lets `gone` go on a thread of its own: freeing it would wait on the
-/// allocator.
-fn drop_later(gone: impl Send + 'static) {
-    let free = thread::Builder::new().name("dffy-free".into());
-    drop(free.spawn(move || drop(gone)));
 }

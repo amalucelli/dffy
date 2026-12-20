@@ -8,7 +8,7 @@ use super::{
 use crate::columns::Columns as _;
 use crate::render::thousands;
 use crate::theme::Role;
-use crate::tui::overview::{Asked, Paragraph, Place, Purpose};
+use crate::tui::overview::{Asked, Paragraph, Place, Purpose, Voice};
 use crate::tui::tree::{fit_left, fit_right};
 
 /// Where the words start of a row that says left of them what it's of.
@@ -112,8 +112,8 @@ impl Page {
         let lines = |of: &Paragraph| -> Vec<String> {
             match of {
                 Paragraph::Prose { lead, words } => {
-                    let words = (words.iter()).map(|(text, code)| {
-                        if *code {
+                    let words = (words.iter()).map(|(text, voice)| {
+                        if *voice == Voice::Code {
                             format!("`{text}`")
                         } else {
                             text.clone()
@@ -197,7 +197,7 @@ impl Page {
             return None;
         }
         let (seen, left): (Vec<&Place>, Vec<&Place>) =
-            places.iter().partition(|place| self.looked.at(&place.spot));
+            (places.iter()).partition(|place| self.looked.contains(&place.spot.at));
         let least = 1 + places.len();
         Some(Section {
             least,
@@ -271,7 +271,7 @@ fn labeled(label: &str, words: &str, role: Role, width: usize) -> Row {
 
 /// The first `rows` of `lines`, the last of them cut where there are more
 /// with something on them.
-fn cut_lines(lines: &[Row], rows: usize, width: usize) -> Vec<Row> {
+pub(super) fn cut_lines(lines: &[Row], rows: usize, width: usize) -> Vec<Row> {
     let mut out: Vec<Row> = lines.iter().take(rows).cloned().collect();
     let more = lines.iter().skip(rows).any(|line| !line.is_empty());
     if let Some(last) = out.last_mut().filter(|_| more) {
@@ -385,7 +385,7 @@ impl<'a> Words<'a> {
 /// The rows of `of` in `width` columns, as far as its words go up to byte
 /// `end` of them: prose wrapped, the rows of a list item as far in as its
 /// words, code a line a row, a gap an empty one.
-fn paragraph_rows(of: &Paragraph, end: usize, width: usize) -> Vec<Row> {
+pub(super) fn paragraph_rows(of: &Paragraph, end: usize, width: usize) -> Vec<Row> {
     match of {
         Paragraph::Gap => vec![Row::new()],
         Paragraph::Code(lines) => (lines.iter())
@@ -401,17 +401,22 @@ fn paragraph_rows(of: &Paragraph, end: usize, width: usize) -> Vec<Row> {
             .collect(),
         Paragraph::Prose { lead, words } => {
             // Of the words up to `end`, each character's that isn't a space,
-            // with whether it's inline code.
+            // with how it's said.
             let mut text = String::new();
-            let mut code = Vec::new();
-            for (piece, is) in words {
+            let mut voices = Vec::new();
+            for (piece, voice) in words {
                 let left = end.saturating_sub(text.len()).min(piece.len());
                 let piece = piece.get(..left).unwrap_or(piece);
-                code.extend(piece.chars().filter(|c| !c.is_whitespace()).map(|_| *is));
+                voices.extend(piece.chars().filter(|c| !c.is_whitespace()).map(|_| *voice));
                 text.push_str(piece);
             }
+            // As the diff has a list's items.
+            let lead = match lead.strip_suffix("- ") {
+                Some(before) => format!("{before}• "),
+                None => lead.clone(),
+            };
             let x = lead.width();
-            let mut code = code.into_iter();
+            let mut voices = voices.into_iter();
             let lines = dffy_graph::wrap(&text, width.saturating_sub(x));
             let rows = lines.into_iter().enumerate().map(|(i, line)| {
                 let mut out = Row::new();
@@ -419,21 +424,26 @@ fn paragraph_rows(of: &Paragraph, end: usize, width: usize) -> Vec<Row> {
                     out.push((0, piece(lead.as_str(), Role::Plain)));
                 }
                 let mut at = x;
-                // Runs of the line that are code or aren't, spaces not.
-                let mut runs: Vec<(String, bool)> = Vec::new();
+                // Runs of the line said alike, spaces plainly.
+                let mut runs: Vec<(String, Voice)> = Vec::new();
                 for c in line.chars() {
-                    let is = !c.is_whitespace() && code.next().unwrap_or(false);
+                    let voice = if c.is_whitespace() {
+                        Voice::Plain
+                    } else {
+                        voices.next().unwrap_or_default()
+                    };
                     match runs.last_mut() {
-                        Some((run, was)) if *was == is => run.push(c),
-                        _ => runs.push((c.to_string(), is)),
+                        Some((run, was)) if *was == voice => run.push(c),
+                        _ => runs.push((c.to_string(), voice)),
                     }
                 }
-                for (text, is) in runs {
+                for (text, voice) in runs {
                     let wide = text.width();
                     out.push((
                         at,
                         Piece {
-                            code: is,
+                            code: voice == Voice::Code,
+                            bold: voice == Voice::Strong,
                             ..piece(text, Role::Plain)
                         },
                     ));

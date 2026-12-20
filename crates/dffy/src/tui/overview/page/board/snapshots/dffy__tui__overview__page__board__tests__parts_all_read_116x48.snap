@@ -1,0 +1,52 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  NOT READ YET
+▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+▸ WHAT'S THIS
+  The shop sends its parcels with another company. Customers pick the day theirs comes, and get a message when
+  it's near.
+
+  IN 5 PARTS  all read · not reviewed yet     │    enter  have claude list what there's to decide
+  ✓ Picking a delivery day                    │
+    customers choose when it comes            │ MAP              A ──▶ B: A imports B    + new  ~ changed  - removed
+  ✓ Handing a parcel over                     │   ┌───────────────────────┐  ┌──────────────────────┐
+    each order is sent to the new company     │   │ ~ tui/tree +3,154 -68 │  │ ~ plugins +59 -1,869 │
+  ✓ Cancelling an order                       │   └─────┬───────────┬─────┘  └───────────┬──────────┘
+    takes its parcel back                     │         │           │                    │
+  ✓ Orders made before                        │         └──────┐    └────┐           ┌───┘
+    moved over when it starts                 │                │         │          new
+  ✓ Everything else it touches                │                │         ▼           ▼
+    renames and moved files                   │                │  ┌─────────────────────────┐
+                                              │                │  │ ~ dffy-core +2,760 -114 │
+  ✓ NOT COVERED  2 code files · 1 of tests    │                │  └────────────┬────────────┘
+                                              │                │               │
+  SURE                                        │                └─┐           ┌─┘
+  1 table changed                             │                  ▼           ▼
+  CI            ✓ passed                      │            ┌───────────────────────┐
+  Dependencies  3 files                       │            │ + core/outline +2,378 │
+  Size          +26,217 -2,339 in 144 files   │            └───────────────────────┘
+                                              │   Select a part to see what it imports and what imports it.
+  NOT KNOWN                                   │
+  whether it works, or is what you asked for  │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │
+                                              │

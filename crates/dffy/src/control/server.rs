@@ -111,9 +111,14 @@ struct Listener {
     pid: Option<u64>,
     worktree: String,
     key: Option<String>,
+    /// What it takes besides threads, as it said.
+    takes: Vec<String>,
     started: u64,
     edited: Option<u64>,
     prompted: Option<u64>,
+    /// The key of the last question for a walkthrough it was handed, until
+    /// that's asked about.
+    asked: Option<String>,
     parked: Option<Parked>,
     /// `listeners/stop` ended it: its next request is answered `stopped`.
     stopped: bool,
@@ -159,6 +164,8 @@ impl Listener {
     fn hand_to(&mut self, (id, view): (u64, &View), next_forward: &mut u64) {
         let mut params = vec![("worktree", text(self.worktree.clone()))];
         params.extend(self.key.clone().map(|k| ("key", text(k))));
+        let takes = self.takes.iter().map(text).collect();
+        params.push(("takes", Value::Array(takes)));
         params.push(("listener", number(self.conn)));
         params.extend(self.facts());
         let Some(parked) = &mut self.parked else {
@@ -440,6 +447,7 @@ impl Server {
                 Err(e) => Err(e),
             },
             "comments/listening" => self.listening(&param),
+            "walkthrough/asked" => self.asked(&param),
             "listeners/list" => {
                 let listed = self
                     .registry()
@@ -559,6 +567,9 @@ impl Server {
             Some(_) => return Err(Fault::invalid("key must be a string")),
         };
         let pid = param("pid").and_then(Value::as_usize).map(|p| p as u64);
+        let takes = param("takes").and_then(Value::as_array).unwrap_or_default();
+        let takes = takes.iter().filter_map(Value::as_str).map(str::to_owned);
+        let takes = takes.collect();
         let mut registry = self.registry();
         let Registry {
             views,
@@ -581,15 +592,18 @@ impl Server {
                 pid: None,
                 worktree: String::new(),
                 key: None,
+                takes: Vec::new(),
                 started: now(),
                 edited: None,
                 prompted: None,
+                asked: None,
                 parked: None,
                 stopped: false,
             },
         };
         worktree.clone_into(&mut listener.worktree);
         listener.key = key;
+        listener.takes = takes;
         listener.pid = pid;
         listener.parked = Some(Parked {
             tx: tx.clone(),
@@ -639,6 +653,25 @@ impl Server {
             }
         }
         Ok(object(vec![("listeners", number(stamped))]))
+    }
+
+    /// Whether the session asked for a walkthrough with `key` edited files in
+    /// `worktree`. The key is of no use after.
+    fn asked<'a>(&self, param: &dyn Fn(&str) -> Option<&'a Value>) -> Result<Value, Fault> {
+        let string = |key: &str| {
+            (param(key).and_then(Value::as_str))
+                .filter(|of| !of.is_empty())
+                .ok_or_else(|| Fault::invalid(format!("{key} must be a string, not empty")))
+        };
+        let (key, worktree) = (string("key")?, string("worktree")?);
+        let mut registry = self.registry();
+        let mut listeners = registry.listeners.iter_mut();
+        let of = listeners.find(|l| l.asked.as_deref() == Some(key) && l.worktree == worktree);
+        let edited = of.is_some_and(|listener| {
+            listener.asked = None;
+            listener.edited.is_some()
+        });
+        Ok(object(vec![("edited", Value::Bool(edited))]))
     }
 
     /// Ends every listener, as `listeners/list` lists them: a parked request
@@ -819,21 +852,23 @@ impl Server {
         let Some((&view, _)) = views.iter().find(|(_, v)| v.conn == conn) else {
             return false;
         };
-        let Some(slot) = (listeners.iter_mut().map(|l| &mut l.parked)).find(|parked| {
-            (parked.iter().flat_map(|p| &p.held)).any(|held| *held == (view, forward))
+        let Some(listener) = listeners.iter_mut().find(|listener| {
+            (listener.parked.iter().flat_map(|p| &p.held)).any(|held| *held == (view, forward))
         }) else {
             return false;
         };
-        let prompt = (message.get("result"))
-            .and_then(|r| r.get("prompt"))
-            .and_then(Value::as_str);
-        let Some(prompt) = prompt else {
-            if let Some(parked) = slot {
+        let result = message.get("result");
+        let string = |key: &str| result.and_then(|r| r.get(key)).and_then(Value::as_str);
+        let Some(prompt) = string("prompt") else {
+            if let Some(parked) = &mut listener.parked {
                 parked.held.retain(|held| *held != (view, forward));
             }
             return true;
         };
-        if let Some(parked) = slot.take() {
+        if let Some(key) = string("asked").filter(|key| !key.is_empty()) {
+            listener.asked = Some(key.to_owned());
+        }
+        if let Some(parked) = listener.parked.take() {
             for (id, forward) in parked.held.into_iter().filter(|(id, _)| *id != view) {
                 if let Some(other) = views.get(&id) {
                     other.cancel(forward);

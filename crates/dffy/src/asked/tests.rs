@@ -143,11 +143,7 @@ fn uncommitted_changes_are_about_what_was_asked_since_the_commit() {
     assert_eq!(f.said(&[]), ["now its docs"]);
 
     f.git(40, &["switch", "-q", "-c", "topic"]);
-    assert_eq!(f.said(&[]), Vec::<String>::new(), "another branch");
-    f.say(50, "try it another way");
-    assert_eq!(f.said(&[]), ["try it another way"]);
-    f.git(60, &["switch", "-q", "main"]);
-    assert_eq!(f.said(&[]), ["now its docs"]);
+    assert_eq!(f.said(&[]), ["now its docs"], "a branch for it");
     let staged = Revisions {
         staged: true,
         ..Revisions::default()
@@ -159,7 +155,6 @@ fn uncommitted_changes_are_about_what_was_asked_since_the_commit() {
 fn a_range_is_about_what_was_asked_between_its_commits() {
     let f = Fixture::new();
     f.commit(10);
-    f.say(15, "on main");
     f.git(16, &["switch", "-q", "-c", "topic"]);
     f.say(20, "first");
     f.commit(30);
@@ -178,9 +173,30 @@ fn a_range_is_about_what_was_asked_between_its_commits() {
         assert_eq!(asked.no_prompts, Some(Why::Elsewhere), "{revs}");
     }
     f.git(70, &["switch", "-q", "--detach"]);
-    assert_eq!(f.said(&["main..HEAD"]), Vec::<String>::new(), "no branch");
+    assert_eq!(f.said(&["main..HEAD"]), ["first", "second"], "no branch");
     f.say(80, "detached");
-    assert_eq!(f.said(&[]), ["detached"]);
+    assert_eq!(f.said(&[]), ["since", "detached"]);
+}
+
+/// A branch made after the work began, or renamed, has what was asked before
+/// that, by the commits it was asked at. What another branch went on to
+/// commit is that one's.
+#[test]
+fn a_branch_by_another_name_keeps_what_was_asked() {
+    let f = Fixture::new();
+    f.commit(10);
+    f.say(15, "on main");
+    f.git(16, &["switch", "-q", "-c", "topic"]);
+    f.commit(30);
+    f.say(40, "second");
+    f.commit(50);
+    assert_eq!(f.said(&["main..HEAD"]), ["on main", "second"]);
+    f.git(60, &["branch", "-m", "renamed"]);
+    assert_eq!(f.said(&["main..HEAD"]), ["on main", "second"]);
+    f.git(61, &["switch", "-q", "main"]);
+    f.commit(70);
+    f.git(71, &["switch", "-q", "renamed"]);
+    assert_eq!(f.said(&["main...HEAD"]), ["second"]);
 }
 
 /// What's written by hand is kept whole, or not at all.

@@ -2,6 +2,54 @@
 
 Plugins and features marked experimental can still change between releases.
 
+## Unreleased
+
+After upgrading, run `claude plugin update dffy@dffy` and `dffy agents setup`, then start new agent sessions.
+
+### Added
+
+- **What a change is, in plain words** (experimental): the overview opens on a walkthrough, a sentence or two on what's different, then the change in 3 to 7 parts to read in order. See [walkthrough.md](docs/walkthrough.md).
+- **A part by itself**: `enter` on one shows its code alone, with the rest folded into rows that `x` opens. `n` reads on to what you haven't seen of it.
+- `Not covered` lists what no part mentions. dffy works it out, not the agent.
+- `R` on the overview writes the walkthrough in the same run as the decisions.
+- `` ` `` asks the Claude Code session that edited the files to explain its change.
+- **What's left to read**: parts you've read get a `✓`, and one whose code changed since is unread again. Marks last when you close dffy and when you commit.
+- **Skimming** (`3`): hides tests, then the bodies of new functions too, leaving their comments and signatures. `shows` in the config sets where it starts.
+- `dffy walkthrough` prints, writes and deletes one, for scripts and agents. The MCP tools `walkthrough` and `write_walkthrough` read and write one without a shell.
+- **Fix them all**: `f` on the overview, with the change itself selected, has your agent fix everything left to decide, in one go.
+- A part with something to decide says so in the list.
+- **Have a change checked** (experimental): `C` on the overview has your agent look for what's wrong, unsafe, slow, untested or could be simpler, in all of the change or one part. It changes nothing. See [findings.md](docs/findings.md).
+- Problems it finds are threads on the code, with the same keys as decisions: `f` has one fixed, `a` accepts it.
+- **Did it do what you asked?** A check also says which of the things you asked for are done, done in part or missing.
+- The overview suggests a check when a change calls for one, such as a new dependency or removed tests. dffy works that out without an agent.
+- `review-with` in the config adds checks of your own: a sentence, a skill or a command.
+- Your agent makes a problem happen before it fixes it, and its reply says when it can't. `prove-fixes = false` turns that off.
+- `dffy findings` lists problems and takes them from any reviewer, also over MCP with `add_findings`.
+
+### Changed
+
+- `y` on the overview copies the walkthrough as Markdown, or the map when there's none.
+
+- Files marked viewed stay so until their code changes, also after closing dffy.
+- Places marked as looked at in 0.8.0 start unmarked.
+- `f` then `enter` on a decision has it fixed without typing anything.
+- A decision whose harm can't be reversed says so, as `with no way back`, and has a `!` in the list. Each place it shows has a sentence on what its code does.
+- Selecting something in the overview's list no longer moves the list while that's in view.
+- Dim text is darker in the themes `catppuccin-latte`, `gruvbox-light` and `solarized-light`.
+- Questions are answered only by a key pressed after they show, so a held or double `enter` never starts an agent.
+- Narrowing the window no longer hides the left panel for good.
+- The action `sort_outline` is now `explain_change`. A `keybind` line with the old name needs the new one.
+
+### Removed
+
+- Groups by an agent in the outline. The walkthrough's parts take their place.
+
+### Fixed
+
+- Staging, unstaging or discarding in a file that's partly staged no longer takes other lines that look the same.
+- `D` discards exactly what it asked about, or nothing if the file or the index changed while it asked. It refuses when it can't be sure which lines are meant.
+- `D` refuses a file where a git filter or line-ending setting would change more than the lines asked about, and keeps the file's permissions.
+
 ## 0.8.0 (2026-12-16)
 
 ### Added
@@ -9,7 +57,7 @@ Plugins and features marked experimental can still change between releases.
 - **The overview** (`:`): what dffy is sure of in a change, such as tests removed or a new host it talks to, what may be worth a look, and a map of its parts. See [viewer.md](docs/viewer.md#the-overview).
 - **Decisions by an agent** (experimental): `R` on the overview has your agent list what you must decide before the change goes in, with keys to accept, fix, comment or ask on each. Large changes are read in pieces. Needs `dffy-agent`. See [viewer.md](docs/viewer.md#decisions-by-an-agent).
 - **The outline** (`:` again, or `1`): each file's added, changed and removed functions and types, with what uses them, in 18 languages. See [viewer.md](docs/viewer.md#the-outline).
-- **Groups by an agent** (experimental): `` ` `` in the outline has your agent group it by purpose, riskiest first. Needs `dffy-agent`. See [viewer.md](docs/viewer.md#groups-by-an-agent).
+- **Groups by an agent** (experimental): `` ` `` in the outline has your agent group it by purpose, riskiest first. Needs `dffy-agent`.
 - **CI on a pull request**: the overview shows the checks' state with `dffy-review-github`, and `READY` needs them to pass.
 - **What you asked for**: with the Claude Code plugin, dffy keeps your prompts for 30 days to show beside the change. `keep-prompts = false` turns it off and `dffy asked rm --all` deletes them. See [asked.md](docs/asked.md).
 - The plugins come with dffy, in a `dffy-plugins` folder beside the binary that dffy checks before `PATH`. See [plugins.md](docs/plugins.md#where-dffy-finds-plugins).

@@ -29,6 +29,7 @@ pub(crate) const REMEMBERED: &[&str] = &[
     "indicators",
     "modified-lines",
     "syntax-diff",
+    "shows",
     "rendered",
     "highlight",
     "theme",

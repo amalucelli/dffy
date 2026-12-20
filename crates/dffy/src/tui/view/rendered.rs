@@ -625,6 +625,7 @@ mod tests {
             hunk_headers: true,
             modified_lines: true,
             read_alone: false,
+            others: false,
         };
         let mut doc = Doc::new(layout, 20);
         doc.document.push(fd.change.clone(), Source::Repo);

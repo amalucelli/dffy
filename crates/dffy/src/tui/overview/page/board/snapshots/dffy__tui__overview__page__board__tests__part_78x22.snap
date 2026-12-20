@@ -1,0 +1,23 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+  NOT READ YET
+
+  The shop sends its parcels with another company. Customers pick the day
+  theirs comes, and get a message when it's near.
+
+  2 Handing a parcel over
+
+  Once an order is packed, the shop tells the new company to fetch it. If they
+  can't be reached it's tried again every five minutes for a day, and after
+  that someone in the shop is told.
+
+               ┌─────────────┐   ┌────────────┐
+  ┌────────┐   │ New company ├──▶│ Told again │
+  │ Packed ├──▶│             │◀──┤            │
+  └────────┘   └─────────────┘   └────────────┘
+
+  14 changes in 6 files · 3 changed since claude wrote this
+   enter  reads it    l  goes into the diagram, arrows move there
+   v  marks it read

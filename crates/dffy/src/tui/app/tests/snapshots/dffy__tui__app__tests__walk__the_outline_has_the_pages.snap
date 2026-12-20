@@ -1,0 +1,8 @@
+---
+source: crates/dffy/src/tui/app/tests/walk.rs
+expression: "rows.join(\"\\n\")"
+---
+claude · 2h ago
+▶ 1 Starting up (4)
+▶ 2 Flags are numbers (2)
+▶ Not covered (2)

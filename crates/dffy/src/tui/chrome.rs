@@ -24,8 +24,13 @@ use crate::theme::{Role, Theme};
 pub(super) const FRAME_MIN_ROWS: usize = 16;
 /// The least room the hunk context is shown in, cut short.
 const MIN_CONTEXT: usize = 10;
-/// The least room a note is cut to before the key hints give way.
+/// The least room a note is cut to before the key hints give way, unless
+/// the key it ends with takes more ([`Status::least_note`]).
 const MIN_NOTE: usize = 16;
+/// The most room that takes: what the key does comes first in a longer end.
+const MOST_KEYS: usize = 36;
+/// The least room what a lens is of is cut to before anything else goes.
+const MIN_TITLE: usize = 8;
 /// The least room anything is shown in beside a hint that stays.
 const MIN_LEFT: usize = 4;
 
@@ -101,7 +106,17 @@ pub(super) struct Switcher {
     pub position: String,
     pub name: String,
     pub counts: Option<(usize, usize)>,
+    /// Of those, the ones a lens shows, when that's not all of them.
+    pub shown: Option<(usize, usize)>,
     pub staging: Option<&'static str>,
+}
+
+/// `+3 -1`.
+pub(super) fn counted((added, removed): (usize, usize)) -> [(String, Role); 2] {
+    [
+        (format!("+{added}"), Role::Added),
+        (format!(" -{removed}"), Role::Removed),
+    ]
 }
 
 impl Switcher {
@@ -120,13 +135,18 @@ impl Switcher {
         ];
         let name_end = 3 + self.position.width() + 1 + name.width();
         let mut left = room.saturating_sub(fixed + name.width());
-        if let Some((added, removed)) = self.counts {
-            let (added, removed) = (format!("+{added}"), format!(" -{removed}"));
-            if added.len() + removed.len() <= left {
-                left -= added.len() + removed.len();
-                out.push((added, Role::Added));
-                out.push((removed, Role::Removed));
-            }
+        if let Some(counts) = self.counts.map(counted) {
+            let of = (" of ".to_owned(), Role::Dim);
+            let shown = (self.shown.map(counted).into_iter().flatten())
+                .chain(self.shown.map(|_| of))
+                .chain(counts.clone())
+                .collect();
+            let fits: Option<Spans> = [shown, counts.to_vec()]
+                .into_iter()
+                .find(|counts: &Spans| width(counts) <= left);
+            let counts = fits.unwrap_or_default();
+            left -= width(&counts);
+            out.extend(counts);
         }
         if let Some(staging) = self.staging {
             let text = format!(" · {staging}");
@@ -146,7 +166,7 @@ pub(super) enum Heading {
 }
 
 /// What the status says, each part dropped or cut as room runs out.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Status {
     /// What's compared: `uncommitted`, `v6.0..v6.1`, `stdin`, `commit 3/57`.
     pub chip: String,
@@ -154,6 +174,10 @@ pub(super) struct Status {
     pub position: Option<String>,
     /// The hunk at the top of how many: `1/4 hunk`.
     pub hunk: Option<String>,
+    /// In a lens, its change of how many and what it's of, in place of
+    /// those two: `2/9 in Finding a plugin`. What it's of is cut before
+    /// anything goes, and goes last.
+    pub lens: Option<(String, String)>,
     /// The mode words (`split syntax wrap watch`), or a note shown in
     /// their place for a moment.
     pub middle: Option<String>,
@@ -178,12 +202,24 @@ pub(super) struct Status {
 }
 
 impl Status {
+    /// The columns of what the lens is of.
+    fn titled(&self) -> usize {
+        self.lens.as_ref().map_or(0, |(_, of)| of.width())
+    }
+
     fn chip(&self) -> Spans {
         vec![(format!(" {} ", self.chip), Role::StatusTag)]
     }
 
-    /// The position and the hunk: `3/269 · 1/4 hunk`.
+    /// The position and the hunk, or the lens's: `3/269 · 1/4 hunk`.
     fn place(&self, hunk: bool) -> Spans {
+        if let Some((count, of)) = &self.lens {
+            let of = (!of.is_empty()).then(|| format!(" in {of}"));
+            let of = of.map(|of| (of, Role::Dim));
+            return (std::iter::once((count.clone(), Role::Plain)))
+                .chain(of)
+                .collect();
+        }
         let mut out = Vec::new();
         if let Some(position) = &self.position {
             out.push((position.clone(), Role::Plain));
@@ -211,10 +247,39 @@ impl Status {
         let text = self.middle.as_ref()?;
         let role = if self.note { Role::Plain } else { Role::Dim };
         let text = match room {
-            Some(room) if text.width() > room => fit_right(text, room),
+            Some(room) if text.width() > room => {
+                let (says, keys) = text.split_at(text.len() - self.keys().len());
+                let left = room.saturating_sub(keys.width());
+                if left < 2 {
+                    fit_right(keys, room)
+                } else {
+                    fit_right(says, left) + keys
+                }
+            }
             _ => text.clone(),
         };
         Some(vec![(text, role)])
+    }
+
+    /// The end of a note that says what the next key does, which is never
+    /// cut for the words before it: a question's keys, the key that does
+    /// it when it comes `again`, or the one that has what was done `back`.
+    fn keys(&self) -> &str {
+        let text = self.middle.as_deref().filter(|_| self.note);
+        let text = text.unwrap_or_default();
+        let sign = if self.asks { "? " } else { " · " };
+        let end = text.rfind(sign).map_or("", |at| &text[at..]);
+        let stays = self.asks || end.contains(" again ") || end.ends_with(" them back");
+        if stays && end.width() <= MOST_KEYS {
+            end
+        } else {
+            ""
+        }
+    }
+
+    /// The least room the note is cut to before the key hints give way.
+    fn least_note(&self) -> usize {
+        MIN_NOTE.max(self.keys().width() + 2)
     }
 }
 
@@ -234,15 +299,10 @@ fn place_status(status: &Status, segments: &[Range<usize>]) -> Placed {
     let Some(main) = segments.last().cloned() else {
         return Vec::new();
     };
-    let dim = |text: &Option<String>| text.as_ref().map(|t| vec![(t.clone(), Role::Dim)]);
-    let [long, medium, short] = &status.hints;
-    let hints = [None, dim(short), dim(medium), dim(long)];
-    let (extra, search) = (dim(&status.extra), dim(&status.search));
-    let review = dim(&status.review);
-    // (extra, middle whole, hints, search, hunk) kept, from all down to
-    // none; the hints shorten before they go. A note outlasts the hints
-    // and the search, and is then cut rather than dropped.
-    let levels: &[(bool, bool, usize, bool, bool)] = if status.note {
+    // From all down to none; the hints shorten before they go. A note
+    // outlasts the hints and the search, and is then cut rather than
+    // dropped.
+    let levels: &[Level] = if status.note {
         &[
             (true, true, 3, true, true),
             (false, true, 3, true, true),
@@ -273,61 +333,35 @@ fn place_status(status: &Status, segments: &[Range<usize>]) -> Placed {
     {
         return vec![(main.start, question)];
     }
-    for &(with_extra, with_middle, with_hints, with_search, with_hunk) in levels {
-        let lead = status.lead(with_hunk);
-        let mut placed: Placed = Vec::new();
-        let mut x = main.start;
-        // On the tree's border, the lead if it fits, else the chip.
-        let chip = status.chip();
-        let place = status.place(with_hunk);
-        if segments.len() > 1 && group_width(&lead) <= len(&segments[0]) {
-            placed.push((segments[0].start, lead));
-        } else if segments.len() > 1 && group_width(&chip) <= len(&segments[0]) {
-            placed.push((segments[0].start, chip));
-            if !place.is_empty() {
-                x += group_width(&place);
-                placed.push((main.start, place));
-            }
-        } else {
-            x += group_width(&lead);
-            placed.push((main.start, lead));
+    let cut = |by: usize| {
+        let (count, of) = status.lens.as_ref()?;
+        let left = of.width().checked_sub(by)?;
+        Some(Status {
+            lens: Some((count.clone(), fit_right(of, left))),
+            ..status.clone()
+        })
+    };
+    for &level in levels {
+        // What the lens is of goes before any of a note does.
+        if status.note && !level.1 && status.titled() > 0 {
+            break;
         }
-        let hints = hints[with_hints.max(usize::from(status.keeps_hint))].clone();
-        let right = hints.as_ref().map_or(0, |h| group_width(h));
-        let room = main.end.saturating_sub(x + right);
-        let others: Vec<Spans> = [
-            review.clone().filter(|_| with_search),
-            search.clone().filter(|_| with_search),
-            extra.clone().filter(|_| with_extra),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let others_width: usize = others.iter().map(|g| group_width(g)).sum();
-        let mut groups = Vec::new();
-        if with_middle {
-            groups.extend(status.middle(None));
-        } else if status.note && room >= others_width + MIN_NOTE + 2 {
-            groups.extend(status.middle(Some(room - others_width - 2)));
-        } else if status.note && status.keeps_hint {
-            // What's compared goes before the note does.
-            continue;
+        let placed = place_level(status, segments, level).or_else(|short| {
+            let cut = cut(short).filter(|cut| cut.titled() >= MIN_TITLE);
+            place_level(&cut.ok_or(short)?, segments, level)
+        });
+        if let Ok(placed) = placed {
+            return placed;
         }
-        groups.extend(others);
-        let need: usize = groups.iter().map(|g| group_width(g)).sum();
-        if x + need + right > main.end {
-            continue;
-        }
-        for group in groups {
-            let w = group_width(&group);
-            placed.push((x, group));
-            x += w;
-        }
-        placed.extend(hints.map(|h| (main.end - right, h)));
-        return placed;
+    }
+    if let Some((_, of)) = &status.lens
+        && !of.is_empty()
+        && let Some(counted) = cut(of.width())
+    {
+        return place_status(&counted, segments);
     }
     if status.keeps_hint
-        && let Some(hint) = short
+        && let [.., Some(hint)] = &status.hints
     {
         return place_hint(status, hint, &main);
     }
@@ -337,17 +371,90 @@ fn place_status(status: &Status, segments: &[Range<usize>]) -> Placed {
     vec![(main.start, vec![(cut, Role::StatusTag)])]
 }
 
+/// What of the status is kept: the syntax-diff note, the middle whole, how
+/// long the hints are, the search and the hunk.
+type Level = (bool, bool, usize, bool, bool);
+
+/// [`place_status`] with what `level` keeps, or by how many columns that's
+/// too long.
+fn place_level(
+    status: &Status,
+    segments: &[Range<usize>],
+    (with_extra, with_middle, with_hints, with_search, with_hunk): Level,
+) -> Result<Placed, usize> {
+    let main = segments.last().cloned().unwrap_or_default();
+    let len = |r: &Range<usize>| r.end.saturating_sub(r.start);
+    let dim = |text: &Option<String>| text.as_ref().map(|t| vec![(t.clone(), Role::Dim)]);
+    let lead = status.lead(with_hunk);
+    let mut placed: Placed = Vec::new();
+    let mut x = main.start;
+    // On the tree's border, the lead if it fits, else the chip. A lens's
+    // place is in the diff's, where it doesn't move as its count grows.
+    let chip = status.chip();
+    let place = status.place(with_hunk);
+    let beside = segments.len() > 1;
+    if beside && status.lens.is_none() && group_width(&lead) <= len(&segments[0]) {
+        placed.push((segments[0].start, lead));
+    } else if beside && group_width(&chip) <= len(&segments[0]) {
+        placed.push((segments[0].start, chip));
+        if !place.is_empty() {
+            x += group_width(&place);
+            placed.push((main.start, place));
+        }
+    } else {
+        x += group_width(&lead);
+        placed.push((main.start, lead));
+    }
+    let hints = match with_hints.max(usize::from(status.keeps_hint)) {
+        0 => None,
+        n => dim(&status.hints[3 - n]),
+    };
+    let right = hints.as_ref().map_or(0, |h| group_width(h));
+    let room = main.end.saturating_sub(x + right);
+    let others: Vec<Spans> = [
+        dim(&status.review).filter(|_| with_search),
+        dim(&status.search).filter(|_| with_search),
+        dim(&status.extra).filter(|_| with_extra),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let others_width: usize = others.iter().map(|g| group_width(g)).sum();
+    let mut groups = Vec::new();
+    if with_middle {
+        groups.extend(status.middle(None));
+    } else if status.note && room >= others_width + status.least_note() + 2 {
+        groups.extend(status.middle(Some(room - others_width - 2)));
+    } else if status.note && (status.keeps_hint || with_hunk && !status.keys().is_empty()) {
+        // What's compared goes before the note does, and the hunk before one
+        // with a key.
+        return Err((x + right + others_width + status.least_note() + 2).saturating_sub(main.end));
+    }
+    groups.extend(others);
+    let need: usize = groups.iter().map(|g| group_width(g)).sum();
+    if x + need + right > main.end {
+        return Err(x + need + right - main.end);
+    }
+    for group in groups {
+        let w = group_width(&group);
+        placed.push((x, group));
+        x += w;
+    }
+    placed.extend(hints.map(|h| (main.end - right, h)));
+    Ok(placed)
+}
+
 /// The hint that stays, where there's no room for all that should show with
-/// it: a note, or else what's compared, in what it leaves.
+/// it: a note, or else a lens's count or what's compared, in what it leaves.
 fn place_hint(status: &Status, hint: &str, main: &Range<usize>) -> Placed {
     let columns = main.end.saturating_sub(main.start);
     let hint = vec![(fit_right(hint, columns.saturating_sub(2)), Role::Dim)];
     let at = main.end.saturating_sub(group_width(&hint)).max(main.start);
     let room = (at - main.start).saturating_sub(2);
-    let left = if status.note {
-        status.middle(Some(room))
-    } else {
-        Some(vec![(fit_right(&status.chip, room), Role::StatusTag)])
+    let left = match &status.lens {
+        _ if status.note => status.middle(Some(room)),
+        Some((count, _)) => Some(vec![(fit_right(count, room), Role::Plain)]),
+        None => Some(vec![(fit_right(&status.chip, room), Role::StatusTag)]),
     };
     let left = left.filter(|_| room >= MIN_LEFT);
     let mut placed: Placed = left.map(|left| (main.start, left)).into_iter().collect();

@@ -1095,7 +1095,7 @@ fn a_blurred_peek_leaves_a_focused_threads_keys() {
                 Some(Writes::Reply("d1".to_owned()))
             ),
             'd' => {
-                press(&mut app, code);
+                again(&mut app, pressed);
                 let left = read_comments(&path).comments;
                 assert!(left.iter().all(|c| c.id != "d2"), "{left:?}");
             }

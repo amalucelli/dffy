@@ -664,7 +664,11 @@ proptest::proptest! {
             view.rows.iter().position(|r| match *r {
                 Row::Line(i) => i == body,
                 Row::Pair(old, new) => old == Some(body) || new == Some(body),
-                Row::Header | Row::Marker | Row::One { .. } | Row::Hidden { .. } => false,
+                Row::Header
+                | Row::Marker
+                | Row::One { .. }
+                | Row::Hidden { .. }
+                | Row::Fold { .. } => false,
             })
         };
         for (side, len) in [(Side::Old, old), (Side::New, new)] {

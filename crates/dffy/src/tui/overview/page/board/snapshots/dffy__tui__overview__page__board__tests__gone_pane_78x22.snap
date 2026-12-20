@@ -10,9 +10,7 @@ expression: "rows.join(\"\\n\")"
   Security: A file with a password written in its code is left out of the
   message, then the agent is told to open it
 
-  Key file listed to open; only the prompt is checked
-
   It no longer applies: its code changed since it was raised.
 
-  ▸ checkout/address.ts:21
-  ▸ checkout/address.ts:61
+  ▸ checkout/address.ts:21  The key file is among those to open.
+  ▸ checkout/address.ts:61  The key file is among those to open.

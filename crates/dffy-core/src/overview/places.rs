@@ -1,8 +1,5 @@
 //! The few places in a change to look at before deciding on it, and how
 //! much of it a test reaches.
-//!
-//! A host marks the ones looked at by their [`Spot::at`] and their
-//! [`Spot::digest`], so one whose code changes is no longer looked at.
 
 use std::cmp::Reverse;
 
@@ -12,7 +9,7 @@ use rustc_hash::FxHashMap;
 use super::{
     Break, Caught, File, First, Kind, Link, Overview, Reading, Reason, State, Sure, Where, Why,
 };
-use crate::outline::{Codebase, Group, Id, Reach, Reached, Risk, Silent, Silently, Uses, digest};
+use crate::outline::{Codebase, Group, Id, Reach, Reached, Risk, Silent, Silently, Uses};
 
 /// How many there are at most.
 const MOST: usize = 10;
@@ -65,9 +62,6 @@ pub struct Spot {
     pub at: At,
     /// Why, the strongest first: one or more, each once.
     pub reasons: Vec<Because>,
-    /// A hash of its code: of a definition's, or the changes of all that a
-    /// file or a part holds. `None` while some of that isn't read.
-    pub digest: Option<u64>,
 }
 
 /// Which place it is: the same while it's there, whatever its code.
@@ -201,7 +195,8 @@ impl Overview {
             let rank = of.reasons[0].rank();
             (rank, Reverse(of.reasons.len()), key(&of.at))
         });
-        self.spots(places, uses)
+        places.truncate(MOST);
+        places
     }
 
     /// The places for a person to look at, beside a list of what could break
@@ -233,7 +228,7 @@ impl Overview {
         let mut files = Found::default();
         for of in found.0 {
             for why in of.reasons {
-                files.add(of.at.clone(), why, of.items.iter().copied());
+                files.add(of.at.clone(), why);
             }
         }
         self.edited_files(uses, codebase, (&reached, sure), &mut files);
@@ -250,19 +245,8 @@ impl Overview {
                 key(&of.at),
             )
         });
-        self.spots(places, uses)
-    }
-
-    /// The first [`MOST`] of `places`, as spots.
-    fn spots(&self, mut places: Vec<Place>, uses: &Uses) -> Vec<Spot> {
         places.truncate(MOST);
-        (places.into_iter())
-            .map(|of| Spot {
-                digest: self.digest(uses, &of),
-                at: of.at,
-                reasons: of.reasons,
-            })
-            .collect()
+        places
     }
 
     /// The code that changed silently and enough relies on to be worth a
@@ -300,7 +284,7 @@ impl Overview {
         for path in files {
             let at = At::File(path.clone());
             if found.0.iter().any(|of| of.at == at) {
-                found.add(at, Because::Edited, None);
+                found.add(at, Because::Edited);
                 continue;
             }
             let mut reasons = vec![Because::Edited];
@@ -331,7 +315,7 @@ impl Overview {
                 .count();
             reasons.extend((unreached == 0 && untested > 0).then_some(Because::Untested(untested)));
             for why in reasons {
-                found.add(at.clone(), why, None);
+                found.add(at.clone(), why);
             }
         }
     }
@@ -363,8 +347,7 @@ impl Overview {
                 id: first.id.clone(),
                 place: first.place.clone(),
             };
-            let items = of.of.iter().map(|broken| broken.declaration.item);
-            found.add(at, why, items);
+            found.add(at, why);
         }
     }
 
@@ -378,7 +361,7 @@ impl Overview {
             let files = self.arrows.importers(&self.map(), arrow.from, arrow.to);
             if let Some(file) = files.first() {
                 let at = At::File((*file).to_owned());
-                found.add(at, Because::Imports(arrow.to), None);
+                found.add(at, Because::Imports(arrow.to));
             }
         }
     }
@@ -401,7 +384,7 @@ impl Overview {
                 0 => Because::New,
                 parts => Because::ImportedBy(parts),
             };
-            found.add(At::Part(part.path()), why, None);
+            found.add(At::Part(part.path()), why);
         }
         let lines = |file: &File| {
             let worth = self.read.get(&file.path).and_then(Reading::worth);
@@ -413,7 +396,7 @@ impl Overview {
             .collect();
         files.sort_by_key(|file| (Reverse(lines(file)), &file.path));
         for file in files.into_iter().take(MOST_NEW) {
-            found.add(At::File(file.path.clone()), Because::New, None);
+            found.add(At::File(file.path.clone()), Because::New);
         }
         let marked = self.files().iter().filter(|file| file.marked);
         let mut marked: Vec<&File> = marked.filter(|file| file.state == State::New).collect();
@@ -421,7 +404,7 @@ impl Overview {
         marked.retain(|file| file.added * MUCH >= all);
         marked.sort_by_key(|file| (Reverse(file.added), &file.path));
         for file in marked.into_iter().take(MOST_NEW) {
-            found.add(At::File(file.path.clone()), Because::Marked, None);
+            found.add(At::File(file.path.clone()), Because::Marked);
         }
     }
 
@@ -444,15 +427,15 @@ impl Overview {
                 At::File(_) | At::Part(_) => false,
             });
             if !told {
-                found.add(At::File(path.clone()), Because::Edited, None);
+                found.add(At::File(path.clone()), Because::Edited);
             }
         }
     }
 
     /// `found`, the reasons of each place inside another made that one's.
-    fn merged(&self, found: Found) -> Vec<Place> {
+    fn merged(&self, found: Found) -> Vec<Spot> {
         let mut list = found.0;
-        let is_part = |path: &BString, of: &Place| {
+        let is_part = |path: &BString, of: &Spot| {
             let part = self.part_of(path.as_bstr());
             let part = part.map(|part| At::Part(self.parts()[part].path()));
             part.as_ref() == Some(&of.at)
@@ -478,35 +461,6 @@ impl Overview {
         list
     }
 
-    /// [`Spot::digest`] of the place `of`.
-    fn digest(&self, uses: &Uses, of: &Place) -> Option<u64> {
-        match &of.at {
-            At::Definition { path, .. } => {
-                let mut text = Vec::new();
-                for &item in &of.items {
-                    let digest = uses.item_digest(path.as_bstr(), item)?;
-                    text.extend_from_slice(&digest.to_le_bytes());
-                }
-                Some(digest::hash(&text))
-            }
-            At::File(path) => uses.digest(path.as_bstr()),
-            At::Part(path) => {
-                let part = self.parts().iter().find(|part| part.path() == *path)?;
-                let mut paths: Vec<&BStr> = (part.files.iter())
-                    .map(|&file| self.files()[file].path.as_bstr())
-                    .collect();
-                paths.sort_unstable();
-                let mut text = Vec::new();
-                for path in paths {
-                    text.extend_from_slice(path);
-                    text.push(0);
-                    text.extend_from_slice(&uses.digest(path)?.to_le_bytes());
-                }
-                Some(digest::hash(&text))
-            }
-        }
-    }
-
     /// Adds the first of the code that changed silently, `list`.
     fn silent(list: &[Silent], found: &mut Found) {
         for of in list.iter().take(MOST_SILENT) {
@@ -515,7 +469,7 @@ impl Overview {
                 id: of.id.clone(),
                 place: of.place.clone(),
             };
-            found.add(at, Because::Silent(of.risk), Some(of.item));
+            found.add(at, Because::Silent(of.risk));
         }
     }
 
@@ -540,8 +494,7 @@ impl Overview {
                 },
                 _ => At::File(path.to_owned()),
             };
-            let items = of.iter().map(|of| of.item);
-            found.add(at, Because::Unreached(of.len()), items);
+            found.add(at, Because::Unreached(of.len()));
         }
     }
 }
@@ -569,28 +522,17 @@ fn is_relied_on(of: &Silent) -> bool {
     relied && of.risk.weight() >= LEAST_WEIGHT
 }
 
-/// A place as it's found.
-struct Place {
-    at: At,
-    reasons: Vec<Because>,
-    /// What a definition's code is, as indices in its file's
-    /// [`crate::outline::Outline::items`]: several fields of one type are
-    /// one place.
-    items: Vec<usize>,
-}
-
 /// The places found so far, each once.
 #[derive(Default)]
-struct Found(Vec<Place>);
+struct Found(Vec<Spot>);
 
 impl Found {
-    fn add(&mut self, at: At, why: Because, items: impl IntoIterator<Item = usize>) {
+    fn add(&mut self, at: At, why: Because) {
         match self.0.iter_mut().find(|of| of.at == at) {
             Some(of) => of.reasons.push(why),
-            None => self.0.push(Place {
+            None => self.0.push(Spot {
                 at,
                 reasons: vec![why],
-                items: items.into_iter().collect(),
             }),
         }
     }

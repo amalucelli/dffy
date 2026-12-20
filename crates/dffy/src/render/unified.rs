@@ -28,7 +28,10 @@ pub(super) fn line(layout: &Layout, w: usize, line: &Line, c: &mut Canvas) {
             .saturating_sub(layout.lead_width() + numbers_width + layout.mark_width())
             .max(1)
     });
-    let style = line_style(line, layout);
+    let mut style = line_style(line, layout);
+    if layout.others && style.changed {
+        (style.sign, style.number) = (Role::Dim, Role::Dim);
+    }
     let fill =
         (style.fills(line, layout.indicators) && layout.width.is_some()).then_some(style.text);
     let gutter = style.gutter(layout.indicators);

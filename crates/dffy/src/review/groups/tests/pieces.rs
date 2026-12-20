@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use dffy_core::git::Stat;
+use dffy_core::outline::Uses;
 use dffy_core::overview::{self, Arrow, Link, Overview};
 
 use super::super::decisions::Reads;
@@ -178,6 +179,15 @@ fn a_part_too_large_for_a_piece_is_cut() {
         .collect();
     assert_eq!(cut.len(), 2, "{pieces:?}");
     assert_eq!(cut[0].name, "big · m0, m1", "{pieces:?}");
+
+    // The file beside the folder is named too.
+    let files: Vec<(&str, usize, bool)> = (files.into_iter())
+        .chain([("big.rs", 2_000, true)])
+        .collect();
+    let overview = changed(&files);
+    let pieces = crate::review::groups::pieces::pieces(&overview, &[], None, &[]);
+    let names: Vec<&str> = pieces.iter().map(|piece| &*piece.name).collect();
+    assert!(names.contains(&"big · m0, m1, big"), "{names:?}");
 }
 
 /// The pieces of this repository's change between `DFFY_SPLIT_REVS`, or
@@ -239,13 +249,10 @@ fn how_a_change_is_pieced() {
             revisions: diff.revisions.clone(),
             reverse: false,
         };
-        let reading = Reading::new(Job::Summary, Arc::new(AtomicBool::new(false)), None);
+        let reading = Reading::new(Arc::new(AtomicBool::new(false)), None, None);
         let prepared = reading
             .prepare(&repo, of)
             .unwrap_or_else(|why| panic!("{why}"));
-        let Asked::Summary(described) = &prepared.asked else {
-            panic!("a summary's");
-        };
         println!(
             "{}  {}  {} lines of code, {} files, {} lines to read, {} readers, {} files no reader has room for",
             i + 1,
@@ -254,7 +261,7 @@ fn how_a_change_is_pieced() {
             piece.files.len(),
             piece.reads.lines,
             prepared.prompts.len(),
-            described.left,
+            prepared.described.left,
         );
     }
 }
@@ -445,6 +452,9 @@ fn what_a_read_takes_is_told_by_the_runs_kept() {
     let takes = pace.of((17_000, 1));
     assert_eq!(takes.time.as_secs(), 408);
     assert_eq!(takes.cost.map(|cost| cost.millionths), Some(3_400_000));
+    let like = |lines| pace.like((lines, 1)).map(|time| time.as_secs());
+    assert_eq!(like(5_000), Some(120));
+    assert_eq!([like(700), like(8_000)], [None, None], "far from as much");
 }
 
 /// A range's pieces are kept by the revisions as given: the same after new

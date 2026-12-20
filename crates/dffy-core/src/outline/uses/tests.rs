@@ -105,7 +105,6 @@ impl Files {
                     first[i],
                 );
             }
-            let _ = writeln!(out, "{:?}", self.uses.digest(path.as_str().into()));
         }
         for of in self.uses.reached(None) {
             let _ = writeln!(out, "{of:?}");

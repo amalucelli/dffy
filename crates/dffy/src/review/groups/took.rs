@@ -99,6 +99,16 @@ impl Pace {
         }
     }
 
+    /// How long a run of so much took before: `None` where each reader had
+    /// far more lines in those runs, or far fewer, as the time a run takes
+    /// whatever it reads counts for more the fewer there are.
+    pub(crate) fn like(&self, (lines, readers): (usize, usize)) -> Option<Duration> {
+        let each = (lines / readers.max(1)).max(1);
+        let before = (self.reader_lines / self.runs.max(1)).max(1);
+        let alike = each <= 3 * before && before <= 3 * each;
+        alike.then(|| self.of((lines, readers)).time)
+    }
+
     /// For each 1,000 changed lines: how long a reader takes, and what a
     /// run costs, when that's known.
     pub(crate) fn per_thousand(&self) -> Takes {

@@ -290,6 +290,182 @@ fn initialize(server: &mut Server) {
     server.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
 }
 
+/// `write_walkthrough` keeps what `dffy walkthrough apply` would, by the
+/// client's name alone, and `walkthrough` reads what `show --json` prints,
+/// with what no page names. A range has its own.
+#[test]
+fn a_walkthrough_is_written_and_read_back() {
+    let repo = repo();
+    let d = repo.path();
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let show = |range: &str| {
+        let out = common::dffy()
+            .current_dir(d)
+            .args(["walkthrough", "show", range, "--json"])
+            .env("XDG_CONFIG_HOME", d.join(".no-config"))
+            .env("XDG_STATE_HOME", d.join(".git/dffy-test-state"))
+            .output()
+            .expect("dffy walkthrough");
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).expect("utf-8")
+    };
+    let range = r#""range":"main~1..main""#;
+    let none = server.call("walkthrough", &format!("{{{range}}}"));
+    assert_eq!(none.structured().get("walkthrough"), Some(&Value::Null));
+    assert_eq!(none.text(), "There's no walkthrough of main~1..main.");
+
+    let given = r#""what":"Adds larger numbers.","pages":[{"title":"Larger numbers","line":"they no longer wrap","text":"Adding two numbers takes larger ones.","changes":[{"path":"lib.rs","id":"function:add"},{"path":"long.txt","side":"new","start":3,"end":8}]}]"#;
+    let kept = server.call("write_walkthrough", &format!("{{{range},{given}}}"));
+    insta::assert_snapshot!(kept.text(), @r"
+    kept the walkthrough by test: 1 page
+    not covered: 2 code files · 1 of docs · 2 others
+      code
+        math.c  10 lines
+        spacing.c  2 lines
+      docs
+        docs/user/guide.md  0 lines
+      other files
+        long.txt  12 lines
+          lines 30-35
+          old lines 30-35
+        new.txt  2 lines
+    ");
+    let left = r#"{"files":[{"path":"math.c","kind":"code","lines":10,"rest":[]},{"path":"spacing.c","kind":"code","lines":2,"rest":[]},{"path":"docs/user/guide.md","kind":"docs","lines":0,"rest":[]},{"path":"long.txt","kind":"other","lines":12,"rest":["lines 30-35","old lines 30-35"]},{"path":"new.txt","kind":"other","lines":2,"rest":[]}],"total_files":5,"also":null}"#;
+    assert_eq!(
+        kept.raw_structured(),
+        format!(r#"{{"author":"test","pages":1,"not_covered":{left}}}"#)
+    );
+
+    assert_eq!(show("main~1..main"), format!("{{{given}}}\n"));
+    let read = server.call("walkthrough", &format!("{{{range}}}"));
+    let structured = read.raw_structured();
+    let start =
+        format!(r#"{{"walkthrough":{{{given}}},"author":"test","gone":null,"not_covered":{{"#);
+    assert!(structured.starts_with(&start), "{structured}");
+    assert!(read.text().contains("by test"), "{}", read.text());
+    assert!(read.text().contains("not covered: "), "{}", read.text());
+
+    // Another range is another change, and here nothing changed.
+    let other = server.call("walkthrough", r#"{"range":"main~1"}"#);
+    let same_branch = other.structured().get("walkthrough");
+    assert_ne!(same_branch, Some(&Value::Null), "it ends at the branch");
+    git(d, &["branch", "old", "main~1"]);
+    let other = server.call("walkthrough", r#"{"range":"main..old"}"#);
+    assert_eq!(other.structured().get("walkthrough"), Some(&Value::Null));
+    let nothing = server.call("write_walkthrough", &format!("{{{given}}}"));
+    assert!(nothing.is_error());
+    assert!(
+        nothing.text().contains("there are no changes"),
+        "{}",
+        nothing.text()
+    );
+}
+
+/// `add_findings` adds what `dffy findings apply` would, by the client's
+/// name, and refuses it with all that's wrong.
+#[test]
+fn findings_are_added_as_the_command_adds_them() {
+    let repo = repo();
+    let mut server = Server::start(repo.path());
+    initialize(&mut server);
+    let one = r#"{"path":"lib.rs","start":1,"check":"wrong","says":"It wraps.","because":"Sums are off.","known":"ran"}"#;
+    let add = |findings: &str| format!(r#"{{"range":"main~1..main","findings":[{findings}]}}"#);
+    let added = server.call("add_findings", &add(one));
+    assert_eq!(added.text(), "1 finding added\n");
+    assert_eq!(
+        server.call("add_findings", &add(one)).raw_structured(),
+        r#"{"author":"test","added":0,"there_already":1,"resolved_before":0}"#
+    );
+    let bad = one.replace("lib.rs", "none.rs").replace("It wraps.", "");
+    let refused = server.call("add_findings", &add(&bad));
+    assert!(refused.is_error());
+    insta::assert_snapshot!(refused.text(), @r"
+    nothing written: 1 problem
+    finding 1: needs `says`, some text
+    ");
+}
+
+/// A check that found nothing is kept too, with the files it was of: all, or
+/// the `paths` given.
+#[test]
+fn what_was_checked_is_kept() {
+    let repo = repo();
+    let mut server = Server::start(repo.path());
+    initialize(&mut server);
+    let kept = repo.path().join(".git/dffy/checked.json");
+    let add = |more: &str| format!(r#"{{"range":"main~1..main","findings":[],{more}}}"#);
+    let refused = server.call("add_findings", &add(r#""paths":["lib.rs"]"#));
+    assert!(refused.text().contains("checked"), "{}", refused.text());
+    assert!(!kept.exists());
+    let some = r#""checked":"unsafe","paths":["lib.rs"]"#;
+    assert_eq!(
+        server.call("add_findings", &add(some)).text(),
+        "no new findings\n"
+    );
+    let text = std::fs::read_to_string(&kept).expect("reads");
+    assert!(
+        text.contains(r#""what":"unsafe""#) && text.contains(r#""path":"lib.rs""#),
+        "{text}"
+    );
+    assert!(!text.contains("math.c"), "{text}");
+    server.call("add_findings", &add(r#""checked":"everything""#));
+    let text = std::fs::read_to_string(&kept).expect("reads");
+    assert!(text.contains(r#""path":"math.c""#), "{text}");
+}
+
+/// What's wrong with a walkthrough is refused all at once, and what was kept
+/// stays. Nobody can be named as its author, nor said to have written the
+/// change.
+#[test]
+fn a_walkthrough_with_problems_is_refused() {
+    let repo = repo();
+    let mut server = Server::start(repo.path());
+    initialize(&mut server);
+    let range = r#""range":"main~1..main""#;
+    let page = |changes: &str| {
+        format!(
+            r#""what":"W.","pages":[{{"title":"One","line":"L.","text":"T.","changes":[{changes}]}}]"#
+        )
+    };
+    let kept = format!("{{{range},{}}}", page(r#"{"path":"lib.rs"}"#));
+    server.call("write_walkthrough", &kept).structured();
+    let wrong = page(r#"{"path":"libs.rs"},{"path":"math.c","id":"function:ad"}"#);
+    let refused = server.call("write_walkthrough", &format!("{{{range},{wrong}}}"));
+    assert!(refused.is_error());
+    insta::assert_snapshot!(refused.text(), @r#"
+    nothing written: 2 problems
+      page 1, "One":
+        libs.rs isn't in the diff: did you mean lib.rs?
+        function:ad isn't a change in math.c: did you mean function:add?
+    hint: outline lists each file's changes, each with its id
+    "#);
+    let read = server.call("walkthrough", &format!("{{{range}}}"));
+    assert!(read.text().contains("lib.rs"), "{}", read.text());
+    let asked = |asked: &str| {
+        let says = page(r#"{"path":"lib.rs"}"#);
+        format!(r#"{{{range},"asked":{asked},{says}}}"#)
+    };
+    let refused = server.call("write_walkthrough", &asked(r#""0123""#));
+    assert!(
+        refused.text().contains("`asked` is to be a list"),
+        "{}",
+        refused.text()
+    );
+    let kept = server.call("write_walkthrough", &asked(r#"["Sum them."]"#));
+    assert!(!kept.is_error(), "{}", kept.text());
+    for (argument, value) in [("author", r#""claude""#), ("wrote", "true")] {
+        let says = page(r#"{"path":"lib.rs"}"#);
+        let call = server.call(
+            "write_walkthrough",
+            &format!(r#"{{{range},"{argument}":{value},{says}}}"#),
+        );
+        assert!(call.is_error(), "{argument}");
+        let unknown = format!("unknown argument \"{argument}\"");
+        assert!(call.text().contains(&unknown), "{}", call.text());
+    }
+}
+
 /// `since_checkpoint` shows only what changed since a checkpoint, the
 /// latest or one by number, in place of `range`; with `range` it's refused.
 #[test]
@@ -368,7 +544,10 @@ fn changed_files_pages_through_the_list_after_the_handshake() {
             "open_in_viewer",
             "focus_thread",
             "viewer_selection",
-            "definitions"
+            "definitions",
+            "walkthrough",
+            "write_walkthrough",
+            "add_findings"
         ]
     );
 

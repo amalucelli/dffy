@@ -122,6 +122,21 @@ fn space_opens_a_quick_popup_with_the_threads_actions() {
     assert!(matches!(app.composing, Some(Compose::Reply(ref root)) if root == "d1"));
 }
 
+/// On lines selected each row has the key that does it there: a key of the
+/// overview's, as the `f` that has a decision fixed, goes to the next file
+/// in the diff.
+#[test]
+fn space_shows_the_keys_that_act_on_the_lines_selected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = reviewed(&dir, &review_json("src/zz9.rs"), (140, 40));
+    typed(&mut app, "v ");
+    let popup = boxed(&mut app, "commands");
+    assert!(popup.contains("On these lines"), "{popup}");
+    assert!(popup.contains("│  &  Fix with agent"), "{popup}");
+    key(&mut app, '&');
+    assert!(app.composing.is_some(), "{}", screen(&mut app));
+}
+
 /// A screen too short for the whole quick popup drops its View group
 /// before Go, and the cursor and keys follow the rows shown.
 #[test]
@@ -294,7 +309,7 @@ fn heres_keys_win_over_the_quick_popups_other_groups() {
 /// The tabs head it, the open one highlighted; `tab` and `shift+tab` go
 /// round them. A tab's rows have their state, their key and, dimmed,
 /// the direct key when that's another, a tab of several groups titling
-/// each; a tab goes in two columns only on a screen too short for one.
+/// each; a tab goes in two columns only in a box too short for one.
 #[test]
 fn the_command_panel_opens_on_here_and_tab_switches_tabs() {
     let mut phone = app(50, 30);
@@ -320,7 +335,7 @@ fn the_command_panel_opens_on_here_and_tab_switches_tabs() {
     press(&mut app, Key::Tab);
     assert_eq!(tab(&app), "View");
     let view = panel(&mut app);
-    for title in ["│ Layout ", "│ Diff ", " Display "] {
+    for title in ["│ Layout ", " Diff ", " Display "] {
         assert!(view.contains(title), "{title}:\n{view}");
     }
     insta::assert_snapshot!("commands_wide", panel_markup(&mut app));
@@ -563,6 +578,7 @@ fn a_rows_key_runs_it_and_toggles_keep_the_panel_open() {
     assert!(status(&mut app).contains("no command"));
     esc(&mut app);
     assert!(app.commands.is_none());
+    assert!(!status(&mut app).contains("no command"));
 }
 
 /// Browsing: `j`/`k` move a cursor that goes round at the ends; `enter`

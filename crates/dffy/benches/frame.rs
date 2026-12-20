@@ -1,9 +1,9 @@
 //! TUI frame time at 200×60 against the 8ms budget, on the Linux range
 //! v6.0..v6.1: its largest file (too large to highlight), `kernel/sched/fair.c`
 //! with and without highlighting, whole and in file view, the file tree,
-//! the overview and the change outline over the whole range, with an
-//! agent's groups in it, the picker over it and v6.1's other files, and go
-//! to definition's peek.
+//! the overview and the change outline over the whole range, with a
+//! walkthrough's pages in it, the picker over it and v6.1's other files,
+//! and go to definition's peek.
 //! Needs the kernel clone named by `DFFY_BENCH_REPO`; skipped without it.
 //! Timings are reported, never asserted.
 #![expect(
@@ -495,18 +495,18 @@ fn overview_laid_out(bencher: divan::Bencher, details: bool) {
     });
 }
 
-/// The groups in [`groups`].
+/// The pages in [`groups`].
 const GROUPS: usize = 8;
 
-/// The whole range's changes in an agent's groups, the first unfolded.
+/// The whole range's changes on a walkthrough's pages, the first unfolded.
 fn groups() -> Frame {
     let root = PathBuf::from(std::env::var_os("DFFY_BENCH_REPO").expect("checked in main"));
     let repo = Repo::discover(&root).expect("bench repo opens");
     let (_, highlighted) = DIFFS.clone().expect("checked in main");
-    Frame::with_groups(&repo, CHANGES.clone(), highlighted, SIZE, GROUPS)
+    Frame::with_pages(&repo, CHANGES.clone(), highlighted, SIZE, GROUPS)
 }
 
-/// The whole range's changes, put in new groups by a worker, taken to the
+/// The whole range's changes, put on new pages by a worker, taken to the
 /// frame that shows them.
 #[divan::bench(sample_size = 1)]
 fn groups_taken(bencher: divan::Bencher) {
@@ -520,7 +520,7 @@ fn groups_taken(bencher: divan::Bencher) {
         });
 }
 
-/// A screen of the groups' rows, and the block saying what one is.
+/// A screen of the pages' rows, and the block saying what one is.
 #[divan::bench]
 fn groups_frame(bencher: divan::Bencher) {
     let mut frame = groups();
@@ -530,7 +530,7 @@ fn groups_frame(bencher: divan::Bencher) {
     });
 }
 
-/// `j` and `k` in turn between two of a group's changes, each to the frame
+/// `j` and `k` in turn between two of a page's changes, each to the frame
 /// that shows it in the diff.
 #[divan::bench]
 fn groups_next_change(bencher: divan::Bencher) {

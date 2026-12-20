@@ -1,6 +1,5 @@
 ---
 source: crates/dffy/src/tui/overview/page/board/tests.rs
-assertion_line: 425
 expression: "shown(page, size).join(\"\\n\")"
 ---
   HOLD    4 decisions before this can go in                        CI ✓ passed
@@ -10,15 +9,15 @@ expression: "shown(page, size).join(\"\\n\")"
 
   Customer data: Cancelling one order deletes all of that customer's parcels
 
-  It deletes by customer, and only the order that's cancelled should lose its
-  parcel.
-
   If it goes in as is: customers lose the tracking of orders they didn't
   cancel.
 
    a  accept   f  fix it   c  ask the author
 
-  orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, id string)…
+  WHERE IT SHOWS
+  orders/cancel.go:14  func (s *Store) Cancel
+  Every parcel of the customer is deleted, not only this order's.
+  12 12  │         return ErrShipped
   13 13  │     }
 ▌    14 +│     if err := s.parcels.DeleteAll(ctx, order.Customer); err != nil
 ▌        │ {

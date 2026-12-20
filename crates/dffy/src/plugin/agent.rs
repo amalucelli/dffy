@@ -626,6 +626,12 @@ impl Plugin {
         (self.0).on_ready(move |init| ready(init.map(Init::ready)));
     }
 
+    /// [`Plugin::on_ready`], for what waits to know: for as long as
+    /// [`Plugin::on_handoff`] does.
+    pub(crate) fn on_listed(&self, ready: impl FnOnce(Result<Ready, String>) + Send + 'static) {
+        self.when_ready(|init| Ok(init.ready()), ready);
+    }
+
     /// Initialized, and not since exited.
     pub(crate) fn ready(&self) -> bool {
         self.0.lock().ready()

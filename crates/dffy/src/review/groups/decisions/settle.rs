@@ -10,7 +10,8 @@ use dffy_core::document::Side;
 use dffy_core::git::{MAX_DIFF_BYTES, Repo, Snapshot};
 
 use super::raised::{Pinned, Raised, digest};
-use super::{Agreement, Decision, Proof, State};
+use super::{Agreement, Decision, Kind, Proof, State};
+use crate::review::groups::findings::{Others, Since};
 use crate::review::groups::summary::{Now, Summary};
 
 /// The diff as it is now, for [`Settled::read`].
@@ -33,32 +34,54 @@ pub(crate) struct Settled {
     pub(super) gone: Vec<Decision>,
     /// How many files changed since the agent answered.
     pub(super) files: usize,
+    /// What was found and what was asked for, each as it is now: `None`
+    /// where its code isn't in the change.
+    others: Vec<(One, Option<Decision>)>,
+    /// What the checks that were made don't tell of.
+    pub(crate) since: Vec<Since>,
 }
 
-/// Some decisions: when their agent said so, and digests of each, of its
-/// code as it was and of what it says.
-type Which = (String, Vec<(String, [u64; 2])>);
+/// Some decisions, and when their agent said so.
+type Which = (String, Vec<One>);
+
+/// One of them, with digests of its code as it was and of what it says.
+type One = (String, [u64; 2]);
+
+fn one(raised: &Raised) -> One {
+    (raised.id.clone(), [raised.digest(), raised.words()])
+}
 
 fn which(summary: &Summary) -> Option<Which> {
     summary.raised()?;
-    let all = (summary.all()).map(|(of, _)| (of.id.clone(), [of.digest(), of.words()]));
+    let all = summary.all().map(|(of, _)| one(of));
     Some((summary.at.clone(), all.collect()))
 }
 
 impl Settled {
-    /// Those that the agent of `summary` raised. It reads the code of each,
-    /// so it's work for another thread than one that draws.
-    pub(crate) fn read(basis: &Basis, summary: Option<&Summary>) -> Self {
-        let Some((summary, of)) = summary.and_then(|summary| Some((summary, which(summary)?)))
-        else {
+    /// Those that the agent of `summary` raised, and the `others` there are.
+    /// It reads the code of each, so it's work for another thread than one
+    /// that draws.
+    pub(crate) fn read(basis: &Basis, summary: Option<&Summary>, others: &Others) -> Self {
+        let summary = summary.and_then(|summary| Some((summary, which(summary)?)));
+        if summary.is_none() && others.is_empty() {
             return Self::default();
-        };
+        }
+        let since = others.since(basis.now);
         let load = loader(basis.repo, basis.snapshots);
         let changes = basis.now.iter().map(|now| {
             let path = now.entry.path.to_str_lossy().into_owned();
             (path, now.entry.id.as_str(), now.start)
         });
         let mut code = Code::new(&load, changes);
+        let others = others.raised.iter().map(|of| (one(of), code.settle(of)));
+        let others = others.collect();
+        let Some((summary, of)) = summary else {
+            return Self {
+                others,
+                since,
+                ..Self::default()
+            };
+        };
         let (mut decisions, mut gone) = (Vec::new(), Vec::new());
         for (raised, unsaid) in summary.all() {
             match code.settle(raised) {
@@ -71,12 +94,38 @@ impl Settled {
             of: Some(of),
             files: summary.changed_since(basis.now),
             decisions,
+            others,
+            since,
         }
     }
 
     /// Whether it's of what the agent of `summary` raised.
     pub(super) fn is_of(&self, summary: Option<&Summary>) -> bool {
         self.of == summary.and_then(which)
+    }
+}
+
+/// `raised`, which was found or asked for, its code where `settled` has it,
+/// or until it was looked for as it was. `None` when that isn't in the
+/// change; what was asked for is listed without it.
+pub(super) fn other(raised: &Raised, settled: Option<&Settled>) -> Option<Decision> {
+    let of = one(raised);
+    let known = settled.and_then(|settled| settled.others.iter().find(|(was, _)| *was == of));
+    let now = match known {
+        Some((_, now)) => now.clone(),
+        None => Some(as_raised((raised, false))),
+    };
+    match (&raised.kind, now) {
+        (Kind::Asked(_), None) => Some(Decision {
+            proof: Vec::new(),
+            ..as_raised((raised, false))
+        }),
+        // Who found it and what they know may be more since.
+        (_, now) => now.map(|now| Decision {
+            kind: raised.kind.clone(),
+            agent: raised.agent.clone(),
+            ..now
+        }),
     }
 }
 
@@ -104,6 +153,7 @@ fn proof(pinned: &Pinned, lines: std::ops::Range<usize>, code: Anchor) -> Proof 
 
 fn decision(raised: &Raised, proof: Vec<Proof>, digest: u64) -> Decision {
     Decision {
+        kind: raised.kind.clone(),
         id: raised.id.clone(),
         stake: raised.stake.clone(),
         says: raised.says.clone(),

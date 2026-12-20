@@ -6,9 +6,11 @@ With it, an agent can:
 
 - list what a diff changes and read it a page at a time, as the objects of `dffy --json` ([json.md](json.md));
 - read and answer review comments ([comments.md](comments.md));
+- explain a change to you ([walkthrough.md](walkthrough.md));
+- show you what a review found ([findings.md](findings.md));
 - drive the viewer you have open.
 
-If your agent has a shell, the CLI and the skill `dffy agents setup` installs work better ([agents.md](agents.md)). Use the server for an agent without one, or in a sandbox that keeps `.git` read-only or blocks Unix sockets (Codex's `workspace-write` mode may), where `dffy comments apply` and `dffy ctl` fail. The server runs outside the sandbox.
+If your agent has a shell, the CLI and the skill `dffy agents setup` installs work better ([agents.md](agents.md)). Use the server for an agent without one, or in a sandbox that keeps `.git` read-only or blocks Unix sockets (Codex's `workspace-write` mode may), where `dffy comments apply`, `dffy walkthrough apply`, `dffy findings apply` and `dffy ctl` fail. The server runs outside the sandbox.
 
 It speaks over stdio, and serves the repository it starts in, or the one `-C <path>` names, with the comments file `--comments <file>` names, or the repository's.
 
@@ -23,13 +25,21 @@ claude mcp add dffy -- dffy mcp
 Cursor reads `.cursor/mcp.json` at the project root, or `~/.cursor/mcp.json` for every project:
 
 ```json
-{ "mcpServers": { "dffy": { "command": "dffy", "args": ["mcp"] } } }
+{
+  "mcpServers": {
+    "dffy": {"command": "dffy", "args": ["mcp"]}
+  }
+}
 ```
 
 Zed reads its settings file:
 
 ```json
-{ "context_servers": { "dffy": { "command": "dffy", "args": ["mcp"] } } }
+{
+  "context_servers": {
+    "dffy": {"command": "dffy", "args": ["mcp"]}
+  }
+}
 ```
 
 If your client starts servers outside the repository, add `-C`: `"args": ["-C", "/path/to/repo", "mcp"]`.
@@ -44,7 +54,7 @@ To see what changed in the current git repository, use dffy tools instead of git
 
 Start with `changed_files`, which stays cheap for thousands of files, or `outline` for a large change. Then read the files that matter with `file_diff`, or a small change whole with `diff`.
 
-`list_comments`, `thread_prompt` and `reply_to_thread` work with review threads. `definitions` finds where a name is defined, and the [viewer tools](#viewer-tools) drive your open viewer.
+`list_comments`, `thread_prompt` and `reply_to_thread` work with review threads. `walkthrough` and `write_walkthrough` read and write the explanation of a change. `add_findings` adds what a review found. `definitions` finds where a name is defined, and the [viewer tools](#viewer-tools) drive your open viewer.
 
 These inputs mean the same in every tool that takes them:
 
@@ -74,7 +84,16 @@ Takes `range`, `since_checkpoint`, `paths`, `syntax` (diffs every file of the pa
 | `limit` | 200 | Files per page, 1 to 5000. |
 
 ```json
-{"header":{…},"files":[{"type":"file","path":"src/lib.rs",…,"hunks":null},…],"total_files":412,"counts":true,"next_cursor":"9b1f…"}
+{
+  "header": {…},
+  "files": [
+    {"type": "file", "path": "src/lib.rs", …, "hunks": null},
+    …
+  ],
+  "total_files": 412,
+  "counts": true,
+  "next_cursor": "9b1f…"
+}
 ```
 
 `files` are summary file objects, as `dffy --json --stat` writes them ([json.md](json.md#summaries)). `total_files` counts the whole diff. With `counts: false`, `added` and `removed` are null, `binary` and `too_large` false, and the language comes from the name alone.
@@ -90,7 +109,36 @@ Takes `range`, `since_checkpoint`, `paths` and `cursor`, plus:
 | `limit` | 50 | Files per page, 1 to 200. |
 
 ```json
-{"header":{…},"files":[{"type":"file","path":"src/cli.rs",…,"outline":{"group":"code","unlisted":null,"parse_errors":[],"items":[{"id":"function:early_flags","mark":"declaration_changed",…},…],"outside":[]},"hunks":null},…],"total_files":28,"groups":{"code":11,"tests":8,"docs":8,"other":1},"remaining":0,"next_cursor":null}
+{
+  "header": {…},
+  "files": [
+    {
+      "type": "file",
+      "path": "src/cli.rs",
+      …,
+      "outline": {
+        "group": "code",
+        "unlisted": null,
+        "parse_errors": [],
+        "items": [
+          {
+            "id": "function:early_flags",
+            "mark": "declaration_changed",
+            …
+          },
+          …
+        ],
+        "outside": []
+      },
+      "hunks": null
+    },
+    …
+  ],
+  "total_files": 28,
+  "groups": {"code": 11, "tests": 8, "docs": 8, "other": 1},
+  "remaining": 0,
+  "next_cursor": null
+}
 ```
 
 | Field | Meaning |
@@ -105,7 +153,20 @@ Takes `range`, `since_checkpoint`, `paths` and `cursor`, plus:
 With `uses: true`, each item has `uses`, which `--json` never writes:
 
 ```json
-{"id":"function:pick_one","mark":"new",…,"uses":{"by_name":["src/b.rs function:run","src/b.rs"],"exact":[true,false],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":null}}
+{
+  "id": "function:pick_one",
+  "mark": "new",
+  …,
+  "uses": {
+    "by_name": ["src/b.rs function:run", "src/b.rs"],
+    "exact": [true, false],
+    "more": false,
+    "ambiguous": false,
+    "shared": 0,
+    "still_used": false,
+    "moved": null
+  }
+}
 ```
 
 | Field | Meaning |
@@ -137,7 +198,13 @@ Takes `range`, `since_checkpoint`, `syntax` and `cursor`, plus:
 | `session` | `false` | With `comments`, the threads of the viewer's open review session. |
 
 ```json
-{"header":{…},"file":{"type":"file","path":"src/lib.rs",…,"hunks":[…]},"truncated":true,"remaining_lines":120,"next_cursor":"4c0e…"}
+{
+  "header": {…},
+  "file": {"type": "file", "path": "src/lib.rs", …, "hunks": […]},
+  "truncated": true,
+  "remaining_lines": 120,
+  "next_cursor": "4c0e…"
+}
 ```
 
 A directory, or a file the diff doesn't change, is a tool error.
@@ -152,7 +219,15 @@ Takes `range`, `paths`, `syntax`, `cursor`, and `context`, `comments` and `sessi
 | `max_lines_per_file` | 100 | Lines per file, across its hunks, 1 to 20000. |
 
 ```json
-{"header":{…},"files":[…],"truncated_files":[{"path":"big.c","remaining_lines":840,"cursor":"77aa…"}],"total_files":31,"next_cursor":"0d4e…"}
+{
+  "header": {…},
+  "files": […],
+  "truncated_files": [
+    {"path": "big.c", "remaining_lines": 840, "cursor": "77aa…"}
+  ],
+  "total_files": 31,
+  "next_cursor": "0d4e…"
+}
 ```
 
 `truncated_files` lists the files on this page that were cut short. To read the rest of one, pass its `cursor` to `file_diff` with the same `path`, `range`, `syntax`, `context`, `comments` and `session`.
@@ -179,7 +254,19 @@ Reads the comments file on every call and never writes it. To write, use [`reply
 - In a linked worktree whose file hasn't [moved to the shared place](comments.md#moving-from-the-worktrees-file), it reads the worktree's file and never moves it.
 
 ```json
-{"notice":null,"comments":[{"id":"9f3c2a71b04e5d18","path":"src/lib.rs","side":"new",…},…],"placed":{"9f3c2a71b04e5d18":{"side":"new","start":15,"end":17,"lost":false}},"standing":{},"total_comments":14,"next_cursor":null}
+{
+  "notice": null,
+  "comments": [
+    {"id": "9f3c…", "path": "src/lib.rs", "side": "new", …},
+    …
+  ],
+  "placed": {
+    "9f3c…": {"side": "new", "start": 15, "end": 17, "lost": false}
+  },
+  "standing": {},
+  "total_comments": 14,
+  "next_cursor": null
+}
 ```
 
 | Field | Meaning |
@@ -206,7 +293,12 @@ Returns one thread as `dffy comments prompt` prints it ([comments.md](comments.m
 | `session` | `false` | The thread is in the viewer's open review session. |
 
 ```json
-{"thread":"9f3c2a71b04e5d18","path":"src/lib.rs","prompt":"A review thread on src/lib.rs:12-14 (the new version of the file).\nLanguage: rust\nIn: fn add\n\n…","trimmed":false}
+{
+  "thread": "9f3c…",
+  "path": "src/lib.rs",
+  "prompt": "A review thread on src/lib.rs:12-14 (the new version…",
+  "trimmed": false
+}
 ```
 
 `thread` is the first comment's id, and `path` is null for a comment on the whole review. `prompt` is also the text result, at most 32 KiB unless the thread's own text is longer. `trimmed` says something was cut, and each cut is marked in `prompt`. An unknown id is a tool error.
@@ -223,13 +315,90 @@ Writes a reply, as `dffy comments apply` does. An agent started by the viewer's 
 | `session` | `false` | The thread is in the viewer's open review session. |
 
 ```json
-{"id":"e2a05d7c1f9b4836","thread":"9f3c2a71b04e5d18","author":"claude-code"}
+{
+  "id": "e2a0…",
+  "thread": "9f3c…",
+  "author": "claude-code"
+}
 ```
 
 - The author is `clientInfo`'s name from `initialize`, without control characters, up to 64 characters. It's `dffy mcp` when there's none, as for every 2026-07-28 client, or when the name reads as `you` ([comments.md](comments.md#who-you-is)).
 - The reply is never yours. On a code host's review it shows `private`, and `P` skips it until `A` on its thread makes it yours ([comments.md](comments.md#drafts)).
 - A reply starting with `@claude` asks no agent.
 - An unknown id is a tool error, and nothing is written.
+
+### `walkthrough`
+
+Reads the [walkthrough](walkthrough.md) of a change. Takes `range`.
+
+```json
+{
+  "walkthrough": {"what": "…", "pages": […]},
+  "author": "claude",
+  "gone": null,
+  "not_covered": {
+    "files": [
+      {
+        "path": "src/b.rs",
+        "kind": "code",
+        "lines": 12,
+        "rest": ["function:run"]
+      }
+    ],
+    "total_files": 1,
+    "also": "imports in 3 files"
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `walkthrough` | As `dffy walkthrough show --json` prints it, with lines where they are now. Null when there's none, and then every other field is too. |
+| `author` | Whose words they are. |
+| `gone` | What it named that isn't there any more and is left out, in words. Null when all of it is. |
+| `not_covered` | What no page names. `files` has at most 30 of `total_files`, the code first. `kind` is `code`, `tests`, `docs` or `other`. `rest` is what's left of a file that a page names in part. `also` is what else is left with nothing in it to read. |
+
+The text is the same JSON and, in words, what isn't covered.
+
+### `write_walkthrough`
+
+Writes one as `dffy walkthrough apply` does, in place of the one there is. The viewer you have open shows it.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `range` | | The change it's of. |
+| `what`, `pages` | required | The walkthrough ([walkthrough.md](walkthrough.md#writing-one)). |
+| `asked` | | What you were asked for, if you made the change. |
+
+```json
+{
+  "author": "claude-code",
+  "pages": 4,
+  "not_covered": {"files": [], "total_files": 0, "also": null}
+}
+```
+
+- The author is the client's name, as for [`reply_to_thread`](#reply_to_thread). No input sets it.
+- It's never said that the author wrote the change. Only the session dffy [asked for one](walkthrough.md#from-the-session-that-made-the-change) can show that, with `dffy walkthrough apply`.
+- When a page names something that isn't in the diff, or a text is too long, it's a tool error that lists every problem, and nothing is written.
+
+### `add_findings`
+
+Adds the problems a review found, each a thread on its lines, as `dffy findings apply` does. The viewer you have open shows them.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `range` | | The change they're in. |
+| `findings` | required | A list of them, as in [findings.md](findings.md#the-json), or an empty one. |
+| `checked` | | What was checked, as `--checked` says it ([findings.md](findings.md#what-was-checked)). |
+| `paths` | | With `checked`, the files and folders that was of, when it wasn't all of the change. |
+| `session` | `false` | Adds them to the review session open in the viewer. |
+
+```json
+{"author": "claude-code", "added": 2, "there_already": 1, "resolved_before": 0}
+```
+
+The author is the client's name, as for [`reply_to_thread`](#reply_to_thread). With anything wrong in any finding, it's a tool error that lists every problem, and nothing is written.
 
 ### `definitions`
 
@@ -253,7 +422,29 @@ With `path`, its definitions rank first, then what it includes or imports, then 
 With `line`, what the use names comes first (a local, a parameter, the import), and a renamed import finds what it names. `column` is a byte. Without it, the name's first use in code on the line counts.
 
 ```json
-{"name":"kmalloc_array","side":"new","candidates":[{"path":"include/linux/slab.h","start":612,"end":621,"kind":"function","container":null,"changed":true,"in_hunk":false,"text_match":false,"text":"static inline void *kmalloc_array(size_t n, size_t size, gfp_t flags)"}],"total":4,"progress":{"indexed":55554,"files":55554},"partial":false,"complete":true,"references":null,"next_cursor":null}
+{
+  "name": "kmalloc_array",
+  "side": "new",
+  "candidates": [
+    {
+      "path": "include/linux/slab.h",
+      "start": 612,
+      "end": 621,
+      "kind": "function",
+      "container": null,
+      "changed": true,
+      "in_hunk": false,
+      "text_match": false,
+      "text": "static inline void *kmalloc_array(size_t n, size_t size…"
+    }
+  ],
+  "total": 4,
+  "progress": {"indexed": 55554, "files": 55554},
+  "partial": false,
+  "complete": true,
+  "references": null,
+  "next_cursor": null
+}
 ```
 
 | Field | Meaning |

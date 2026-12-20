@@ -149,7 +149,10 @@ pub(crate) fn thread_prompt(
     ctx: &Ctx,
 ) -> Option<prompt::Prompt> {
     let thread = review.thread(id)?;
-    let elsewhere = elsewhere(repo.as_ref(), review_head);
+    let says = prompt::Says {
+        elsewhere: elsewhere(repo.as_ref(), review_head),
+        prove: Some(ctx.config.prove_fixes),
+    };
     let (diffs, placed) = place_threads(repo, review, &[thread[0]], ctx);
     let (diff, at) = match placed.into_values().next() {
         Some((i, at)) => (Some(&diffs[i]), at),
@@ -160,7 +163,7 @@ pub(crate) fn thread_prompt(
         &at,
         diff,
         prompt::Definitions::Parse,
-        elsewhere,
+        says,
     ))
 }
 
@@ -182,7 +185,10 @@ pub(crate) fn open_prompt(
             all.len() - threads.len()
         }
     };
-    let elsewhere = elsewhere(repo.as_ref(), review_head);
+    let says = prompt::Says {
+        elsewhere: elsewhere(repo.as_ref(), review_head),
+        prove: Some(ctx.config.prove_fixes),
+    };
     let roots: Vec<&review::Comment> = threads.iter().map(|t| t[0]).collect();
     let (diffs, placed) = place_threads(repo, review, &roots, ctx);
     let ats: Vec<(At, Option<&FileDiff>)> = (roots.iter())
@@ -195,7 +201,7 @@ pub(crate) fn open_prompt(
         .map(|(thread, (at, diff))| (thread.as_slice(), at, *diff))
         .collect();
     let ids = roots.iter().map(|r| r.id.clone()).collect();
-    (ids, others, prompt::open_threads(&open, others, elsewhere))
+    (ids, others, prompt::open_threads(&open, others, says))
 }
 
 /// Whether HEAD in `repo` isn't `review_head`, the head of the review
@@ -1354,8 +1360,8 @@ fn file_parts(
                         }
                     }
                 }
-                // Printed output never reads one side alone.
-                Row::Marker | Row::One { .. } | Row::Hidden { .. } => {}
+                // Printed output never reads one side alone, nor folds.
+                Row::Marker | Row::One { .. } | Row::Hidden { .. } | Row::Fold { .. } => {}
             }
             if c.len() >= PART_ROWS {
                 flush(c);

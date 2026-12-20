@@ -4,6 +4,7 @@
 //! worker puts that together into a [`Model`], which the page ([`page`])
 //! shows.
 
+pub(super) mod markdown;
 pub(super) mod mermaid;
 pub(super) mod output;
 pub(super) mod page;
@@ -25,20 +26,21 @@ use dffy_core::highlight::{DefinitionKind, Registry, TagsError};
 use dffy_core::navigate::{self, Navigator, Shared, changes_between};
 use dffy_core::outline::{Codebase, Id, Outline, Risk, Silent, Silently, Unlisted, Uses};
 use dffy_core::overview::{
-    Arrow, Break, Evidence, File, Imports, Overview, Reading, Size, Spot, State, Sure, Why,
+    self, Arrow, Break, Evidence, File, Imports, Overview, Reading, Size, Spot, State, Sure, Why,
 };
 use dffy_core::view::Side;
 
 pub(crate) use places::Place;
-pub(crate) use purpose::{Paragraph, Purpose, Summed};
+pub(crate) use purpose::{Paragraph, Purpose, Summed, Voice};
 
 use super::uses::Links;
 use super::worker::Changed;
 use crate::render::{escape, thousands};
 use crate::review::groups::Subject;
 use crate::review::groups::decisions::{self, Basis, Reads, Settled};
+use crate::review::groups::findings::Others;
 use crate::review::groups::pieces;
-use crate::review::groups::summary::{Now, Summary, Words};
+use crate::review::groups::summary::{Now, Summary};
 use crate::review::groups::took::Pace;
 use crate::review::session::plural;
 
@@ -204,6 +206,8 @@ pub(crate) struct Whole<'a> {
     pub subject: Option<&'a Subject>,
     /// The files of the piece shown, which what there's to decide is of.
     pub only: Option<&'a HashSet<BString>>,
+    /// What else there is to settle, to find its code too.
+    pub others: &'a Others,
 }
 
 enum Change {
@@ -226,11 +230,10 @@ impl Gather {
         lock(&self.waiting).push(Change::Read(path, Box::new(facts)));
     }
 
-    /// Puts together what came since, with what an agent's `summary` says of
-    /// the parts. With every file read, it also says what that tells, by the
-    /// uses in `links` and, told by `repo`, what was already so before, and
-    /// what there's to decide, by the files' changes `now`. A worker's to
-    /// run.
+    /// Puts together what came since. With every file read, it also says
+    /// what that tells, by the uses in `links` and, told by `repo`, what was
+    /// already so before, and what there's to decide as an agent `said`, by
+    /// the files' changes `now`. A worker's to run.
     pub(crate) fn model(
         &self,
         links: &Links,
@@ -265,6 +268,7 @@ impl Gather {
         let overview = &joined.overview;
         let only = whole.and_then(|whole| whole.only);
         let keep = |path: &BStr| only.is_none_or(|only| only.contains(path));
+        let reads = Reads::of(overview.files());
         let mut sure = None;
         let told = whole.map(|_| Told {
             unread: joined
@@ -275,13 +279,18 @@ impl Gather {
             linked,
             ..links.told(|uses| {
                 let all = (joined.sure.clone()).unwrap_or_else(|| overview.sure(uses, None));
+                let shown = match only {
+                    Some(_) => all.only(overview.files(), keep),
+                    None => all.clone(),
+                };
+                let files = overview.files().iter();
+                let files = files.filter(|file| keep(file.path.as_bstr()));
                 let told = Told {
-                    places: (joined.places.as_ref())
-                        .map(|spots| places::places(spots, overview, said)),
-                    sure: match only {
-                        Some(_) => all.only(overview.files(), keep),
-                        None => all.clone(),
-                    },
+                    places: (joined.places.as_ref()).map(|spots| places::places(spots, overview)),
+                    // Before that its facts come one after the other.
+                    suggests: (joined.places.as_ref())
+                        .and_then(|_| overview::suggest(&shown, files, reads.is_pieced())),
+                    sure: shown,
                     ..Told::new(overview, uses, joined.relied.as_deref())
                 };
                 sure = Some(all);
@@ -294,7 +303,8 @@ impl Gather {
                 (file.entries.iter()).map(move |entry| Now::of(entry, outline))
             })
             .collect();
-        let settled = whole.zip(repo).zip(said).map(|((whole, repo), said)| {
+        let settles = |(whole, _): &(&Whole, &Repo)| said.is_some() || !whole.others.is_empty();
+        let settled = whole.zip(repo).filter(settles).map(|(whole, repo)| {
             let only = |now: &&Now| whole.only.is_none_or(|only| only.contains(&now.entry.path));
             let now: Vec<Now> = now.iter().filter(only).copied().collect();
             let basis = Basis {
@@ -302,9 +312,8 @@ impl Gather {
                 snapshots: whole.sides.snapshots,
                 now: &now,
             };
-            Settled::read(&basis, Some(said))
+            Settled::read(&basis, said, whole.others)
         });
-        let reads = Reads::of(overview.files());
         let mut pace = None;
         let pieced = whole.zip(repo).and_then(|(whole, repo)| {
             let subject = whole.subject?;
@@ -330,7 +339,7 @@ impl Gather {
             } else {
                 Vec::new()
             },
-            parts: parts(overview, said, only),
+            parts: parts(overview, only),
             reads: Some(reads),
             settled,
             told,
@@ -457,8 +466,6 @@ pub(crate) struct Part {
     /// The folder or module it is.
     pub path: BString,
     pub name: String,
-    /// An agent's for it, escaped.
-    pub words: Option<Words>,
     pub state: State,
     pub added: usize,
     pub removed: usize,
@@ -492,6 +499,9 @@ pub(crate) struct Told {
     pub places: Option<Vec<Place>>,
     /// What's plain from the change itself.
     pub sure: Sure,
+    /// What that makes it worth checking for, once the code that the change
+    /// leaves alone is read too.
+    pub suggests: Option<(overview::Check, Vec<overview::Cause>)>,
 }
 
 /// Something that could break.
@@ -527,18 +537,10 @@ pub(crate) struct Marked {
     pub shown: Vec<Range<usize>>,
 }
 
-/// The parts of `overview`, with what `summary` says of them, and whether
-/// each has none of the files `only`, those of the piece shown.
-fn parts(
-    overview: &Overview,
-    summary: Option<&Summary>,
-    only: Option<&HashSet<BString>>,
-) -> Vec<Part> {
+/// The parts of `overview`, and whether each has none of the files `only`,
+/// those of the piece shown.
+fn parts(overview: &Overview, only: Option<&HashSet<BString>>) -> Vec<Part> {
     let files = overview.files();
-    let words = |words: &Words| Words {
-        name: escape(words.name.as_bytes()),
-        does: escape(words.does.as_bytes()),
-    };
     (overview.parts().iter())
         .map(|part| Part {
             elsewhere: only
@@ -548,7 +550,6 @@ fn parts(
                 Some(name) => escape(name.as_bytes()),
                 None => format!("{} other files", thousands(part.files.len())),
             },
-            words: summary.and_then(|summary| summary.part(part)).map(words),
             state: part.state,
             added: part.added,
             removed: part.removed,
@@ -611,6 +612,7 @@ impl Told {
             breaks: shown,
             places: None,
             sure: Sure::default(),
+            suggests: None,
         }
     }
 }

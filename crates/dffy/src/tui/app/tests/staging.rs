@@ -1,6 +1,7 @@
-use dffy_core::git::Applied;
+use dffy_core::git::{EditPlan, Repo};
 use dffy_core::view::Staging;
 
+use super::overview::git;
 use super::support::*;
 
 /// `A`, `U` and `D` hand the hunk at the top, or the selected lines, to
@@ -28,40 +29,26 @@ fn stage_unstage_and_discard_take_the_hunk_or_the_selection() {
     assert!(status(&mut app).contains("nothing here is staged"));
 
     // `D` first has the loop work out what goes, which the question
-    // names: the lines that differ from the index, and where.
+    // names: the lines that differ from the index, and where. `y` has just
+    // that done.
     let plan = |app: &mut App| {
         let Some(Action::PlanDiscard { diff, picked }) = press(app, Key::Char('D')) else {
             panic!("D plans first");
         };
-        app.event(Event::Planned {
-            diff,
-            picked,
-            result: Ok(Applied {
-                lines: 1,
-                deleted: false,
-                at: Some((4, 4)),
-            }),
-        });
+        let plan = planned(&diff, &picked);
+        app.event(Event::Planned(Ok(plan.clone())));
+        plan
     };
     plan(&mut app);
     assert_eq!(
         note(&mut app).as_deref(),
-        Some("discard 1 line at line 4 of src/some/deeply/nested/module/file.rs? y/n")
+        Some("discard 2 lines at line 4 of src/some/deeply/nested/module/file.rs? y/n")
     );
     key(&mut app, 'j');
     assert!(status(&mut app).contains("kept"));
-    plan(&mut app);
+    let plan = plan(&mut app);
     let discard = press(&mut app, Key::Char('y'));
-    assert!(
-        matches!(
-            discard,
-            Some(Action::EditLines {
-                edit: Edit::Discard,
-                ..
-            })
-        ),
-        "{discard:?}"
-    );
+    assert_eq!(discard, Some(Action::Discard(plan)));
     app.event(Event::Edited(Ok("discarded 1 line".to_owned())));
 
     // `v` and three `j` reach the change's row: both its lines go, and
@@ -110,20 +97,11 @@ fn a_discard_plan_after_other_input_asks_nothing() {
     let mut app = app(100, 20);
     app.set_uncommitted(Some(Uncommitted::Unstaged));
     app.draw();
-    let planned = |diff, picked| Event::Planned {
-        diff,
-        picked,
-        result: Ok(Applied {
-            lines: 1,
-            deleted: false,
-            at: Some((4, 4)),
-        }),
-    };
     let Some(Action::PlanDiscard { diff, picked }) = press(&mut app, Key::Char('D')) else {
         panic!("D plans first");
     };
     key(&mut app, 'j');
-    app.event(planned(diff, picked));
+    app.event(Event::Planned(Ok(planned(&diff, &picked))));
     assert!(app.confirm.is_none());
     assert!(
         status(&mut app).contains("discard dropped"),
@@ -136,8 +114,77 @@ fn a_discard_plan_after_other_input_asks_nothing() {
         panic!("D plans again");
     };
     app.event(Event::Input(Input::Release { x: 30, y: 7 }));
-    app.event(planned(diff, picked));
+    app.event(Event::Planned(Ok(planned(&diff, &picked))));
     assert!(app.confirm.is_some(), "asked");
+    // A `y` before the question shows isn't its answer.
+    assert_eq!(typed_ahead(&mut app, Key::Char('y')), None);
+    assert!(status(&mut app).contains("discard 2 lines"));
+    let discard = press(&mut app, Key::Char('y'));
+    assert!(matches!(discard, Some(Action::Discard(_))), "{discard:?}");
+}
+
+/// What the loop says of discarding `picked` lines of `diff`, in a repository
+/// that has nothing else.
+pub(super) fn planned(diff: &FileDiff, picked: &Picked) -> Box<EditPlan> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = diff.change.path.to_string();
+    let full = dir.path().join(&path);
+    git(dir.path(), &["init", "-q"]);
+    std::fs::create_dir_all(full.parent().expect("in it")).expect("mkdir");
+    if diff.change.old.is_some() {
+        std::fs::write(&full, diff.old.bytes()).expect("write");
+        git(dir.path(), &["add", "-A"]);
+    }
+    std::fs::write(&full, diff.new.bytes()).expect("write");
+    let repo = Repo::discover(dir.path()).expect("a repository");
+    let plan = repo.plan_lines(diff, picked, Edit::Discard);
+    Box::new(plan.expect("can be discarded"))
+}
+
+/// What was staged or unstaged as best as could be told is said to be that,
+/// with the other key, which right after has it taken back: just that, not the
+/// hunk on screen. After another key, or on lines selected, it's as ever. That
+/// key is there however little room there is.
+#[test]
+fn what_is_only_likely_is_said_and_taken_back() {
+    let said = " 12 lines, as best as can be told · ";
+    for (done, back, key) in [
+        (Edit::Stage, "U takes them back", 'U'),
+        (Edit::Unstage, "A puts them back", 'A'),
+    ] {
+        let says = format!("{}{said}{back}", done.done());
+        let mut app = app(140, 20);
+        app.set_uncommitted(Some(Uncommitted::Plain));
+        app.draw();
+        let path = BString::from("src/b.rs");
+        let likely = || Event::Likely {
+            path: path.clone(),
+            edit: done,
+            note: format!("{} 12 lines", done.done()),
+        };
+        app.event(likely());
+        assert!(status(&mut app).contains(&says), "{}", status(&mut app));
+        for width in [100, 78, 48] {
+            app.resize(width, 20);
+            app.dirty = true;
+            let shown = status(&mut app);
+            assert!(shown.contains(back), "{width}: {shown}");
+        }
+        let taken = press(&mut app, Key::Char(key));
+        let Some(Action::TakeBack { path: of, edit }) = taken else {
+            panic!("{taken:?}");
+        };
+        assert_eq!((of, edit != done), (path.clone(), true));
+        app.event(Event::Edited(Ok("12 lines back".to_owned())));
+        for other in ["j", "v"] {
+            app.event(likely());
+            typed(&mut app, other);
+            assert!(!status(&mut app).contains(back), "{}", status(&mut app));
+            let then = press(&mut app, Key::Char(key));
+            assert!(!matches!(then, Some(Action::TakeBack { .. })), "{then:?}");
+            app.event(Event::Edited(Ok(String::new())));
+        }
+    }
 }
 
 /// One git operation at a time: a second `A` before the first says how

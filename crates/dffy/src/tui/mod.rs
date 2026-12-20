@@ -20,6 +20,7 @@ pub(crate) mod overview;
 mod peek;
 pub(crate) mod picker;
 pub(crate) mod piped;
+pub(crate) mod skim;
 mod textbox;
 mod tree;
 pub(crate) mod uses;
@@ -43,14 +44,14 @@ use dffy_core::bstr::{BString, ByteSlice};
 use dffy_core::conflict::Choices;
 use dffy_core::diff::Options;
 use dffy_core::git::{
-    Applied, ChangeSet, Checkpoint, DiffSpec, Edit, FileChange, FileDiff, NewSide, ObjectId,
-    Picked, Repo, Revisions, Side, Snapshot, Update,
+    Applied, ChangeSet, Checkpoint, DiffSpec, Edit, EditPlan, FileChange, FileDiff, NewSide,
+    ObjectId, Picked, Repo, Revisions, Side, Snapshot, Update,
 };
 use dffy_core::watch::{Change, Notice, Plain, Root, Watcher};
 
 pub(crate) use app::{
-    Action, App, Checkout, Errand, FoundAsked, HandTo, Handed, Handoff, Kept, Listening, Reached,
-    Relation, Sorting, Suggestion, Then, To, Uncommitted, Wrote,
+    Action, App, Checkout, Errand, FoundAsked, HandTo, Handed, Handoff, Kept, Known, Listening,
+    MarkKept, Reached, Relation, RunWork, Suggestion, Then, To, Uncommitted, Wrote,
 };
 pub(crate) use tree::bench_all_files;
 pub(crate) use worker::Done;
@@ -64,8 +65,10 @@ use crate::plugin::review::{self, Listed, Said};
 use crate::print::{self, Plan};
 use crate::render::{Canvas, escape};
 use crate::review::groups::decisions;
-use crate::review::groups::looked::Looked;
+use crate::review::groups::findings::checks::{Checked, Taken as CheckTaken};
+use crate::review::groups::read::ReadMarks;
 use crate::review::groups::request::Prepared;
+use crate::review::groups::walkthrough::Walkthrough;
 use crate::review::groups::{Subject, Taken};
 use crate::review::prompt;
 use crate::state;
@@ -110,6 +113,18 @@ pub(crate) enum Event {
     Others(Option<print::Others>),
     /// A comments file may have changed on disk.
     Comments,
+    /// The file that walkthroughs are kept in may have, or the one that what's
+    /// read is, or which checks were made.
+    WalkthroughFile,
+    /// What's kept of the change shown as [`App::diffs`] was `diff`, or why
+    /// that can't be read.
+    Walkthrough {
+        diff: u64,
+        kept: Result<Option<Box<Walkthrough>>, String>,
+        read: Result<ReadMarks, String>,
+    },
+    /// What changes in files that the user read some of.
+    ChangesRead(Vec<Known>),
     /// The branch comments are written on now, as read when git's state
     /// changed: HEAD moved to another, or detached (`None`).
     Branch(Option<String>),
@@ -130,13 +145,15 @@ pub(crate) enum Event {
     /// Lines were staged, unstaged or discarded, or a file added, as the
     /// note says, or why not.
     Edited(Result<String, String>),
-    /// What discarding `picked` lines of `diff` would take, or why it
-    /// can't.
-    Planned {
-        diff: Arc<FileDiff>,
-        picked: Picked,
-        result: Result<Applied, String>,
+    /// `edit` staged or unstaged lines of the file at `path`, as the note
+    /// says, that were only likely those meant.
+    Likely {
+        path: BString,
+        edit: Edit,
+        note: String,
     },
+    /// What discarding lines would do, or why it can't.
+    Planned(Result<Box<EditPlan>, String>),
     /// The conflicted file `path` was written as its choices resolve it,
     /// with how many conflicts kept their markers, or why not.
     Resolved {
@@ -174,22 +191,34 @@ pub(crate) enum Event {
     },
     /// What's kept of `subject`, the diff shown as [`App::diffs`] was
     /// `diff`, of what agents made of it, read for what `then` says.
-    GroupsKept {
+    Kept {
         diff: u64,
         subject: Subject,
         kept: Kept,
         then: Then,
     },
     /// The diff was read for run `id` of an agent, or why not.
-    SortPrepared {
+    RunPrepared {
         id: u64,
         prepared: Result<Box<Prepared>, String>,
     },
     /// Run `id`'s answer was taken, or why not.
-    SortTaken {
+    RunTaken {
         id: u64,
         taken: Result<Box<Taken>, String>,
     },
+    /// Which checks were made of `subject`, or why that can't be read.
+    Checked {
+        subject: Subject,
+        kept: Result<Checked, String>,
+    },
+    /// Check `id`'s answer was taken, or why not.
+    CheckTaken {
+        id: u64,
+        taken: Result<CheckTaken, String>,
+    },
+    /// That a suggested check was turned down is kept, or why not.
+    CheckTurnedDown(Result<(), String>),
     /// Where HEAD's commit is from the review's head, of `of`, which are
     /// those two; `None` when that can't be told.
     Related {
@@ -212,8 +241,8 @@ pub(crate) enum Event {
     },
     /// The agent plugin was looked for on PATH, and found or not.
     AgentLookedFor(bool),
-    /// A place's mark was kept, with all there are, or why not.
-    Marked(Result<Option<Looked>, String>),
+    /// A mark was kept, with all there are, or why not.
+    Marked(Result<Box<MarkKept>, String>),
     /// What the user did about a decision was kept, or why not.
     Decided(Result<decisions::Done, String>),
     /// The agent plugin initialized, listing its agents, or couldn't.
@@ -287,7 +316,7 @@ fn checkpoint(repo: Option<&Repo>, handoff: bool) -> Event {
 /// `handoff` is of them all.
 fn left_of(handoff: &Handoff) -> Option<usize> {
     match handoff.what {
-        Handed::Thread(_) | Handed::Threads(_) => None,
+        Handed::Thread(_) | Handed::Threads(_) | Handed::Check(_) => None,
         Handed::Open { left, .. } => Some(left),
     }
 }
@@ -330,6 +359,7 @@ fn deliver(
         Handed::Open { roots, .. } if roots.len() == 1 => "1 thread".to_owned(),
         Handed::Threads(roots) | Handed::Open { roots, .. } => format!("{} threads", roots.len()),
         Handed::Thread(_) => "the thread".to_owned(),
+        Handed::Check(_) => "the check".to_owned(),
     };
     let handed = Event::HandedOff {
         started: Ok(format!(
@@ -697,6 +727,7 @@ pub(crate) fn run(
         agent_config: ctx.config.agent.clone(),
         asks: HashMap::new(),
         taking: None,
+        checking: None,
         keeping: Vec::new(),
         unkept: Vec::new(),
         paths,
@@ -821,6 +852,7 @@ pub(crate) fn run_piped(tty: &Tty, stdin: Stdin, ctx: &Ctx) -> Result<ExitCode, 
         agent_config: agent::Settings::default(),
         asks: HashMap::new(),
         taking: None,
+        checking: None,
         keeping: Vec::new(),
         unkept: Vec::new(),
         paths: Vec::new(),
@@ -832,39 +864,56 @@ pub(crate) fn run_piped(tty: &Tty, stdin: Stdin, ctx: &Ctx) -> Result<ExitCode, 
     Ok(ExitCode::SUCCESS)
 }
 
-/// Sends [`Event::Comments`] when one of `paths` is written, created or
-/// replaced, dffy's own writes included, until the returned handle is
-/// dropped or the loop is gone. Each file's directory is watched, created first if
-/// missing as writing the file would, so a write through a temporary file
-/// and a rename shows; the watcher's debounce makes a burst of writes one
-/// event. A file that can't be watched goes without: its reloads then come
-/// from dffy's own writes and review plugin runs only.
+/// Sends [`Event::Comments`] when one of the files `comments` is written,
+/// created or replaced, dffy's own writes included, and
+/// [`Event::WalkthroughFile`] when one of `walkthroughs` is, until the returned
+/// handle is dropped or the loop is gone. Each file's directory is watched,
+/// created first if missing as writing the file would, so a write through a
+/// temporary file and a rename shows; the watcher's debounce makes a burst
+/// of writes one event. A file that can't be watched goes without: its
+/// reloads then come from dffy's own writes and review plugin runs only.
 ///
 /// The watches start on a thread of their own, as starting one waits on
-/// the OS, and an [`Event::Comments`] follows once they're in place: read
-/// the files before calling this, and a write in between isn't missed.
-fn watch_comments(
-    paths: Vec<PathBuf>,
+/// the OS, and one of each event follows once they're in place: read the
+/// files before calling this, and a write in between isn't missed.
+fn watch_kept(
+    comments: Vec<PathBuf>,
+    walkthroughs: Vec<PathBuf>,
     events: mpsc::Sender<Event>,
 ) -> Option<JoinHandle<Vec<Watcher>>> {
+    let event = |walks: bool| {
+        if walks {
+            Event::WalkthroughFile
+        } else {
+            Event::Comments
+        }
+    };
+    let walks = !walkthroughs.is_empty();
+    let comments = comments.into_iter().map(|path| (path, false));
+    let files: Vec<(PathBuf, bool)> = comments
+        .chain(walkthroughs.into_iter().map(|path| (path, true)))
+        .collect();
     std::thread::Builder::new()
-        .name("dffy-comments-watch".into())
+        .name("dffy-kept-watch".into())
         .spawn(move || {
-            let watchers = paths
+            let watchers = files
                 .iter()
-                .filter_map(|path| {
+                .filter_map(|&(ref path, walks)| {
                     if let Some(dir) = path.parent() {
                         std::fs::create_dir_all(dir).ok();
                     }
                     let events = events.clone();
                     Watcher::start(Root::file(path).ok()?, move |notice| match notice {
-                        Notice::Changed(_) | Notice::Rescan => events.send(Event::Comments).is_ok(),
+                        Notice::Changed(_) | Notice::Rescan => events.send(event(walks)).is_ok(),
                         Notice::Polling(_) => true,
                     })
                     .ok()
                 })
                 .collect();
             events.send(Event::Comments).ok();
+            if walks {
+                events.send(Event::WalkthroughFile).ok();
+            }
             watchers
         })
         .ok()
@@ -1025,7 +1074,7 @@ struct Unread {
 
 struct Session<'a> {
     /// The comments files' watches, one per file, as the thread starting
-    /// them returns them; see [`watch_comments`]. Never joined: dropping the
+    /// them returns them; see [`watch_kept`]. Never joined: dropping the
     /// handle drops the watches once the thread ends, which stops them.
     watching: Option<JoinHandle<Vec<Watcher>>>,
     /// What the comments files are found from, found, read and watched
@@ -1088,9 +1137,10 @@ struct Session<'a> {
     agent_config: agent::Settings,
     /// The asks it runs, by id, to stop.
     asks: HashMap<u64, agent::Run>,
-    /// The thread that keeps an agent's answer, for the quit to wait for:
-    /// the answer is paid for.
+    /// The threads that keep an agent's answer, of a read and of a check, for
+    /// the quit to wait for: the answer is paid for.
     taking: Option<JoinHandle<Option<()>>>,
+    checking: Option<JoinHandle<Option<()>>>,
     /// The threads that keep the user's marks and words, for the quit to
     /// wait for too, and what of those wasn't kept, said after it.
     keeping: Vec<JoinHandle<()>>,
@@ -1149,15 +1199,18 @@ impl Session<'_> {
         }
         crate::plugin::stop_all();
         // One that came as a post held it, then one being kept.
-        for work in app.take_sorting() {
-            if let Sorting::Take { taking, .. } = work {
-                match taking.take() {
-                    Ok(taken) => self.unkept.extend(taken.failures()),
-                    Err(why) => self.unkept.push(why),
-                }
-            }
+        for work in app.take_run_work() {
+            let unkept = match work {
+                RunWork::Take { taking, .. } => taking.take().map(Taken::failures),
+                RunWork::TakeCheck { taking, .. } => taking.take().map(CheckTaken::failures),
+                _ => continue,
+            };
+            self.unkept.extend(unkept.unwrap_or_else(|why| vec![why]));
         }
-        if let Some(thread) = self.taking.take() {
+        for thread in [self.taking.take(), self.checking.take()]
+            .into_iter()
+            .flatten()
+        {
             thread.join().ok();
         }
         self.keep_all(app, rx);
@@ -1296,7 +1349,7 @@ impl Session<'_> {
                 app.set_head_tree(self.files.as_ref().and_then(|repo| repo.head_tree().ok()));
                 let files = app.comment_files(path.clone());
                 app.set_comments(path);
-                self.watching = watch_comments(files, self.events.clone());
+                self.watch_kept(files);
                 self.point_session(app);
             }
         }
@@ -1304,6 +1357,22 @@ impl Session<'_> {
             self.request(id, &request);
         }
         Ok(())
+    }
+
+    /// Watches the files `comments` from now on, and those that walkthroughs
+    /// and what's read are kept in, in place of those watched before.
+    fn watch_kept(&mut self, comments: Vec<PathBuf>) {
+        let walks = (self.files.as_ref().filter(|_| self.compared.is_empty())).map_or_else(
+            Vec::new,
+            |repo| {
+                let walks = crate::review::groups::walkthrough::Of::files(repo);
+                walks
+                    .into_iter()
+                    .chain(Subject::checked_file(repo))
+                    .collect()
+            },
+        );
+        self.watching = watch_kept(comments, walks, self.events.clone());
     }
 
     /// What the app left for the loop once a frame is out: work for the
@@ -1314,8 +1383,8 @@ impl Session<'_> {
         if let Some(handoff) = app.take_handoff() {
             self.hand_to_agent(app, &handoff);
         }
-        for work in app.take_sorting() {
-            self.sort(app, work);
+        for work in app.take_run_work() {
+            self.run_work(app, work);
         }
         for errand in app.take_errands() {
             self.errand(app, errand);
@@ -1475,7 +1544,19 @@ impl Session<'_> {
                         Some(Action::Copy { text, note }) => self.copy(app, &text, note)?,
                         Some(Action::CopyFullPath(path)) => self.copy_full_path(app, &path)?,
                         Some(Action::EditLines { diff, picked, edit }) => {
-                            self.edit_lines(diff, picked, edit);
+                            let path = diff.change.path.clone();
+                            let run = move |repo: &Repo| repo.apply_lines(&diff, &picked, edit);
+                            self.edit_lines(path, edit, run);
+                        }
+                        Some(Action::TakeBack { path, edit }) => {
+                            let of = path.clone();
+                            let run = move |repo: &Repo| repo.take_back(of.as_bstr());
+                            self.edit_lines(path, edit, run);
+                        }
+                        Some(Action::Discard(plan)) => {
+                            let path = plan.path().to_owned();
+                            let run = move |repo: &Repo| repo.write_plan(&plan);
+                            self.edit_lines(path, Edit::Discard, run);
                         }
                         Some(Action::PlanDiscard { diff, picked }) => {
                             self.plan_discard(diff, picked);
@@ -1547,10 +1628,16 @@ impl Session<'_> {
         self.copy(app, bytes, format!("copied {}", escape(bytes)))
     }
 
-    /// Stages, unstages or discards `picked` lines of `diff` on a thread of
-    /// their own, as `git apply` takes a process start; then the list is
-    /// read again, index and all, which watch mode may not be on to do.
-    fn edit_lines(&self, diff: Arc<FileDiff>, picked: Picked, edit: Edit) {
+    /// Stages, unstages or discards lines of the file at `path`, as `run`
+    /// does, on a thread of its own, as `git apply` takes a process start;
+    /// then the list is read again, index and all, which watch mode may not
+    /// be on to do.
+    fn edit_lines(
+        &self,
+        path: BString,
+        edit: Edit,
+        run: impl FnOnce(&Repo) -> dffy_core::git::Result<Applied> + Send + 'static,
+    ) {
         let Some(repo) = self.files.as_ref().map(Repo::without_object_cache) else {
             self.events
                 .send(Event::Edited(Err(NO_WORKTREE.to_owned())))
@@ -1561,20 +1648,26 @@ impl Session<'_> {
         let started = std::thread::Builder::new()
             .name("dffy-stage".into())
             .spawn(move || {
-                let said = match repo.apply_lines(&diff, &picked, edit) {
-                    Ok(done) if done.deleted => {
-                        Ok(format!("deleted {}", escape(&diff.change.path)))
-                    }
-                    Ok(done) => {
-                        let s = if done.lines == 1 { "" } else { "s" };
-                        Ok(format!("{} {} line{s}", edit.done(), done.lines))
-                    }
-                    Err(e) => Err(e.to_string()),
-                };
-                if said.is_ok() {
+                let did = run(&repo);
+                if did.is_ok() {
                     requests.send(Request::Rescan).ok();
                 }
-                events.send(Event::Edited(said)).ok();
+                let note = |done: Applied| {
+                    if done.deleted {
+                        return format!("deleted {}", escape(&path));
+                    }
+                    let s = if done.lines == 1 { "" } else { "s" };
+                    format!("{} {} line{s}", edit.done(), done.lines)
+                };
+                let event = match did {
+                    Ok(done) if done.likely => Event::Likely {
+                        note: note(done),
+                        path,
+                        edit,
+                    },
+                    did => Event::Edited(did.map(note).map_err(|e| e.to_string())),
+                };
+                events.send(event).ok();
             });
         if let Err(e) = started {
             self.events
@@ -1596,16 +1689,9 @@ impl Session<'_> {
         let started = std::thread::Builder::new()
             .name("dffy-stage".into())
             .spawn(move || {
-                let result = repo
-                    .plan_lines(&diff, &picked, Edit::Discard)
-                    .map_err(|e| e.to_string());
-                events
-                    .send(Event::Planned {
-                        diff,
-                        picked,
-                        result,
-                    })
-                    .ok();
+                let plan = repo.plan_lines(&diff, &picked, Edit::Discard);
+                let plan = plan.map(Box::new).map_err(|e| e.to_string());
+                events.send(Event::Planned(plan)).ok();
             });
         if let Err(e) = started {
             self.events
@@ -1904,7 +1990,7 @@ impl Session<'_> {
     fn hand_to_agent(&mut self, app: &mut App, handoff: &Handoff) {
         // Through the channel: the frame is out, and the loop waits next.
         let open = match &handoff.what {
-            Handed::Thread(_) | Handed::Threads(_) => None,
+            Handed::Thread(_) | Handed::Threads(_) | Handed::Check(_) => None,
             Handed::Open { roots, left } => Some((roots.len(), *left)),
         };
         let refuse = |events: &mpsc::Sender<Event>, why: String| {
@@ -1946,7 +2032,9 @@ impl Session<'_> {
                 each.collect::<Vec<_>>().join(" ")
             }
             Handed::Open { .. } => prompt::open_handoff(kept),
+            Handed::Check(words) => words.clone(),
         };
+        let checks = matches!(handoff.what, Handed::Check(_));
         match app.hand_over(handoff) {
             HandTo::Agent => {}
             HandTo::Session(reply, session) => {
@@ -1987,6 +2075,8 @@ impl Session<'_> {
                     agent::missing(),
                     if open.is_some() {
                         "the threads"
+                    } else if checks {
+                        "the check"
                     } else {
                         "the thread"
                     }
@@ -2242,26 +2332,26 @@ impl Session<'_> {
 
     /// Does `work` on a thread of its own: it reads what's kept in files
     /// that may be large, or the whole diff, or keeps an answer.
-    fn sort(&mut self, app: &App, work: Sorting) {
+    fn run_work(&mut self, app: &mut App, work: RunWork) {
         let Some(repo) = &self.files else {
             return;
         };
         let events = self.events.clone();
         let spawn = |read: Box<dyn FnOnce() -> Event + Send>| {
             std::thread::Builder::new()
-                .name("dffy-groups".into())
+                .name("dffy-run".into())
                 .spawn(move || events.send(read()).ok())
         };
         let (started, id) = match work {
-            Sorting::Kept(then) => {
-                let Some(subject) = app.groups_subject(repo, &self.paths) else {
+            RunWork::Kept(then) => {
+                let Some(subject) = app.subject(repo, &self.paths) else {
                     return;
                 };
                 if then == Then::Listed && app.shows_kept(&subject) {
                     return;
                 }
                 let (diff, overview) = (app.diffs(), app.overview_open());
-                let read = move || Event::GroupsKept {
+                let read = move || Event::Kept {
                     diff,
                     kept: Kept::read(&subject, overview),
                     subject,
@@ -2269,16 +2359,52 @@ impl Session<'_> {
                 };
                 (spawn(Box::new(read)), None)
             }
-            Sorting::Read { id, reading, diff } => {
+            RunWork::Read { id, reading, diff } => {
                 let repo = repo.without_object_cache();
-                let read = move || Event::SortPrepared {
+                let read = move || Event::RunPrepared {
                     id,
                     prepared: reading.prepare(&repo, *diff).map(Box::new),
                 };
                 (spawn(Box::new(read)), Some(id))
             }
-            Sorting::Take { id, taking } => {
-                let take = move || Event::SortTaken {
+            RunWork::Check(wanted) => {
+                if let Some(subject) = app.subject(repo, &self.paths) {
+                    app.start_check(subject, *wanted);
+                }
+                // What that asks for is taken with the next frame.
+                self.events.send(Event::Tick).ok();
+                return;
+            }
+            RunWork::Checked => {
+                let Some(subject) = app.subject(repo, &self.paths) else {
+                    return;
+                };
+                let read = move || Event::Checked {
+                    kept: subject.kept_checked(),
+                    subject,
+                };
+                (spawn(Box::new(read)), None)
+            }
+            RunWork::TurnDown { subject, why } => {
+                let keep = move || Event::CheckTurnedDown(subject.turn_down_check(why));
+                (spawn(Box::new(keep)), None)
+            }
+            RunWork::TakeCheck { id, taking } => {
+                let take = move || Event::CheckTaken {
+                    id,
+                    taken: taking.take(),
+                };
+                match spawn(Box::new(take)) {
+                    Ok(thread) => self.checking = Some(thread),
+                    Err(e) => {
+                        let taken = Err(format!("couldn't keep the answer: {e}"));
+                        self.events.send(Event::CheckTaken { id, taken }).ok();
+                    }
+                }
+                return;
+            }
+            RunWork::Take { id, taking } => {
+                let take = move || Event::RunTaken {
                     id,
                     taken: taking.take().map(Box::new),
                 };
@@ -2286,7 +2412,7 @@ impl Session<'_> {
                     Ok(thread) => self.taking = Some(thread),
                     Err(e) => {
                         let taken = Err(format!("couldn't keep the answer: {e}"));
-                        self.events.send(Event::SortTaken { id, taken }).ok();
+                        self.events.send(Event::RunTaken { id, taken }).ok();
                     }
                 }
                 return;
@@ -2294,17 +2420,31 @@ impl Session<'_> {
         };
         if let (Err(e), Some(id)) = (started, id) {
             let prepared = Err(format!("couldn't read the changes: {e}"));
-            self.events.send(Event::SortPrepared { id, prepared }).ok();
+            self.events.send(Event::RunPrepared { id, prepared }).ok();
         }
+    }
+
+    /// Has [`Event::Agents`] come, which something waits for, with why there
+    /// are none where the plugin can't say.
+    fn list_agents(&mut self) {
+        let events = self.events.clone();
+        let why = match self.agent() {
+            Ok(plugin) => {
+                return plugin.on_listed(move |agents| {
+                    events.send(Event::Agents(agents)).ok();
+                });
+            }
+            Err(agent::Said::Answered(Err(why))) => why,
+            Err(_) => agent::missing(),
+        };
+        events.send(Event::Agents(Err(why))).ok();
     }
 
     /// Does `errand` for the overview's page, what reads or writes files on
     /// a thread of its own.
     fn errand(&mut self, app: &mut App, errand: Errand) {
         if matches!(errand, Errand::ListAgents) {
-            // One that can't start says so once it's asked for something.
-            drop(self.agent());
-            return;
+            return self.list_agents();
         }
         let keeps = keeps(&errand);
         let Some(repo) = &self.files else {
@@ -2346,9 +2486,32 @@ impl Session<'_> {
                     })
                 }))
             }
+            Errand::Walk(walking) => {
+                let repo = repo.without_object_cache();
+                spawn(Box::new(move || {
+                    let (kept, read) = walking.read(&repo);
+                    Some(Event::Walkthrough {
+                        diff: walking.diff,
+                        kept: kept.map(|kept| kept.map(Box::new)),
+                        read,
+                    })
+                }))
+            }
             Errand::ListAgents => Ok(None),
             Errand::FindAgent(find) => spawn(Box::new(move || Some(Event::AgentLookedFor(find())))),
-            Errand::Mark(marking) => spawn(Box::new(move || Some(Event::Marked(marking.keep())))),
+            Errand::Mark(marking) => {
+                let repo = repo.without_object_cache();
+                spawn(Box::new(move || {
+                    Some(Event::Marked(marking.keep(&repo).map(Box::new)))
+                }))
+            }
+            Errand::Changes(files) => {
+                let repo = repo.without_object_cache();
+                spawn(Box::new(move || {
+                    let read = files.iter().filter_map(|file| file.read(&repo).ok());
+                    Some(Event::ChangesRead(read.collect()))
+                }))
+            }
             Errand::Decide(deciding, diff) => {
                 let repo = repo.without_object_cache();
                 spawn(Box::new(move || {
@@ -2504,7 +2667,7 @@ impl Session<'_> {
         if let Some(path) = comments {
             let files = app.comment_files(path.clone());
             app.set_comments(path);
-            self.watching = watch_comments(files, self.events.clone());
+            self.watch_kept(files);
         }
         if repointed {
             self.point_session(app);
@@ -2639,6 +2802,10 @@ fn keep_left(
                 wrote: true,
                 ..
             } => unkept.push(why),
+            Event::CheckTaken { taken, .. } => {
+                let failures = taken.map(CheckTaken::failures);
+                unkept.extend(failures.unwrap_or_else(|why| vec![why]));
+            }
             // What's kept isn't again: a thread would be another one.
             Event::Decided(done) => {
                 let why = done.as_ref().err();
@@ -2655,12 +2822,12 @@ fn keep_left(
             unkept.extend(diff.read(repo, wrote.as_ref(), prompts).err());
         }
     }
-    for mark in app.unkept_marks() {
-        if let Err(why) = mark.keep() {
-            unkept.push(format!("the mark isn't kept: {why}"));
-        }
-    }
     if let Some(repo) = repo {
+        for mark in app.unkept_marks() {
+            if let Err(why) = mark.keep(repo) {
+                unkept.push(format!("the mark isn't kept: {why}"));
+            }
+        }
         let (decided, diff) = app.unkept_decisions();
         for deciding in decided {
             if let Err(why) = deciding.keep(repo, &diff) {
@@ -3056,17 +3223,22 @@ mod tests {
     /// How many events a write makes is the backend's; the app's reload
     /// skips those that changed nothing.
     #[test]
-    fn a_change_to_the_comments_file_sends_an_event() {
+    fn a_change_to_a_kept_file_sends_an_event() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("dffy").join("comments.json");
         let local = dir.path().join("local.json");
+        let walks = dir.path().join("dffy").join("walkthrough.json");
         let (tx, rx) = mpsc::channel();
-        let watching = watch_comments(vec![path.clone(), local.clone()], tx).expect("spawned");
+        let comments = vec![path.clone(), local.clone()];
+        let watching = watch_kept(comments, vec![walks.clone()], tx).expect("spawned");
         let wait = Duration::from_secs(10);
         assert!(
             matches!(rx.recv_timeout(wait), Ok(Event::Comments)),
             "in place"
         );
+        assert!(matches!(rx.recv_timeout(wait), Ok(Event::WalkthroughFile)));
+        std::fs::write(&walks, "{}").expect("write");
+        assert!(matches!(rx.recv_timeout(wait), Ok(Event::WalkthroughFile)));
         let empty = "{\"version\":1,\"comments\":[]}";
         std::fs::write(&path, empty).expect("write");
         assert!(matches!(rx.recv_timeout(wait), Ok(Event::Comments)));
@@ -3079,8 +3251,8 @@ mod tests {
         drop(watching);
         loop {
             match rx.recv_timeout(wait) {
-                Ok(Event::Comments) => {}
-                Ok(_) => panic!("not a comments event"),
+                Ok(Event::Comments | Event::WalkthroughFile) => {}
+                Ok(_) => panic!("not a kept file's event"),
                 Err(e) => {
                     assert_eq!(e, mpsc::RecvTimeoutError::Disconnected, "the watches end");
                     break;

@@ -255,7 +255,7 @@ Layout bands hold only for the machine that measured them. dffy's own budgets ar
 | Group | Runs |
 |---|---|
 | `frame` | the divan benchmarks in `crates/dffy/benches/frame.rs`: drawing, scrolling and searching in the viewer |
-| `engine` | the divan benchmarks in `crates/dffy-core/benches/engine.rs`: line diffs and enumerating changes |
+| `engine` | the divan benchmarks in `crates/dffy-core/benches/engine.rs`: line diffs, enumerating changes, and the rows of a file whole and with lines chosen |
 | `pty` | dffy's first frame in a pseudo-terminal |
 | `count` | the file tree's line counts over the range, checked against each file's diff |
 | `paint` | the first and last change found in the range and the working tree |

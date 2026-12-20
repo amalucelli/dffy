@@ -10,11 +10,13 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use gix::bstr::BStr;
+use gix::filter::plumbing::driver::apply::{Delay, MaybeDelayed};
 use gix::filter::plumbing::pipeline::CrlfRoundTripCheck;
-use gix::filter::plumbing::pipeline::convert::ToGitOutcome;
+use gix::filter::plumbing::pipeline::convert::{ToGitOutcome, ToWorktreeOutcome, to_worktree};
 use gix::objs::Find as _;
 
 /// A thread's [`ToGit`], built when a file first needs it.
@@ -152,12 +154,72 @@ impl ToGit {
         }
         Ok(true)
     }
+
+    /// The bytes that git would write for `stored`, its content of `path`, in
+    /// the working tree; or why it can't.
+    pub(super) fn back(&mut self, path: &BStr, stored: &[u8]) -> Result<Vec<u8>, String> {
+        let Self {
+            repo,
+            pipeline,
+            attributes,
+            ..
+        } = self;
+        let platform = attributes
+            .at_entry(path, None, &repo.objects)
+            .map_err(|e| e.to_string())?;
+        let outcome = pipeline
+            .convert_to_worktree(
+                stored,
+                path,
+                &mut |_, attrs| {
+                    platform.matching_attributes(attrs);
+                },
+                to_worktree::Options {
+                    can_delay: Delay::Forbid,
+                    unknown_encoding: to_worktree::UnknownEncoding::Fail,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(match outcome {
+            ToWorktreeOutcome::Unchanged(bytes) | ToWorktreeOutcome::Buffer(bytes) => {
+                bytes.to_vec()
+            }
+            ToWorktreeOutcome::Process(MaybeDelayed::Immediate(mut read)) => {
+                let mut out = Vec::new();
+                read.read_to_end(&mut out).map_err(|e| e.to_string())?;
+                out
+            }
+            ToWorktreeOutcome::Process(MaybeDelayed::Delayed(_)) => {
+                return Err("the filter put it off".to_owned());
+            }
+        })
+    }
+}
+
+/// Who may do what with a file that's written.
+pub(super) enum Access {
+    As(fs::Permissions),
+    /// What a new file gets, and what lets it run.
+    New {
+        executable: bool,
+    },
 }
 
 /// Puts `bytes` in place of the working-tree file `full`, with
 /// `permissions`: through a file beside it renamed over it, so no reader
 /// sees it half written.
 pub(super) fn replace(full: &Path, bytes: &[u8], permissions: fs::Permissions) -> io::Result<()> {
+    replace_if(full, bytes, Access::As(permissions), || true).map(drop)
+}
+
+/// [`replace`], unless `full` isn't what it was by then, as `still` says.
+/// Returns whether it was.
+pub(super) fn replace_if(
+    full: &Path,
+    bytes: &[u8],
+    access: Access,
+    still: impl FnOnce() -> bool,
+) -> io::Result<bool> {
     let dir = full.parent().unwrap_or(full);
     let mut name = b".".to_vec();
     name.extend_from_slice(
@@ -175,11 +237,24 @@ pub(super) fn replace(full: &Path, bytes: &[u8], permissions: fs::Permissions) -
             .create_new(true)
             .open(&temp)?;
         file.write_all(bytes)?;
-        file.set_permissions(permissions)?;
+        match access {
+            Access::As(permissions) => file.set_permissions(permissions)?,
+            Access::New { executable: false } => {}
+            Access::New { executable: true } => {
+                let mut permissions = file.metadata()?.permissions();
+                let mode = permissions.mode();
+                permissions.set_mode(mode | (mode & 0o444) >> 2);
+                file.set_permissions(permissions)?;
+            }
+        }
         file.sync_all()?;
-        fs::rename(&temp, full)
+        let still = still();
+        if still {
+            fs::rename(&temp, full)?;
+        }
+        Ok(still)
     })();
-    if written.is_err() {
+    if !matches!(written, Ok(true)) {
         drop(fs::remove_file(&temp));
     }
     written

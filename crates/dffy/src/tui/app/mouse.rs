@@ -5,12 +5,13 @@ use std::time::Instant;
 
 use dffy_core::document::{Pos, Side};
 
-use super::{Action, App, MULTI_CLICK, Pane, Press, WHEEL_ROWS};
+use super::{AT_FOLD, Action, App, MULTI_CLICK, Pane, Press, WHEEL_ROWS};
 use crate::keys::{Action as Act, Table};
+use crate::review::groups::read::State;
 use crate::review::model;
 use crate::term::Input;
 use crate::tui::menu::{self, Menu, Offer, Run};
-use crate::tui::tree::Item;
+use crate::tui::tree::{Item, PagesHeld};
 use crate::tui::view::{Block, Doc, Hit};
 
 impl App {
@@ -42,8 +43,6 @@ impl App {
 
     /// A right click elsewhere opens the menu there instead.
     pub(super) fn menu_input(&mut self, input: &Input) -> Option<Action> {
-        // An armed `d` is kept for the key right after it, never a later one.
-        self.deleting = false;
         let size = (self.screen.width(), self.screen.height());
         let menu = self.menu.as_mut()?;
         let outcome = match *input {
@@ -59,18 +58,21 @@ impl App {
         match outcome {
             menu::Outcome::Stay => None,
             menu::Outcome::Close => {
-                self.menu = None;
+                (self.menu, self.menu_row) = (None, None);
                 None
             }
             menu::Outcome::Run(run) => {
                 self.menu = None;
+                if let (Some(row), Run::Action(action)) = (self.menu_row.take(), run) {
+                    return self.act_on_page(&row, action);
+                }
                 match run {
                     Run::Action(action) => self.dispatch(action),
                     Run::CopyLine => {
                         self.dispatch(Act::Select);
                         self.dispatch(Act::Copy)
                     }
-                    Run::Thread(action) => self.thread_act(action, false).ok().flatten(),
+                    Run::Thread(action) => self.thread_act(action).ok().flatten(),
                     Run::Reveal(separator) => {
                         self.doc.aim(separator);
                         self.dispatch(Act::Expand)
@@ -87,7 +89,7 @@ impl App {
     fn open_menu(&mut self, x: usize, y: usize) {
         self.press = None;
         self.drag_edge = None;
-        self.deleting = false;
+        self.menu_row = None;
         let (tree_top, tree_rows) = self.tree_rows();
         let entries = if self.over_tree(x) && (tree_top..tree_top + tree_rows).contains(&y) {
             // Under the panel's top border.
@@ -120,6 +122,9 @@ impl App {
             };
             let shown = self.doc.focused().is_some_and(|t| t.root == root);
             return self.menu_entries(self.thread_offers(&thread, shown));
+        }
+        if self.tree.paged() {
+            return self.aim_page(line);
         }
         let Some(item) = self.tree.click(line) else {
             return Vec::new();
@@ -161,7 +166,7 @@ impl App {
         if self.applies(Act::OpenTerminal) {
             entries.push(self.menu_entry(true, "Open terminal here", Act::OpenTerminal));
         }
-        let mark = if entry.viewed() {
+        let mark = if entry.viewed() || self.tree.held_read(file) {
             "Mark unviewed"
         } else {
             "Mark viewed"
@@ -181,6 +186,69 @@ impl App {
         entries
     }
 
+    /// What the keys do to the walkthrough's row at `line`. That row isn't
+    /// selected until one is chosen: the diff shows what the selected one is
+    /// of.
+    fn aim_page(&mut self, line: usize) -> Vec<menu::Entry> {
+        let held = self.tree.pages_held();
+        let item = self.tree.click(line);
+        let (marks, row) = (self.tree.marks_here(), self.tree.pages_held());
+        self.tree.hold_pages(held);
+        let Some(item) = item else {
+            return Vec::new();
+        };
+        self.menu_row = row;
+        let (opens, file) = match item {
+            Item::Author => ("Show the overview", None),
+            Item::Dir { open: true } => ("Fold", None),
+            Item::Dir { .. } => ("Unfold", None),
+            Item::File(file) | Item::Under { file, .. } => ("Read", Some(file)),
+            _ => ("Open", None),
+        };
+        let mut entries = vec![self.menu_entry(true, opens, Act::Open)];
+        if let Some(Ok(marked)) = marks {
+            let mark = if marked.state == State::Read {
+                "Take the mark back"
+            } else {
+                "Mark read"
+            };
+            entries.push(self.menu_entry(true, mark, Act::MarkViewed));
+        }
+        let Some(entry) = file.and_then(|file| self.doc.document.files().get(file)) else {
+            return entries;
+        };
+        let editable = !self.piped && entry.change().new.is_some();
+        entries.push(self.menu_entry(true, "Copy path", Act::CopyPath));
+        if editable {
+            entries.push(self.menu_entry(true, "Open in editor", Act::Edit));
+        }
+        entries
+    }
+
+    /// Does `action` to the walkthrough's `row`, wherever it's listed by now,
+    /// as the key does with it selected. A mark leaves what's open as it is.
+    fn act_on_page(&mut self, row: &PagesHeld, action: Act) -> Option<Action> {
+        let held = self.tree.pages_held();
+        let Some(item) = self.tree.select_held(row) else {
+            self.message("that row isn't in the list any more");
+            return None;
+        };
+        if action == Act::MarkViewed {
+            let marks = self.tree.marks_here();
+            self.tree.hold_pages(held);
+            if let Some(Ok(marked)) = marks {
+                self.mark(marked.what, marked.state != State::Read);
+            }
+            return None;
+        }
+        self.pane = Pane::Tree;
+        self.tapped = None;
+        if action != Act::Open {
+            self.show_row(item);
+        }
+        self.dispatch(action)
+    }
+
     /// Aims at the diff's screen cell `x`, `y`: a thread takes the focus, a
     /// separator is the one `x` reveals, and a line of code is where `v`
     /// starts, the selection kept only when it holds the line. Lists the
@@ -196,7 +264,7 @@ impl App {
                 self.tapped_comment = self.doc.comment_at(y - 1);
                 return self.menu_entries(self.thread_offers(&thread, true));
             }
-            Some((Block::New | Block::Group, _)) => return Vec::new(),
+            Some((Block::New | Block::Page, _)) => return Vec::new(),
             Some((Block::Peek, _)) => {
                 self.doc.selection = None;
                 self.peek_tap(x, y);
@@ -206,9 +274,14 @@ impl App {
         }
         if let Some(separator) = self.doc.separator_at(y - 1) {
             self.doc.selection = None;
+            let label = match self.doc.fold_at(separator) {
+                Some(true) => "Fold these lines",
+                Some(false) => "Show folded lines",
+                None => "Reveal hidden lines",
+            };
             return vec![menu::Entry {
                 run: Run::Reveal(separator),
-                ..self.menu_entry(false, "Reveal hidden lines", Act::Expand)
+                ..self.menu_entry(false, label, Act::Expand)
             }];
         }
         let Some((pos, side)) = self.code_at(x, y) else {
@@ -427,9 +500,26 @@ impl App {
         Some(hit)
     }
 
-    /// A tap on the tree's row at `line`.
-    fn tap_tree(&mut self, line: usize) {
-        match self.tree.click(line) {
+    /// A tap on the tree's row at `line`, which opens it as `enter` does. Of
+    /// a walkthrough's part, one on the sign at column `x` that folds it
+    /// does that alone, and one on a row that isn't the one selected never
+    /// folds it.
+    fn tap_tree(&mut self, x: usize, line: usize) {
+        if self.tree.tap_fold(x, line) {
+            return;
+        }
+        let before = self.tree.lens_here();
+        let item = self.tree.click(line);
+        let part = item.is_some_and(|item| !matches!(item, Item::Beside | Item::Author));
+        if self.tree.paged() && part {
+            if self.tree.on_page() && self.tree.lens_here() != before {
+                self.show_part();
+            } else {
+                self.open_lens();
+            }
+            return;
+        }
+        match item {
             Some(Item::File(file)) => self.open_file_row(file),
             Some(Item::Under { file, at }) => self.open_under(file, at),
             Some(Item::Dir { open }) => self.tree.set_open(!open),
@@ -441,13 +531,9 @@ impl App {
                 self.open(file);
             }
             // Opened as the tap ends (see `App::release`).
-            Some(Item::Path(i)) => self.tree_tap = Some(i),
-            Some(item @ Item::Group { open, .. }) => {
-                self.show_row(item);
-                self.tree.set_open(!open);
-            }
-            // Selected, for `enter`: a tap may be meant for a row near it.
-            Some(Item::Sorter) | None => {}
+            Some(Item::Path(_) | Item::Beside) => self.tree_tap = item,
+            Some(Item::Author) => self.show_page(),
+            Some(Item::Page { .. }) | None => {}
         }
     }
 
@@ -467,9 +553,13 @@ impl App {
         let on_tree = self.over_tree(x) && (tree_top..tree_top + tree_rows).contains(&y);
         if !on_tree && (y == 0 || y + 1 >= self.screen.height()) {
             match &self.switcher {
-                Some((row, [prev, ..])) if *row == y && prev.contains(&x) => self.doc.prev_file(),
+                Some((row, [prev, ..])) if *row == y && prev.contains(&x) => {
+                    self.doc.step_file(false);
+                }
                 Some((row, [_, name, _])) if *row == y && name.contains(&x) => self.open_picker(),
-                Some((row, [.., next])) if *row == y && next.contains(&x) => self.doc.next_file(),
+                Some((row, [.., next])) if *row == y && next.contains(&x) => {
+                    self.doc.step_file(true);
+                }
                 _ => {}
             }
             return;
@@ -491,7 +581,7 @@ impl App {
                 }
                 return;
             }
-            self.tap_tree(line);
+            self.tap_tree(x, line);
             return;
         }
         self.pane = Pane::Diff;
@@ -526,7 +616,7 @@ impl App {
                 }
                 return;
             }
-            Some((Block::New | Block::Group, _)) => return,
+            Some((Block::New | Block::Page, _)) => return,
             Some((Block::Peek, _)) => {
                 self.peek_tap(x, y);
                 return;
@@ -580,7 +670,7 @@ impl App {
             let column = x.saturating_sub(self.content_x());
             let row = pane.min(self.doc.height.saturating_sub(1));
             if let Some(hit) = self.doc.comment_hit(row, column, Some((thread, comment))) {
-                self.doc.select_to_hit(&hit);
+                self.select_to_hit(&hit);
             }
             return;
         }
@@ -590,13 +680,20 @@ impl App {
         let pane = y.saturating_sub(1);
         if y == 0 || pane >= self.doc.height {
             self.drag_edge = Some((x, y));
-            self.doc.select_by(if y == 0 { -1 } else { 1 });
+            self.select_by(if y == 0 { -1 } else { 1 });
             return;
         }
         self.drag_edge = None;
         let column = x.saturating_sub(self.content_x());
         if let Some(hit) = self.doc.hit(pane, column, Some(side)) {
-            self.doc.select_to_hit(&hit);
+            self.select_to_hit(&hit);
+        }
+    }
+
+    /// Takes the selection to `hit`, saying so when a fold ends it.
+    fn select_to_hit(&mut self, hit: &Hit) {
+        if self.doc.select_to_hit(hit) {
+            self.message(AT_FOLD);
         }
     }
 
@@ -653,7 +750,7 @@ impl App {
         let Some(hit) = hit else {
             return self.click(x, y);
         };
-        self.doc.select_to_hit(&hit);
+        self.select_to_hit(&hit);
         self.press = Some(Press {
             hit,
             at: (x, y),
@@ -667,8 +764,10 @@ impl App {
         self.drag_edge = None;
         // A file outside the diff tapped in the all-files tree opens as the
         // tap ends, the loop looking it up.
-        if let Some(i) = self.tree_tap.take() {
-            return self.open_all_path(i);
+        match self.tree_tap.take() {
+            Some(Item::Path(i)) => return self.open_all_path(i),
+            Some(Item::Beside) => return self.open_beside(false),
+            _ => {}
         }
         let press = self.press.take()?;
         self.anchor = Some((self.doc.document.pos.file, press.hit.clone()));

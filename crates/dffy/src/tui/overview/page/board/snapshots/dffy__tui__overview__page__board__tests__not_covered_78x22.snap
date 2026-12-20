@@ -1,0 +1,19 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+  NOT READ YET
+
+  The shop sends its parcels with another company. Customers pick the day
+  theirs comes, and get a message when it's near.
+
+  Not covered
+
+  What none of the parts by claude is about. dffy works it out, line by line.
+
+  312 lines  checkout/price.ts
+   40 lines  orders/store.go
+  260 lines  orders/cancel_test.go
+
+   enter  reads them
+   v  marks it read

@@ -59,6 +59,9 @@ expression: text
 <dim># Diff code by syntax: emphasize only changed tokens, reordered ones too, dim reformatted code (~) and mark moved code (»). Files over 2MB or in unknown languages keep the line diff.</>
 <hint>syntax-diff</><dim> = </>false
 
+<dim># Which changes the viewer shows: everything, no-tests (tests folded) or declarations (tests and the bodies of new functions folded). `3` goes through them. A piped diff always shows everything.</>
+<hint>shows</><dim> = </>everything
+
 <dim># The only plugins dffy uses, by name (markdown, github, agent). The rest act as if not installed. Unset uses every plugin found. See docs/plugins.md.</>
 <hint>plugins</><dim> = </>
 
@@ -82,6 +85,12 @@ expression: text
 
 <dim># Keep the prompts your coding agent's hooks hand dffy, to show beside the changes, for at most 30 days. false keeps no new prompt and shows none. See docs/asked.md.</>
 <hint>keep-prompts</><dim> = </>true
+
+<dim># What else the key that checks a change lists besides dffy's own checks: a skill, a command or a sentence, sent to your agent as it is, as in `review-with = check that every query filters by company`. Give the key once a line; each is a row. With a name and a colon before it the row says that: `review-with = dead code: /deadcode`. One named `everything`, or as one of the checks, takes its place. See docs/findings.md.</>
+<hint>review-with</><dim> = </>
+
+<dim># Have the agent that's handed a reported problem make it happen before it fixes it, with a failing test where there are tests, and change nothing if it can't. false asks for the fix alone.</>
+<hint>prove-fixes</><dim> = </>true
 
 <dim># Start the viewer in watch mode, refreshing as files, the index or refs change; `w` toggles it. With nothing to show, it opens and waits for changes.</>
 <hint>watch</><dim> = </>false
@@ -167,11 +176,11 @@ expression: text
 <hint>keybind</><dim> = </>G=bottom
 <hint>keybind</><dim> = </>end=bottom
 
-<dim># next_change: next change, on into the next file</>
+<dim># next_change: next change, on into the next file; in a walkthrough's part, on to what wasn't on screen yet, and at its end, twice marks it read and opens the next</>
 <hint>keybind</><dim> = </>n=next_change
 <hint>keybind</><dim> = </>}=next_change
 
-<dim># prev_change: previous change, back into the previous file</>
+<dim># prev_change: previous change, back into the previous file; in a walkthrough's part, back to what's before the screen</>
 <hint>keybind</><dim> = </>N=prev_change
 <hint>keybind</><dim> = </>{=prev_change
 
@@ -189,7 +198,7 @@ expression: text
 <hint>keybind</><dim> = </>alt+left=prev_file
 <hint>keybind</><dim> = </>leader:F=prev_file
 
-<dim># expand: show more of the highlighted ⋯ gap</>
+<dim># expand: show more of the highlighted ⋯ gap, or the changed lines folded there, or fold them again</>
 <hint>keybind</><dim> = </>x=expand
 <hint>keybind</><dim> = </>leader:x=expand
 
@@ -236,7 +245,7 @@ expression: text
 <hint>keybind</><dim> = </>thread:y=copy_prompt
 <hint>keybind</><dim> = </>leader:"=copy_prompt
 
-<dim># cancel: end the selection; in the tree, clear the filter</>
+<dim># cancel: end the selection, then show the whole diff again when a walkthrough's part shows alone; in the tree, clear the filter</>
 <hint>keybind</><dim> = </>esc=cancel
 
 <dim># switch_pane: switch between the left panel (the file tree, or the comments) and the diff</>
@@ -259,7 +268,7 @@ expression: text
 <hint>keybind</><dim> = </>tree:/=filter_tree
 <hint>keybind</><dim> = </>leader:|=filter_tree
 
-<dim># open: open a file, or open or close a folder, in the tree; in a peek, the definition's file</>
+<dim># open: open a file, or open or close a folder, in the tree; enter on a walkthrough's part shows its changes alone; in a peek, the definition's file</>
 <hint>keybind</><dim> = </>tree:enter=open
 <hint>keybind</><dim> = </>tree:l=open
 <hint>keybind</><dim> = </>tree:right=open
@@ -309,7 +318,7 @@ expression: text
 <hint>keybind</><dim> = </>\=jump_forward
 <hint>keybind</><dim> = </>leader:\=jump_forward
 
-<dim># mark_viewed: mark a file in the tree, or a place on the overview, viewed until its code changes</>
+<dim># mark_viewed: mark what's selected read until its code changes: a file or change in the tree, a part or place on the overview</>
 <hint>keybind</><dim> = </>tree:v=mark_viewed
 <hint>keybind</><dim> = </>overview:v=mark_viewed
 
@@ -349,6 +358,10 @@ expression: text
 <dim># toggle_syntax: diff by lines or by syntax</>
 <hint>keybind</><dim> = </>d=toggle_syntax
 <hint>keybind</><dim> = </>leader:d=toggle_syntax
+
+<dim># cycle_shows: what shows of the changes: everything, all but tests, or declarations only, which folds the bodies of new functions too</>
+<hint>keybind</><dim> = </>3=cycle_shows
+<hint>keybind</><dim> = </>leader:3=cycle_shows
 
 <dim># toggle_rendered: files with a renderer plugin rendered, or as lines (experimental, see render)</>
 <hint>keybind</><dim> = </>r=toggle_rendered
@@ -395,15 +408,15 @@ expression: text
 <dim># toggle_copy_decorations: copies include line numbers and +/- signs, or only the code</>
 <hint>keybind</><dim> = </>leader:J=toggle_copy_decorations
 
-<dim># stage: stage the selected lines, else the current hunk (uncommitted changes only)</>
+<dim># stage: stage the selected lines, else what shows of the current hunk (uncommitted changes only)</>
 <hint>keybind</><dim> = </>A=stage
 <hint>keybind</><dim> = </>leader:A=stage
 
-<dim># unstage: unstage the selected lines, else the current hunk (uncommitted changes only)</>
+<dim># unstage: unstage the selected lines, else what shows of the current hunk (uncommitted changes only)</>
 <hint>keybind</><dim> = </>U=unstage
 <hint>keybind</><dim> = </>leader:U=unstage
 
-<dim># discard: discard the selected lines' or hunk's unstaged changes after a y/n; an untracked file is deleted</>
+<dim># discard: discard the unstaged changes of the selected lines, else what shows of the current hunk, after a y/n; an untracked file is deleted</>
 <hint>keybind</><dim> = </>D=discard
 <hint>keybind</><dim> = </>leader:D=discard
 
@@ -487,7 +500,7 @@ expression: text
 <dim># apply_suggestion: on a thread: apply its suggestion to the working tree, or undo one applied</>
 <hint>keybind</><dim> = </>thread:s=apply_suggestion
 
-<dim># fix_with_agent: hand the thread or selected lines to a coding agent to fix; on the overview, the decision</>
+<dim># fix_with_agent: hand the thread or selected lines to a coding agent to fix; on the overview, the decision, or with none selected all that's left</>
 <hint>keybind</><dim> = </>thread:f=fix_with_agent
 <hint>keybind</><dim> = </>overview:f=fix_with_agent
 <hint>keybind</><dim> = </>leader:&=fix_with_agent
@@ -498,9 +511,9 @@ expression: text
 <dim># confirm_send_open_threads: send open threads, asking first and naming where they go</>
 <hint>keybind</><dim> = </>h=confirm_send_open_threads
 
-<dim># sort_outline: have a coding agent sort the outline by risk, asking first (experimental, see agent)</>
-<hint>keybind</><dim> = </>`=sort_outline
-<hint>keybind</><dim> = </>leader:`=sort_outline
+<dim># explain_change: have the session that made the change write a walkthrough of it, asking first; in the outline with one, show its parts or the files</>
+<hint>keybind</><dim> = </>`=explain_change
+<hint>keybind</><dim> = </>leader:`=explain_change
 
 <dim># stop_agent: stop the agent at work, the focused thread's first (experimental, see agent)</>
 <hint>keybind</><dim> = </>ctrl+x=stop_agent
@@ -508,6 +521,9 @@ expression: text
 
 <dim># read_change: on the overview: have an agent read the change, asking first (experimental, see agent)</>
 <hint>keybind</><dim> = </>overview:R=read_change
+
+<dim># check_change: on the overview: pick what to have an agent check the change for, or the part selected (experimental, see agent)</>
+<hint>keybind</><dim> = </>overview:C=check_change
 
 <dim># accept_decision: on the overview: accept the decision selected until its code changes</>
 <hint>keybind</><dim> = </>overview:a=accept_decision
@@ -521,7 +537,7 @@ expression: text
 <dim># suggest_fix: on the overview of a review not checked out: your agent drafts a fix for the decision</>
 <hint>keybind</><dim> = </>overview:F=suggest_fix
 
-<dim># undo_decision: on the overview: undo what you did about the decision selected</>
+<dim># undo_decision: on the overview: undo what you did about the decision selected, or having them all fixed</>
 <hint>keybind</><dim> = </>overview:u=undo_decision
 
 <dim># send_fixes: on the overview: hand every fix not yet handed over to a coding agent</>
@@ -544,7 +560,7 @@ expression: text
 <hint>keybind</><dim> = </>overview:N=prev_proof
 <hint>keybind</><dim> = </>overview:{=prev_proof
 
-<dim># copy_map: on the overview: copy the map as Markdown with a Mermaid flowchart</>
+<dim># copy_map: on the overview: copy the walkthrough as Markdown, for a pull request, or without one the map, with Mermaid flowcharts</>
 <hint>keybind</><dim> = </>overview:y=copy_map
 
 <dim># show_map: on the overview: draw the map across the whole page; esc goes back</>

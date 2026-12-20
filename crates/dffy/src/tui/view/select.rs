@@ -13,6 +13,13 @@ use crate::render::Layout;
 use crate::term::Grid;
 use crate::tui::comments;
 
+/// What a selection can't go past.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    File,
+    Fold,
+}
+
 impl Doc {
     /// Shows the selected lines in reverse video, on their side's half of
     /// a split row. `layout` is the drawn file's.
@@ -256,8 +263,9 @@ impl Doc {
     }
 
     /// Moves the selection's end to `hit`, on the selection's side, or in
-    /// the comment it's in.
-    pub(crate) fn select_to_hit(&mut self, hit: &Hit) {
+    /// the comment it's in. It goes over no closed fold, whose lines don't
+    /// show: returns whether one ended it short.
+    pub(crate) fn select_to_hit(&mut self, hit: &Hit) -> bool {
         if let Hit::Comment {
             thread,
             comment,
@@ -274,10 +282,10 @@ impl Doc {
                 selection.cursor = bytes.clone();
                 selection.word = false;
             }
-            return;
+            return false;
         }
-        let Some(selection) = &mut self.selection else {
-            return;
+        let Some(selection) = &self.selection else {
+            return false;
         };
         let (pos, side, line, bytes) = match hit {
             Hit::Code {
@@ -287,16 +295,46 @@ impl Doc {
                 bytes,
             } => (*pos, *side, *line, bytes.clone()),
             Hit::Gutter { pos, side, line } => (*pos, *side, *line, 0..0),
-            Hit::Comment { .. } => return,
+            Hit::Comment { .. } => return false,
         };
         if side != selection.side || pos.file != selection.anchor.file {
+            return false;
+        }
+        let mut at = (selection.anchor, selection.lines.0);
+        let back = pos < at.0;
+        let folds = self.document.reading_in(pos.file);
+        if folds.is_some_and(|r| r.side.is_none()) {
+            while at.0 != pos {
+                let Ok(next) = self.step_line(at.0, side, back) else {
+                    self.move_end(at, back);
+                    return true;
+                };
+                at = next;
+            }
+        }
+        if let Some(selection) = &mut self.selection {
+            selection.cursor = pos;
+            selection.lines.1 = line;
+            if let Some((_, cursor)) = &mut selection.bytes {
+                *cursor = bytes;
+            }
+        }
+        false
+    }
+
+    /// Puts the selection's end on the row and line `at`. One by characters
+    /// ends where the line does, or going `back` starts where it does.
+    fn move_end(&mut self, at: (Pos, usize), back: bool) {
+        let Some(mut selection) = self.selection.take() else {
             return;
-        }
-        selection.cursor = pos;
-        selection.lines.1 = line;
+        };
+        (selection.cursor, selection.lines.1) = at;
         if let Some((_, cursor)) = &mut selection.bytes {
-            *cursor = bytes;
+            let text = self.line_text(at.0.file, selection.side, at.1);
+            let end = text.filter(|_| !back).map_or(0, <[u8]>::len);
+            *cursor = end..end;
         }
+        self.selection = Some(selection);
     }
 
     /// Selects the word at `hit` (letters, digits and `_`), the run of
@@ -590,8 +628,8 @@ impl Doc {
     }
 
     /// The next row after `from` (before it, with `back`) that holds a line
-    /// of `side`, within the file.
-    fn step_line(&mut self, from: Pos, side: Side, back: bool) -> Option<(Pos, usize)> {
+    /// of `side`, within the file and before any closed fold.
+    fn step_line(&mut self, from: Pos, side: Side, back: bool) -> Result<(Pos, usize), End> {
         let layout = self.file_layout(from.file);
         let mut pos = from;
         loop {
@@ -601,13 +639,15 @@ impl Doc {
                 self.next_row(&mut pos, &layout)
             };
             if !moved {
-                return None;
+                return Err(End::File);
             }
             pos.offset = 0;
-            if let Some(line) =
-                self.document.row_lines(pos, arrange(&layout, &self.boxes))[side.index()]
-            {
-                return Some((pos, line));
+            let lines = self.document.row_lines(pos, arrange(&layout, &self.boxes));
+            if let Some(line) = lines[side.index()] {
+                return Ok((pos, line));
+            }
+            if lines == [None, None] && self.fold_at(pos) == Some(false) {
+                return Err(End::Fold);
             }
         }
     }
@@ -615,33 +655,28 @@ impl Doc {
     /// Moves the selection's cursor by `lines` lines of its side (up when
     /// negative), as far as the file goes, and scrolls it into view. A
     /// selection by characters keeps its ends' columns, its cursor moving
-    /// to the start of a line going up and to the end going down.
-    pub(crate) fn select_by(&mut self, lines: isize) {
-        let Some(mut selection) = self.selection.take() else {
-            return;
+    /// to the start of a line going up and to the end going down. Over a
+    /// closed fold, whose lines don't show, it doesn't go: returns whether
+    /// one ended it short.
+    pub(crate) fn select_by(&mut self, lines: isize) -> bool {
+        let Some(selection) = &self.selection else {
+            return false;
         };
+        let side = selection.side;
+        let mut at = (selection.cursor, selection.lines.1);
+        let mut folded = false;
         for _ in 0..lines.unsigned_abs() {
-            let Some((pos, line)) = self.step_line(selection.cursor, selection.side, lines < 0)
-            else {
-                break;
-            };
-            selection.cursor = pos;
-            selection.lines.1 = line;
-        }
-        if selection.bytes.is_some() {
-            let end = if lines < 0 {
-                0
-            } else {
-                self.line_text(selection.anchor.file, selection.side, selection.lines.1)
-                    .map_or(0, <[u8]>::len)
-            };
-            if let Some((_, cursor)) = &mut selection.bytes {
-                *cursor = end..end;
+            match self.step_line(at.0, side, lines < 0) {
+                Ok(next) => at = next,
+                Err(end) => {
+                    folded = end == End::Fold;
+                    break;
+                }
             }
         }
-        let cursor = selection.cursor;
-        self.selection = Some(selection);
-        self.reveal(cursor);
+        self.move_end(at, lines < 0);
+        self.reveal(at.0);
+        folded
     }
 
     /// Switches the selection to the other side, from the nearest rows
@@ -662,6 +697,7 @@ impl Doc {
             Some(line) => Some((from, line)),
             None => doc
                 .step_line(from, side, back)
+                .ok()
                 .filter(|(p, _)| if back { *p >= first } else { *p <= last }),
         };
         let (Some(low), Some(high)) = (found(self, first, false), found(self, last, true)) else {

@@ -9,7 +9,7 @@ use dffy_core::bstr::BString;
 use dffy_core::document::Side;
 use dffy_core::overview::{self, Kind, Lines, Seen, Touch};
 
-use super::{MARKED, Page, Said, cap, cut};
+use super::{MARKED, Page, Said, cut};
 use crate::columns::Columns as _;
 use crate::render::{escape, thousands};
 use crate::review::session::plural;
@@ -266,8 +266,13 @@ fn is_unsafe_code(kind: Kind, seen: &Seen) -> bool {
     matches!(kind, Kind::SafetyOff | Kind::SafetyOffFirst) && named.starts_with("unsafe")
 }
 
+/// A declaration that's gone is none that changed.
+fn is_removed(kind: Kind, seen: &Seen) -> bool {
+    kind == Kind::DeclarationChanged && seen.side == Side::Old
+}
+
 /// How `kind`, seen at `places`, is said: at no place that
-/// [`is_unsafe_code`], or only at those.
+/// [`is_unsafe_code`], or [`is_removed`], or only at those.
 #[expect(clippy::too_many_lines, reason = "a table: a row per kind")]
 fn words(kind: Kind, places: &[&Seen]) -> Words {
     let each = |one, many| if places.len() == 1 { one } else { many };
@@ -390,7 +395,9 @@ fn words(kind: Kind, places: &[&Seen]) -> Words {
         }
         Kind::DeclarationChanged => {
             let of = ["declaration", "declarations"];
-            counts(Of("Declarations", of), "changed")
+            let removed = places.iter().any(|seen| is_removed(kind, seen));
+            let says = if removed { "removed" } else { "changed" };
+            counts(Of("Declarations", of), says)
         }
         Kind::Moved => {
             let of = ["piece of code", "pieces of code"];
@@ -405,9 +412,9 @@ fn plain(sure: &[overview::Fact], under: Under, out: &mut Vec<Fact>) {
     let facts = sure.iter().filter(|fact| !is_contract(fact.kind));
     let parts = facts.flat_map(|fact| {
         let all = fact.places.iter();
-        let (code, rest): (Vec<&Seen>, Vec<&Seen>) =
-            all.partition(|seen| is_unsafe_code(fact.kind, seen));
-        let parts = [rest, code].into_iter().filter(|part| !part.is_empty());
+        let (apart, rest): (Vec<&Seen>, Vec<&Seen>) =
+            all.partition(|seen| is_unsafe_code(fact.kind, seen) || is_removed(fact.kind, seen));
+        let parts = [rest, apart].into_iter().filter(|part| !part.is_empty());
         parts.map(|places| (words(fact.kind, &places), places, fact.kind))
     });
     let mut told: Vec<(Words, Vec<&Seen>, Kind)> = parts
@@ -477,6 +484,8 @@ fn plain(sure: &[overview::Fact], under: Under, out: &mut Vec<Fact>) {
                 path: seen.path.clone(),
                 side: seen.side,
                 lines: Some(seen.lines.clone()),
+                note: None,
+                was: None,
             });
             let about = seen.about.as_deref().unwrap_or_default();
             to.about.push(escape(about.as_bytes()));
@@ -505,6 +514,8 @@ fn touched(what: Touch, paths: &[BString]) -> Fact {
                 path: path.clone(),
                 side: Side::New,
                 lines: None,
+                note: None,
+                was: None,
             })
             .collect(),
         goes: Some(goes),
@@ -546,6 +557,8 @@ fn contract(sure: &[overview::Fact], under: Under) -> Option<Fact> {
                 path: seen.path.clone(),
                 side: seen.side,
                 lines: Some(seen.lines.clone()),
+                note: None,
+                was: None,
             })
             .collect(),
         about: places.iter().map(|_| String::new()).collect(),
@@ -627,20 +640,18 @@ pub(super) fn rows<'a>(
     out.extend(last.map(|_| one(Vec::new())));
     out.push(one(vec![strong("NOT KNOWN", Role::Dim)]));
     let files = format!("what's in {} dffy couldn't read", plural(unread, "file"));
-    let works = said.works.as_ref().map(|how| {
-        [
-            format!("whether it works: {how}"),
-            "whether it's what you asked for".to_owned(),
-        ]
-    });
-    let unknown = works.map_or_else(|| vec![UNKNOWN.to_owned()], Vec::from);
+    let asked = said.asked.0.is_empty();
+    let asked = asked.then(|| "whether it's what you asked for".to_owned());
+    let unknown = match (&said.works, asked) {
+        (None, Some(_)) => vec![UNKNOWN.to_owned()],
+        (None, None) => vec!["whether it works".to_owned()],
+        (Some(how), asked) => {
+            let works = format!("whether it works: {how}");
+            std::iter::once(works).chain(asked).collect()
+        }
+    };
     let unknown = unknown.into_iter().chain((unread > 0).then_some(files));
     let lines = unknown.flat_map(|text| cut(&text, width.saturating_sub(MARKED), 2));
     out.extend(lines.map(|line| one(vec![piece(line, Role::Plain)])));
-    let headline = &said.headline;
-    out.extend(headline.key.as_ref().map(|key| {
-        let does = piece(format!(" {}", headline.says), Role::Plain);
-        one(vec![cap(key), does])
-    }));
     out
 }

@@ -9,18 +9,18 @@ expression: "rows.join(\"\\n\")"
 
   Security: A file with a password written in its code is left out of the
   message, then the agent is told to open it
-  raised by one read · can't be undone
-  It opens what it was told to leave out. It opens what it was told to leave …
-  If it goes in as is: the key goes to the model provider.
+  found in one of two readings
+  If it goes in as is: It opens what it was told to leave out. It opens what
+  it was told to leave out. It opens what it was told to leave out. It opens
+  what it was told to leave out. It opens what it was told to leave out. It …
   c asks: Is that meant to be opened? Is that meant to be opened? Is that
   meant to be opened? Is that meant to be opened? Is that meant to be opened?
   Is that meant to be opened? Is that meant to be opened? Is that meant to be
   opened? Is that meant to be opened? Is that meant to be opened? Is that
   meant to be opened? Is that meant to be opened? Is that meant to be opened?
   Is that meant to be opened? Is that meant to be opened? Is that meant to be
-  opened? Is that meant to be opened? Is that meant to be opened? Is that
-  meant to be opened? Is that meant to be opened?
+  opened? Is that meant to be opened? Is that meant to be opened? Is that …
    a  accept   f  fix it   c  ask the author
   what should change?
-    ▏
+    ▏as it says, or type what to change
   enter makes it a fix for your agent · S sends it · esc cancels

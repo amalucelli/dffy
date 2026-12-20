@@ -329,6 +329,14 @@ class Viewer:
         # An SGR mouse press and release, at 1-based cells.
         self.type(f"\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m")
 
+    def gone(self, note: str) -> None:
+        """Waits until the screen no longer shows note."""
+        deadline = time.monotonic() + 15
+        while note in plain(self.cells()):
+            if time.monotonic() > deadline:
+                raise CaptureError(f"the screen kept showing {note!r}")
+            time.sleep(0.2)
+
     def cells(self) -> list[list[Cell]]:
         for _ in range(5):
             lines, unknown = parse(rex("capture", *self.target(), "--format=html"), self.rows, self.bg, self.fg)
@@ -459,11 +467,11 @@ class Run:
 
 
 @contextmanager
-def run(work_tree: bool, config: str) -> Iterator[Run]:
+def run(tree: fixture.Tree, config: str) -> Iterator[Run]:
     with tempfile.TemporaryDirectory(prefix="dffy-cap-", dir="/tmp") as tmp:
         work = Path(tmp)
         repo = work / "limiter"
-        fixture.build(repo, work=work_tree)
+        fixture.build(repo, tree)
         bin_ = work / "bin"
         bin_.mkdir()
         for name in ("dffy", "dffy-render-markdown", "dffy-render-mermaid"):
@@ -514,12 +522,14 @@ def run(work_tree: bool, config: str) -> Iterator[Run]:
 @dataclass(frozen=True, slots=True)
 class Frame:
     """A screen to keep, reached by pressing key, then typing typed, and
-    showing expect."""
+    showing expect. With again, key is pressed until expect shows, where how
+    often that takes depends on the size of the screen."""
 
     caption: str
     key: str | None = None
     expect: str | None = None
     typed: str | None = None
+    again: bool = False
     timeout: float = 8.0
 
 
@@ -548,7 +558,7 @@ class Scene:
     argv: Callable[[Run], list[str]]
     steps: Callable[[str], list[Step]]
     setup: Callable[[Run], None] = lambda r: None
-    work_tree: bool = False
+    tree: fixture.Tree = "branch"
     agent: str = "claude"
     # Side by side on the wide variant. The fixture's lines fit a split
     # pane at 150 columns only in the files hero shows split.
@@ -565,7 +575,7 @@ def capture(scene: Scene, variant: str, show: bool) -> tuple[dict[str, object], 
     # columns a configured split is drawn split all the same, so the phone
     # keeps auto.
     view = f"view = {'split' if scene.split else 'unified'}\n" if cols >= 100 else ""
-    with run(scene.work_tree, f"{view}agent = {scene.agent}\n") as r:
+    with run(scene.tree, f"{view}agent = {scene.agent}\n") as r:
         scene.setup(r)
         viewer = r.start(scene.argv(r), cols, rows)
         last: list[list[Cell]] = []
@@ -584,6 +594,10 @@ def capture(scene: Scene, variant: str, show: bool) -> tuple[dict[str, object], 
                 if step.expect is None:
                     raise CaptureError(f"{scene.name}: the {step.key} frame says nothing it must show")
                 viewer.press(step.key)
+                for _ in range(20 if step.again else 0):
+                    if step.expect in plain(viewer.settle(None, 3)):
+                        break
+                    viewer.press(step.key)
             if step.typed is not None:
                 viewer.settle(None, 3)
                 viewer.type(step.typed)
@@ -620,15 +634,20 @@ def listen(r: Run) -> None:
     r.listen("claude")
 
 
-def claude_turn(r: Run) -> None:
-    """What Claude Code does with the thread handed to it: a test that
-    fails on the rounding, and a reply with the line that fixes it."""
+def handed(r: Run) -> None:
+    """Waits until the session that listens is handed threads."""
     listener = r.background[0]
     if listener.stdout is None:
         raise CaptureError("the listening session has no output")
     ready, _, _ = select.select([listener.stdout], [], [], 10)
     if not ready or not listener.stdout.readline().startswith("Address"):
         raise CaptureError("the listening session got no hand-over")
+
+
+def claude_turn(r: Run) -> None:
+    """What Claude Code does with the thread handed to it: a test that
+    fails on the rounding, and a reply with the line that fixes it."""
+    handed(r)
     fixture.agent_turn(r.repo)
     thread = next(c for c in r.threads() if not c.get("in_reply_to"))
     reply = {
@@ -651,6 +670,41 @@ def edit_test(r: Run) -> None:
     fixture.agent_turn(r.repo)
 
 
+def explain_plans(r: Run) -> None:
+    walkthrough = (fixture.FILES / "plans-walkthrough.json").read_text()
+    r.dffy("walkthrough", "apply", "--as", "claude", stdin=walkthrough)
+
+
+def edit_plans(r: Run) -> None:
+    fixture.plans_turn(r.repo)
+
+
+def ask_for_plans(r: Run) -> None:
+    """The plans change with its walkthrough, what it was asked to do as
+    Claude Code's dffy plugin keeps it, and a session that listens."""
+    explain_plans(r)
+    prompt = (
+        "Give paying customers a higher limit than everybody else. New plans should count without a restart. "
+        "Say how many requests are left in each answer, and log who runs out."
+    )
+    hook = {"session_id": "plans", "cwd": str(r.repo), "hook_event_name": "UserPromptSubmit", "prompt": prompt}
+    r.dffy("asked", "add", "--as", "claude", stdin=json.dumps(hook))
+    listen(r)
+
+
+def fix_plans(r: Run) -> None:
+    """What a session does with the problem handed to it: a test that fails
+    because of it, the fix, and a reply that starts as dffy's prompt asks."""
+    handed(r)
+    fixture.plans_fix(r.repo)
+    thread = next(c for c in r.threads() if "misspelled" in str(c.get("text")))
+    text = (
+        "Fixed, with a test. A file with `limt` for `limit` was taken before. Now `check` refuses a plan "
+        "without a limit, so the plans from before stay and the log says why."
+    )
+    r.apply([{"op": "add", "comment": {"in_reply_to": thread["id"], "text": text}}], author="claude")
+
+
 SCENES: dict[str, Scene] = {
     s.name: s
     for s in [
@@ -658,11 +712,7 @@ SCENES: dict[str, Scene] = {
             "hero",
             branch("limit/limiter.go"),
             lambda v: [
-                Frame(
-                    "A branch's changes side by side, next to its files."
-                    if v == "wide"
-                    else "A branch's changes, a file at a time."
-                ),
+                Frame("A branch's changes, a file at a time."),
                 # A phone's status line has no room for the modes: only colors change.
                 Frame("The syntax diff dims code that was only reformatted and marks code that moved.", "d",
                       "syntax" if v == "wide" else ""),
@@ -672,28 +722,61 @@ SCENES: dict[str, Scene] = {
                     else []
                 ),
                 Frame("The next file: a test removed and one added.", "f", "limiter_test.go"),
-                Frame("The overview: what dffy can tell about the change before anyone reads it.", ":",
-                      "NOT READ YET"),
             ],
             split=True,
         ),
         Scene(
-            "overview",
-            branch("limit/limiter.go"),
+            "walkthrough",
+            lambda r: ["--watch"],
             lambda v: [
-                Press((":",), "NOT READ YET"),
-                Frame("What dffy is sure of: a new host, work on a timer, a test that expects another answer."),
-                Frame("The details: the files to look at first and what could break.", "tab", "LOOK AT"),
-                Frame("The outline: the code first, each file counted by the definitions it changes.", ":",
-                      "Outline"),
-                Frame("A file opens to the functions it changes and what uses them.", "l", "A used"),
+                Press((":",), "WHAT'S THIS"),
+                Frame("What the change is in two sentences, then its parts, in the order to read them."),
+                Frame("enter opens a part: its code alone, with what claude says of it on top.", "enter",
+                      "Telling customers apart"),
+                Frame("n reads on, into the part's next file.", "n", "caller.go"),
+                # The status bar would go on naming the file that n went to.
+                Do(lambda r: r.viewer.gone("next file") if r.viewer else None),
+                Frame("f goes to the next. Lines this part isn't about stay folded, and x shows them.", "f",
+                      "func (b *Book) Find"),
+                Frame("Once you've seen all of the part, n says so.", "n", "that's all of it", again=True),
+                Frame("n again marks it read, and opens the next part.", "n", "A limit for each plan"),
+                Frame("esc goes back to the parts. The list counts those left.", "esc", "5 left"),
+                Do(edit_plans, "since you read it"),
+                Frame("claude changed code in a part you'd read, so it's unread again.", "k", "6 left"),
+                Press(("j",) * 5),
+                Frame("What no part mentions comes last. dffy works that out itself.", "j", "loadtest.py"),
             ],
+            setup=explain_plans,
+            tree="plans",
+        ),
+        Scene(
+            "checking",
+            lambda r: ["--watch"],
+            lambda v: [
+                Press((":", *("j",) * 7, "a", "g", "C"), "check the change for"),
+                Frame("start"),
+                Frame("enter", "enter", "3 problems", timeout=30),
+                Frame("j", "j", "The server takes it", again=True),
+                Frame("f", "f", "what should change?"),
+                Frame("enter", "enter", "2 problems"),
+                Press(("S",)),
+                Do(fix_plans),
+                Frame("k", "k", "Fixed, with a test", again=True),
+            ],
+            setup=ask_for_plans,
+            tree="plans",
         ),
         Scene(
             "reading",
             branch("server/http.go"),
             lambda v: [
-                Frame("The diff of a file."),
+                # Room for what uses each definition, which a narrow outline leaves out.
+                Press(("1", *(("+",) * 4 if v == "wide" else ())), "Outline"),
+                Frame("The outline: the code first, each file counted by the definitions it changes."),
+                Frame("A file opens to the functions it changes and what uses them.", "l", "1 use: main"),
+                Press(("esc", "f", "3"), "memstore.go"),
+                Frame("3 hides the tests, and pressed again, the bodies of new functions too.", "3", "── 10 lines"),
+                Press(("3", "F"), "clientKey"),
                 Frame("File view: the file as it is now, with a bar where lines changed.", "l", "file view"),
                 tap("if !l.Allow(key) {", "Allow"),
                 Frame("K lists the names on the line, and typing narrows them.", "K", "› allo", typed="allo"),
@@ -715,7 +798,7 @@ SCENES: dict[str, Scene] = {
                 Frame("c comments on the line.", "c", "new comment", typed=QUESTION),
                 Frame("enter saves it as a thread under the line.", "enter", "comment saved"),
                 Frame("h hands your open threads to the Claude Code session listening here.", "h",
-                      "send 1 thread to claude"),
+                      "send 1 thread to"),
                 # A phone's status line cuts the note; claude_turn checks the hand-over came.
                 Frame("enter sends them, and takes a checkpoint first.", "enter",
                       "sent 1 thread to claude" if v == "wide" else ""),
@@ -725,7 +808,7 @@ SCENES: dict[str, Scene] = {
                 Frame("' shows only what changed since the checkpoint: Claude's turn.", "'", "since checkpoint"),
             ],
             setup=listen,
-            work_tree=True,
+            tree="work",
         ),
         Scene(
             "codex",
@@ -734,11 +817,13 @@ SCENES: dict[str, Scene] = {
                 Press((":",), "NOT READ YET"),
                 Frame("The overview before an agent reads the change."),
                 Frame("R asks before it sends the change to Codex.", "R", "enter"),
-                Frame("Codex reads it twice and says what's left to decide.", "enter", "Customer data", timeout=30),
-                Frame("j selects a decision: the code that shows it, and a key for each way to settle it.", "j",
-                      "Sent by client address"),
-                Frame("The next one, on code that trusts a header any client can send.", "j",
-                      "Trusts the header from anyone"),
+                Frame("Codex reads it twice. It explains the change in parts, and says what's left to decide.", "enter",
+                      "IN 5 PARTS", timeout=30),
+                Press(("j",) * 5),
+                Frame("Each decision says what goes wrong, with a key for each way to settle it.", "j",
+                      "with no way back"),
+                Frame("f has Codex fix it. Say how, or leave the box empty.", "f", "what should change?"),
+                Frame("enter keeps it until you're done here, then it goes to Codex.", "enter", "3 decisions"),
                 Frame("q goes back to the diff.", "q", "http.go"),
                 Frame("m goes to your thread.", "m", "Who sets this header?"),
                 Frame("a asks Codex about the thread.", "a", "codex", typed="Can a client get around the limit with this?"),
@@ -779,7 +864,7 @@ SCENES: dict[str, Scene] = {
                 Do(edit_test),
                 Frame("A file the agent adds shows as soon as it's written.", "f", "http_test.go"),
             ],
-            work_tree=True,
+            tree="work",
             sizes={"wide": (120, 34), "phone": (48, 40)},
         ),
     ]
@@ -798,7 +883,7 @@ def themes(show: bool) -> dict[str, object]:
     print("themes", file=sys.stderr)
     # Unified: at 72 columns a split pane has about 29 for code, and wraps
     # nearly every line in the middle of a word.
-    with run(False, "view = unified\n") as r:
+    with run("branch", "view = unified\n") as r:
         for name in THEMES:
             colors = dict(re.findall(r"^(background|context) = (#[0-9a-f]{6})$", r.dffy("themes", "--dump", name), re.M))
             bg, fg = rgb(colors["background"]), rgb(colors["context"])

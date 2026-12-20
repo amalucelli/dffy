@@ -3,11 +3,13 @@ source: crates/dffy/src/tui/overview/page/board/tests.rs
 expression: "shown(page, size).join(\"\\n\")"
 ---
 ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
-  NOT READ YET     `  has claude read it
+  NOT READ YET
 ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-▸ Uncommitted changes
+  WHAT'S THIS
+  Uncommitted changes
 
+▸  R  has claude explain it and list what to decide
 
   SURE                                        │ MAP              A ──▶ B: A imports B    + new  ~ changed  - removed
   1 table changed                             │   ┌───────────────────────┐  ┌──────────────────────┐
@@ -17,7 +19,7 @@ expression: "shown(page, size).join(\"\\n\")"
                                               │         └──────┐    └────┐           ┌───┘
   NOT KNOWN                                   │                │         │          new
   whether it works, or is what you asked for  │                │         ▼           ▼
-   `  has claude read it                      │                │  ┌─────────────────────────┐
+                                              │                │  ┌─────────────────────────┐
                                               │                │  │ ~ dffy-core +2,760 -114 │
                                               │                │  └────────────┬────────────┘
                                               │                │               │
@@ -27,8 +29,6 @@ expression: "shown(page, size).join(\"\\n\")"
                                               │            │ + core/outline +2,378 │
                                               │            └───────────────────────┘
                                               │   Select a part to see what it imports and what imports it.
-                                              │
-                                              │
                                               │
                                               │
                                               │

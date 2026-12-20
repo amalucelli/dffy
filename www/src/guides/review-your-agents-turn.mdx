@@ -26,7 +26,15 @@ Start `claude` and `dffy --watch` in the same working tree, in either order. The
 dffy --watch
 ```
 
-<kbd>n</kbd> and <kbd>N</kbd> move between changes, <kbd>f</kbd> and <kbd>F</kbd> between files, and <kbd>:</kbd> shows the overview of the change first, when it's a big one.
+<kbd>n</kbd> and <kbd>N</kbd> move between changes, <kbd>f</kbd> and <kbd>F</kbd> between files. <kbd>3</kbd> hides the tests, then the bodies of new functions too.
+
+## Ask what it did
+
+When the change is a big one, start with what it is. <kbd>`</kbd> asks the session that made it to explain it, after you confirm. <kbd>:</kbd> then shows what's different in a sentence or two, and the parts to read it by.
+
+<kbd>enter</kbd> opens a part with everything else folded away, and <kbd>n</kbd> goes on to what you haven't seen of it. At its end dffy says so, and <kbd>n</kbd> again marks the part read and opens the next one. <kbd>esc</kbd> goes back to the parts. If the agent changes the code of one you've read, it's unread again.
+
+<Terminal scene="walkthrough" title="dffy --watch" steps="under" />
 
 ## Comment on what should change
 

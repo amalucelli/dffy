@@ -1,0 +1,26 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(page, size).join(\"\\n\")"
+---
+  NOT READ YET
+
+▸ WHAT'S THIS
+  The shop sends its parcels with another company. Customers pick the day
+  theirs comes, and get a message when it's near.
+
+  IN 5 PARTS  all read · not reviewed yet                            by claude
+  ✓ Picking a delivery day      customers choose when it comes
+  ✓ Handing a parcel over       each order is sent to the new company
+  ✓ Cancelling an order         takes its parcel back
+  ✓ Orders made before          moved over when it starts
+  ✓ Everything else it touches  renames and moved files
+
+  ✓ NOT COVERED  2 code files · 1 of tests
+
+  ▸ what dffy is sure of: 4 facts
+
+
+
+
+   enter  have claude list what there's to decide
+   l  the map

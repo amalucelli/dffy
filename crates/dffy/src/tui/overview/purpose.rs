@@ -31,15 +31,25 @@ pub(crate) enum Purpose {
     Nothing,
 }
 
+/// How some words of a paragraph are said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Voice {
+    #[default]
+    Plain,
+    /// Inline code.
+    Code,
+    /// In bold.
+    Strong,
+}
+
 /// A paragraph of what the authors say, escaped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Paragraph {
     /// Words to wrap after `lead`, such as a list item's `- `, which its
-    /// rows after the first are as far in as; each piece with whether it's
-    /// inline code.
+    /// rows after the first are as far in as.
     Prose {
         lead: String,
-        words: Vec<(String, bool)>,
+        words: Vec<(String, Voice)>,
     },
     /// The lines of a block of code, each kept whole.
     Code(Vec<String>),
@@ -52,8 +62,13 @@ impl Paragraph {
     pub(crate) fn plain(text: impl Into<String>) -> Self {
         Self::Prose {
             lead: String::new(),
-            words: vec![(text.into(), false)],
+            words: vec![(text.into(), Voice::Plain)],
         }
+    }
+
+    /// Those of `text`, in Markdown.
+    pub(crate) fn markdown(text: &str) -> Vec<Self> {
+        described(text)
     }
 }
 
@@ -212,6 +227,8 @@ fn described(text: &str) -> Vec<Paragraph> {
                 w.hang = format!("{indent}{}", " ".repeat(marker.len()));
                 w.lead = Some(format!("{indent}{marker}"));
             }
+            Event::Start(Tag::Strong) => w.strong += 1,
+            Event::End(TagEnd::Strong) => w.strong = w.strong.saturating_sub(1),
             Event::Start(Tag::CodeBlock(_)) => {
                 w.close();
                 w.code = Some(String::new());
@@ -258,7 +275,7 @@ fn described(text: &str) -> Vec<Paragraph> {
 struct Described {
     out: Vec<Paragraph>,
     /// The one being written, its lead and words.
-    open: Option<(String, Vec<(String, bool)>)>,
+    open: Option<(String, Vec<(String, Voice)>)>,
     /// The lead of the next one, as a list item's marker, and else how far
     /// in the words of the item it's in are.
     lead: Option<String>,
@@ -267,6 +284,8 @@ struct Described {
     /// them, and the quotes.
     lists: Vec<Option<u64>>,
     quote: usize,
+    /// How deep in bold words it is.
+    strong: usize,
     /// The text of the code block it's in.
     code: Option<String>,
 }
@@ -282,9 +301,14 @@ impl Described {
             let lead = lead.take().unwrap_or_else(|| hang.clone());
             (format!("{}{lead}", "> ".repeat(quote)), Vec::new())
         });
+        let voice = match (code, self.strong) {
+            (true, _) => Voice::Code,
+            (false, 0) => Voice::Plain,
+            (false, _) => Voice::Strong,
+        };
         match words.last_mut() {
-            Some((last, was)) if *was == code => last.push_str(&text),
-            _ => words.push((text, code)),
+            Some((last, was)) if *was == voice => last.push_str(&text),
+            _ => words.push((text, voice)),
         }
     }
 
@@ -327,7 +351,7 @@ mod tests {
             lead: lead.to_owned(),
             words: words
                 .iter()
-                .map(|&(t, code)| (t.to_owned(), code))
+                .map(|&(t, code)| (t.to_owned(), if code { Voice::Code } else { Voice::Plain }))
                 .collect(),
         }
     }

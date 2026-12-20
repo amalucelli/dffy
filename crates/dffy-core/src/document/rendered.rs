@@ -8,7 +8,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{File, Side};
+use super::{File, Lines, Side};
 use crate::diff::{Hunk, LineKind, Whitespace};
 use crate::git::FileDiff;
 use crate::view::{HunkHeader, Kind, Line, Paint};
@@ -129,6 +129,20 @@ impl Rendered {
     pub(super) fn shown_line(&self, side: Side, line: usize) -> Option<usize> {
         (self.origins[side.index()].iter())
             .rposition(|o| (o.start as usize..o.end as usize).contains(&line))
+    }
+
+    /// Lines of this view drawn from source lines `lines`: at least the
+    /// first of each block they're in.
+    pub(super) fn shown_lines(&self, lines: &Lines) -> Lines {
+        let on = |side: Side| {
+            let bounds = &self.bounds[side.index()];
+            lines.on(side).iter().map(|range| {
+                let from = bounds.partition_point(|&b| b as usize <= range.start);
+                let to = bounds.partition_point(|&b| (b as usize) < range.end);
+                from.saturating_sub(1)..to
+            })
+        };
+        Lines::new(on(Side::Old), on(Side::New))
     }
 
     /// Lines of the longer source side, which line numbers go up to.

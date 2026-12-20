@@ -13,6 +13,7 @@ use dffy_core::bstr::BString;
 use dffy_core::document::{Side, Source, State};
 use dffy_core::git::ObjectId;
 
+use super::press::Again;
 use super::{
     Action, App, Applying, Checkout, Confirmed, Handed, Handoff, OnSave, POSTING, Pane, Reached,
     STILL_EDITING, Seek, Suggestion, To, WHEEL_ROWS, Watch,
@@ -785,13 +786,8 @@ impl App {
 
     /// A key for [`App::target_thread`]: `esc`, or one of the thread's
     /// table. `Err` for keys it doesn't take, which act as they would
-    /// without a thread; `deleting` after a first [`Act::DeleteDraft`].
-    pub(super) fn thread_key(
-        &mut self,
-        key: Key,
-        mods: Mods,
-        deleting: bool,
-    ) -> Result<Option<Action>, ()> {
+    /// without a thread.
+    pub(super) fn thread_key(&mut self, key: Key, mods: Mods) -> Result<Option<Action>, ()> {
         if (key, mods) == (Key::Esc, Mods::NONE) {
             self.target_thread().ok_or(())?;
             // The selection ends alone, and the focus stays for the next
@@ -802,7 +798,7 @@ impl App {
             return Ok(None);
         }
         let action = self.keys.thread_action(key, mods).ok_or(())?;
-        self.thread_act(action, deleting)
+        self.thread_act(action)
     }
 
     /// The first key bound to `action` in the thread's table.
@@ -810,19 +806,60 @@ impl App {
         (self.keys.thread_chords(action).next()).map(crate::keys::Chord::name)
     }
 
+    /// What [`Act::DeleteDraft`] deletes of `thread`: your last draft in it,
+    /// or a resolved one with nothing on the host whole.
+    fn deletes(thread: &model::Thread) -> Option<&model::ThreadComment> {
+        if thread.resolved && thread.comments.iter().all(|n| !n.posted()) {
+            return thread.comments.first();
+        }
+        thread.comments.iter().rev().find(|n| !n.posted())
+    }
+
+    /// [`Act::DeleteDraft`] on `thread`: the first press says what goes, and
+    /// the next deletes it.
+    fn ask_to_delete(&mut self, thread: &model::Thread) {
+        let Some(comment) = Self::deletes(thread) else {
+            self.message("no draft here to delete; posted comments are the host's");
+            return;
+        };
+        let mut armed = self.was_armed.deleting.take();
+        if (armed.as_mut()).is_some_and(|again| again.press(self.frame)) {
+            self.delete_draft();
+            return;
+        }
+        self.armed.deleting = Some(armed.unwrap_or_else(|| Again::new(self.frame)));
+        let key = (self.thread_key_name(Act::DeleteDraft))
+            .unwrap_or_else(|| Act::DeleteDraft.name().to_owned());
+        self.message(if comment.id == thread.root {
+            format!("{key} again deletes this thread, replies too · any other key keeps it")
+        } else {
+            format!("{key} again deletes your draft reply · any other key keeps it")
+        });
+    }
+
+    /// Deletes what [`App::ask_to_delete`] said goes.
+    pub(super) fn delete_draft(&mut self) {
+        let Some(thread) = self.target_thread() else {
+            return;
+        };
+        let Some(comment) = Self::deletes(&thread) else {
+            return;
+        };
+        let gone = if comment.id == thread.root {
+            "thread deleted"
+        } else {
+            "draft deleted"
+        };
+        (self.write_comments(vec![Op::Rm(Target::Id(comment.id.clone()))], gone)).ok();
+    }
+
     /// Does `action`, of the thread's table, on [`App::target_thread`].
     /// `Err` when it doesn't act on that thread, which leaves its key to
     /// the main table.
     #[expect(clippy::too_many_lines, reason = "a dispatch: an arm per thread key")]
-    pub(super) fn thread_act(&mut self, action: Act, deleting: bool) -> Result<Option<Action>, ()> {
+    pub(super) fn thread_act(&mut self, action: Act) -> Result<Option<Action>, ()> {
         let thread = self.target_thread().ok_or(())?;
         let draft = thread.comments.iter().rev().find(|n| !n.posted());
-        // A resolved thread with nothing on the host goes whole.
-        let deletes = if thread.resolved && thread.comments.iter().all(|n| !n.posted()) {
-            thread.comments.first()
-        } else {
-            draft
-        };
         let general = matches!(thread.at, model::At::Conversation { .. });
         let mut done = None;
         match action {
@@ -918,29 +955,7 @@ impl App {
             // Text selected in a comment is the main table's `y` to copy.
             Act::CopyPrompt if self.doc.comment_selection.is_some() => return Err(()),
             Act::CopyPrompt => done = self.copy_prompt(),
-            Act::DeleteDraft => match deletes {
-                None => self.message("no draft here to delete; posted comments are the host's"),
-                Some(comment) if deleting => {
-                    let gone = if comment.id == thread.root {
-                        "thread deleted"
-                    } else {
-                        "draft deleted"
-                    };
-                    (self.write_comments(vec![Op::Rm(Target::Id(comment.id.clone()))], gone)).ok();
-                }
-                Some(comment) => {
-                    self.deleting = true;
-                    let key = (self.thread_key_name(Act::DeleteDraft))
-                        .unwrap_or_else(|| Act::DeleteDraft.name().to_owned());
-                    self.message(if comment.id == thread.root {
-                        format!(
-                            "{key} again deletes this thread, replies too · any other key keeps it"
-                        )
-                    } else {
-                        format!("{key} again deletes your draft reply · any other key keeps it")
-                    });
-                }
-            },
+            Act::DeleteDraft => self.ask_to_delete(&thread),
             Act::OpenOnHost => match thread.url {
                 Some(url) if model::text::is_web(&url) => return Ok(Some(Action::Browse(url))),
                 Some(_) => self.message("this thread's link isn't a web address"),
@@ -958,7 +973,7 @@ impl App {
     pub(super) fn ask_agent(&mut self) -> Option<Action> {
         let selected = self.doc.selection.is_some() && self.pane == Pane::Diff;
         if !selected && self.target_thread().is_some() {
-            return self.thread_act(Act::AskAgent, false).ok().flatten();
+            return self.thread_act(Act::AskAgent).ok().flatten();
         }
         if !self.can_comment() || !self.agent_on_path() {
             return None;
@@ -992,7 +1007,7 @@ impl App {
     pub(super) fn fix_with_agent(&mut self) -> Option<Action> {
         let selected = self.doc.selection.is_some() && self.pane == Pane::Diff;
         if !selected && self.target_thread().is_some() {
-            return self.thread_act(Act::FixWithAgent, false).ok().flatten();
+            return self.thread_act(Act::FixWithAgent).ok().flatten();
         }
         if !selected {
             self.message("fix with agent works on a thread, or on selected lines");
@@ -1088,8 +1103,11 @@ impl App {
         reached: Option<Reached>,
     ) {
         self.listeners_settled();
-        if let Some(reached) = reached.filter(|_| started.is_ok()) {
-            self.fixes_reached(&reached);
+        match reached.filter(|_| started.is_ok()) {
+            // Of no thread: it's a check.
+            Some(reached) if reached.roots.is_empty() => self.check_reached(Some(&reached.to)),
+            Some(reached) => self.fixes_reached(&reached),
+            None => self.check_reached(None),
         }
         let started = match (started, unmarked) {
             (Ok(note), Some(why)) => Ok(format!("{note}, but couldn't take a checkpoint: {why}")),
@@ -1443,9 +1461,8 @@ impl App {
             self.message(with_kept("no resolved threads to delete", &cleared));
             return;
         }
-        self.message = None;
         let prompt = format!("delete {}? y/n", cleared_words(&cleared));
-        self.confirm = Some((prompt, Confirmed::Clear(cleared), "kept"));
+        self.ask_user(prompt, Confirmed::Clear(cleared), "kept");
     }
 
     /// Deletes what [`App::clear_resolved`] asked about, in one write per
@@ -1597,6 +1614,7 @@ impl App {
         };
         let here = self.doc.document.pos.file;
         self.doc.set_focus(None);
+        let ends = self.leave_lens_for(file);
         self.doc.goto_file(file);
         self.sync_threads();
         if !self.doc.edge_thread(!forward) {
@@ -1604,12 +1622,9 @@ impl App {
             self.wait_note(file);
             return;
         }
-        let (arrow, what) = if forward {
-            ("→", "next file")
-        } else {
-            ("←", "previous file")
-        };
-        self.note_file(arrow, what, here, file);
+        if !ends {
+            self.note_file(if forward { "→" } else { "←" }, here, file);
+        }
     }
 
     /// `z`: folds the focused thread, or the first on screen, or unfolds
@@ -1700,12 +1715,7 @@ impl App {
     /// A key for the comments panel, when it has the keys: the thread keys
     /// act on the selected thread, as on a focused one in the diff (see
     /// [`App::thread_key`]). `Continue` when it's neither's.
-    pub(super) fn panel_key(
-        &mut self,
-        key: Key,
-        mods: Mods,
-        deleting: bool,
-    ) -> ControlFlow<Option<Action>> {
+    pub(super) fn panel_key(&mut self, key: Key, mods: Mods) -> ControlFlow<Option<Action>> {
         let (Some(panel), Some(comments), Pane::Tree) =
             (&mut self.panel, &self.comments, self.pane)
         else {
@@ -1723,7 +1733,7 @@ impl App {
                 }
             }
             comments::Outcome::Pass => {
-                return match self.thread_key(key, mods, deleting) {
+                return match self.thread_key(key, mods) {
                     Ok(done) => ControlFlow::Break(done),
                     Err(()) => ControlFlow::Continue(()),
                 };
@@ -1739,7 +1749,7 @@ impl App {
     /// says so.
     pub(super) fn follow_thread(&mut self, root: &str) {
         // A `d` armed on the thread selected before would delete in this one.
-        self.deleting = false;
+        (self.armed.deleting, self.was_armed.deleting) = (None, None);
         let Some(comments) = &self.comments else {
             return;
         };
@@ -1768,6 +1778,7 @@ impl App {
             }
             return;
         };
+        self.leave_lens_for(file);
         self.doc.goto_file(file);
         self.sync_threads();
         if !self.doc.go_to_thread(root) {

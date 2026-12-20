@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use gix::bstr::{BStr, BString};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
-use super::digest::{changed_lines, digest, item_digests};
+use super::digest::item_digests;
 use super::{Facts, Group, Id, Item, Mark, Outline, Place, Seen, Unlisted, is_header};
 use crate::diff::LineKind;
 use crate::git::{FileDiff, Status};
@@ -140,7 +140,7 @@ fn reaches_all(language: &str) -> bool {
 }
 
 /// The names that a file's added lines use, and those its changed functions
-/// call on the lines they keep, with digests of what it changes.
+/// call on the lines they keep, with digests of the definitions it changes.
 #[derive(Debug, Default)]
 pub struct Mentions {
     /// `None` for a language whose definitions aren't known, and for a file
@@ -152,8 +152,6 @@ pub struct Mentions {
     names: Box<[(u32, Mention)]>,
     /// Its tests run the program they're of.
     runs: bool,
-    /// Of the file's changed lines; `None` for a file that can't be read.
-    digest: Option<u64>,
     /// [`item_digests`] of the outline's.
     digests: Box<[u64]>,
     /// What its code names things by.
@@ -181,7 +179,6 @@ impl Mentions {
                 names(diff, outline, lang.name(), scope)
             }),
             runs: outline.group == Group::Tests && reach::runs_program(diff.new.bytes()),
-            digest: Some(digest(diff, changed_lines(diff))),
             digests: item_digests(diff, &outline.items).into(),
             language: language.cloned(),
             scope: scope.map(scope::Reading::finish).unwrap_or_default(),
@@ -800,14 +797,6 @@ impl Uses {
     #[must_use]
     pub fn is_added(&self, path: &BStr) -> bool {
         (self.ids.get(path).and_then(|&id| self.file(id))).is_some_and(|file| file.mentions.added)
-    }
-
-    /// A hash of the changes of the file at `path`, for telling later
-    /// whether they're still as they were. `None` for one that isn't in, or
-    /// couldn't be read.
-    #[must_use]
-    pub fn digest(&self, path: &BStr) -> Option<u64> {
-        self.file(*self.ids.get(path)?)?.mentions.digest
     }
 
     /// [`super::item_digests`]' of item `item` of `path`.

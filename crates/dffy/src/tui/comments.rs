@@ -19,7 +19,7 @@ use super::view::paint;
 use crate::columns::Columns as _;
 use crate::keys::{Action as Act, Keys};
 use crate::render::{Canvas, escape, plain};
-use crate::review::groups::{Group, Risk};
+use crate::review::groups::walkthrough::Page;
 use crate::review::listing::{Absent, List, Listing, Row};
 use crate::review::model::text::{age, epoch};
 use crate::review::model::{
@@ -601,34 +601,20 @@ pub(crate) fn thread_rows(
     false
 }
 
-/// The role a group's risk shows in.
-pub(crate) fn risk_role(risk: Risk) -> Role {
-    match risk {
-        Risk::High => Role::Removed,
-        Risk::Medium => Role::Warn,
-        Risk::Low => Role::Dim,
-    }
-}
-
-/// Writes what an agent, `by` its name and how it ran, says of `group`, in
-/// a box `width` columns wide: its name and the risk in the top border, as
-/// a comment's has its author, then the title, the reason and the
-/// explanation, as Markdown whose fenced code is colored with `highlight`.
-pub(crate) fn group_rows(
+/// Writes what an agent, `by` its name and what's said beside that, says on
+/// `page` in a box `width` columns wide: its name in the top border, as a
+/// comment's has its author, then the title and the text, as Markdown whose
+/// fenced code is colored with `highlight`.
+pub(crate) fn page_rows(
     by: (&str, Option<&str>),
-    group: &Group,
+    page: &Page,
     (width, highlight): (usize, bool),
     c: &mut Canvas,
 ) {
     let agent = escape(by.0.as_bytes());
-    let risk = format!("{} risk", group.risk.name());
     let mark = by.1.map(|mark| format!(" · {}", escape(mark.as_bytes())));
     let dim: Ink = Role::Dim.into();
-    let mut heading = vec![
-        (AUTHOR, agent.as_str()),
-        (dim, " · "),
-        (risk_role(group.risk).into(), risk.as_str()),
-    ];
+    let mut heading = vec![(AUTHOR, agent.as_str())];
     heading.extend(mark.as_deref().map(|mark| (dim, mark)));
     let mut frame = Frame {
         c,
@@ -636,12 +622,11 @@ pub(crate) fn group_rows(
         width,
     };
     frame.top(&heading);
-    let parts = [
-        (&group.title, Attributes::BOLD),
-        (&group.reason, Attributes::NONE),
-        (&group.explanation, Attributes::NONE),
-    ];
     let mut above = false;
+    let parts = [
+        (&page.title, Attributes::BOLD),
+        (&page.text, Attributes::NONE),
+    ];
     for (text, attributes) in parts {
         let body = markdown::render(text, inner(width), highlight);
         if !body.rows.is_empty() && std::mem::replace(&mut above, true) {

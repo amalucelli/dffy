@@ -130,6 +130,16 @@ pub(crate) enum ModifiedLines {
     AddedRemoved,
 }
 
+/// Which of the changes the viewer shows, the rest folded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Shows {
+    Everything,
+    /// All but tests.
+    NoTests,
+    /// All but tests and the bodies of new functions.
+    Declarations,
+}
+
 /// Whether the terminal's background is dark or light, for the tints of
 /// `indicators = background`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -296,6 +306,11 @@ pub(crate) const KEYS: &[Key] = &[
         default: "false",
     },
     Key {
+        name: "shows",
+        doc: "Which changes the viewer shows: everything, no-tests (tests folded) or declarations (tests and the bodies of new functions folded). `3` goes through them. A piped diff always shows everything.",
+        default: "everything",
+    },
+    Key {
         name: "plugins",
         doc: "The only plugins dffy uses, by name (markdown, github, agent). The rest act as if not installed. Unset uses every plugin found. See docs/plugins.md.",
         default: "",
@@ -333,6 +348,16 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "keep-prompts",
         doc: "Keep the prompts your coding agent's hooks hand dffy, to show beside the changes, for at most 30 days. false keeps no new prompt and shows none. See docs/asked.md.",
+        default: "true",
+    },
+    Key {
+        name: "review-with",
+        doc: "What else the key that checks a change lists besides dffy's own checks: a skill, a command or a sentence, sent to your agent as it is, as in `review-with = check that every query filters by company`. Give the key once a line; each is a row. With a name and a colon before it the row says that: `review-with = dead code: /deadcode`. One named `everything`, or as one of the checks, takes its place. See docs/findings.md.",
+        default: "",
+    },
+    Key {
+        name: "prove-fixes",
+        doc: "Have the agent that's handed a reported problem make it happen before it fixes it, with a failing test where there are tests, and change nothing if it can't. false asks for the fix alone.",
         default: "true",
     },
     Key {
@@ -427,12 +452,15 @@ pub(crate) struct Config {
     pub renames: bool,
     pub highlight: bool,
     pub syntax_diff: bool,
+    pub shows: Shows,
     pub plugins: Allowed,
     pub render: Renderers,
     pub rendered: bool,
     pub review: Review,
     pub agent: agent::Settings,
     pub keep_prompts: bool,
+    pub review_with: Vec<String>,
+    pub prove_fixes: bool,
     pub watch: bool,
     pub tree: TreeMode,
     /// `None` follows the terminal's width.
@@ -476,12 +504,15 @@ impl Default for Config {
             renames: true,
             highlight: true,
             syntax_diff: false,
+            shows: Shows::Everything,
             plugins: Allowed::default(),
             render: Renderers::default(),
             rendered: false,
             review: Review::Auto,
             agent: agent::Settings::default(),
             keep_prompts: true,
+            review_with: Vec::new(),
+            prove_fixes: true,
             watch: false,
             tree: TreeMode::Auto,
             tree_width: None,
@@ -551,6 +582,7 @@ impl Config {
             "renames" => self.renames = boolean(value)?,
             "highlight" => self.highlight = boolean(value)?,
             "syntax-diff" => self.syntax_diff = boolean(value)?,
+            "shows" => self.shows = choice(value)?,
             "plugins" => self.plugins = Allowed::parse(value)?,
             "render" => self.render = Renderers::parse(value)?,
             "rendered" => self.rendered = boolean(value)?,
@@ -559,6 +591,9 @@ impl Config {
             "agent-model" => self.agent.model = given(value),
             "agent-effort" => self.agent.effort = given(value),
             "keep-prompts" => self.keep_prompts = boolean(value)?,
+            "review-with" if value.is_empty() => self.review_with.clear(),
+            "review-with" => self.review_with.push(value.to_owned()),
+            "prove-fixes" => self.prove_fixes = boolean(value)?,
             "watch" => self.watch = boolean(value)?,
             "tree" => self.tree = choice(value)?,
             "tree-width" => {
@@ -604,6 +639,7 @@ impl Config {
             "renames" => self.renames.to_string(),
             "highlight" => self.highlight.to_string(),
             "syntax-diff" => self.syntax_diff.to_string(),
+            "shows" => choice_name(&self.shows),
             "plugins" => self.plugins.to_string(),
             "render" => self.render.to_string(),
             "rendered" => self.rendered.to_string(),
@@ -612,6 +648,8 @@ impl Config {
             "agent-model" => self.agent.model.clone().unwrap_or_default(),
             "agent-effort" => self.agent.effort.clone().unwrap_or_default(),
             "keep-prompts" => self.keep_prompts.to_string(),
+            "review-with" => self.review_with.join("\n"),
+            "prove-fixes" => self.prove_fixes.to_string(),
             "watch" => self.watch.to_string(),
             "tree" => choice_name(&self.tree),
             "tree-width" => self
@@ -674,11 +712,14 @@ impl Config {
     /// then the `keybind` lines that turn the default bindings into these.
     pub(crate) fn render(&self, sources: &Sources, c: &mut Canvas) {
         for key in KEYS {
-            c.push(Role::Hint, key.name);
-            c.push(Role::Dim, " = ");
-            c.push(Role::Plain, &self.get(key.name));
-            c.push(Role::Dim, &format!("  # {}", sources.get(key.name).name()));
-            c.end_line();
+            // A key given more than once has a line for each.
+            for value in self.get(key.name).split('\n') {
+                c.push(Role::Hint, key.name);
+                c.push(Role::Dim, " = ");
+                c.push(Role::Plain, value);
+                c.push(Role::Dim, &format!("  # {}", sources.get(key.name).name()));
+                c.end_line();
+            }
         }
         self.keys.render_changes(c);
     }
@@ -866,6 +907,48 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
     Some(base.join("dffy"))
 }
 
+/// Adds a line that sets `key` to `value` at the end of the config file,
+/// which is written if there's none. `Err` with why it can't be, as for a
+/// value that the file would read as another.
+pub(crate) fn append(key: &str, value: &str) -> Result<(), String> {
+    let dir = config_dir().ok_or("there's no home directory for a config file")?;
+    append_to(&dir.join("config"), key, value)
+}
+
+fn append_to(file: &Path, key: &str, value: &str) -> Result<(), String> {
+    let line = format!("{key} = {value}\n");
+    let mut read = Vec::new();
+    parse_lines(&line, &[key], &mut Vec::new(), |_, value| {
+        read.push(value.to_owned());
+        Ok(())
+    });
+    if read != [value] {
+        return Err("a config line can't hold it as it's written".to_owned());
+    }
+    let failed = |e: std::io::Error| format!("can't write {}: {e}", file.display());
+    let was = match std::fs::read_to_string(file) {
+        Ok(was) => was,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(failed(e)),
+    };
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let gap = if was.is_empty() || was.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    // Added to and not replaced: a dotfile may be a link to one kept
+    // elsewhere.
+    let mut opened = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .map_err(failed)?;
+    std::io::Write::write_all(&mut opened, format!("{gap}{line}").as_bytes()).map_err(failed)
+}
+
 pub(crate) struct Loaded {
     pub config: Config,
     pub sources: Sources,
@@ -933,6 +1016,32 @@ mod tests {
         assert!(config.wrap);
         assert_eq!(config.tab_width, 8);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    /// Each line of `review-with` is one more, printed as it can be read
+    /// again, and one added keeps what the file had.
+    #[test]
+    fn review_with_has_a_value_a_line() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("dffy/config");
+        append_to(&file, "review-with", "/security").expect("a new file");
+        std::fs::write(&file, "wrap = true\nreview-with = /security").expect("write");
+        append_to(&file, "review-with", "dead code: /deadcode").expect("adds");
+        let source = std::fs::read_to_string(&file).expect("reads");
+        assert_eq!(
+            source,
+            "wrap = true\nreview-with = /security\nreview-with = dead code: /deadcode\n"
+        );
+        let (config, warnings) = parse(&source);
+        assert!(warnings.is_empty() && config.wrap, "{warnings:?}");
+        assert_eq!(config.review_with, ["/security", "dead code: /deadcode"]);
+        let mut c = Canvas::default();
+        config.render(&Sources::default(), &mut c);
+        let mut printed = Vec::new();
+        c.write_to(&mut printed, None).expect("prints");
+        let printed = String::from_utf8(printed).expect("utf-8");
+        assert_eq!(parse(&printed).0.review_with, config.review_with);
+        assert!(append_to(&file, "review-with", "\"quoted\"").is_err());
     }
 
     #[test]

@@ -41,6 +41,13 @@ use crate::navigator::client::{Helper, Helpers, Opened};
 use crate::plugin::json::{Value, parse, string, write};
 use crate::print::{Plan, Summary, Target};
 use crate::render::Canvas;
+use crate::review::finding;
+use crate::review::groups::Subject;
+use crate::review::groups::findings::command as findings;
+use crate::review::groups::walkthrough::command::{self as walkthrough, NotCovered, Written};
+use crate::review::groups::walkthrough::{
+    Of, SAYS_ASKED, SAYS_DIAGRAM, SAYS_LENGTHS, SAYS_ORDER, SAYS_PAGES, SAYS_WHAT, SAYS_WHOM,
+};
 use crate::review::model::At;
 use crate::review::model::snapshot::Snapshot;
 use crate::review::model::text::{lines, one_line};
@@ -89,6 +96,9 @@ const INSTRUCTIONS: &str = "dffy shows the changes in the git repository it was 
     definitions finds where a name is defined at either version of the diff, in C, C++, Go, \
     Java, JavaScript, Python, Rust, TypeScript and the other languages it lists, and with \
     references: true the lines using it. \
+    walkthrough returns what someone explained of a change, page by page, and write_walkthrough \
+    writes that when the user asks you to explain one. add_findings puts the problems a review \
+    found beside the change, where the user picks what's fixed. \
     Results are paged: pass next_cursor \
     back as cursor, with the same arguments, to continue. When the user has the dffy viewer \
     open here, open_in_viewer shows them a file at a line, focus_thread a comment thread, \
@@ -96,7 +106,8 @@ const INSTRUCTIONS: &str = "dffy shows the changes in the git repository it was 
     suggested change to the working tree.";
 
 /// The tools, as `tools/list` returns them. Written readable here and
-/// compacted when listed, since a message is one line.
+/// compacted when listed, since a message is one line. `{says}` is how a
+/// walkthrough's words are to be ([`tools`]).
 const TOOLS: &str = r#"[
 {
   "name": "changed_files",
@@ -441,8 +452,128 @@ const TOOLS: &str = r#"[
     "required": ["name", "side", "candidates", "total", "progress", "partial", "references", "next_cursor"]
   },
   "annotations": {"readOnlyHint": true, "idempotentHint": false, "openWorldHint": false}
+},
+{
+  "name": "walkthrough",
+  "title": "The walkthrough of a change",
+  "description": "The walkthrough someone wrote of a change: what it is in plain words, and pages to read it by, each with the changes it's about. It's null when there's none, else as write_walkthrough takes it, with lines where they are now. gone says what it named that isn't there any more, and not_covered what no page names. Read-only.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "range": {"type": ["string", "array"], "items": {"type": "string"}, "description": "The same range as for changed_files. Omit for uncommitted changes."}
+    },
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "walkthrough": {"type": ["object", "null"], "description": "Its what and pages, as write_walkthrough takes them."},
+      "author": {"type": ["string", "null"]},
+      "gone": {"type": ["string", "null"]},
+      "not_covered": {"type": ["object", "null"], "properties": {"files": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "kind": {"type": "string"}, "lines": {"type": "integer"}, "rest": {"type": "array", "items": {"type": "string"}, "description": "Of a file named in part, what's left of it."}}}, "description": "At most 30, the code first."}, "total_files": {"type": "integer"}, "also": {"type": ["string", "null"], "description": "What else is left that has nothing to read, such as imports in 3 files."}}}
+    },
+    "required": ["walkthrough", "author", "gone", "not_covered"]
+  },
+  "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}
+},
+{
+  "name": "write_walkthrough",
+  "title": "Explain a change",
+  "description": "Explain a change to the user, when they ask you to: what it is, and 3 to 7 pages to read it by, fewer for a small one. Their dffy viewer shows it, and each page opens its code there. Read the whole change first: outline lists each file's changes with their ids. It's kept under your client's name, in place of the one there is. What names nothing in the diff is refused, every problem listed and nothing written. The answer says what no page names: go over that, add what matters and write it again.\n\n{says}",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "range": {"type": ["string", "array"], "items": {"type": "string"}, "description": "The same range as for changed_files. Omit for uncommitted changes."},
+      "what": {"type": "string", "description": "What the change is."},
+      "asked": {"type": "array", "maxItems": 8, "items": {"type": "string"}, "description": "If you made the change: what you were asked for, in the asker's words."},
+      "pages": {"type": "array", "minItems": 1, "maxItems": 7, "description": "In the order to read them.", "items": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string"},
+          "line": {"type": "string"},
+          "text": {"type": "string"},
+          "changes": {"type": "array", "minItems": 1, "items": {"type": "object"}, "description": "In the order to read them, each one of these: {\"path\"}, all that changes in a file, or in a folder when it ends in /; {\"path\", \"id\"}, one change of the file, by its id; {\"path\", \"start\", \"end\"}, some lines that change, 1-based, in the new version, or with \"side\": \"old\" in the one before; the same with \"unchanged\": true, code the change leaves alone, to read beside it."},
+          "diagram": {"type": "object", "description": "boxes: a list of changes as in changes, each with a label; arrows: a list of [label, label]."}
+        },
+        "required": ["title", "line", "text", "changes"],
+        "additionalProperties": false
+      }}
+    },
+    "required": ["what", "pages"],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "author": {"type": "string"},
+      "pages": {"type": "integer"},
+      "not_covered": {"type": "object", "description": "As walkthrough returns it."}
+    },
+    "required": ["author", "pages", "not_covered"]
+  },
+  "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
+},
+{
+  "name": "add_findings",
+  "title": "Add what a review found",
+  "description": "Put the problems you found in a change, or a review you ran found, in the user's dffy viewer, each as a comment thread on its lines, under your client's name: they see them beside the change, and pick what's fixed. Use it when the user asks for a review, or to bring one's results to dffy. Report only what you'd stand behind, and change nothing. One that's there already isn't added again. With anything wrong in any, every problem is listed and nothing is written.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "range": {"type": ["string", "array"], "items": {"type": "string"}, "description": "The change they're in, as for changed_files. Omit for uncommitted changes."},
+      "session": {"type": "boolean", "default": false, "description": "Add them to the review session the user has open in the viewer, as list_comments with session: true lists it."},
+      "checked": {"type": "string", "description": "What you checked it for: everything, one of the checks, or a short name. Their overview says so then, with nothing found too."},
+      "paths": {"type": ["string", "array"], "items": {"type": "string"}, "description": "With checked, the files and folders you checked, when it wasn't all of the change."},
+      "findings": {"type": "array", "maxItems": 100, "description": "Empty when you found nothing.", "items": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "description": "A file of the change."},
+          "side": {"type": "string", "enum": ["old", "new"], "default": "new", "description": "old for lines the change removes."},
+          "start": {"type": "integer", "minimum": 1, "description": "The first line, 1-based, in or near what changes."},
+          "end": {"type": "integer", "minimum": 1, "description": "The last line; start without it."},
+          "check": {"type": "string", "description": "wrong, unsafe, slow, untested or simpler (what can go), or a short name of your own."},
+          "says": {"type": "string", "description": "What's wrong, in a sentence of at most 200 characters."},
+          "because": {"type": "string", "description": "What happens because of it, in at most 400 characters."},
+          "harm": {"type": "string", "enum": ["loses", "wrong", "minor"], "default": "wrong", "description": "loses: it loses work, or crashes."},
+          "known": {"type": "string", "enum": ["ran", "traced", "suspects"], "description": "ran: you ran the code and saw it. traced: you followed the code to it. suspects: neither."}
+        },
+        "required": ["path", "start", "check", "says", "because", "known"],
+        "additionalProperties": false
+      }}
+    },
+    "required": ["findings"],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "author": {"type": "string"},
+      "added": {"type": "integer"},
+      "there_already": {"type": "integer"},
+      "resolved_before": {"type": "integer", "description": "Those the user resolved, whose code is as it was then."}
+    },
+    "required": ["author", "added", "there_already", "resolved_before"]
+  },
+  "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
 }
 ]"#;
+
+/// [`TOOLS`] with the rules for a walkthrough's words, which are the same
+/// for every agent that writes one.
+fn tools() -> String {
+    let mut says = String::new();
+    let rules = [
+        SAYS_WHAT,
+        SAYS_WHOM,
+        SAYS_ORDER,
+        SAYS_PAGES,
+        SAYS_DIAGRAM,
+        SAYS_LENGTHS,
+        SAYS_ASKED,
+    ];
+    string(&mut says, rules.concat().trim_end());
+    TOOLS.replace("{says}", says.trim_matches('"'))
+}
 
 /// Serves the protocol until stdin closes. `dir` is where the repository
 /// is looked for, relative to the current directory.
@@ -683,7 +814,7 @@ impl Server<'_> {
                         "invalid cursor: the tools fit one page",
                     ));
                 }
-                let tools = parse(TOOLS.as_bytes()).map_err(|e| Fault::new(INTERNAL_ERROR, e))?;
+                let tools = parse(tools().as_bytes()).map_err(|e| Fault::new(INTERNAL_ERROR, e))?;
                 let mut s = format!(r#""tools":{}"#, compact(&tools));
                 if era == Era::Modern {
                     s.push_str(&cacheable());
@@ -764,6 +895,9 @@ impl Server<'_> {
             "focus_thread" => self.focus_thread(&args),
             "viewer_selection" => self.viewer_selection(&args),
             "definitions" => self.definitions(&args),
+            "walkthrough" => self.walkthrough(&args),
+            "write_walkthrough" => self.write_walkthrough(&args),
+            "add_findings" => self.add_findings(&args),
             _ => return Err(Fault::new(INVALID_PARAMS, format!("Unknown tool: {name}"))),
         };
         let mut s = String::from(r#""content":[{"type":"text","text":"#);
@@ -2012,10 +2146,7 @@ impl Server<'_> {
         let suggestion = args.string("suggestion")?.map(str::to_owned);
         let session = args.bool("session", false)?;
         let file = self.comments_file(session)?;
-        let author = self
-            .client
-            .clone()
-            .unwrap_or_else(|| control::client::MCP.to_owned());
+        let author = self.author();
         let reply = review::Comment {
             text,
             suggestion,
@@ -2048,6 +2179,138 @@ impl Server<'_> {
         Ok(Output {
             structured,
             text: format!("Replied in thread {thread} as {author}: comment {reply}."),
+        })
+    }
+
+    /// Whose words what's written here is: the client's, by the name it gave
+    /// as it opened, whatever a call says.
+    fn author(&self) -> String {
+        let client = self.client.clone();
+        client.unwrap_or_else(|| control::client::MCP.to_owned())
+    }
+
+    /// The diff of `range`, and what a walkthrough of it is kept by.
+    fn explained(&mut self, args: &Args) -> Result<(Range, Of), String> {
+        let range = self.range(args.strings("range", true)?, None, &[])?;
+        let revisions = Revisions {
+            revs: range.revisions.clone(),
+            ..Revisions::default()
+        };
+        let of = Of::new(&range.plan.repo, (&revisions, false), None);
+        Ok((range, of))
+    }
+
+    /// As `dffy walkthrough show --json` prints it, with what no page of it
+    /// names.
+    fn walkthrough(&mut self, args: &Args) -> Result<Output, String> {
+        args.only(&["range"])?;
+        let (range, of) = self.explained(args)?;
+        let kept = walkthrough::kept_now(&range.plan, &of, self.ctx).map_err(message)?;
+        let Some((kept, gone)) = kept else {
+            let none = r#"{"walkthrough":null,"author":null,"gone":null,"not_covered":null}"#;
+            return Ok(Output {
+                structured: none.to_owned(),
+                text: format!("There's no walkthrough of {}.", self.compared(&range)),
+            });
+        };
+        let left = NotCovered::read(&range.plan, &kept, self.ctx).map_err(message)?;
+        let given = compact(&walkthrough::as_given(&kept));
+        let mut structured = format!(r#"{{"walkthrough":{given},"author":"#);
+        string(&mut structured, &kept.agent);
+        structured.push_str(r#","gone":"#);
+        optional_string(&mut structured, gone.as_deref());
+        let _ = write!(
+            structured,
+            r#","not_covered":{}}}"#,
+            compact(&left.to_json())
+        );
+        let mut text = format!("The walkthrough {}:\n{given}\n", one_line(&kept.by()));
+        if let Some(gone) = gone {
+            let _ = writeln!(text, "{gone}");
+        }
+        text.push_str(&plain(|c| left.print(c))?);
+        Ok(Output { structured, text })
+    }
+
+    /// Writes one as `dffy walkthrough apply` does. That the client wrote
+    /// the change is never said: only a session that dffy asked can show it.
+    fn write_walkthrough(&mut self, args: &Args) -> Result<Output, String> {
+        args.only(&["range", "what", "asked", "pages"])?;
+        let (range, of) = self.explained(args)?;
+        let given = args.0.iter().filter(|(key, _)| key != "range");
+        let given = Value::Object(given.cloned().collect());
+        let given = (&given, self.author(), None);
+        let written = walkthrough::write(&range.plan, &of, given, self.ctx).map_err(message)?;
+        let (kept, left) = match written {
+            Written::Kept(kept, left) => (kept, left),
+            Written::Refused(why) => {
+                let hint = "outline lists each file's changes, each with its id";
+                return Err(format!("{why}\nhint: {hint}"));
+            }
+        };
+        let mut structured = String::from(r#"{"author":"#);
+        string(&mut structured, &kept.agent);
+        let _ = write!(
+            structured,
+            r#","pages":{},"not_covered":{}}}"#,
+            kept.pages.len(),
+            compact(&left.to_json())
+        );
+        let left = plain(|c| left.print(c))?;
+        let said = one_line(&walkthrough::said(&kept));
+        Ok(Output {
+            structured,
+            text: format!("{said}\n{left}"),
+        })
+    }
+
+    /// Adds them as `dffy findings apply` does.
+    fn add_findings(&mut self, args: &Args) -> Result<Output, String> {
+        args.only(&["range", "session", "checked", "paths", "findings"])?;
+        let range = self.range(args.strings("range", true)?, None, &[])?;
+        let revisions = Revisions {
+            revs: range.revisions.clone(),
+            ..Revisions::default()
+        };
+        let snapshots = range.plan.spec.snapshots(false);
+        let subject = Subject::of_command(&range.plan.repo, (&revisions, snapshots), None);
+        let given = args.0.iter().find(|(key, _)| key == "findings");
+        let given = given.and_then(|(_, value)| value.as_array());
+        let given = given.ok_or("findings is needed, a list")?;
+        let session = args.bool("session", false)?;
+        let at = findings::At {
+            file: self.comments_file(session)?,
+            branch: (!session && self.comments.is_none())
+                .then(|| review::current_branch(&range.plan.repo))
+                .flatten(),
+        };
+        let author = self.author();
+        let given = finding::read_all(given);
+        let paths = args.strings("paths", false)?;
+        let checked = args.string("checked")?;
+        if checked.is_none() && !paths.is_empty() {
+            return Err("paths are the files that were checked: say what for in checked".into());
+        }
+        let by = findings::Reviewer {
+            name: author.clone(),
+            checked: checked.map(|what| findings::Check {
+                what: one_line(what.trim()),
+                part: None,
+                paths,
+            }),
+        };
+        let added = findings::write((&range.plan, &at, &subject), given, by, self.ctx);
+        let added = added.map_err(message)?;
+        let mut structured = String::from(r#"{"author":"#);
+        string(&mut structured, &author);
+        let _ = write!(
+            structured,
+            r#","added":{},"there_already":{},"resolved_before":{}}}"#,
+            added.new, added.again, added.done
+        );
+        Ok(Output {
+            structured,
+            text: format!("{}\n", added.words()),
         })
     }
 
@@ -3006,6 +3269,15 @@ fn each<T: Send>(
     done.into_iter().map(|(_, r)| r).collect()
 }
 
+/// What `print` writes, without colors.
+fn plain(print: impl FnOnce(&mut Canvas)) -> Result<String, String> {
+    let mut canvas = Canvas::default();
+    print(&mut canvas);
+    let mut bytes = Vec::new();
+    (canvas.write_to(&mut bytes, None)).map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn message(e: Error) -> String {
     match e {
         Error::Fatal {
@@ -3823,8 +4095,8 @@ mod tests {
 
     #[test]
     fn the_tool_list_is_one_line_of_json() {
-        let tools = compact(&parse(TOOLS.as_bytes()).expect("valid"));
-        assert!(!tools.contains('\n'));
+        let tools = compact(&parse(tools().as_bytes()).expect("valid"));
+        assert!(!tools.contains('\n') && !tools.contains("{says}"));
         let names: Vec<_> = parse(tools.as_bytes())
             .expect("compacted is valid")
             .as_array()
@@ -3846,7 +4118,10 @@ mod tests {
                 "open_in_viewer",
                 "focus_thread",
                 "viewer_selection",
-                "definitions"
+                "definitions",
+                "walkthrough",
+                "write_walkthrough",
+                "add_findings"
             ]
         );
     }

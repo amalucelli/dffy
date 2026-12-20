@@ -319,9 +319,10 @@ impl Case {
 }
 
 fn case() -> impl Strategy<Value = Case> {
-    let attach = (0..6u8, any::<bool>(), 0..90usize).prop_map(|(kind, old, line)| match kind {
+    let attach = (0..7u8, any::<bool>(), 0..90usize).prop_map(|(kind, old, line)| match kind {
         0 => Attach::Start,
         1 => Attach::End,
+        2 => Attach::Top,
         _ => Attach::Line {
             side: if old { Side::Old } else { Side::New },
             line,
@@ -453,13 +454,19 @@ fn rows_hold(
             prop_assert_eq!(parted, m.parting);
             prop_assert!(matches!(over, Some(Shows::Block(other, _)) if *other != id));
         } else if m.parting > 0 {
-            prop_assert!(matches!(over, Some(Shows::Own(_))), "{id:?} under {over:?}");
+            let first = blocks[&id] == Attach::Top && k == 0;
+            prop_assert!(
+                first || matches!(over, Some(Shows::Own(_))),
+                "{id:?} under {over:?}"
+            );
         }
         let above = rows[..k]
             .iter()
             .rposition(|(_, s)| matches!(s, Shows::Own(_)));
         match blocks[&id] {
-            Attach::Start => prop_assert_eq!(above, Some(0)),
+            Attach::Top => prop_assert_eq!(above, None),
+            Attach::Start => prop_assert!(matches!(above, Some(row)
+                if rows[..row].iter().all(|(_, s)| !matches!(s, Shows::Own(_))))),
             Attach::End => prop_assert!(
                 (rows[k + height..].iter())
                     .all(|(_, s)| matches!(s, Shows::Block(..) | Shows::Parting(_)))
@@ -482,7 +489,7 @@ fn rows_hold(
     let changed = doc.parts(0) > 1;
     let placed = (blocks.values())
         .filter(|at| match at {
-            Attach::Start | Attach::End => true,
+            Attach::Top | Attach::Start | Attach::End => true,
             Attach::Line {
                 side: Side::Old,
                 line,
@@ -530,7 +537,7 @@ proptest! {
     /// included, in order; without the block rows they're the rows of the
     /// file without blocks; and each block's rows run unbroken, as tall as
     /// it was measured, under the row showing its line (or the separator
-    /// hiding it), above the first row or under the last.
+    /// hiding it), above the first row, under that or under the last.
     #[test]
     fn positions_round_trip_through_rows_with_blocks(case in case()) {
         let (m, plain_m) = (case.measured(), case.measured());

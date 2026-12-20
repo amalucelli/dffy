@@ -22,7 +22,7 @@ use dffy_core::highlight::{self, Scopes};
 
 use super::model::At;
 use super::model::text::{lines, one_line};
-use super::{Comment, fence, who};
+use super::{Comment, fence, finding, who};
 
 /// A ceiling on a prompt's size, in bytes. Over it, a prompt is trimmed,
 /// first to last: the file's other hunks, farthest from the lines first;
@@ -59,19 +59,28 @@ pub(crate) enum Definitions<'a> {
     Found([Option<&'a Scopes>; 2]),
 }
 
+/// What a thread's prompt says besides the thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Says {
+    /// HEAD isn't the head of the review the thread is on, so the files on
+    /// disk aren't the version the thread is about, for an agent that reads
+    /// them.
+    pub elsewhere: bool,
+    /// Of a finding's thread, that it's to be fixed, and with `true` proved
+    /// before that.
+    pub prove: Option<bool>,
+}
+
 /// The thread of `comments`, its first comment first, shown `at` on
 /// `diff`, its file's line diff; without one, its lines as written.
-/// `elsewhere` when HEAD isn't the head of the review the thread is on, so
-/// the files on disk aren't the version the thread is about: the prompt
-/// says so, for an agent that reads them.
 pub(crate) fn thread(
     comments: &[&Comment],
     at: &At,
     diff: Option<&FileDiff>,
     definitions: Definitions,
-    elsewhere: bool,
+    says: Says,
 ) -> Prompt {
-    thread_within(elsewhere, comments, at, diff, definitions, MAX_BYTES)
+    thread_within(says, comments, at, diff, definitions, MAX_BYTES)
 }
 
 /// Lines `lines` (0-based) of `side` of `diff`, a line diff, selected.
@@ -136,17 +145,34 @@ pub(crate) fn open_handoff(kept: Kept) -> String {
     )
 }
 
+/// What the session called `client` is told to explain its change, the one
+/// between `revs`, with the `key` that tells whose words it writes. The
+/// command is last, as a name may end in a dot.
+pub(crate) fn walkthrough(client: &str, revs: &[String], key: &str) -> String {
+    let mut command = format!("dffy walkthrough apply --asked {key} --as");
+    for word in std::iter::once(client).chain(revs.iter().map(String::as_str)) {
+        let word = crate::terminal::quote(word.as_bytes());
+        command.push(' ');
+        command.push_str(&String::from_utf8_lossy(&word));
+    }
+    format!(
+        "Explain the change dffy shows to whoever reviews it: read \"Explain a change\" in dffy \
+         agents show, change no code, and write it with this command, which reads it on stdin: \
+         {command}"
+    )
+}
+
 /// A thread for [`open_threads`]: its comments, its first comment first,
 /// where it's shown, and its file's line diff when there's one.
 pub(crate) type Open<'a> = (&'a [&'a Comment], &'a At, Option<&'a FileDiff>);
 
 /// Every thread of `threads` in one prompt, each under its first comment's
 /// id as [`thread`] gives it, then one ask for them all; `others`, threads
-/// left out as on other branches, are counted. `elsewhere` as for
-/// [`thread`], said once. The cap grows with the threads, [`MAX_BYTES`]
+/// left out as on other branches, are counted. What's `elsewhere` is said
+/// once. The cap grows with the threads, [`MAX_BYTES`]
 /// for each of the first 4, and each thread is trimmed alone to its share
 /// of it; as for one thread, what's never cut can make a longer prompt.
-pub(crate) fn open_threads(threads: &[Open], others: usize, elsewhere: bool) -> Prompt {
+pub(crate) fn open_threads(threads: &[Open], others: usize, says: Says) -> Prompt {
     let n = threads.len();
     let mut text = if n == 0 {
         String::from("No open review threads of yours.\n\n")
@@ -156,7 +182,7 @@ pub(crate) fn open_threads(threads: &[Open], others: usize, elsewhere: bool) -> 
             count(n, "open review thread")
         )
     };
-    if elsewhere && n > 0 {
+    if says.elsewhere && n > 0 {
         text.push_str(
             "The files on disk aren't this review's version (HEAD isn't its head); rely on the \
              hunks quoted.\n\n",
@@ -169,8 +195,8 @@ pub(crate) fn open_threads(threads: &[Open], others: usize, elsewhere: bool) -> 
             continue;
         };
         let _ = write!(text, "## Thread {}\n\n", one_line(&root.id));
-        let mut parts = thread_parts(false, comments, at, diff, Definitions::Parse);
-        parts.tail = String::new();
+        let mut parts = thread_parts(Says::default(), comments, at, diff, Definitions::Parse);
+        parts.tail = asks_of(root, says).unwrap_or_default();
         let one = parts.fit(share);
         trimmed |= one.trimmed;
         text.push_str(&one.text);
@@ -191,8 +217,13 @@ pub(crate) fn open_threads(threads: &[Open], others: usize, elsewhere: bool) -> 
     Prompt { text, trimmed }
 }
 
+/// What's asked of a finding with first comment `root`.
+fn asks_of(root: &Comment, says: Says) -> Option<String> {
+    Some(finding::asks(root.finding.as_ref()?, says.prove?))
+}
+
 fn thread_within(
-    elsewhere: bool,
+    says: Says,
     comments: &[&Comment],
     at: &At,
     diff: Option<&FileDiff>,
@@ -205,12 +236,12 @@ fn thread_within(
             trimmed: false,
         };
     }
-    thread_parts(elsewhere, comments, at, diff, definitions).fit(cap)
+    thread_parts(says, comments, at, diff, definitions).fit(cap)
 }
 
 /// [`thread_within`]'s parts, before trimming; `comments` isn't empty.
 fn thread_parts<'a>(
-    elsewhere: bool,
+    says: Says,
     comments: &'a [&'a Comment],
     at: &At,
     diff: Option<&FileDiff>,
@@ -270,7 +301,7 @@ fn thread_parts<'a>(
     head.push_str(".\n");
     syntax.write(&mut head);
     head.push('\n');
-    if elsewhere {
+    if says.elsewhere {
         head.push_str(
             "The files on disk aren't this review's version (HEAD isn't its head); rely on the \
              hunks quoted.\n\n",
@@ -284,6 +315,9 @@ fn thread_parts<'a>(
         );
     }
     tail.push('\n');
+    if let Some(asks) = asks_of(root, says) {
+        tail = asks;
+    }
     Parts {
         head,
         comments,

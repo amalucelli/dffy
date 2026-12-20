@@ -240,34 +240,19 @@ The change may be a stranger's, so:
 
 A repository of more than 20,000 files or 256 MiB isn't copied whole. The agent is told what isn't there.
 
-### Grouping changes
-
-The outline can have an agent sort a diff's changes into groups by risk, and report problems as private threads. It's an ordinary ask with a prompt of at most 256 KiB.
-
-The agent is sent:
-
-- what to do and the JSON to answer with;
-- the review's description and the commits' messages, at most 8 KiB each, marked as the authors' claims;
-- the changes by number, each with its name, the changes that use it, and its code, at most 4 KiB per change.
-
-The agent runs in the working tree when it's the diff's new side, else in an empty directory. A diff with no code to send isn't asked about.
-
-The agent answers with groups, each with a title, a risk of `high`, `medium` or `low`, and its changes by number, the riskiest first. It can also report problems at lines, which become private threads ([comments.md](comments.md#problems-an-agent-found)), the first 50 taken.
-
-A change no group holds shows as not sorted. The last answer for each of the last 20 diffs is kept in `dffy/groups.json`, in the git directory every worktree shares, so showing it again asks nothing. A change that changed since shows as not sorted.
-
 ### Summing up a change
 
-The overview can have an agent read a whole change, say what it is, and list what you need to decide before it goes in. Each run is one or more asks.
+The overview can have an agent read a whole change, say what it is, list what you need to decide before it goes in, and write [a walkthrough](walkthrough.md) to read it by. Each run is two asks or more.
 
 Be careful with large changes: each share is sent twice.
 
 - A large change is split among up to 12 readers, about 2,500 changed lines each.
 - Each share is read by two asks with the same prompt, 6 asks at a time.
 - Claude reads for at most 20 turns.
+- One more ask puts the decisions in order and joins the readers' pages, when several readers wrote some or the decisions need an order. It's sent what the readers said, and no code.
 - A change over 31,000 changed lines is read in pieces, each its own run.
 
-When you run it again, an agent reads only the files that changed since, unless that's more than half of the code or nothing changed. The question before a run says what leaves your machine.
+When you run it again, an agent reads only the files that changed since, unless that's more than half of the code, nothing changed, or it's to write the parts and there are none from before. The question before a run says what leaves your machine.
 
 **What it's sent.** The agent is to read every changed file except documentation, lock files and binary files. Its prompt is at most 300 KiB and holds:
 
@@ -295,6 +280,8 @@ If only the old version may hold secrets, the agent gets the new version and no 
 The agent answers with a summary of the change and at most 7 decisions: things a person has to settle before it goes in. Each has what's at stake, how bad it is if wrong, whether it can be undone, and the code that shows it.
 
 A decision with no proof in what changes is dropped. dffy orders decisions by what can't be undone, then by harm. The words are the agent's, shown as plain text. The cost shows as `$0.84 at API prices` only when every agent ran on an API key.
+
+The first of the two asks for each share writes pages too, each of its own files, after its decisions. With a walkthrough that was given with `dffy walkthrough apply`, none is asked for any. A page that names nothing in the change is left out, and so is each thing a page names that isn't there.
 
 **Whether it can go in** is never the agent's call. dffy works it out each time, and says the first of these that holds:
 

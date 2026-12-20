@@ -47,7 +47,7 @@ pub(crate) fn markdown(parts: &[Part], arrows: &[Arrow]) -> String {
 /// `text` as it's safe in a quoted label, whatever it holds: what would end
 /// the label or the fence, or be read as markup or an entity, as Mermaid's
 /// entity code.
-fn label(text: &str) -> String {
+pub(super) fn label(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_control() || matches!(c, '"' | '#' | '&' | '<' | '>' | '`') {

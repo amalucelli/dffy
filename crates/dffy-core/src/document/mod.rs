@@ -28,6 +28,9 @@
 //! hung in it placed between them. Positions, moving and search count
 //! block rows like any other.
 //!
+//! A host may also show part of a diff: it chooses changed lines, with an
+//! order for them or without, and the others fold (see [`Place`]).
+//!
 //! This is the top layer of the core: it uses [`crate::git`],
 //! [`crate::highlight`], [`crate::structural`] and [`crate::cache`], and none
 //! of them use it.
@@ -35,6 +38,7 @@
 mod blocks;
 mod conflicted;
 mod entries;
+mod folds;
 mod prepare;
 mod rendered;
 mod search;
@@ -49,11 +53,13 @@ pub use conflicted::Conflicted;
 pub use entries::{
     BlockStep, Document, Entry, Found, Missing, Piped, Render, Settle, Source, State,
 };
+pub use folds::{Lines, Place, Shows};
 pub use prepare::{Prepare, SyntaxSlot, pair};
 pub use rendered::{Origin, Rendered};
 pub use search::{BlockMatch, Hit, Match, Matches, Needle, Reading, find, find_blocks, word};
 
 use blocks::{At, Blocks, Key, Placed, order};
+use folds::{Chosen, Folds, first_line, hunk_lines};
 
 use crate::diff::{self, Emphasis, Hunk, LineKind, Whitespace};
 use crate::git::{FileChange, FileDiff, Mode, ObjectId, Side as GitSide, Status};
@@ -63,7 +69,7 @@ use crate::structural::{Structural, Unavailable};
 pub use crate::view::Side;
 use crate::view::{
     Arrangement, FileHeader, FileStatus, Heading, HunkHeader, Kind, Line, LineState, Row, Spans,
-    display_text, heading_text, line_bytes, no_newline, rows, side_rows,
+    display_text, folded_rows, heading_text, line_bytes, no_newline, rows, side_rows,
 };
 
 /// Lines one reveal adds to a gap; a gap of up to twice this opens whole.
@@ -286,14 +292,27 @@ impl Reveal {
     }
 }
 
-/// What a hunk's rows are built for: an arrangement of both sides, one
-/// side read alone, or a hunk opened in place while a side is read alone:
-/// its header row, which closes it again, then its unified rows.
+/// What a hunk's rows are built for: an arrangement of both sides, the same
+/// with the folds of an id (see [`Folds::id`]), one side read alone, or a
+/// hunk opened in place while a side is read alone: its header row, which
+/// closes it again, then its unified rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layout {
     Arranged(Arrangement),
+    Folded(Arrangement, u32),
     Read(Side),
     Opened,
+}
+
+/// How a file shows when not with both sides whole.
+#[derive(Clone, Copy)]
+enum Partly<'a> {
+    /// A side read alone: each hunk shows only its lines, with the other
+    /// side's marked where they're hidden (see [`side_rows`]), but for the
+    /// hunks opened in place, in order (see [`Document::set_opened`]).
+    Read(Side, &'a [usize]),
+    /// The lines chosen, the others folded.
+    Chosen(&'a Chosen),
 }
 
 /// Line `line`'s number (0-based) on `side`: where it would be there, for
@@ -309,19 +328,17 @@ fn line_on(line: &diff::Line, side: Side) -> usize {
 /// the line diff, how much of each gap is revealed, each hunk's
 /// arrangement and the blocks among the rows. Queries that never build a
 /// hunk's rows take any `A`.
+#[derive(Clone, Copy)]
 struct Shape<'a, A> {
     /// Show the syntax diff where the file has one.
     structural: bool,
     /// Show every gap whole; a piped file's gaps still never open. Always
     /// set while a side is read alone.
     full: bool,
-    /// The side read alone, if any: each hunk shows only its lines, with
-    /// the other side's marked where they're hidden (see [`side_rows`]),
-    /// but for the hunks opened in place, in order (see
-    /// [`Document::set_opened`]).
+    /// What shows of the file, when not all of it.
     // One field: a shape is built for every row drawn or moved over, and
-    // while both sides show this is a single word to set.
-    reading: Option<(Side, &'a [usize])>,
+    // while everything shows this is a single word to set.
+    partly: Option<Partly<'a>>,
     /// What's revealed of each gap, by gap; gaps past its end show nothing.
     reveal: &'a [Reveal],
     /// Each hunk's arrangement, from its numbers (and no heading), and the
@@ -331,11 +348,31 @@ struct Shape<'a, A> {
     blocks: Option<&'a Blocks>,
 }
 
+impl<A> Shape<'_, A> {
+    /// The side read alone, if any.
+    #[inline]
+    fn read(&self) -> Option<Side> {
+        match self.partly {
+            Some(Partly::Read(side, _)) => Some(side),
+            Some(Partly::Chosen(_)) | None => None,
+        }
+    }
+}
+
 /// What a row shows, to find it again once the rows around it change.
 #[derive(Debug, Clone, Copy)]
 enum Anchor {
-    /// A part's own row, which stays where it is: a hunk's, a header.
+    /// A part's own row, which stays where it is: a header, and a hunk's
+    /// while a side is read alone.
     Own(usize),
+    /// A row `down` below the one showing line `line` of the hunk's body, or
+    /// above it when negative; a fold's row counts as the first line it
+    /// hides, with `fold`.
+    Body {
+        line: usize,
+        down: isize,
+        fold: bool,
+    },
     /// A gap's line; a separator counts as the first line it hides.
     Line(usize),
     /// Row `line` of a block, hung under `after` of its part's own rows.
@@ -377,9 +414,9 @@ pub enum Mark {
     Added,
 }
 
-/// The overview's marks, for the syntax diff or not and with modified
-/// lines or not.
-type OverviewMarks = (bool, bool, Vec<(usize, Mark)>);
+/// The overview's marks, for the syntax diff or not, with modified lines or
+/// not and with the folds of an id (see [`Folds::id`]).
+type OverviewMarks = ((bool, bool, Option<u32>), Vec<(usize, Mark)>);
 
 /// A file diff prepared for display. [`Prepare::file`] builds it with every
 /// hunk paired; emphasis, gap highlighting and the syntax diff arrive later
@@ -425,6 +462,8 @@ pub struct File {
     conflicted: Option<Box<Conflicted>>,
     /// Set once a part of an entry with blocks is placed.
     blocks: Option<Box<FileBlocks>>,
+    /// Set once rows are asked for with lines chosen.
+    folds: Option<Box<Folds>>,
 }
 
 /// A file's syntax diff as displayed. Its hunks cover the same lines as
@@ -528,6 +567,120 @@ fn views(diff: &FileDiff, hunks: &[Hunk]) -> Vec<HunkView> {
         .collect()
 }
 
+impl HunkView {
+    /// Bytes held by the rows of the layout shown.
+    fn held(&self) -> usize {
+        self.rows.capacity() * size_of::<Row>() + self.starts.capacity() * size_of::<usize>()
+    }
+
+    /// Makes `layout` the one shown, keeping the one shown until now as the
+    /// other. Returns whether it has its rows; they're empty otherwise, for
+    /// [`HunkView::lay_out`].
+    fn switch(&mut self, layout: Layout) -> bool {
+        let built = match (self.layout, &mut self.other) {
+            (Some(shown), _) if shown == layout => return true,
+            (Some(shown), Some(other)) => {
+                std::mem::swap(&mut self.rows, &mut other.1);
+                std::mem::swap(&mut self.starts, &mut other.2);
+                let built = other.0 == layout;
+                // The other slot goes to the layout shown until now, and its
+                // vectors are reused for the new one.
+                if !built {
+                    self.rows.clear();
+                    self.starts.clear();
+                }
+                other.0 = shown;
+                built
+            }
+            (Some(shown), other @ None) => {
+                *other = Some(Box::new((
+                    shown,
+                    std::mem::take(&mut self.rows),
+                    std::mem::take(&mut self.starts),
+                )));
+                false
+            }
+            (None, _) => false,
+        };
+        self.layout = Some(layout);
+        built
+    }
+
+    /// Builds the rows and block starts of the layout shown, of hunk `h` of
+    /// `diff`, which is `core`; `folds` are the file's when it has any there.
+    #[inline(never)]
+    fn lay_out(&mut self, diff: &FileDiff, core: &Hunk, h: usize, folds: Option<&Folds>) {
+        let Some(layout) = self.layout else {
+            return;
+        };
+        let body = &self.body;
+        let kind = |i: usize| {
+            let BodyLine { line, state } = body[i];
+            let block_start =
+                state != LineState::NoNewline && core.lines[line as usize].block_start;
+            (state.kind(), block_start)
+        };
+        match layout {
+            Layout::Arranged(arrangement) => rows(arrangement, body.len(), kind, &mut self.rows),
+            Layout::Folded(arrangement, _) => {
+                let hides = |i: usize, rows: &mut Vec<Row>| {
+                    let Some(fold) = folds.and_then(|folds| folds.at(h, i)) else {
+                        return false;
+                    };
+                    if fold.from == (h, i) {
+                        rows.push(fold.row(h, body.len()));
+                    }
+                    !fold.opened
+                };
+                folded_rows(arrangement, body.len(), kind, hides, &mut self.rows);
+            }
+            Layout::Read(side) => {
+                let text = [&diff.old, &diff.new][side.index()];
+                let ends = |i: usize| {
+                    let l = &core.lines[body[i].line as usize];
+                    l.kind == LineKind::Context && !text.line(line_on(l, side)).ends_with(b"\n")
+                };
+                side_rows(side, body.len(), (kind, ends), &mut self.rows);
+            }
+            Layout::Opened => {
+                self.rows.push(Row::Header);
+                rows(Arrangement::Unified, body.len(), kind, &mut self.rows);
+            }
+        }
+        let changed = |row: &Row| match *row {
+            Row::Line(i)
+            | Row::Pair(Some(i), _)
+            | Row::Pair(None, Some(i))
+            | Row::One { line: i, .. } => {
+                matches!(body[i].state.kind(), Kind::Removed | Kind::Added)
+            }
+            Row::Header
+            | Row::Marker
+            | Row::Pair(None, None)
+            | Row::Hidden { .. }
+            | Row::Fold { .. } => false,
+        };
+        // A fold is a stop only in a file that shows no changed line: the
+        // first of them.
+        let stops = |from: usize| folds.is_none_or(|folds| folds.stop() == Some((h, from)));
+        let mut before = false;
+        for (r, row) in self.rows.iter().enumerate() {
+            // Every hidden run is a stop for moving by change, even beside
+            // changed lines of the side read.
+            let hidden = match *row {
+                Row::Hidden { .. } => true,
+                Row::Fold { from, .. } => stops(from),
+                _ => false,
+            };
+            let now = hidden || changed(row);
+            if now && (!before || hidden) {
+                self.starts.push(r);
+            }
+            before = now;
+        }
+    }
+}
+
 /// The row of `view`, a view of `core` with its rows built, showing line
 /// `line` (0-based) of `side`.
 fn line_row(core: &Hunk, view: &HunkView, side: Side, line: usize) -> Option<usize> {
@@ -545,22 +698,33 @@ fn line_row(core: &Hunk, view: &HunkView, side: Side, line: usize) -> Option<usi
     view.body
         .get(body)
         .filter(|b| b.state != LineState::NoNewline && key(b) == (line, true))?;
+    body_row(view, body)
+}
+
+/// The row of `view`, its rows built, showing body line `i`, which isn't a
+/// no-newline marker, or the row it's hidden on.
+fn body_row(view: &HunkView, i: usize) -> Option<usize> {
     match view.layout {
-        Some(Layout::Read(_)) => read_row(&view.rows, body),
-        _ => row_of(&view.rows, body),
+        Some(Layout::Read(_) | Layout::Folded(..)) => partly_row(&view.rows, i),
+        _ => row_of(&view.rows, i),
     }
 }
 
-/// The row of `rows`, built by [`side_rows`], showing body line `i`, the
-/// row of the line it pairs with when it's hidden, or the row standing for
-/// it unpaired. `None` for a hidden no-newline marker.
-// Linear in the hunk's rows: a block's leftover hidden lines come after its
-// lines read, out of body order, so the rows can't be searched by line.
-fn read_row(rows: &[Row], i: usize) -> Option<usize> {
+/// The row of `rows`, built by [`side_rows`] or [`folded_rows`], showing body
+/// line `i`, the row of the line it pairs with when it's hidden, or the row
+/// standing for it. `None` for a hidden no-newline marker, and for a line of
+/// a fold that starts in a hunk above.
+// Linear in the hunk's rows: a block's hidden lines come out of body order,
+// so the rows can't be searched by line.
+fn partly_row(rows: &[Row], i: usize) -> Option<usize> {
     rows.iter().position(|row| match *row {
+        Row::Line(line) => line == i,
+        Row::Pair(old, new) => old == Some(i) || new == Some(i),
         Row::One { line, paired } => line == i || paired == Some(i),
-        Row::Hidden { from, n } => (from..from + n as usize).contains(&i),
-        _ => false,
+        Row::Hidden { from, n: len } | Row::Fold { from, len, .. } => {
+            (from..from + len as usize).contains(&i)
+        }
+        Row::Header | Row::Marker => false,
     })
 }
 
@@ -582,7 +746,11 @@ fn row_of(rows: &[Row], i: usize) -> Option<usize> {
             | Row::One { line: l, .. } => {
                 return Some(l);
             }
-            Row::Header | Row::Marker | Row::Pair(None, None) | Row::Hidden { .. } => {
+            Row::Header
+            | Row::Marker
+            | Row::Pair(None, None)
+            | Row::Hidden { .. }
+            | Row::Fold { .. } => {
                 r = r.checked_sub(1)?;
             }
         }
@@ -590,7 +758,7 @@ fn row_of(rows: &[Row], i: usize) -> Option<usize> {
     let shows = |r: usize| match rows[r] {
         Row::Line(l) | Row::One { line: l, .. } => l == i,
         Row::Pair(old, new) => old == Some(i) || new == Some(i),
-        Row::Header | Row::Marker | Row::Hidden { .. } => false,
+        Row::Header | Row::Marker | Row::Hidden { .. } | Row::Fold { .. } => false,
     };
     // The rows whose first line is at or before `i`, a marker counting as
     // the row above it.
@@ -621,6 +789,28 @@ fn row_of(rows: &[Row], i: usize) -> Option<usize> {
     };
     let row = r.checked_sub(added.checked_sub(i)?)?;
     shows(row).then_some(row)
+}
+
+/// What row `row` of `view` shows, by the line of the body it's nearest: its
+/// own, the one below the row of an opened fold, or the one above a
+/// no-newline marker. `None` past the last row.
+fn body_anchor(view: &HunkView, row: usize) -> Option<Anchor> {
+    let shown = *view.rows.get(row)?;
+    if let Row::Fold { from, len: 0, .. } = shown {
+        let at = isize::try_from(body_row(view, from)?).ok()?;
+        return Some(Anchor::Body {
+            line: from,
+            down: isize::try_from(row).ok()? - at,
+            fold: false,
+        });
+    }
+    let (at, line) = (view.rows[..=row].iter().enumerate().rev())
+        .find_map(|(r, &shown)| Some((r, first_line(shown)?)))?;
+    Some(Anchor::Body {
+        line,
+        down: isize::try_from(row - at).ok()?,
+        fold: matches!(shown, Row::Hidden { .. } | Row::Fold { .. }),
+    })
 }
 
 /// The gaps around `diff`'s hunks. Without hunks, its lines are one gap
@@ -770,6 +960,7 @@ impl File {
             rendered: None,
             conflicted: None,
             blocks: None,
+            folds: None,
         }
     }
 
@@ -1072,17 +1263,6 @@ impl File {
         }
     }
 
-    /// [`File::shown_hunks`], its views to change, with the diff.
-    fn shown_hunks_mut(&mut self, structural: bool) -> (&FileDiff, &[Hunk], &mut [HunkView]) {
-        let diff = &*self.diff;
-        match &mut self.structural {
-            Some(s) if structural && s.hunks.len() == self.hunks.len() => {
-                (diff, &*s.hunks, &mut s.views)
-            }
-            _ => (diff, &diff.hunks, &mut self.hunks),
-        }
-    }
-
     /// Lines the overview scales to: the new side's, or the old side's for
     /// a deleted file; at least 1.
     #[must_use]
@@ -1095,22 +1275,21 @@ impl File {
         .max(1)
     }
 
-    /// The changed lines of the shown hunks by line (see
-    /// [`File::overview_lines`]), in order, computed once per diff and
-    /// setting; paired lines are marked modified when `modified` lines show
-    /// as such.
-    pub fn marks(&mut self, structural: bool, modified: bool) -> &[(usize, Mark)] {
-        if self
-            .marks
-            .as_ref()
-            .is_none_or(|m| (m.0, m.1) != (structural, modified))
-        {
+    /// The changed lines that show by line (see [`File::overview_lines`]),
+    /// in order, computed once per diff, setting and folds made; paired lines
+    /// are marked modified when `modified` lines show as such.
+    fn marks<A>(&mut self, shape: &Shape<'_, A>, modified: bool) -> &[(usize, Mark)] {
+        let folds = self.folded(shape);
+        let key = (shape.structural, modified, folds.map(|f| f.id));
+        if self.marks.as_ref().is_none_or(|m| m.0 != key) {
             let deleted = self.diff.new.is_empty();
-            let (cores, views) = self.shown_hunks(structural);
-            let mut marks: Vec<(usize, Mark)> = cores
-                .iter()
-                .zip(views)
-                .flat_map(|(core, view)| view.body.iter().map(move |b| (core, b)))
+            let (cores, views) = self.shown_hunks(shape.structural);
+            let hidden = |h: usize, i: usize| folds.is_some_and(|f| f.hiding(h, i).is_some());
+            let mut marks: Vec<(usize, Mark)> = (cores.iter().zip(views).enumerate())
+                .flat_map(|(h, (core, view))| {
+                    let lines = view.body.iter().enumerate();
+                    lines.filter_map(move |(i, b)| (!hidden(h, i)).then_some((core, b)))
+                })
                 .filter_map(|(core, b)| {
                     let mark = match b.state {
                         LineState::Context
@@ -1129,9 +1308,9 @@ impl File {
                 })
                 .collect();
             marks.sort_unstable();
-            self.marks = Some((structural, modified, marks));
+            self.marks = Some((key, marks));
         }
-        self.marks.as_ref().map_or(&[], |m| &m.2)
+        self.marks.as_ref().map_or(&[], |m| &m.1)
     }
 
     /// Parts, part 0 included.
@@ -1156,9 +1335,24 @@ impl File {
         self.segments.get(part.checked_sub(1)?).copied()
     }
 
-    /// How much of gap `gap` shows.
+    /// How much of gap `gap` shows; nothing, with no rows, when it's in a
+    /// fold.
+    #[inline]
     #[must_use]
     fn shown<'s, A>(&self, shape: &Shape<'s, A>, gap: usize) -> Shown<'s> {
+        if (self.folded(shape)).is_some_and(|folds| folds.hiding_gap(gap).is_some()) {
+            return Shown {
+                top: 0,
+                bottom: 0,
+                len: 0,
+                windows: &[],
+            };
+        }
+        self.revealed(shape, gap)
+    }
+
+    /// How much of gap `gap` is revealed.
+    fn revealed<'s, A>(&self, shape: &Shape<'s, A>, gap: usize) -> Shown<'s> {
         let len = self.gaps.get(gap).map_or(0, |g| g.len);
         let partial = self.is_partial();
         if shape.full && !partial {
@@ -1188,109 +1382,75 @@ impl File {
 
     /// Builds hunk `h`'s rows and block starts in the layout `shape` picks,
     /// unless it has them; a second layout's count toward [`File::bytes`].
+    #[inline]
     fn ensure_rows(&mut self, shape: &Shape<'_, impl Arrange>, h: usize) {
-        let (diff, cores, views) = self.shown_hunks_mut(shape.structural);
+        // Asked for every row drawn or moved over: rows built with no line
+        // chosen or opened are found here, without a call.
+        let (cores, views) = self.shown_hunks(shape.structural);
+        let built = match (shape.partly, views[h].layout) {
+            (None, Some(Layout::Arranged(shown))) => {
+                shown == shape.arrange.arrangement(&hunk_header(&cores[h], b""))
+            }
+            (Some(Partly::Read(side, [])), Some(Layout::Read(shown))) => shown == side,
+            _ => false,
+        };
+        if !built {
+            self.build_rows(shape, h);
+        }
+    }
+
+    #[inline(never)]
+    fn build_rows(&mut self, shape: &Shape<'_, impl Arrange>, h: usize) {
+        // As `shown_hunks` picks them, the folds borrowed beside.
+        let Self {
+            diff,
+            hunks,
+            structural,
+            folds,
+            ..
+        } = self;
+        let (cores, views): (&[Hunk], &mut [HunkView]) = match structural {
+            Some(s) if shape.structural && s.hunks.len() == hunks.len() => (&s.hunks, &mut s.views),
+            _ => (&diff.hunks, hunks),
+        };
         let (core, view) = (&cores[h], &mut views[h]);
-        let layout = match shape.reading {
-            None => {
-                let arrangement = shape.arrange.arrangement(&hunk_header(core, b""));
-                // Asked for every row drawn or moved over: the rows built
-                // while both sides show are found without comparing layouts.
-                if matches!(view.layout, Some(Layout::Arranged(shown)) if shown == arrangement) {
+        let mut folding = None;
+        let layout = match shape.partly {
+            None => Layout::Arranged(shape.arrange.arrangement(&hunk_header(core, b""))),
+            Some(Partly::Read(_, opened)) if opened.binary_search(&h).is_ok() => Layout::Opened,
+            Some(Partly::Read(side, _)) => {
+                if matches!(view.layout, Some(Layout::Read(shown)) if shown == side) {
                     return;
                 }
-                Layout::Arranged(arrangement)
+                Layout::Read(side)
             }
-            Some((_, opened)) if opened.binary_search(&h).is_ok() => Layout::Opened,
-            Some((side, _)) => Layout::Read(side),
+            Some(Partly::Chosen(_)) => {
+                let arrangement = shape.arrange.arrangement(&hunk_header(core, b""));
+                folding = (folds.as_deref()).filter(|folds| !folds.in_hunk(h).is_empty());
+                match folding {
+                    Some(folds) => Layout::Folded(arrangement, folds.id),
+                    None => Layout::Arranged(arrangement),
+                }
+            }
         };
-        let held = |view: &HunkView| {
-            view.rows.capacity() * size_of::<Row>() + view.starts.capacity() * size_of::<usize>()
-        };
-        match (view.layout, &mut view.other) {
-            (Some(shown), _) if shown == layout => return,
-            (Some(shown), Some(other)) if other.0 == layout => {
-                std::mem::swap(&mut view.rows, &mut other.1);
-                std::mem::swap(&mut view.starts, &mut other.2);
-                other.0 = shown;
-                view.layout = Some(layout);
-                return;
-            }
-            // The other slot goes to the layout shown until now, and its
-            // vectors are reused for the new one.
-            (Some(shown), Some(other)) => {
-                std::mem::swap(&mut view.rows, &mut other.1);
-                std::mem::swap(&mut view.starts, &mut other.2);
-                other.0 = shown;
-                view.rows.clear();
-                view.starts.clear();
-            }
-            (Some(shown), other @ None) => {
-                *other = Some(Box::new((
-                    shown,
-                    std::mem::take(&mut view.rows),
-                    std::mem::take(&mut view.starts),
-                )));
-            }
-            (None, _) => {}
+        if view.switch(layout) {
+            return;
         }
-        let reused = held(view);
-        let body = &view.body;
-        let kind = |i: usize| {
-            let BodyLine { line, state } = body[i];
-            let block_start =
-                state != LineState::NoNewline && core.lines[line as usize].block_start;
-            (state.kind(), block_start)
-        };
-        match layout {
-            Layout::Arranged(arrangement) => rows(arrangement, body.len(), kind, &mut view.rows),
-            Layout::Read(side) => {
-                let text = [&diff.old, &diff.new][side.index()];
-                let ends = |i: usize| {
-                    let l = &core.lines[body[i].line as usize];
-                    l.kind == LineKind::Context && !text.line(line_on(l, side)).ends_with(b"\n")
-                };
-                side_rows(side, body.len(), (kind, ends), &mut view.rows);
-            }
-            Layout::Opened => {
-                view.rows.push(Row::Header);
-                rows(Arrangement::Unified, body.len(), kind, &mut view.rows);
-            }
-        }
-        let changed = |row: &Row| match *row {
-            Row::Line(i)
-            | Row::Pair(Some(i), _)
-            | Row::Pair(None, Some(i))
-            | Row::One { line: i, .. } => {
-                matches!(body[i].state.kind(), Kind::Removed | Kind::Added)
-            }
-            Row::Header | Row::Marker | Row::Pair(None, None) | Row::Hidden { .. } => false,
-        };
-        view.starts.clear();
-        let mut before = false;
-        for (r, row) in view.rows.iter().enumerate() {
-            // Every hidden run is a stop for moving by change, even beside
-            // changed lines of the side read.
-            let hidden = matches!(*row, Row::Hidden { .. });
-            let now = hidden || changed(row);
-            if now && (!before || hidden) {
-                view.starts.push(r);
-            }
-            before = now;
-        }
+        let reused = view.held();
+        view.lay_out(diff, core, h, folding);
         // The first layout's rows are in the estimate the file was built
         // with; a second one's are on top of it, and a layout replacing the
         // second adds only what its vectors grew by. The estimate never
         // shrinks: callers count what a call added.
         let second = view.other.is_some();
-        let added = held(view).saturating_sub(reused);
-        view.layout = Some(layout);
+        let added = view.held().saturating_sub(reused);
         if second {
             self.bytes += added;
         }
     }
 
-    /// Rows in part `part`, its blocks' included.
+    /// Rows in part `part`, its blocks' included; none when it's all in a
+    /// fold that starts above it.
     #[inline]
     fn part_rows(&mut self, shape: &Shape<'_, impl Arrange>, part: usize) -> usize {
         if shape.blocks.is_some() {
@@ -1308,7 +1468,10 @@ impl File {
         match self.segment(part) {
             Some(Segment::Hunk(h)) => {
                 self.ensure_rows(shape, h);
-                self.shown_hunks(shape.structural).1[h].rows.len().max(1)
+                match self.shown_hunks(shape.structural).1[h].rows.len() {
+                    0 => usize::from(self.above(shape, part).is_none()),
+                    rows => rows,
+                }
             }
             Some(Segment::Gap(g)) => self.shown(shape, g).rows(),
             Some(Segment::Start) | None => 1,
@@ -1349,9 +1512,9 @@ impl File {
         }
     }
 
-    /// The part showing line `line` of `side` of this file; `None` when no
-    /// part does.
-    fn line_part(&self, structural: bool, side: Side, line: usize) -> Option<usize> {
+    /// The part line `line` of `side` of this file is in, shown or folded;
+    /// `None` when no part is.
+    fn own_part(&self, structural: bool, side: Side, line: usize) -> Option<usize> {
         // Gaps and hunks run down the file in order on both sides.
         let gap = |g: &Gap| match side {
             Side::Old => g.old..g.old + g.len,
@@ -1362,12 +1525,8 @@ impl File {
             return self.gap_part(g);
         }
         let (cores, _) = self.shown_hunks(structural);
-        let hunk = |h: &Hunk| match side {
-            Side::Old => h.old_start..h.old_start + h.old_len,
-            Side::New => h.new_start..h.new_start + h.new_len,
-        };
-        let h = cores.partition_point(|h| hunk(h).end <= line);
-        cores.get(h).filter(|h| hunk(h).contains(&line))?;
+        let h = cores.partition_point(|h| hunk_lines(h, side).end <= line);
+        (cores.get(h)).filter(|h| hunk_lines(h, side).contains(&line))?;
         self.segment_part(Segment::Hunk(h))
     }
 
@@ -1419,9 +1578,8 @@ impl File {
         let Some(index) = self.blocks.as_deref() else {
             return;
         };
-        if (index.parts.get(part))
-            .and_then(|p| p.key.as_ref())
-            .is_some_and(fits)
+        // A gap's rows change without its key when a fold takes it in.
+        if (index.parts.get(part)).is_some_and(|p| p.own == own && p.key.as_ref().is_some_and(fits))
         {
             return;
         }
@@ -1466,8 +1624,10 @@ impl File {
     }
 
     /// The blocks hung in part `part` of `own` rows, for [`Placed::new`]:
-    /// under its first row when it's the file's first part, under the rows
-    /// showing their lines, under its last row when it's the last part.
+    /// above and under its first row when it's the file's first part, under
+    /// the rows
+    /// showing their lines or folding them, under its last row when it's the
+    /// last part with rows.
     fn hanging<A>(
         &self,
         shape: &Shape<'_, A>,
@@ -1476,9 +1636,14 @@ impl File {
         blocks: &Blocks,
         index: &FileBlocks,
     ) -> Vec<(usize, (u8, u32), BlockId)> {
-        let (first, last) = (part == self.first_part(), part + 1 == self.parts());
+        if own == 0 {
+            return Vec::new();
+        }
+        let first = part == self.first_part();
+        let last = part == self.part_shown(shape, self.parts() - 1);
         let mut hanging: Vec<_> = (blocks.list.iter().zip(0u32..))
             .filter_map(|(b, i)| match b.at {
+                Attach::Top if first => Some((0, order(b.at, i), b.id)),
                 Attach::Start if first => Some((own.min(1), order(b.at, i), b.id)),
                 Attach::End if last => Some((own, order(b.at, i), b.id)),
                 _ => None,
@@ -1499,12 +1664,22 @@ impl File {
                 }
             }
             Some(Segment::Hunk(h)) => {
-                let core = &self.shown_hunks(shape.structural).0[h];
+                let (cores, views) = self.shown_hunks(shape.structural);
+                // Only a hunk's last fold goes on below it.
+                let goes_on = (self.folded(shape))
+                    .and_then(|folds| folds.in_hunk(h).last())
+                    .filter(|fold| fold.from.0 == h && !fold.opened);
                 for side in [Side::Old, Side::New] {
-                    let range = match side {
-                        Side::Old => core.old_start..core.old_start + core.old_len,
-                        Side::New => core.new_start..core.new_start + core.new_len,
-                    };
+                    let range = hunk_lines(&cores[h], side);
+                    if let Some(fold) = goes_on {
+                        let below = range.end..fold.lines[side.index()].end;
+                        let row = (views[h].rows.iter()).position(
+                            |r| matches!(r, Row::Fold { from, .. } if *from == fold.from.1),
+                        );
+                        for &(_, i) in lines_in(&index.lines[side.index()], below) {
+                            hang(row.map_or(own, |r| r + 1), i);
+                        }
+                    }
                     let wanted = lines_in(&index.lines[side.index()], range);
                     if wanted.is_empty() {
                         continue;
@@ -1527,7 +1702,8 @@ impl File {
 
     /// Each line of `side` hunk `h` shows, with the row showing it, by line.
     /// While a side is read alone, a hidden line's row is the one of the
-    /// line it pairs with, or else the one standing for it.
+    /// line it pairs with, or else the one standing for it, as a folded
+    /// line's is.
     fn line_rows(&self, structural: bool, h: usize, side: Side) -> Vec<(usize, usize)> {
         let (cores, views) = self.shown_hunks(structural);
         let (core, view) = (&cores[h], &views[h]);
@@ -1548,8 +1724,8 @@ impl File {
                 Row::Line(i) => [Some(i), None],
                 Row::Pair(old, new) => [old, new],
                 Row::One { line, paired } => [Some(line), paired],
-                Row::Hidden { from, n } => {
-                    (from..from + n as usize).for_each(|i| push(i, r));
+                Row::Hidden { from, n: len } | Row::Fold { from, len, .. } => {
+                    (from..from + len as usize).for_each(|i| push(i, r));
                     [None, None]
                 }
                 Row::Header | Row::Marker => [None, None],
@@ -1576,7 +1752,7 @@ impl File {
         };
         self.ensure_rows(shape, h);
         match self.shown_hunks(shape.structural).1[h].layout? {
-            Layout::Arranged(arrangement) => Some(arrangement),
+            Layout::Arranged(arrangement) | Layout::Folded(arrangement, _) => Some(arrangement),
             Layout::Opened => Some(Arrangement::Unified),
             Layout::Read(_) => None,
         }
@@ -1587,8 +1763,8 @@ impl File {
         let mut next = Pos { offset: 0, ..*pos };
         if next.row + 1 < self.part_rows(shape, next.part) {
             next.row += 1;
-        } else if next.part + 1 < self.parts() {
-            next.part += 1;
+        } else if let Some(part) = self.next_part(shape, next.part) {
+            next.part = part;
             next.row = 0;
         } else {
             return false;
@@ -1604,7 +1780,7 @@ impl File {
         if prev.row > 0 {
             prev.row -= 1;
         } else if prev.part > self.first_part() {
-            prev.part -= 1;
+            prev.part = self.part_shown(shape, prev.part - 1);
             prev.row = self.part_rows(shape, prev.part) - 1;
         } else {
             return false;
@@ -1619,6 +1795,9 @@ impl File {
         let Some(Segment::Hunk(h)) = self.segment(part) else {
             return &[];
         };
+        if self.above(shape, part).is_some() {
+            return &[];
+        }
         self.ensure_rows(shape, h);
         self.ensure_blocks(shape, part);
         if let Some(placed) = self.placed(shape, part) {
@@ -1759,12 +1938,8 @@ impl File {
         let (core, view) = (&cores[h], &views[h]);
         let first_body = (from..view.rows.len())
             .find_map(|r| match view.rows[r] {
-                Row::Line(i)
-                | Row::Pair(_, Some(i))
-                | Row::Pair(Some(i), None)
-                | Row::One { line: i, .. }
-                | Row::Hidden { from: i, .. } => Some(i),
-                Row::Header | Row::Marker | Row::Pair(None, None) => None,
+                Row::Pair(_, Some(i)) => Some(i),
+                row => first_line(row),
             })
             .unwrap_or(0);
         view.body
@@ -1781,17 +1956,49 @@ impl File {
             At::Parting { id, after } => Anchor::Block { id, line: 0, after },
             At::Own(own) => match self.segment(pos.part) {
                 Some(Segment::Gap(g)) => Anchor::Line(self.shown(shape, g).line_at(own)),
+                Some(Segment::Hunk(h)) if shape.read().is_none() => {
+                    self.ensure_rows(shape, h);
+                    let view = &self.shown_hunks(shape.structural).1[h];
+                    body_anchor(view, own).unwrap_or(Anchor::Own(own))
+                }
                 _ => Anchor::Own(own),
             },
         }
     }
 
-    /// `pos` moved to the row of its part showing `anchor` now; a gap's
-    /// line found on another row starts at its first screen row.
+    /// `pos` moved to the row showing `anchor` now: of its part, or the row
+    /// of the fold its line is in, which may be in a part above. A line on
+    /// another row of its gap, or hidden on either, starts at its first
+    /// screen row.
     fn unanchor(&mut self, shape: &Shape<'_, impl Arrange>, pos: Pos, anchor: Anchor) -> Pos {
+        if let Some((part, own)) = self.anchor_fold(shape, pos, anchor) {
+            self.ensure_blocks(shape, part);
+            let row = self.row_at(shape, part, own);
+            return Pos {
+                part,
+                row,
+                offset: 0,
+                ..pos
+            };
+        }
         self.ensure_blocks(shape, pos.part);
         let own = match anchor {
             Anchor::Own(own) => own,
+            Anchor::Body { line, down, fold } => {
+                let Some(Segment::Hunk(h)) = self.segment(pos.part) else {
+                    return pos;
+                };
+                self.ensure_rows(shape, h);
+                let view = &self.shown_hunks(shape.structural).1[h];
+                let row = body_row(view, line).unwrap_or(0);
+                let row = row.saturating_add_signed(down);
+                let own = row.min(view.rows.len().saturating_sub(1));
+                return Pos {
+                    row: self.row_at(shape, pos.part, own),
+                    offset: if fold { 0 } else { pos.offset },
+                    ..pos
+                };
+            }
             Anchor::Line(line) => {
                 let Some(Segment::Gap(g)) = self.segment(pos.part) else {
                     return pos;
@@ -1817,6 +2024,23 @@ impl File {
             row: self.row_at(shape, pos.part, own),
             ..pos
         }
+    }
+
+    /// The part and the row among its own of the fold that the line of
+    /// `anchor`, in `pos`'s part, is in.
+    fn anchor_fold(
+        &mut self,
+        shape: &Shape<'_, impl Arrange>,
+        pos: Pos,
+        anchor: Anchor,
+    ) -> Option<(usize, usize)> {
+        let folds = self.folded(shape)?;
+        let from = match (anchor, self.segment(pos.part)?) {
+            (Anchor::Body { line, .. }, Segment::Hunk(h)) => folds.hiding(h, line)?.from,
+            (Anchor::Line(_), Segment::Gap(_)) => self.above(shape, pos.part)?.from,
+            _ => return None,
+        };
+        self.row_of_fold(shape, from)
     }
 
     /// The part showing gap `gap`.
@@ -1910,21 +2134,21 @@ impl File {
         Some(reveal)
     }
 
-    /// The new lines the gaps hide under their separators, in order, for
-    /// [`find`].
+    /// The new lines the gaps hide, under their separators or in a fold, in
+    /// order, for [`find`].
     #[must_use]
     fn hidden_lines<A>(&self, shape: &Shape<'_, A>) -> Vec<Range<usize>> {
         (0..self.gaps.len())
             .flat_map(|g| {
                 let start = self.gaps[g].new;
-                self.shown(shape, g)
+                self.revealed(shape, g)
                     .hidden_lines()
                     .map(move |h| start + h.start..start + h.end)
             })
             .collect()
     }
 
-    /// The row showing match `m`.
+    /// The row showing match `m`, or the row of the fold its line is in.
     fn match_pos(
         &mut self,
         shape: &Shape<'_, impl Arrange>,
@@ -1932,6 +2156,15 @@ impl File {
         m: &Match,
     ) -> Option<Pos> {
         let line = m.line as usize;
+        if let Some((part, own)) = self.fold_row(shape, m.side, line) {
+            self.ensure_blocks(shape, part);
+            return Some(Pos {
+                file,
+                part,
+                row: self.row_at(shape, part, own),
+                offset: 0,
+            });
+        }
         let start = |g: &Gap| match m.side {
             Side::Old => g.old,
             Side::New => g.new,
@@ -2015,7 +2248,7 @@ impl File {
     /// while a side is read alone: that side and the lines, in order. `None`
     /// on any other row.
     fn mark(&mut self, shape: &Shape<'_, impl Arrange>, pos: Pos) -> Option<(Side, Range<usize>)> {
-        let (side, _) = shape.reading?;
+        let side = shape.read()?;
         let Some(Segment::Hunk(h)) = self.segment(pos.part) else {
             return None;
         };
@@ -2079,7 +2312,7 @@ impl File {
             Segment::Start if pos.row > 0 => return None,
             Segment::Start => Content::Start(self.header(&cores[0], self.heading(views, 0))),
             Segment::Hunk(h) => {
-                let side = shape.reading.map_or(Side::New, |(side, _)| side);
+                let side = shape.read().unwrap_or(Side::New);
                 let lines = self.lines_read(shape.structural, h, side);
                 Content::Hunk {
                     header: self.header(lines.core, self.heading(views, h)),
@@ -2106,9 +2339,9 @@ impl File {
                         let (old, new) = (span.old + offset, span.new + offset);
                         // The sides' unchanged lines may differ where
                         // whitespace is ignored.
-                        let (side, line) = match shape.reading {
-                            Some((Side::Old, _)) => (Side::Old, old),
-                            Some((Side::New, _)) | None => (Side::New, new),
+                        let (side, line) = match shape.read() {
+                            Some(Side::Old) => (Side::Old, old),
+                            Some(Side::New) | None => (Side::New, new),
                         };
                         let raw = match side {
                             Side::Old => self.diff.old.line(old),

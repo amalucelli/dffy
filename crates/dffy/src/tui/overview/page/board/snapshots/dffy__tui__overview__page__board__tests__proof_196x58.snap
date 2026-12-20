@@ -6,19 +6,20 @@ expression: "shown(page, size).join(\"\\n\")"
   HOLD    4 decisions before this can go in                                                                                                                      CI ✓ passed · claude read all of it
 ▀▀▀▀▀▀▀▀
 
+  WHAT'S THIS
   Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
   parcel is near.
 
-▸ Customer data   Cancelling one order deletes all of that           │   Customer data: Cancelling one order deletes all of that customer's parcels
-                  customer's parcels                                 │
-                                                                     │   It deletes by customer, and only the order that's cancelled should lose its parcel.
-  Existing users  Everyone with a saved address has to enter it      │
-                  again                                              │   If it goes in as is: customers lose the tracking of orders they didn't cancel.
+▸ ! Customer data   Cancelling one order deletes all of that         │   Customer data: Cancelling one order deletes all of that customer's parcels
+                    customer's parcels                               │
+                                                                     │   If it goes in as is: customers lose the tracking of orders they didn't cancel.
+    Existing users  Everyone with a saved address has to enter it    │
+                    again                                            │    a  accept   f  fix it   c  ask the author   esc  map
                                                                      │
-  Database        Nobody can order while the migration runs          │    a  accept   f  fix it   c  ask the author   esc  map
-                                                                     │
-  Cost            Every look at the basket asks the parcel company   │   orders/cancel.go:14  func (s *Store) Cancel(ctx context.Context, id string) error {
-                  for a price, which costs a cent each time          │    9  9  │         return err
+    Database        Nobody can order while the migration runs        │   WHERE IT SHOWS
+                                                                     │   orders/cancel.go:14  func (s *Store) Cancel
+    Cost            Every look at the basket asks the parcel company │   Every parcel of the customer is deleted, not only this order's.
+                    for a price, which costs a cent each time        │    9  9  │         return err
                                                                      │   10 10  │     }
   SURE                                                               │   11 11  │     if order.Shipped {
   1 table changed                                                    │   12 12  │         return ErrShipped
@@ -28,7 +29,6 @@ expression: "shown(page, size).join(\"\\n\")"
   NOT KNOWN                                                          │ ▌    16 +│     }
   whether it works, or is what you asked for                         │   14 17  │     return s.db.Update(ctx, order.ID, Cancelled)
                                                                      │   15 18  │ }
-                                                                     │
                                                                      │
                                                                      │
                                                                      │

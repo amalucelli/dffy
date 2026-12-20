@@ -6,7 +6,7 @@ export const groups: { title: string; glyph: string; docs: string[] }[] = [
   { title: 'Start here', glyph: '$_', docs: ['install', 'usage', 'troubleshooting'] },
   { title: 'The viewer', glyph: '▌▐', docs: ['viewer', 'keys', 'config', 'themes'] },
   { title: 'Git', glyph: '±', docs: ['git', 'watch'] },
-  { title: 'Reviewing', glyph: '¶', docs: ['comments', 'review-github', 'asked', 'plugins', 'plugin-protocols'] },
+  { title: 'Reviewing', glyph: '¶', docs: ['walkthrough', 'comments','review-github', 'asked', 'plugins', 'plugin-protocols'] },
   { title: 'Agents and scripts', glyph: '{}', docs: ['agents', 'mcp', 'json', 'control', 'navigate'] },
   { title: 'Project', glyph: 'ms', docs: ['benchmarks'] },
   { title: 'Contributing', glyph: '◇→', docs: ['architecture', 'design'] },
@@ -18,12 +18,13 @@ export const blurbs: Record<string, string> = {
   install: 'Homebrew, the install script or mise, and building from source.',
   usage: 'What to compare, every flag and subcommand, and exit codes.',
   troubleshooting: 'dffy doctor, colors, the mouse, copying and watch mode.',
-  viewer: 'Panels, search, selection, the overview and comments.',
+  viewer: 'The overview, panels, search, selection and comments.',
   keys: 'Every action with its default keys, and how to rebind them.',
   config: 'Every setting with its default, and the ones the viewer remembers.',
   themes: 'The built-in themes, and writing your own.',
   git: "git's pager, add -p and difftool, staging, checkpoints and conflicts.",
   watch: 'Repaint as you edit, and the dffyd broker behind it.',
+  walkthrough: 'A change in plain words, in parts to read in order.',
   comments: 'The comments file, its threads, and writing to it from scripts.',
   'review-github': 'Open GitHub pull requests, review them and post.',
   asked: 'The prompts dffy keeps to show beside a change.',
@@ -39,8 +40,8 @@ export const blurbs: Record<string, string> = {
   design: 'The rules a change follows, and step-by-step guides to extending dffy.',
 };
 
-// Docs whose page says the feature is experimental.
-export const experimental = new Set(['comments', 'review-github', 'plugins', 'plugin-protocols']);
+// Docs of features that their page or the changelog calls experimental.
+export const experimental = new Set(['walkthrough', 'comments', 'review-github', 'plugins', 'plugin-protocols']);
 
 // What each doc covers, from docs/README.md's list, for the docs index and
 // the pages' descriptions.

@@ -22,7 +22,8 @@ dffy config [--default]
 dffy comments [--json | --markdown] [--session] [--open | --resolved] [--path <path>] [--branch <name> | --all-branches]
 dffy comments apply [--as <name>] | comments import <file> | comments rm --resolved [--branch <name> | --all-branches]
 dffy comments prompt [<id> | --open [--json]]
-dffy comments listen --as <name> [--key <key>] | comments listening --key <key> [--edited]
+dffy comments listen --as <name> [--key <key>] [--takes walkthrough] | comments listening --key <key> [--edited]
+dffy walkthrough [show] [--json | --changes] [<rev>...] | walkthrough apply --as <name> [<rev>...] | walkthrough rm [<rev>...]
 dffy asked | asked rm <id>... | asked rm --all | asked add --as <name>
 dffy <review-command> [<number>]    # e.g. dffy pr, with a review plugin set
 dffy mcp

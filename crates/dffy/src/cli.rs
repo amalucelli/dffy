@@ -242,6 +242,29 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: Option<AskedAction>,
     },
+    /// Print the walkthrough of a change, or write it with apply: what it is, and the parts to read it by
+    #[command(
+        long_about = "Print the walkthrough of a change: what it is in plain words, and the \
+        parts to read it by, in order, as a coding agent wrote them. The viewer's overview \
+        opens on it.\n\n\
+        Without revisions it's of the uncommitted changes. A branch has one, so it's still \
+        there after a commit, as in `dffy walkthrough main..`.\n\n\
+        `dffy walkthrough apply --as <name>` reads one as JSON on stdin, in place of the one \
+        there was, and says what of the change no part is about. With anything wrong in it, \
+        nothing is written. `dffy walkthrough rm` deletes it. See docs/walkthrough.md."
+    )]
+    Walkthrough(WalkthroughArgs),
+    /// List the problems a reviewer found in a change, or add some with apply
+    #[command(
+        long_about = "List the problems that reviewers found in a change. The viewer's overview \
+        has them beside what there's to decide.\n\n\
+        Without revisions they're those in the uncommitted changes.\n\n\
+        `dffy findings apply --as <name>` reads more as JSON on stdin: a list, or one a line. \
+        Each is on lines of the change and starts a comment thread there. One that's there \
+        already isn't added again. With anything wrong in any, nothing is written. See \
+        docs/findings.md."
+    )]
+    Findings(FindingsArgs),
     /// The review plugin's command, which [`command`] adds and [`parse`]
     /// reads.
     #[command(skip)]
@@ -461,6 +484,9 @@ pub(crate) enum CommentsAction {
         /// The session's own name, for `dffy comments listening` to name it by
         #[arg(long, value_name = "key")]
         key: Option<String>,
+        /// What it takes besides threads: walkthrough, a line that asks it to explain its change
+        #[arg(long, value_enum, value_name = "what")]
+        takes: Vec<Takes>,
     },
     /// Say that a listening session was just prompted or, with --edited, edited a file; never fails
     Listening {
@@ -471,6 +497,12 @@ pub(crate) enum CommentsAction {
         #[arg(long)]
         edited: bool,
     },
+}
+
+/// What a listening session takes besides threads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Takes {
+    Walkthrough,
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -492,6 +524,122 @@ pub(crate) enum AskedAction {
         /// Delete all that's kept in this working tree
         #[arg(long)]
         all: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct FindingsArgs {
+    /// Print them as the JSON that apply reads
+    #[arg(long)]
+    pub json: bool,
+    /// The change they're in, as dffy takes it: `main..`, `<commit>^!`; the uncommitted changes without any
+    #[arg(value_name = "rev")]
+    pub revs: Vec<String>,
+    #[command(subcommand)]
+    pub action: Option<FindingsAction>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub(crate) enum FindingsAction {
+    /// Add those in the JSON on stdin, all or none, each a thread on its lines, but for those that are there already
+    Apply {
+        /// Who found them: an agent gives its own name
+        #[arg(long = "as", value_name = "name", value_parser = author_name)]
+        author: String,
+        /// What was checked: everything, wrong, unsafe, or a name of your own. The overview says so then, with nothing found too
+        #[arg(long, value_name = "what")]
+        checked: Option<String>,
+        /// The part of the walkthrough that was checked, its files after --
+        #[arg(long, value_name = "title", requires = "paths", hide = true)]
+        part: Option<String>,
+        /// What the viewer that asked calls the change
+        #[arg(long, value_name = "name", hide = true)]
+        change: Option<String>,
+        #[command(flatten)]
+        sides: Sides,
+        /// The change they're in; the uncommitted changes without any
+        #[arg(value_name = "rev")]
+        revs: Vec<String>,
+        /// The files and folders that --checked is of, by their paths from the repository's root, when it wasn't all of the change
+        #[arg(last = true, value_name = "path", requires = "checked")]
+        paths: Vec<String>,
+    },
+}
+
+/// How the viewer that hands a check over was told to compare, as `dffy` takes
+/// it.
+#[derive(Debug, Clone, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each git flag is its own switch"
+)]
+pub(crate) struct Sides {
+    #[arg(long, hide = true)]
+    pub staged: bool,
+    #[arg(long, hide = true, conflicts_with_all = ["staged", "merge_base", "revs"])]
+    pub unstaged: bool,
+    #[arg(long, hide = true)]
+    pub merge_base: bool,
+    #[arg(
+        long,
+        value_name = "N",
+        hide = true,
+        conflicts_with_all = ["staged", "unstaged", "merge_base", "revs"]
+    )]
+    pub since_checkpoint: Option<u64>,
+    #[arg(short = 'R', long, hide = true)]
+    pub reverse: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct WalkthroughArgs {
+    #[command(flatten)]
+    pub show: WalkthroughShow,
+    /// The change it's of, as dffy takes it: `main..`, `<commit>^!`; the uncommitted changes without any
+    #[arg(value_name = "rev")]
+    pub revs: Vec<String>,
+    #[command(subcommand)]
+    pub action: Option<WalkthroughAction>,
+}
+
+/// How a walkthrough is printed.
+#[derive(Debug, Clone, Args)]
+pub(crate) struct WalkthroughShow {
+    /// Print it as the JSON that apply reads
+    #[arg(long, conflicts_with = "changes")]
+    pub json: bool,
+    /// List the changes each page names, instead of how many
+    #[arg(long)]
+    pub changes: bool,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub(crate) enum WalkthroughAction {
+    /// Print it, as dffy walkthrough does
+    Show {
+        #[command(flatten)]
+        show: WalkthroughShow,
+        /// The change it's of; the uncommitted changes without any
+        #[arg(value_name = "rev")]
+        revs: Vec<String>,
+    },
+    /// Write the one given as JSON on stdin in place of the one there was, and say what no part covers
+    Apply {
+        /// Whose words they are, as an agent gives its own name
+        #[arg(long = "as", value_name = "name", value_parser = author_name)]
+        author: String,
+        /// The key of a viewer's question for one, as the line that asked has it
+        #[arg(long, value_name = "key")]
+        asked: Option<String>,
+        /// The change it's of; the uncommitted changes without any
+        #[arg(value_name = "rev")]
+        revs: Vec<String>,
+    },
+    /// Delete it
+    Rm {
+        /// The change it's of; the uncommitted changes without any
+        #[arg(value_name = "rev")]
+        revs: Vec<String>,
     },
 }
 

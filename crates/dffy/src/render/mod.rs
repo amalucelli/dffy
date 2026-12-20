@@ -432,6 +432,9 @@ pub(crate) struct Layout {
     /// in the gutter whatever the indicators, and the other side's hidden
     /// runs show as rules across the pane.
     pub read_alone: bool,
+    /// Those bars and rules are dim, and the numbers: the changes are others
+    /// than what's read of the file.
+    pub others: bool,
 }
 
 /// The narrowest text column split view accepts before falling back to
@@ -694,7 +697,9 @@ impl Layout {
                 split::row(self, w, [old.as_ref(), new.as_ref()], c);
             }
             view::Row::Marker => split::marker(self, c, w),
-            view::Row::Hidden { n, .. } => self.hidden_run(n as usize, false, None, c),
+            view::Row::Hidden { n, .. } | view::Row::Fold { n, .. } => {
+                self.hidden_run(n as usize, false, None, c);
+            }
         }
     }
 
@@ -707,7 +712,7 @@ impl Layout {
             Some(Side::Old) => ("added", Role::Added),
             _ => ("removed", Role::Removed),
         };
-        let role = if self.indicators == Indicators::None {
+        let role = if self.indicators == Indicators::None || self.others {
             Role::Dim
         } else {
             role
@@ -728,6 +733,47 @@ impl Layout {
             width.saturating_sub(2),
         );
         c.push(role, &"─".repeat(width.saturating_sub(used)));
+        c.end_line();
+    }
+
+    /// The row of a fold of so many lines, each called `line`, or with
+    /// `opened` the one above them once it's opened in place, beside the code
+    /// where a rule goes across the pane for lines of another side: `── 6
+    /// other changed lines · x shows them ──`, with `key` the key that opens
+    /// or folds it when it's the one that key acts on.
+    pub(crate) fn fold_row(
+        &self,
+        header: &HunkHeader,
+        (lines, line): (usize, &str),
+        opened: bool,
+        key: Option<&str>,
+        c: &mut Canvas,
+    ) {
+        let numbers = self.number_width(header);
+        let split = self.arrangement(header) == Arrangement::Split;
+        let numbers = match (numbers, split || self.one_sided.is_some()) {
+            (0, _) | (_, true) => numbers,
+            (_, false) => 2 * numbers + 1,
+        };
+        let gutter = self.lead_width() + numbers + self.mark_width();
+        c.spaces(Role::Plain, gutter);
+        let (s, them) = if lines == 1 {
+            ("", "it")
+        } else {
+            ("s", "them")
+        };
+        let below = if opened { " below" } else { "" };
+        let hint = key.map_or_else(String::new, |key| {
+            let does = if opened { "folds" } else { "shows" };
+            format!(" · {key} {does} {them}")
+        });
+        let rule = if key.is_some() { Role::Hint } else { Role::Dim };
+        c.push(rule, "──");
+        let text = format!(" {lines} {line}{s}{below}{hint} ");
+        // As much of the rule after as there's room for.
+        let room = (self.width).map_or(usize::MAX, |width| width.saturating_sub(gutter + 2));
+        let used = self.put_fitted(c, text.as_bytes(), NO_MARKS, (Role::Dim, Role::Dim), room);
+        c.push(rule, &"─".repeat(2.min(room - used)));
         c.end_line();
     }
 

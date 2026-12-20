@@ -6,23 +6,26 @@ expression: "rows.join(\"\\n\")"
   HOLD    3 decisions before this can go in                                      CI ✓ passed · claude read all of it
 ▀▀▀▀▀▀▀▀
 
+  WHAT'S THIS
   Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
   parcel is near.
 
-  Customer data: Cancelling one order deletes │   Security: A file with a password written in its code is left out
-  all of that customer's parcels              │   of the message, then the agent is told to open it
+  ! Customer data: Cancelling one order       │   Security: A file with a password written in its code is left out
+    deletes all of that customer's parcels    │   of the message, then the agent is told to open it
                                               │
-  Existing users: Everyone with a saved       │   Key file listed to open; only the prompt is checked
-  address has to enter it again               │
-                                              │   It no longer applies: its code changed since it was raised.
-  Database: Nobody can order while the        │
-  migration runs                              │   ▸ checkout/address.ts:21
-                                              │   ▸ checkout/address.ts:61
+    Existing users: Everyone with a saved     │   It no longer applies: its code changed since it was raised.
+    address has to enter it again             │
+                                              │   ▸ checkout/address.ts:21  The key file is among those to open.
+    Database: Nobody can order while the      │   ▸ checkout/address.ts:61  The key file is among those to open.
+    migration runs                            │
+                                              │
   ▾ 2 no longer apply: their code changed     │
-▸ Security: A file with a password written in │
-  its code is left out of the message, then … │
-  Cost: Every look at the basket asks the     │
-  parcel company for a price, which costs a … │
+▸   Security: A file with a password written  │
+    in its code is left out of the message,   │
+    then the agent is told to open it         │
+    Cost: Every look at the basket asks the   │
+    parcel company for a price, which costs a │
+    cent each time                            │
                                               │
   SURE                                        │
   1 table changed                             │
@@ -31,9 +34,6 @@ expression: "rows.join(\"\\n\")"
                                               │
   NOT KNOWN                                   │
   whether it works, or is what you asked for  │
-                                              │
-                                              │
-                                              │
                                               │
                                               │
                                               │

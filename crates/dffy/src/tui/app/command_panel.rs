@@ -5,8 +5,9 @@ use dffy_core::diff::Whitespace;
 use dffy_core::document::Side;
 
 use super::{Action, App, Pane, Watch};
-use crate::config::{self, View};
+use crate::config::{self, Shows, View};
 use crate::keys::{Action as Act, Tab, Table};
+use crate::review::groups::read::State;
 use crate::term::Input;
 use crate::tui::commands::{self, Commands, Outcome, Place};
 use crate::tui::menu::Offer;
@@ -95,6 +96,8 @@ impl App {
             Outcome::Stay => None,
             Outcome::Close => {
                 self.commands = None;
+                // What a key didn't do in it.
+                self.message = None;
                 None
             }
             Outcome::Unknown => {
@@ -144,7 +147,7 @@ impl App {
     /// How many values a multi-value setting goes through.
     fn cycle_len(action: Act) -> usize {
         match action {
-            Act::CycleLayout | Act::CycleOverview => 3,
+            Act::CycleLayout | Act::CycleOverview | Act::CycleShows => 3,
             Act::CycleIndicators => 4,
             Act::CycleModifiedLines | Act::ToggleStatusBar => 2,
             _ => 1,
@@ -216,7 +219,7 @@ impl App {
                     Act::ToggleTree
                         | Act::ToggleAllFiles
                         | Act::CycleOverview
-                        | Act::SortOutline
+                        | Act::ExplainChange
                         | Act::CommentedFiles
                         | Act::SinceLastReview
                         | Act::SinceCheckpoint
@@ -226,7 +229,8 @@ impl App {
     }
 
     /// The key that does `action` outside the panel, in `table`: a
-    /// thread's or a conflict's, else the diff's or the tree's.
+    /// thread's or a conflict's, else the diff's or the tree's, or the
+    /// overview's while that shows.
     fn direct_key(&self, action: Act, table: Table) -> Option<String> {
         match table {
             Table::Thread => self.thread_key_name(action),
@@ -235,7 +239,12 @@ impl App {
             }
             _ => self
                 .key_name(action)
-                .or_else(|| (self.keys.chords(true, action).next()).map(crate::keys::Chord::name)),
+                .or_else(|| (self.keys.chords(true, action).next()).map(crate::keys::Chord::name))
+                .or_else(|| {
+                    let own = self.keys.overview_chords(action).next();
+                    own.filter(|_| self.overview_shown())
+                        .map(crate::keys::Chord::name)
+                }),
         }
     }
 
@@ -279,21 +288,53 @@ impl App {
         if diff && !conflict.is_empty() {
             return ("In this conflict".to_owned(), conflict);
         }
+        let part = self.part_offers();
         let review = self.review_offers();
         if !review.is_empty() {
             let title = format!("On this {}", self.reviewing.noun(false));
-            return (title, review.into_iter().chain(send).collect());
+            let offers = part.into_iter().chain(review).chain(send);
+            return (title, offers.collect());
         }
         // The agent loop first: your open threads to hand over, then once
         // there's a checkpoint, its toggle and the next checkpoint.
         let checkpoints = self.checkpoint.is_some().then_some(CHECKPOINTS);
-        let offers = (std::iter::once(Act::SendOpenThreads))
+        let reads = (!diff && self.can_read()).then_some(Act::ReadChange);
+        let title = if part.is_empty() {
+            "Here"
+        } else {
+            "In this part"
+        };
+        let offers = (reads.into_iter())
+            .chain([Act::SendOpenThreads])
             .chain(checkpoints.into_iter().flatten())
             .chain(ANYWHERE)
             .filter(|&a| self.applies(a))
-            .map(|a| Offer::new(&self.hand_over_title(a), a, Table::Main))
-            .collect();
-        ("Here".to_owned(), offers)
+            .map(|a| Offer::new(&self.hand_over_title(a), a, Table::Main));
+        (title.to_owned(), part.into_iter().chain(offers).collect())
+    }
+
+    /// With a part of a walkthrough open, what reads on in it, and what `v`
+    /// does where the keys are: marks the panel's row, or selects lines.
+    fn part_offers(&self) -> Vec<Offer> {
+        if self.lens.is_none() || self.overview_shown() {
+            return Vec::new();
+        }
+        let second = if self.pane == Pane::Diff {
+            Some(("Select lines", Act::Select))
+        } else {
+            let marked = self.tree.marks_here().and_then(Result::ok);
+            marked.map(|marked| {
+                let mark = if marked.state == State::Read {
+                    "Take the mark back"
+                } else {
+                    "Mark read"
+                };
+                (mark, Act::MarkViewed)
+            })
+        };
+        (std::iter::once(("Read on", Act::NextChange)).chain(second))
+            .map(|(label, action)| Offer::new(label, action, Table::Main))
+            .collect()
     }
 
     /// Every value multi-value setting `action` can step to, as
@@ -322,6 +363,7 @@ impl App {
             Act::CycleOverview => ["files", "overview", "outline"].map(str::to_owned).to_vec(),
             Act::CycleIndicators => every(&self.indicators),
             Act::CycleModifiedLines => every(&self.modified_lines),
+            Act::CycleShows => every(&self.skims.level),
             Act::ToggleStatusBar => every(&self.status_bar),
             Act::CycleTheme => (crate::theme::builtin_names().map(str::to_owned))
                 .chain(self.themes.iter().map(|(name, _)| name.clone()))
@@ -357,6 +399,7 @@ impl App {
             ),
             Act::CycleIndicators => value(config::choice_name(&self.indicators)),
             Act::CycleModifiedLines => value(config::choice_name(&self.modified_lines)),
+            Act::CycleShows => value(config::choice_name(&self.skims.level)),
             Act::CycleTheme => value(self.theme_name.clone()),
             Act::ToggleStatusBar => value(config::choice_name(&self.status_bar)),
             Act::ToggleWrap => toggle(self.wrap),
@@ -381,11 +424,17 @@ impl App {
                 }
                 .to_owned(),
             ),
-            Act::SortOutline if self.overview_shown() => {
-                (None, Act::ReadChange.title().to_owned(), None)
-            }
             // A toggle once there's something to go back and forth to.
-            Act::SortOutline if self.grouping.groups().is_some() => toggle(self.tree.grouped()),
+            Act::ExplainChange
+                if !self.overview_shown() && self.grouping.walkthrough().is_some() =>
+            {
+                let shows = if self.tree.paged() { "on" } else { "off" };
+                (
+                    None,
+                    "Walkthrough in the outline".to_owned(),
+                    Some(shows.to_owned()),
+                )
+            }
             Act::CommentedFiles => toggle(self.tree.commented()),
             Act::SinceLastReview => toggle(self.reviewing.since_review()),
             Act::SinceCheckpoint => toggle(self.since_checkpoint.is_some()),
@@ -436,6 +485,12 @@ impl App {
                 let (_, label, value) = self.panel_state(action);
                 format!("{}: {}", label.to_lowercase(), value.unwrap_or_default())
             }
+            Act::CycleShows => match self.skims.level {
+                Shows::Everything => "showing everything",
+                Shows::NoTests => "tests are folded",
+                Shows::Declarations => "tests and the bodies of new functions are folded",
+            }
+            .to_owned(),
             Act::ToggleWrap => format!("{label} {}", on(self.wrap)),
             Act::ToggleSyntax => format!("{label} {}", on(self.doc.document.structural)),
             Act::ToggleHighlight => format!("{label} {}", on(self.highlight)),

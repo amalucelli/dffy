@@ -27,6 +27,7 @@ Read [docs/design.md](docs/design.md) before changing behavior. It has the rules
 
 ## Rules
 
+- `task ci:quick` and `task ci:complete` post to GitHub: leave them to the user. `task ci` doesn't.
 - Failing test first when behavior changes.
 - Stub programs in tests are files under `tests/fixtures/stubs/`, never shell inline in a test.
 - Docs state the current contract. History and measurements go in commits and pull requests.

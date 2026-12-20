@@ -355,6 +355,8 @@ A change that could affect speed or memory is gated against a build of another c
 | Command | Runs |
 |---|---|
 | `task ci` | `fmt:check`, `lint`, `test`, `docs:check`, `doc`, `deny`, `machete`, `typos`, in order |
+| `task ci:quick` | `fmt:check`, `lint`, `typos`, `deny`, `machete`, and marks the pushed commit on GitHub with `gh signoff` as they pass |
+| `task ci:complete` | `ci:quick`, then the tests, the docs and the website, marked the same way. The speed gate is apart |
 | `task test` | Every test with cargo-nextest, then doctests |
 | `task test:kernel` | The kernel tests, in release mode |
 | `task bench:compare` | dffy against other diff tools |

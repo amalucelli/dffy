@@ -81,7 +81,7 @@ tasks:
       - cargo bench --workspace
 
   bench:compare:
-    desc: Time dffy, built from the checkout, against other diff tools on the kernel range, for the tables in docs/benchmarks.md; results in target/perf/runs
+    desc: "Time dffy, built from the checkout, against other diff tools on the kernel range, for the tables in docs/benchmarks.md; other tools' rows measured before are reused, task bench:compare -- --fresh measures them again"
     requires:
       vars: [DFFY_BENCH_REPO]
     env:
@@ -89,13 +89,13 @@ tasks:
       DFFY: '{{.DFFY | default "target/release/dffy"}}'
     cmds:
       - cargo build --release -p dffy
-      - cargo xtask compare
+      - cargo xtask compare {{.CLI_ARGS}}
 
   # The perf tasks measure the checkout against a build of a revision
   # (default HEAD~1) and only print and save results in target/perf/runs.
   # Arguments after `--` go to `cargo xtask perf`.
   perf:
-    desc: "Timing, instructions and allocations of the checkout against a revision, every group unless --only narrows it, e.g. task perf -- --rev main --only frame,print"
+    desc: "Timing, instructions and allocations of the checkout against a revision, of the groups the change can affect unless --only names them, e.g. task perf -- --rev main --only frame,print"
     requires:
       vars: [DFFY_BENCH_REPO]
     env:
@@ -104,7 +104,7 @@ tasks:
       - cargo xtask perf {{.CLI_ARGS}}
 
   perf:quick:
-    desc: "Instruction and allocation counts of the checkout against a revision, every group; Linux only. e.g. task perf:quick -- --rev main"
+    desc: "Instruction and allocation counts of the checkout against a revision, of the groups the change can affect; Linux only. e.g. task perf:quick -- --rev main"
     requires:
       vars: [DFFY_BENCH_REPO]
     env:
@@ -243,3 +243,50 @@ tasks:
       - task: deny
       - task: machete
       - task: typos
+
+  # These two mark the pushed commit on GitHub as each check passes. `gh
+  # signoff` refuses a commit that isn't pushed or a tree with changes, and the
+  # checks go on without it.
+  ci:quick:
+    desc: Checks that need no tests run, each signed off on GitHub
+    cmds:
+      - task: fmt:check
+      - task: ci:signoff
+        vars: { CONTEXT: format }
+      - task: lint
+      - task: typos
+      - task: ci:signoff
+        vars: { CONTEXT: lint }
+      - task: deny
+      - task: machete
+      - task: ci:signoff
+        vars: { CONTEXT: security }
+
+  ci:complete:
+    desc: Everything but the speed gate, each signed off on GitHub; with the kernel tests where DFFY_BENCH_REPO is set
+    cmds:
+      - task: ci:quick
+      - task: test
+      - cmd: |
+          if [ -n "${DFFY_BENCH_REPO:-}" ]; then
+            task test:kernel
+          else
+            echo "DFFY_BENCH_REPO isn't set: the kernel tests didn't run"
+          fi
+      - task: ci:signoff
+        vars: { CONTEXT: tests }
+      # After test, which builds the binary it runs.
+      - task: docs:check
+      - task: doc
+      - task: www:lint
+      - task: www:budget
+      - task: ci:signoff
+        vars: { CONTEXT: docs }
+
+  ci:signoff:
+    internal: true
+    requires:
+      vars: [CONTEXT]
+    ignore_error: true
+    cmds:
+      - gh signoff {{.CONTEXT}}

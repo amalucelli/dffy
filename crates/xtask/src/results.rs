@@ -348,15 +348,18 @@ pub(crate) fn machine() -> (String, usize, String) {
 }
 
 /// `v` in `unit`: four significant digits in the largest unit under the
-/// value for times and bytes, a count as is, an instruction count in
-/// scientific notation.
+/// value for times and bytes, a count to one decimal, none when whole, an
+/// instruction count in scientific notation.
 pub(crate) fn show(v: f64, unit: &str) -> String {
     let scales: &[(f64, &str)] = match unit {
         "ns" => &[(1e9, "s"), (1e6, "ms"), (1e3, "µs"), (1.0, "ns")],
         "B" => &[(1e9, "GB"), (1e6, "MB"), (1e3, "KB"), (1.0, "B")],
         "instructions" => return format!("{v:.3e}"),
         "ms" | "s" | "KB" => return format!("{v:.1}{unit}"),
-        _ => return format!("{v}"),
+        _ => {
+            let shown = format!("{v:.1}");
+            return shown.strip_suffix(".0").unwrap_or(&shown).to_owned();
+        }
     };
     if v.abs() < 1e-9 {
         return "0".to_owned();
@@ -1323,6 +1326,15 @@ mod tests {
 | frame/tree_frame alloc count | 469 | 470 | +0.2% | FAIL |
 "
         );
+    }
+
+    /// A count's median of rounds, or a difference of two, has one decimal
+    /// at most, and none when it's whole.
+    #[test]
+    fn a_count_shows_at_most_one_decimal() {
+        assert_eq!(show(115.3 - 97.34, "count"), "18");
+        assert_eq!(show(153.4 - 133.0, "count"), "20.4");
+        assert_eq!(show(13279.0, "count"), "13279");
     }
 
     #[test]

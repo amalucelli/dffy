@@ -21,9 +21,7 @@ use dffy_core::outline::{Group as Kind, Outline, Place};
 pub(in crate::tui) use self::placing::Placing;
 use self::placing::Says;
 use super::outline::{Held, Shown};
-use super::{
-    Item, Look, Tree, Under, cut_right, draw_shown, drop_later, fit_left, letter, scrolled,
-};
+use super::{Item, Look, Tree, Under, cut_right, draw_shown, fit_left, letter, scrolled};
 use crate::columns::Columns as _;
 use crate::render::escape;
 use crate::review::groups::read::{Cover, ReadMarks, State, What as ToMark};
@@ -1165,7 +1163,8 @@ impl Tree {
         let others = std::mem::take(&mut pages.others);
         let whole = all_read && listed && pages.asked == Some(given);
         let placed = Placed::new(id, (on, whole), now);
-        drop_later((pages.placed.replace(placed), job));
+        self.replaced
+            .push(Box::new((pages.placed.replace(placed), job)));
         pages.weigh(&self.read);
         self.list_pages(anchor);
         let Some(pages) = self.shown_pages_mut() else {

@@ -585,6 +585,8 @@ pub(super) struct Tree {
     pub lens_files: Option<usize>,
     /// What's read of the change.
     read: Arc<ReadMarks>,
+    /// What was replaced since the last frame, to free after it.
+    replaced: Vec<Box<dyn Send>>,
 }
 
 /// The files a tree is limited to.
@@ -694,6 +696,7 @@ impl Default for Tree {
             all: None,
             lens_files: None,
             read: Arc::default(),
+            replaced: Vec::new(),
         }
     }
 }
@@ -2657,6 +2660,18 @@ pub(super) fn frame(
 pub(super) fn drop_later(gone: impl Send + 'static) {
     let free = std::thread::Builder::new().name("dffy-free".into());
     drop(free.spawn(move || drop(gone)));
+}
+
+impl Tree {
+    /// Frees what was replaced since the last frame, as [`drop_later`] does.
+    /// Call it once the frame is made: freeing while it's made slows the
+    /// frame's own allocations, which glibc's allocator then spends merging
+    /// what the other thread freed.
+    pub(super) fn free_replaced(&mut self) {
+        if !self.replaced.is_empty() {
+            drop_later(std::mem::take(&mut self.replaced));
+        }
+    }
 }
 
 /// `text` within `max` columns, cut on the right.

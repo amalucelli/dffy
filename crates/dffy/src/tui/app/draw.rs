@@ -191,6 +191,7 @@ impl App {
     )]
     pub(crate) fn draw(&mut self) -> Option<&[u8]> {
         if !self.dirty {
+            self.tree.free_replaced();
             return None;
         }
         self.dirty = false;
@@ -399,9 +400,11 @@ impl App {
         // never costs more than the plain diff; a mostly blank tree would
         // gain on larger scrolls too, which counting the cells that differ
         // would catch.
-        Some(self.screen.flush(scrolled.filter(|(rows, by)| {
+        let frame = self.screen.flush(scrolled.filter(|(rows, by)| {
             3 * (width - x) * (rows.len() - by.unsigned_abs()) > 4 * x * rows.len()
-        })))
+        }));
+        self.tree.free_replaced();
+        Some(frame)
     }
 }
 

@@ -886,7 +886,7 @@ impl Uses {
     /// moved doesn't, unless it's removed and still used.
     ///
     /// Of a file the diff adds, what it gives other files shows: what they
-    /// use, and what its language exports ([`Uses::exports`]). The rest is
+    /// use, and what its language exports (`Uses::exports`). The rest is
     /// what only it uses.
     #[must_use]
     pub fn shown_first(&self, path: &BStr, outline: &Outline) -> Vec<bool> {

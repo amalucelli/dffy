@@ -483,7 +483,7 @@ pub enum Unlisted {
 pub struct Outline {
     /// What the file is for: [`Group::of`] its path, but code that a test
     /// framework marks tests on either side of is [`Group::Tests`]
-    /// ([`highlight::tested`]).
+    /// (`highlight::tested`).
     pub group: Group,
     /// Each with its members right after it, and otherwise in the file's
     /// order, a removed one where it was.

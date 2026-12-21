@@ -3366,7 +3366,7 @@ impl<P> Document<P> {
         file.map(BlockStep::File)
     }
 
-    /// The overview's marks of `file` (see [`File::marks`]); none while it
+    /// The overview's marks of `file` (see `File::marks`); none while it
     /// has no diff.
     pub fn marks(&mut self, file: usize, modified: bool) -> &[(usize, Mark)] {
         let look = self.look();

@@ -2,7 +2,7 @@
 
 Plugins and features marked experimental can still change between releases.
 
-## Unreleased
+## 0.9.0 (2026-12-21)
 
 After upgrading, run `claude plugin update dffy@dffy` and `dffy agents setup`, then start new agent sessions.
 

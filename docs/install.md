@@ -20,6 +20,21 @@ curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | D
 
 The Linux binaries link glibc, so the script stops on musl systems such as Alpine. Build from source there.
 
+## Debian, Ubuntu and Fedora
+
+Each release has `.deb` and `.rpm` packages for x86_64 (`amd64`) and aarch64 (`arm64`):
+
+```sh
+# Debian, Ubuntu
+curl -fsSLO https://github.com/amalucelli/dffy/releases/latest/download/dffy_amd64.deb
+sudo apt install ./dffy_amd64.deb
+
+# Fedora, RHEL
+sudo dnf install https://github.com/amalucelli/dffy/releases/latest/download/dffy_amd64.rpm
+```
+
+They put dffy and its plugins in `/usr/lib/dffy`, with `dffy` linked into `/usr/bin`, and install the man page and the completions for bash, zsh and fish. There's no package repository yet, so upgrade by installing the new release's package the same way.
+
 ## mise
 
 ```sh
@@ -65,7 +80,7 @@ claude plugin install dffy@dffy
 
 ## Shell completions
 
-`dffy completions <shell>` prints a completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`:
+Homebrew and the `.deb` and `.rpm` packages install them, and each release archive has them in `completions`. Otherwise, `dffy completions <shell>` prints a completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`:
 
 ```sh
 dffy completions fish > ~/.config/fish/completions/dffy.fish

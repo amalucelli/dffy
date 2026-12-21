@@ -2,6 +2,19 @@ version: 2
 
 project_name: dffy
 
+# The completions and man page the archives and Linux packages ship. The completions
+# include the review plugin's command, as dffy writes them once installed with
+# its plugins: PATH is the only place the plugin is found, and the empty HOME
+# keeps a config from picking another.
+before:
+  hooks:
+    - cargo build -q -p dffy -p dffy-review-github
+    - >-
+      sh -c 'set -e; mkdir -p target/dist-extras; home=$(mktemp -d);
+      run() { env -i HOME="$home" PATH="$PWD/target/debug:/usr/bin:/bin" target/debug/dffy "$@"; };
+      for shell in bash zsh fish; do run completions $shell > target/dist-extras/dffy.$shell; done;
+      run man | gzip -9n > target/dist-extras/dffy.1.gz; rm -rf "$home"'
+
 builds:
   # Split by OS rather than one zigbuild block for everything: the release runs on macOS,
   # where the Apple targets build with the native toolchain and only the Linux ones need
@@ -117,33 +130,85 @@ archives:
     # without asking the GitHub API which tag is latest.
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
     formats: [tar.gz]
+    # Listing files drops GoReleaser's defaults, hence the first three.
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+      - src: target/dist-extras/dffy.bash
+        dst: completions/dffy.bash
+      - src: target/dist-extras/dffy.zsh
+        dst: completions/_dffy
+      - src: target/dist-extras/dffy.fish
+        dst: completions/dffy.fish
+      - src: target/dist-extras/dffy.1.gz
+        dst: manpages/dffy.1.gz
 
-  # TODO(amalucelli): the plugin archives and casks below are kept for one
-  # release, so the deprecated casks can tell their users to uninstall them.
-  # Remove them in the release after.
-  - id: dffy-render-markdown
-    ids: [render-markdown-darwin, render-markdown-linux]
-    name_template: "dffy-render-markdown_{{ .Os }}_{{ .Arch }}"
-    formats: [tar.gz]
-    strip_binary_directory: true
-
-  - id: dffy-render-mermaid
-    ids: [render-mermaid-darwin, render-mermaid-linux]
-    name_template: "dffy-render-mermaid_{{ .Os }}_{{ .Arch }}"
-    formats: [tar.gz]
-    strip_binary_directory: true
-
-  - id: dffy-review-github
-    ids: [review-github-darwin, review-github-linux]
-    name_template: "dffy-review-github_{{ .Os }}_{{ .Arch }}"
-    formats: [tar.gz]
-    strip_binary_directory: true
-
-  - id: dffy-agent
-    ids: [agent-darwin, agent-linux]
-    name_template: "dffy-agent_{{ .Os }}_{{ .Arch }}"
-    formats: [tar.gz]
-    strip_binary_directory: true
+nfpms:
+  - id: dffy
+    ids:
+      - linux
+      - render-markdown-linux
+      - render-mermaid-linux
+      - review-github-linux
+      - agent-linux
+    package_name: dffy
+    # No version in the name, as for the archives, so the install docs can
+    # link releases/latest/download/<name>.
+    file_name_template: "{{ .PackageName }}_{{ .Arch }}"
+    formats: [deb, rpm]
+    maintainer: Alexandre Guimarães Malucelli
+    description: "A fast terminal diff viewer for large repos: side-by-side TUI, git pager, and watch mode."
+    homepage: https://dffy.dev
+    license: MIT
+    section: utils
+    # The same commit builds the same package.
+    mtime: "{{ .CommitDate }}"
+    # dffy looks for its plugins beside the file /usr/bin/dffy links to.
+    bindir: /usr/lib/dffy
+    # Not a hard dependency: dffy reads repositories itself, and needs git
+    # only as git's pager and to stage or resolve conflicts.
+    recommends: [git]
+    # Each format lists all of its files, as an override's contents replace
+    # the shared list rather than add to it. They differ in where zsh looks
+    # for completions and where the license goes.
+    overrides:
+      deb:
+        contents:
+          - &link
+            src: /usr/lib/dffy/dffy
+            dst: /usr/bin/dffy
+            type: symlink
+          - &bash
+            src: target/dist-extras/dffy.bash
+            dst: /usr/share/bash-completion/completions/dffy
+            file_info: { mode: 0644, mtime: "{{ .CommitDate }}" }
+          - &fish
+            src: target/dist-extras/dffy.fish
+            dst: /usr/share/fish/vendor_completions.d/dffy.fish
+            file_info: { mode: 0644, mtime: "{{ .CommitDate }}" }
+          - &man
+            src: target/dist-extras/dffy.1.gz
+            dst: /usr/share/man/man1/dffy.1.gz
+            file_info: { mode: 0644, mtime: "{{ .CommitDate }}" }
+          - src: target/dist-extras/dffy.zsh
+            dst: /usr/share/zsh/vendor-completions/_dffy
+            file_info: { mode: 0644, mtime: "{{ .CommitDate }}" }
+          - src: LICENSE
+            dst: /usr/share/doc/dffy/copyright
+            file_info: { mode: 0644, mtime: "{{ .CommitDate }}" }
+      rpm:
+        contents:
+          - *link
+          - *bash
+          - *fish
+          - *man
+          - src: target/dist-extras/dffy.zsh
+            dst: /usr/share/zsh/site-functions/_dffy
+            file_info: { mode: 0644, mtime: "{{ .CommitDate }}" }
+          - src: LICENSE
+            dst: /usr/share/licenses/dffy/LICENSE
+            file_info: { mode: 0644, mtime: "{{ .CommitDate }}" }
 
 checksum:
   # install.sh fetches this by name.
@@ -157,6 +222,11 @@ homebrew_casks:
     # Only dffy is linked into bin. The plugins stay in the dffy-plugins folder
     # beside the binary, where dffy finds them through the link.
     binaries: [dffy]
+    completions:
+      bash: completions/dffy.bash
+      zsh: completions/_dffy
+      fish: completions/dffy.fish
+    manpages: [manpages/dffy.1.gz]
     repository:
       owner: amalucelli
       name: homebrew-tap
@@ -165,78 +235,6 @@ homebrew_casks:
         install_steps: |
           on_macos do
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/dffy", "{{ .StagedPath }}/dffy-plugins"]
-          end
-
-  - name: dffy-render-markdown
-    ids: [dffy-render-markdown]
-    description: "Markdown renderer plugin for dffy, now part of dffy"
-    homepage: https://dffy.dev
-    binaries: [dffy-render-markdown]
-    caveats: "dffy-render-markdown is now part of dffy, and this cask is no longer needed: brew uninstall --cask dffy-render-markdown"
-    custom_block: |
-      deprecate! date: "{{ .Now.Format "2006-01-02" }}", because: "is now part of dffy"
-    repository:
-      owner: amalucelli
-      name: homebrew-tap
-    hooks:
-      post:
-        install_steps: |
-          on_macos do
-            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/dffy-render-markdown"]
-          end
-
-  - name: dffy-render-mermaid
-    ids: [dffy-render-mermaid]
-    description: "Mermaid renderer plugin for dffy, now part of dffy"
-    homepage: https://dffy.dev
-    binaries: [dffy-render-mermaid]
-    caveats: "dffy-render-mermaid is now part of dffy, and this cask is no longer needed: brew uninstall --cask dffy-render-mermaid"
-    custom_block: |
-      deprecate! date: "{{ .Now.Format "2006-01-02" }}", because: "is now part of dffy"
-    repository:
-      owner: amalucelli
-      name: homebrew-tap
-    hooks:
-      post:
-        install_steps: |
-          on_macos do
-            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/dffy-render-mermaid"]
-          end
-
-  - name: dffy-review-github
-    ids: [dffy-review-github]
-    description: "GitHub pull request review plugin for dffy, now part of dffy"
-    homepage: https://dffy.dev
-    binaries: [dffy-review-github]
-    caveats: "dffy-review-github is now part of dffy, and this cask is no longer needed: brew uninstall --cask dffy-review-github"
-    custom_block: |
-      deprecate! date: "{{ .Now.Format "2006-01-02" }}", because: "is now part of dffy"
-    repository:
-      owner: amalucelli
-      name: homebrew-tap
-    hooks:
-      post:
-        install_steps: |
-          on_macos do
-            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/dffy-review-github"]
-          end
-
-  - name: dffy-agent
-    ids: [dffy-agent]
-    description: "Agent plugin for dffy, now part of dffy"
-    homepage: https://dffy.dev
-    binaries: [dffy-agent]
-    caveats: "dffy-agent is now part of dffy, and this cask is no longer needed: brew uninstall --cask dffy-agent"
-    custom_block: |
-      deprecate! date: "{{ .Now.Format "2006-01-02" }}", because: "is now part of dffy"
-    repository:
-      owner: amalucelli
-      name: homebrew-tap
-    hooks:
-      post:
-        install_steps: |
-          on_macos do
-            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/dffy-agent"]
           end
 
 changelog:

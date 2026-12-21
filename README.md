@@ -23,7 +23,7 @@ brew install --cask amalucelli/tap/dffy
 curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh
 ```
 
-A native binary for Linux and macOS, x86_64 and arm64, with its plugins. [install.md](docs/install.md) covers mise, building from source and shell completions.
+A native binary for Linux and macOS, x86_64 and arm64, with its plugins. [install.md](docs/install.md) covers the `.deb` and `.rpm` packages, mise, building from source and shell completions.
 
 ## Usage
 

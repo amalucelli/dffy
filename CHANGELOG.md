@@ -2,6 +2,17 @@
 
 Plugins and features marked experimental can still change between releases.
 
+## 0.9.1 (2026-12-21)
+
+### Added
+
+- `.deb` and `.rpm` packages for Linux, with the plugins. See [install.md](docs/install.md#debian-ubuntu-and-fedora).
+- Homebrew installs the man page and the completions for bash, zsh and fish, and the release archives include them.
+
+### Removed
+
+- The separate plugin archives and Homebrew casks. The plugins come with dffy since 0.8.0.
+
 ## 0.9.0 (2026-12-21)
 
 After upgrading, run `claude plugin update dffy@dffy` and `dffy agents setup`, then start new agent sessions.

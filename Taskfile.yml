@@ -230,6 +230,22 @@ tasks:
       - git push --follow-tags
       - goreleaser release --clean --release-notes target/release-notes.md
 
+  design:build:
+    desc: Write the logo files and the style guide from design/
+    cmds:
+      - bun design/src/build.ts
+
+  design:check:
+    desc: Fail when a logo SVG is stale against design/, or a color fails the contrast gate
+    cmds:
+      - bun design/src/build.ts --check
+
+  design:test:
+    desc: Run the design generator's tests
+    dir: design
+    cmds:
+      - bun test
+
   # Sequential on purpose: `deps:` would run these in parallel.
   ci:
     desc: Everything CI runs, in order

@@ -14,6 +14,7 @@ Read [docs/design.md](docs/design.md) before changing behavior. It has the rules
 - `crates/dffy/src/plugin`: running plugins, and their protocols on dffy's side.
 - `plugins/*`: plugins, each a program of its own. Code-host logic lives only here.
 - `crates/xtask`: the perf gate and the comparison with other tools.
+- `design`: the logo and the colors. Its generator writes the logo files and the style guide ([design/README.md](design/README.md)).
 - `www`: the website, dffy.dev, in Astro, with its own Taskfile. Its docs pages are `docs/*.md` and its changelog is `CHANGELOG.md`, read at build. Its mocks are dffy screens `task capture` records there.
 
 ## Before calling work done

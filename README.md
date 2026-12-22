@@ -172,6 +172,10 @@ Opening Linux v6.0..v6.1 (13,168 changed files, a 48MB patch), time until the fi
 
 To contribute, start with [design.md](docs/design.md) and [architecture.md](docs/architecture.md).
 
+## Why a honey badger
+
+It's small, it takes on animals many times its size, and it doesn't back off. It digs out what's buried. And it wears a diff on its back: two tones, one clean line between them. dffy opens a kernel-sized diff in milliseconds and helps you find the one change that matters in everything your agent wrote.
+
 ## Credits
 
 dffy builds on ideas from tools I like: the terminal review flow of [`lumen`](https://github.com/jnsahaj/lumen), the review UX of [`hunk`](https://hunk.dev), and the rendering of [diffs.com](https://diffs.com) (Pierre's `@pierre/diffs`).

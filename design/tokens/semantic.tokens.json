@@ -1,0 +1,78 @@
+{
+  "surface": {
+    "$type": "color",
+    "$description": "Surfaces, by lightness: bg-sunk, bg, panel, bg-raised. $value is the paper theme; the modes are sand, night and char.",
+    "bg": {
+      "$value": "{ash.ash-50}",
+      "$extensions": { "mode": { "sand": "{brand.paper}", "night": "oklch(0.2 0.006 75)", "char": "{brand.char}" } }
+    },
+    "bg-sunk": {
+      "$value": "{brand.paper}",
+      "$extensions": { "mode": { "sand": "{ash.ash-200}", "night": "oklch(0.165 0.005 75)", "char": "oklch(0.215 0.006 75)" } }
+    },
+    "panel": {
+      "$value": "oklch(1 0 0)",
+      "$extensions": { "mode": { "sand": "{ash.ash-50}", "night": "oklch(0.235 0.007 75)", "char": "oklch(0.29 0.008 75)" } }
+    },
+    "bg-raised": {
+      "$value": "oklch(1 0 0)",
+      "$extensions": { "mode": { "night": "oklch(0.27 0.008 75)", "char": "oklch(0.325 0.009 76)" } }
+    },
+    "line": {
+      "$value": "oklch(0.9 0.018 87)",
+      "$extensions": { "mode": { "sand": "oklch(0.87 0.024 86)", "night": "oklch(0.315 0.009 75)", "char": "oklch(0.36 0.01 76)" } }
+    },
+    "line-strong": {
+      "$value": "oklch(0.83 0.024 86)",
+      "$extensions": { "mode": { "sand": "oklch(0.8 0.028 85)", "night": "oklch(0.385 0.011 76)", "char": "oklch(0.43 0.012 77)" } }
+    }
+  },
+  "text": {
+    "$type": "color",
+    "$description": "Text, by weight. All three pass 4.5:1 on bg and panel in every theme.",
+    "text": {
+      "$value": "oklch(0.2 0.006 75)",
+      "$extensions": { "mode": { "night": "{brand.paper}" } }
+    },
+    "muted": {
+      "$value": "oklch(0.46 0.018 80)",
+      "$extensions": { "mode": { "sand": "oklch(0.44 0.018 80)", "night": "{ash.ash-400}", "char": "oklch(0.78 0.026 84)" } }
+    },
+    "dim": {
+      "$value": "oklch(0.54 0.02 82)",
+      "$extensions": { "mode": { "sand": "oklch(0.51 0.02 82)", "night": "oklch(0.64 0.022 82)", "char": "oklch(0.67 0.022 82)" } }
+    }
+  },
+  "action": {
+    "$type": "color",
+    "$description": "Honey in use. primary is the main button with primary-text on it; accent is a fill or a mark, not text; link is honey as text.",
+    "primary": { "$value": "{brand.char}", "$extensions": { "mode": { "night": "{brand.honey}" } } },
+    "primary-text": { "$value": "{brand.honey}", "$extensions": { "mode": { "night": "{brand.char}" } } },
+    "accent": { "$value": "{honey.honey-600}", "$extensions": { "mode": { "night": "{brand.honey}" } } },
+    "link": { "$value": "{honey.honey-700}", "$extensions": { "mode": { "night": "{honey.honey-300}" } } },
+    "ring": { "$value": "{honey.honey-600}", "$extensions": { "mode": { "night": "{brand.honey}" } } }
+  },
+  "diff": {
+    "$type": "color",
+    "$description": "What a diff means, not brand: added, removed, changed. Each has a text shade, a fill that takes on-fill as its label, and a -bg tint for a whole line. Never the only signal: a sign or a word goes with the color.",
+    "added": { "$value": "oklch(0.47 0.12 150)", "$extensions": { "mode": { "night": "oklch(0.8 0.12 150)" } } },
+    "added-fill": { "$value": "oklch(0.6 0.14 150)", "$extensions": { "mode": { "night": "oklch(0.7 0.14 150)" } } },
+    "added-bg": {
+      "$value": "oklch(0.95 0.03 150)",
+      "$extensions": { "mode": { "sand": "oklch(0.915 0.04 150)", "night": "oklch(0.29 0.045 150)", "char": "oklch(0.33 0.05 150)" } }
+    },
+    "removed": { "$value": "oklch(0.47 0.138 25)", "$extensions": { "mode": { "night": "oklch(0.8 0.1 25)" } } },
+    "removed-fill": { "$value": "oklch(0.6 0.161 25)", "$extensions": { "mode": { "night": "oklch(0.7 0.161 25)" } } },
+    "removed-bg": {
+      "$value": "oklch(0.95 0.022 25)",
+      "$extensions": { "mode": { "sand": "oklch(0.915 0.035 25)", "night": "oklch(0.29 0.045 25)", "char": "oklch(0.33 0.05 25)" } }
+    },
+    "changed": { "$value": "oklch(0.47 0.12 255)", "$extensions": { "mode": { "night": "oklch(0.8 0.095 255)" } } },
+    "changed-fill": { "$value": "oklch(0.6 0.14 255)", "$extensions": { "mode": { "night": "oklch(0.7 0.14 255)" } } },
+    "changed-bg": {
+      "$value": "oklch(0.95 0.021 255)",
+      "$extensions": { "mode": { "sand": "oklch(0.915 0.035 255)", "night": "oklch(0.29 0.045 255)", "char": "oklch(0.33 0.05 255)" } }
+    },
+    "on-fill": { "$value": "{brand.night}" }
+  }
+}

@@ -27,7 +27,7 @@ const DIST = join(ROOT, "design/dist");
 /** Committed text outputs, by path from the repo root. */
 function committedOutputs(tokens: Tokens): Record<string, string> {
   const light = logoColors(tokens);
-  const logo = renderLogo(light, "The honey badger: a pale mantle over a dark coat, on a tile.");
+  const logo = renderLogo(light, "The honey badger: facing left, a pale mantle over a dark coat, on a tile.");
   return {
     "assets/logo.svg": logo,
     "assets/logo-alt.svg": renderLogo(logoColors(tokens, true), "The same honey badger on a dark tile."),

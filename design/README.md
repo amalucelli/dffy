@@ -32,10 +32,11 @@ differently from one version to the next.
 
 ## Logo
 
-A honey badger's head and shoulders on a tile: a pale mantle over a dark coat, with one line
-between them, and honey eyes.
+A honey badger's head and shoulders on a tile, facing left: a pale mantle over a dark coat,
+and one honey eye. The tile cuts the chest at the bottom and the shoulder at the right.
 
-- Flat shapes in a 512 box. No clip, gradient, shadow, outline or text.
+- Flat shapes in a 512 box. No clip, gradient, shadow, outline or text. The coat and the mantle
+  have the tile's edge built in, once for the rounded tile and once for the square one.
 - Three layers, `tile`, `animal` and `accent`, so an icon tool can take them apart.
 - Its colors are the brand colors, through the `logo-*` tokens. `logo-alt` is the `night` mode:
   its tile is ash-600, dark on a light page and still lighter than the coat and a dark page.

@@ -11,6 +11,7 @@ Plugins and features marked experimental can still change between releases.
 ### Changed
 
 - The themes `dffy-dark` and `dffy-light` are the Ember flavor: neutral dark gray and paper grounds in place of the warm charcoal and cream, with coral keywords, amber functions, gold types and teal strings.
+- The logo is a left-facing honey badger, with a pale mantle over a dark coat and one honey eye.
 
 ## 0.10.0 (2026-12-22)
 

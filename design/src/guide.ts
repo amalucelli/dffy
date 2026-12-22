@@ -183,7 +183,7 @@ export function renderGuide(tokens: Tokens, palette: Palette): string {
 <nav class="toc" aria-label="Sections"><ol>${toc}</ol></nav>
 </header>
 
-<section>${heading("logo", "Logo", "A honey badger: a pale mantle over a dark coat, with one clean line between them. Flat shapes, two tones and one accent. The tile travels with it, so it reads on a dark page and on a light one.")}
+<section>${heading("logo", "Logo", "A honey badger facing left: a pale mantle over a dark coat, and one honey eye. Flat shapes, two tones and one accent. The tile travels with it, so it reads on a dark page and on a light one.")}
 <div class="grid two">${ground(paper, "On paper")}${ground(night, "On night")}</div>
 </section>
 

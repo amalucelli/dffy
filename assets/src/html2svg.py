@@ -1,62 +1,40 @@
 """Redraws a terminal screen as an SVG, so screenshots stay sharp at any size.
 
 Reads the HTML that `rex capture --format=html` prints on stdin and writes the
-SVG on stdout: one cell per character on a fixed grid, in JetBrains Mono.
+SVG on stdout: one cell per character on a fixed grid, in JetBrains Mono, in
+the colors of the dark terminal in www/capture/terminal.json, which the screen
+was recorded on.
 """
 
 import html.parser
+import json
 import re
 import sys
+from pathlib import Path
 
-BG = (23, 23, 23)
-FG = (212, 212, 212)
-# The terminal's 16 colors, which dffy's default theme draws syntax and chrome in.
-PALETTE = {
-    0: (212, 212, 212),
-    1: (240, 122, 116),
-    2: (92, 201, 138),
-    3: (229, 192, 123),
-    4: (124, 183, 255),
-    5: (232, 163, 102),
-    6: (92, 92, 92),
-    8: (42, 42, 42),
-}
-# Where dffy fills a background with one of those colors: the status line's
-# badge and the cursor row. Dark grays, with palette color 0 as light text on them.
-BG_PALETTE = {
-    4: (58, 58, 58),
-    12: (34, 34, 34),
-}
-# The default theme's own diff backgrounds, moved onto the logo's red and green.
-# A color missing here is drawn as dffy sent it, so a theme change shows up as
-# off-palette rows rather than failing.
-RGB_MAP = {
-    (58, 41, 54): (57, 35, 34),
-    (96, 55, 64): (92, 50, 48),
-    (76, 48, 59): (72, 42, 41),
-    (255, 158, 150): (255, 160, 152),
-    (37, 50, 53): (30, 46, 36),
-    (45, 77, 61): (38, 74, 52),
-    (41, 63, 57): (34, 58, 43),
-    (139, 210, 141): (130, 214, 160),
-}
+
+def rgb(hex_):
+    return (int(hex_[1:3], 16), int(hex_[3:5], 16), int(hex_[5:7], 16))
+
+
+TERMINAL = json.loads((Path(__file__).resolve().parents[2] / "www/capture/terminal.json").read_text())["dark"]
+BG = rgb(TERMINAL["bg"])
+FG = rgb(TERMINAL["fg"])
+# The terminal's 16 colors, for what a screen draws in them rather than in the theme's own.
+PALETTE = {i: rgb(c) for i, c in enumerate(TERMINAL["palette"])}
 
 FONT = 20
 CELL_W = FONT * 0.6
 CELL_H = 26
 
 
-def color(value, background=False):
+def color(value):
     m = re.fullmatch(r"var\(--vt-palette-(\d+)\)", value)
     if m:
-        index = int(m.group(1))
-        if background and index in BG_PALETTE:
-            return BG_PALETTE[index]
-        return PALETTE.get(index, FG)
+        return PALETTE.get(int(m.group(1)), FG)
     m = re.fullmatch(r"rgb\((\d+), (\d+), (\d+)\)", value)
     if m:
-        rgb = tuple(int(x) for x in m.groups())
-        return RGB_MAP.get(rgb, rgb)
+        return tuple(int(x) for x in m.groups())
     raise ValueError(f"unknown color {value!r}")
 
 
@@ -82,9 +60,11 @@ class Screen(html.parser.HTMLParser):
             if key == "color":
                 style["fg"] = color(value)
             elif key == "background-color":
-                style["bg"] = color(value, background=True)
+                style["bg"] = color(value)
             elif key == "font-weight" and value == "bold":
                 style["bold"] = True
+            elif key == "font-style" and value == "italic":
+                style["italic"] = True
             elif key == "opacity":
                 style["dim"] = True
         self.styles.append(style)
@@ -133,9 +113,10 @@ for y, row in enumerate(rows):
             )
         if text.strip():
             weight = ' font-weight="700"' if style.get("bold") else ""
+            slant = ' font-style="italic"' if style.get("italic") else ""
             text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             out.append(
-                f'<text x="{x * CELL_W:g}" y="{y * CELL_H + CELL_H * 0.72:g}" fill="{hexc(fg)}"{weight}>{text}</text>'
+                f'<text x="{x * CELL_W:g}" y="{y * CELL_H + CELL_H * 0.72:g}" fill="{hexc(fg)}"{weight}{slant}>{text}</text>'
             )
         x = end
 out.append("</g></svg>")

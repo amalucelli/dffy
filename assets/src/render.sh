@@ -1,13 +1,16 @@
 #!/bin/sh
-# Draws the README's screenshots, assets/view.png and assets/ai.png, and the
-# repository's social preview, assets/social.png, from a real dffy viewer.
+# Draws the README's screenshots, assets/view.png and assets/ai.png, the
+# repository's social preview, assets/social.png, and the site's copy of it,
+# www/public/og.jpg, from a real dffy viewer.
 #
-# Runs `dffy show` in a background Rex window at a fixed size, reads its screen
-# through Rex as HTML and redraws it as vector art, so the images stay sharp
-# and come out the same whatever terminal, font or theme runs this. Each viewer
-# reads a comments file of its own, never the repository's review.
+# Runs `dffy show` in a background Rex window at a fixed size, in the dffy-dark
+# theme on that theme's own terminal colors (www/capture/terminal.json), reads
+# its screen through Rex as HTML and redraws it as vector art, so the images
+# stay sharp and come out the same whatever terminal, font or theme runs this.
+# Each viewer reads a comments file of its own, never the repository's review.
 #
-# Needs Rex, dffy, jq, python3, rsvg-convert, ImageMagick and the JetBrains Mono font.
+# Needs Rex, a dffy on PATH that has the dffy themes, jq, python3, rsvg-convert,
+# ImageMagick and the JetBrains Mono font.
 set -eu
 
 src=$(cd "$(dirname "$0")" && pwd)
@@ -17,6 +20,12 @@ trap 'rm -rf "$work"' EXIT
 
 commit=5484586
 file=crates/dffy-core/src/git/tree.rs
+
+terminal="$repo/www/capture/terminal.json"
+theme=$(jq -r '.dark.theme' <"$terminal")
+bg=$(jq -r '.dark.bg' <"$terminal")
+line=$(jq -r '.dark.line' <"$terminal")
+colors=$(jq -c '.dark | {background: .bg, foreground: .fg, palette: [.palette | to_entries[] | "\(.key)=\(.value)"]}' <"$terminal")
 
 mkdir -p "$work/config/dffy"
 cat >"$work/config/dffy/config" <<'EOF'
@@ -34,9 +43,9 @@ capture() {
 	# A config and state of its own, so neither your settings nor the viewer's
 	# remembered ones change the picture.
 	block=$(rex run --focus=false -- env XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" \
-		dffy -C "$repo" --comments "$work/$1.json" show "--$2" "$commit")
+		dffy -C "$repo" --comments "$work/$1.json" --theme "$theme" show "--$2" "$commit")
 	rex block call -b "$block" resize "{\"columns\":$3,\"rows\":$4}" >/dev/null
-	rex block call -b "$block" set_theme '{"background":"#171717","foreground":"#d4d4d4"}' >/dev/null
+	rex block call -b "$block" set_theme "$colors" >/dev/null
 	sleep 2
 	# Rex holds a resize back while a client shows the window.
 	size=$(rex block call -b "$block" size | jq -r '"\(.columns)x\(.rows)"')
@@ -65,8 +74,8 @@ window() {
       <feDropShadow dx="0" dy="16" stdDeviation="22" flood-color="#000000" flood-opacity="0.45"/>
     </filter>
   </defs>
-  <rect x="64" y="64" width="2872" height="1528" rx="20" fill="#171717" filter="url(#shadow)"/>
-  <rect x="64.5" y="64.5" width="2871" height="1527" rx="19.5" fill="none" stroke="#2e2e2e"/>
+  <rect x="64" y="64" width="2872" height="1528" rx="20" fill="$bg" filter="url(#shadow)"/>
+  <rect x="64.5" y="64.5" width="2871" height="1527" rx="19.5" fill="none" stroke="$line"/>
   <circle cx="96" cy="90" r="9" fill="#ff5f57"/>
   <circle cx="124" cy="90" r="9" fill="#febc2e"/>
   <circle cx="152" cy="90" r="9" fill="#28c840"/>
@@ -96,12 +105,15 @@ window ai
 
 capture social unified 176 61 241
 rsvg-convert -z 3 "$work/social.svg" -o "$work/social.png"
-rsvg-convert -z 3 "$src/badge.svg" -o "$work/badge.png"
+cp "$src/badge.svg" "$repo/assets/logo.svg" "$work/"
+rsvg-convert -z 3 "$work/badge.svg" -o "$work/badge.png"
 # Tilts the screen 8 degrees around the tree's edge, at 0.8 of its size, into a
-# 3840x1920 frame, then scales it to 2048x1024: GitHub refuses a social preview
+# 3840x1920 frame, then scales it to 1920x960: GitHub refuses a social preview
 # over 1 MB, which this PNG nears, and shows it at 1280x640.
-magick "$work/social.png" -virtual-pixel background -background '#0e0e0e' \
+magick "$work/social.png" -virtual-pixel background -background "$bg" \
 	-set option:distort:viewport 3840x1920+0+0 -filter Lanczos \
 	-distort SRT '2580,1260 0.8 8 1920,960' +repage \
 	"$work/badge.png" -composite \
-	-resize 2048x1024 -strip -define png:compression-level=9 "$repo/assets/social.png"
+	-resize 1920x960 -strip -define png:compression-level=9 "$repo/assets/social.png"
+# The site's link preview: the same picture at the size its pages declare.
+magick "$repo/assets/social.png" -resize 1200x600 -strip -quality 88 "$repo/www/public/og.jpg"

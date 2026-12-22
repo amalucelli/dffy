@@ -183,7 +183,7 @@ pub(crate) fn notification(method: &str, params: Value) -> String {
 /// The JSON Schema of every message, which `dffy ctl schema` prints.
 pub(crate) const SCHEMA: &str = r##"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/amalucelli/dffy/docs/control.md",
+  "$id": "https://github.com/dffydev/dffy/docs/control.md",
   "title": "dffy control protocol, version 1",
   "description": "Newline-delimited JSON over the Unix socket control-v1.sock in dffyd's runtime directory. A connection opens with hello and welcome; then requests, answers and notifications. Fields not listed here are ignored. Lines are 1-based.",
   "$defs": {

@@ -8,7 +8,7 @@ edition = "2024"
 rust-version = "1.90"
 license = "MIT"
 authors = ["Alexandre Guimarães Malucelli"]
-repository = "https://github.com/amalucelli/dffy"
+repository = "https://github.com/dffydev/dffy"
 readme = "README.md"
 
 [workspace.lints.rust]

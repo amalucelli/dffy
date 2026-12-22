@@ -223,7 +223,7 @@ tasks:
       - mkdir -p target
       - >-
         awk -v v="{{trimPrefix "v" .TAG}}" '/^## /{p = ($2 == v); next} p' CHANGELOG.md
-        | sed 's#](docs/#](https://github.com/amalucelli/dffy/blob/{{.TAG}}/docs/#g'
+        | sed 's#](docs/#](https://github.com/dffydev/dffy/blob/{{.TAG}}/docs/#g'
         > target/release-notes.md
       # goreleaser reads the tag from the remote, so it has to be pushed first.
       - git tag -s {{.TAG}} -m {{.TAG}}

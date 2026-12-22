@@ -228,7 +228,7 @@ homebrew_casks:
       fish: completions/dffy.fish
     manpages: [manpages/dffy.1.gz]
     repository:
-      owner: amalucelli
+      owner: dffydev
       name: homebrew-tap
     hooks:
       post:

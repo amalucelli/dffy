@@ -7,9 +7,9 @@ The viewer opens a Linux kernel release diff, 13,168 files and a 48MB patch, in 
 ## Install
 
 ```sh
-brew install --cask amalucelli/tap/dffy
-curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh
-mise use -g github:amalucelli/dffy
+brew install --cask dffydev/tap/dffy
+curl -fsSL https://raw.githubusercontent.com/dffydev/dffy/main/install.sh | sh
+mise use -g github:dffydev/dffy
 ```
 
 The GitHub, Markdown, Mermaid and agent plugins come with it. Other ways: [install](docs/install.md).
@@ -25,7 +25,7 @@ The GitHub, Markdown, Mermaid and agent plugins come with it. Other ways: [insta
 
 | Agent | Setup |
 |---|---|
-| Claude Code | `claude plugin marketplace add amalucelli/dffy`, then `claude plugin install dffy@dffy` |
+| Claude Code | `claude plugin marketplace add dffydev/dffy`, then `claude plugin install dffy@dffy` |
 | Codex, Pi, Amp | `dffy agents setup` |
 | Agents without a shell | `dffy mcp`, a Model Context Protocol server over stdio |
 

@@ -51,7 +51,7 @@ dffy's Claude Code plugin makes every Claude Code session listen for threads. Wh
 To install it, run:
 
 ```sh
-claude plugin marketplace add amalucelli/dffy
+claude plugin marketplace add dffydev/dffy
 claude plugin install dffy@dffy
 ```
 

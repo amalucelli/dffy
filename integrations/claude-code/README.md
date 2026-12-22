@@ -7,7 +7,7 @@ A Claude Code plugin. With it:
 - dffy keeps what you ask Claude Code for, on this machine, to show beside the changes it makes. `keep-prompts = false` in dffy's config turns that off ([docs/asked.md](../../docs/asked.md)).
 
 ```sh
-claude plugin marketplace add amalucelli/dffy
+claude plugin marketplace add dffydev/dffy
 claude plugin install dffy@dffy
 ```
 

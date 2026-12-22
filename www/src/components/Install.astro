@@ -10,9 +10,9 @@ interface Props {
 
 const { id = 'install' } = Astro.props;
 const methods: { label: string; icon?: Vendor; command: string }[] = [
-  { label: 'Homebrew', icon: 'homebrew', command: 'brew install --cask amalucelli/tap/dffy' },
-  { label: 'Script', command: 'curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh' },
-  { label: 'mise', icon: 'mise', command: 'mise use -g github:amalucelli/dffy' },
+  { label: 'Homebrew', icon: 'homebrew', command: 'brew install --cask dffydev/tap/dffy' },
+  { label: 'Script', command: 'curl -fsSL https://raw.githubusercontent.com/dffydev/dffy/main/install.sh | sh' },
+  { label: 'mise', icon: 'mise', command: 'mise use -g github:dffydev/dffy' },
 ];
 ---
 

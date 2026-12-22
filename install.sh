@@ -2,7 +2,7 @@
 # Installs dffy from a GitHub release, with the plugins released with it in the
 # dffy-plugins folder beside it.
 #
-#   curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/dffydev/dffy/main/install.sh | sh
 #
 # Options:
 #   --plugin NAME     ignored: every plugin comes with dffy. Accepted so that older
@@ -20,7 +20,7 @@
 
 set -eu
 
-repo="amalucelli/dffy"
+repo="dffydev/dffy"
 
 say() {
 	printf 'dffy-install: %s\n' "$*" >&2

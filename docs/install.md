@@ -3,9 +3,9 @@
 dffy runs on Linux and macOS. You can install it with Homebrew or the install script:
 
 ```sh
-brew install --cask amalucelli/tap/dffy
+brew install --cask dffydev/tap/dffy
 # or
-curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dffydev/dffy/main/install.sh | sh
 ```
 
 ## Install script
@@ -15,7 +15,7 @@ The script checks the download against the release's `checksums.txt`, then puts 
 `DFFY_INSTALL_DIR` changes the directory, and `DFFY_VERSION` picks a release. For example, to install v0.1.0:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | DFFY_VERSION=v0.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/dffydev/dffy/main/install.sh | DFFY_VERSION=v0.1.0 sh
 ```
 
 The Linux binaries link glibc, so the script stops on musl systems such as Alpine. Build from source there.
@@ -26,11 +26,11 @@ Each release has `.deb` and `.rpm` packages for x86_64 (`amd64`) and aarch64 (`a
 
 ```sh
 # Debian, Ubuntu
-curl -fsSLO https://github.com/amalucelli/dffy/releases/latest/download/dffy_amd64.deb
+curl -fsSLO https://github.com/dffydev/dffy/releases/latest/download/dffy_amd64.deb
 sudo apt install ./dffy_amd64.deb
 
 # Fedora, RHEL
-sudo dnf install https://github.com/amalucelli/dffy/releases/latest/download/dffy_amd64.rpm
+sudo dnf install https://github.com/dffydev/dffy/releases/latest/download/dffy_amd64.rpm
 ```
 
 They put dffy and its plugins in `/usr/lib/dffy`, with `dffy` linked into `/usr/bin`, and install the man page and the completions for bash, zsh and fish. There's no package repository yet, so upgrade by installing the new release's package the same way.
@@ -38,7 +38,7 @@ They put dffy and its plugins in `/usr/lib/dffy`, with `dffy` linked into `/usr/
 ## mise
 
 ```sh
-mise use -g github:amalucelli/dffy
+mise use -g github:dffydev/dffy
 ```
 
 mise installs from the same release archives, with the plugins.
@@ -48,13 +48,13 @@ mise installs from the same release archives, with the plugins.
 You need stable Rust 1.90 or newer.
 
 ```sh
-cargo install --locked --git https://github.com/amalucelli/dffy dffy
+cargo install --locked --git https://github.com/dffydev/dffy dffy
 ```
 
 That puts `dffy` in `~/.cargo/bin`, without the plugins. To build them too:
 
 ```sh
-cargo install --locked --git https://github.com/amalucelli/dffy \
+cargo install --locked --git https://github.com/dffydev/dffy \
   dffy-render-markdown dffy-render-mermaid dffy-review-github dffy-agent
 ```
 
@@ -74,7 +74,7 @@ The experimental plugins come with dffy, in the `dffy-plugins` folder beside its
 dffy's Claude Code plugin makes each session listen for the threads you send from the viewer ([agents.md](agents.md#claude-code)):
 
 ```sh
-claude plugin marketplace add amalucelli/dffy
+claude plugin marketplace add dffydev/dffy
 claude plugin install dffy@dffy
 ```
 

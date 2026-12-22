@@ -385,7 +385,7 @@ A change that could affect speed or memory is gated against a build of another c
 
 ## Releases
 
-goreleaser builds the release from `.goreleaser.yaml`: macOS with the native toolchain and Linux through cargo-zigbuild, each for x86_64 and aarch64. Each archive, `dffy_<os>_<arch>.tar.gz`, holds `dffy` and the built-in plugins in its `dffy-plugins` folder. The Homebrew cask `dffy` goes to `amalucelli/homebrew-tap` and links only `dffy` into Homebrew's `bin`. dffy finds the folder beside the file the link leads to. The install script and mise install the same archive. dffy looks in that folder before `PATH`, so the plugins that run are the ones released with it.
+goreleaser builds the release from `.goreleaser.yaml`: macOS with the native toolchain and Linux through cargo-zigbuild, each for x86_64 and aarch64. Each archive, `dffy_<os>_<arch>.tar.gz`, holds `dffy` and the built-in plugins in its `dffy-plugins` folder. The Homebrew cask `dffy` goes to `dffydev/homebrew-tap` and links only `dffy` into Homebrew's `bin`. dffy finds the folder beside the file the link leads to. The install script and mise install the same archive. dffy looks in that folder before `PATH`, so the plugins that run are the ones released with it.
 
 ```sh
 task dffy:bump VERSION=0.3.0    # set the version in every Cargo.toml and Cargo.lock, then commit

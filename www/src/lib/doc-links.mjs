@@ -2,7 +2,7 @@
 // and anything the site doesn't publish at GitHub, so a link written for the
 // repository works on both.
 
-const repo = 'https://github.com/amalucelli/dffy/blob/main/';
+const repo = 'https://github.com/dffydev/dffy/blob/main/';
 
 // The docs that aren't pages on the site: the index is the sidebar.
 export const unpublished = new Set(['README']);

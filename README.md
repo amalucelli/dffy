@@ -7,8 +7,8 @@
 <p align="center">Opens a diff the size of a Linux kernel release in milliseconds.</p>
 
 <p align="center">
-  <a href="https://github.com/amalucelli/dffy/releases/latest"><img src="https://img.shields.io/github/v/release/amalucelli/dffy" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/amalucelli/dffy" alt="MIT license"></a>
+  <a href="https://github.com/dffydev/dffy/releases/latest"><img src="https://img.shields.io/github/v/release/dffydev/dffy" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/dffydev/dffy" alt="MIT license"></a>
 </p>
 
 <p align="center"><img src="assets/view.png" alt="dffy showing a split diff with the file tree on the left"></p>
@@ -17,10 +17,10 @@
 
 ```sh
 # Homebrew
-brew install --cask amalucelli/tap/dffy
+brew install --cask dffydev/tap/dffy
 
 # macOS or Linux
-curl -fsSL https://raw.githubusercontent.com/amalucelli/dffy/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/dffydev/dffy/main/install.sh | sh
 ```
 
 A native binary for Linux and macOS, x86_64 and arm64, with its plugins. [install.md](docs/install.md) covers the `.deb` and `.rpm` packages, mise, building from source and shell completions.
@@ -74,7 +74,7 @@ The overview (`:`) says what dffy is sure of: tests removed, a new host the code
 Comment on a line, and Claude answers in the thread. Install dffy's Claude Code plugin once:
 
 ```sh
-claude plugin marketplace add amalucelli/dffy
+claude plugin marketplace add dffydev/dffy
 claude plugin install dffy@dffy
 ```
 

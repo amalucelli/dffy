@@ -58,7 +58,7 @@ cargo install --locked --git https://github.com/amalucelli/dffy \
   dffy-render-markdown dffy-render-mermaid dffy-review-github dffy-agent
 ```
 
-From a clone, `task install` installs both the way a release does, in `~/.local/bin`.
+From a clone, `task dffy:install` installs both the way a release does, in `~/.local/bin`.
 
 ## Plugins
 
@@ -92,7 +92,7 @@ Regenerate the script after you upgrade or set a review plugin, so it includes t
 
 ## Man page
 
-`task man` writes the man page to `target/dffy.1`. To install it, copy it into a directory on your `MANPATH`, such as `~/.local/share/man/man1/`.
+`task dffy:man` writes the man page to `target/dffy.1`. To install it, copy it into a directory on your `MANPATH`, such as `~/.local/share/man/man1/`.
 
 ## Platforms
 

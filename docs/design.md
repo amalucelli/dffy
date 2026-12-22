@@ -124,7 +124,7 @@ A recipe tells `dffy-agent` how to run a coding agent's CLI so an ask can only r
 5. Add a stub, `plugins/agent/tests/fixtures/stubs/<name>.sh`, modeled on `pi.sh`. In `plugins/agent/tests/agent.rs`, add its directory to `Fixture::new` and a helper that installs it.
 6. Add fixtures, `plugins/agent/tests/fixtures/<name>-*.jsonl`, from a real run's output: an answer, the files it reads, a suggestion, and each way a run fails.
 7. Test through the built plugin: its arguments, stdin and directory, the answer, the suggestion, each failure, being logged out, and its `doctor` rows. Add its `not installed` row to the `doctor` tests and to `crates/dffy/tests/fixtures/agent-protocol/messages.json`, whose check count `crates/dffy/src/plugin/agent/tests.rs` asserts.
-8. Document the recipe and what stays possible in [plugins.md](plugins.md#the-agents-and-their-recipes), and how its answer and failures are read in [plugin-protocols.md](plugin-protocols.md#how-dffy-agent-reads-each-agent), with its name, progress words and log-in command in the protocol's tables. Update the `agent` setting's text in `crates/dffy/src/config.rs` (then run `task docs`), [viewer.md](viewer.md), [architecture.md](architecture.md) and the README.
+8. Document the recipe and what stays possible in [plugins.md](plugins.md#the-agents-and-their-recipes), and how its answer and failures are read in [plugin-protocols.md](plugin-protocols.md#how-dffy-agent-reads-each-agent), with its name, progress words and log-in command in the protocol's tables. Update the `agent` setting's text in `crates/dffy/src/config.rs` (then run `task dffy:docs`), [viewer.md](viewer.md), [architecture.md](architecture.md) and the README.
 
 Fix with agent uses a separate list, `HANDOFFS` in the same file, sent in `initialize` as `handoffs` ([handoffs](plugin-protocols.md#handoffs)). An agent can be in one list and not the other. Amp is only in `HANDOFFS`. dffy itself names no agent.
 
@@ -147,7 +147,7 @@ The comments file is the only source today. An annotation is `dffy_core::annotat
 3. Get comments from `review::model::Snapshot` to read them once, or `review::model::Comments` to follow the file. Render words holding a `Hint` with `review::model::say`.
 4. Write JSON with `encode`'s objects, wrapped in the frontend's envelope. Never spell the objects out again.
 5. Drive a running viewer through `control::client`, as `dffy ctl` does. A new message follows the steps at the top of `crates/dffy/src/control/mod.rs`.
-6. Add the command in `crates/dffy/src/cli.rs`. A new config key, action, default key or remembered setting needs `task docs`.
+6. Add the command in `crates/dffy/src/cli.rs`. A new config key, action, default key or remembered setting needs `task dffy:docs`.
 7. Write its contract page in `docs/`, link it from [docs/README.md](README.md), and add a row to architecture.md's module table.
 8. Test through the binary, as `crates/dffy/tests/cli.rs`, `crates/dffy/tests/mcp.rs` and `crates/dffy/tests/tui.rs` do.
 9. Add nothing before its first output beyond what printed output already does.
@@ -158,6 +158,6 @@ The comments file is the only source today. An annotation is `dffy_core::annotat
 2. For a new group, add it to `GROUPS` in `crates/xtask/src/ab.rs`, and to `TIMINGS_ONLY` if it has no instruction or allocation counts, which the quick tier skips. Add an arm to `ab.rs`'s `measure` returning rows named `<group>/<metric>`, with the harness in a module like `crates/xtask/src/comments.rs`. A scenario with its own example binary also needs an `EXECUTABLES` row, so both builds produce it.
 3. Generate a fixed fixture at the start of each run, from the kernel range in `DFFY_BENCH_REPO` with the checkout's dffy, so both builds read the same input.
 4. Make a baseline without the feature fail the run instead of passing a gate it didn't check: add a `NEEDS` row in `ab.rs`, with the need in words and a check of a build's dffy, like the comments group's `comments::opens_in`. `--allow-missing-baseline` runs the group on the checkout alone.
-5. Measure its layout bands with `task perf:full -- --rev <commit> --only <group>`, which adds them to `target/perf/layout.tsv`.
+5. Measure its layout bands with `task dffy:perf:full -- --rev <commit> --only <group>`, which adds them to `target/perf/layout.tsv`.
 6. Document it in [benchmarks.md](benchmarks.md): a row in the groups table, and a section like [the comments group's](benchmarks.md#the-comments-group) on what the fixture holds and what each metric measures.
-7. Run it locally with `task perf -- --rev main --only <group>`, then on the reference Linux machine, where the gate is.
+7. Run it locally with `task dffy:perf -- --rev main --only <group>`, then on the reference Linux machine, where the gate is.

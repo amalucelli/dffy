@@ -760,6 +760,17 @@ fn check_reparse(name: &str, old: &str, new: &str, options: &Options) -> Result<
     Ok(())
 }
 
+/// Error recovery around reused nodes can come out differently from a parse
+/// from scratch, so a side with an error is never parsed from the other.
+#[test]
+fn a_side_with_a_parse_error_highlights_as_parsed_from_scratch() {
+    let old = SOURCES[0].1;
+    let new = old
+        .replace("hello $name", "\techo \"$f: $(wc -l < \"$f\")\"")
+        .replace("if [ -n \"$name\" ]; then", "\"open");
+    check_reparse("bash", old, &new, &Options::default()).expect("the same");
+}
+
 #[test]
 fn every_language_has_a_reparse_source_without_errors() {
     for l in GRAMMARS.languages() {

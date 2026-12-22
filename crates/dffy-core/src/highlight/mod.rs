@@ -357,11 +357,6 @@ impl Parsed {
         if new.bytes().len() > MAX_HIGHLIGHT_BYTES {
             return None;
         }
-        // TODO(amalucelli): tree-sitter 0.27.2 skips the keyword fallback on
-        // a reused node's first leaf (https://github.com/tree-sitter/tree-sitter/pull/6149,
-        // backported in #6152). Once a release has it, upgrade and rerun the
-        // per-file incremental-vs-fresh sweep without the error checks here
-        // and below; drop them if it finds no mismatch.
         if self.tree.root_node().has_error() {
             return parse(&self.lang, new.bytes(), budget);
         }

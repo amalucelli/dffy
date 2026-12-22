@@ -49,9 +49,9 @@ export function mount(root: HTMLElement) {
   let data: Scene | undefined;
   let castTimer = 0;
 
-  const load = () => {
+  const load = async () => {
     if (!scenes.has(name)) scenes.set(name, fetch(`/mocks/${name}.json`).then((r) => r.json()));
-    return scenes.get(name)!.then((scene) => (data = scene));
+    data = await scenes.get(name)!;
   };
 
   const caption = root.querySelector<HTMLElement>('.controls .caption');

@@ -503,6 +503,18 @@ pub(crate) const PARTS: &[(&str, &str, &str, Kind)] = &[
         Action,
     ),
     (
+        "frame/wrapped_line_scroll_by_one",
+        DRAWING,
+        "Scrolling inside a long wrapped line",
+        Action,
+    ),
+    (
+        "frame/wrapped_line_page",
+        DRAWING,
+        "Paging inside a long wrapped line",
+        Action,
+    ),
+    (
         "frame/full_text_frame",
         DRAWING,
         "Drawing a file's full text",

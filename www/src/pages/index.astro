@@ -238,7 +238,24 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
 
 <style>
   .hero {
+    position: relative;
     padding-block: 40px 80px;
+    overflow: hidden;
+    isolation: isolate;
+  }
+  /* A faint grid of terminal cells behind the hero's text, fading out before the screens. */
+  .hero::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: -1;
+    height: 640px;
+    background-image:
+      linear-gradient(to right, color-mix(in srgb, var(--text) 3.5%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--text) 3.5%, transparent) 1px, transparent 1px);
+    background-size: 12px 24px;
+    mask-image: radial-gradient(70% 70% at 40% 30%, #000, transparent 80%);
+    pointer-events: none;
   }
   .logo {
     display: block;

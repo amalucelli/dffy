@@ -23,6 +23,8 @@ test("a theme takes a missing mode from its base, then from $value", () => {
   expect(resolved(t, "bg", "sand")).toBe("#f4efe3");
   expect(resolved(t, "bg", "night")).toBe("#25221e");
   expect(resolved(t, "bg", "char")).toBe("#25221e");
+  expect(resolved(t, "bg", "chalk")).toBe("#f4efe3");
+  expect(resolved(t, "bg", "graphite")).toBe("#25221e");
 });
 
 test("an alias to nothing, a mode that is no theme and a color outside sRGB are refused", () => {

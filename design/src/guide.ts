@@ -1,7 +1,7 @@
 // dist/index.html: the style guide. One self-contained file with inline CSS and SVG, no
 // scripts, no web fonts and no requests. Colors come from the palette, never literals.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inlineLogo, logoColors } from "./logo.ts";
 import { DIFFS, type Palette, type Step, THEME_KEYS, type ThemePalette } from "./palette.ts";
@@ -16,6 +16,28 @@ const SECTIONS = [
   ["diff", "Diff colors"],
   ["rules", "Rules"],
 ] as const;
+
+// A dffy screen the site's capture recorded, drawn in its own colors: the default dffy theme
+// on the ground www gives a terminal. It shows how a theme sits around the real thing.
+const CAPTURE = { file: "../../www/src/mocks/hero.json", rows: 22, ground: "#22212b", ink: "#f8f8f2" } as const;
+
+interface Capture { styles: { fg?: string; bg?: string; b?: 1 }[]; frames: { lines: [number, string][][] }[] }
+
+function capture(): string {
+  const path = join(import.meta.dir, CAPTURE.file);
+  if (!existsSync(path)) return "";
+  const phone: Capture = JSON.parse(readFileSync(path, "utf8")).phone;
+  const lines = (phone.frames[0]?.lines ?? []).slice(0, CAPTURE.rows).map((line) =>
+    line
+      .map(([style, text]) => {
+        const s = phone.styles[style] ?? {};
+        const css = [s.fg && `color: ${s.fg}`, s.bg && `background: ${s.bg}`, s.b && "font-weight: 600"].filter(Boolean).join("; ");
+        return css ? `<span style="${css}">${esc(text)}</span>` : esc(text);
+      })
+      .join("")
+  );
+  return `<figure class="capture"><pre class="mono" style="background: ${CAPTURE.ground}; color: ${CAPTURE.ink}">${lines.join("\n")}</pre><figcaption class="mono dim">A real dffy screen, in its default theme.</figcaption></figure>`;
+}
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const vars = (colors: Record<string, string>) => Object.entries(colors).map(([k, v]) => `--${k}: ${v}`).join("; ");
@@ -37,7 +59,7 @@ function steps(scale: Step[], name: string): string {
   return `<div class="steps">${cells.join("")}</div><p class="small">Under each step: its contrast on the paper page, then on the night page. Text needs 4.5.</p>`;
 }
 
-function themeCard(tokens: Tokens, t: ThemePalette): string {
+function themeCard(tokens: Tokens, t: ThemePalette, screen: string): string {
   const meta = THEMES.find((x) => x.name === t.name);
   const dark = t.scheme === "dark";
   const line = (d: (typeof DIFFS)[number], sign: string, code: string) =>
@@ -60,6 +82,7 @@ ${line("changed", "~", "    render(rows)")}
 </div>
 <div class="actions"><span class="btn">Install dffy</span><span class="btn ghost">Read the docs</span>${DIFFS.map((d) => `<span class="pill" style="background: ${t.diff[d].fill}; color: ${t.diff[d].onFill}">${d}</span>`).join("")}</div>
 </div>
+${screen}
 <div class="swatches">${swatches}</div>
 </div>`;
 }
@@ -97,6 +120,7 @@ export function renderGuide(tokens: Tokens, palette: Palette): string {
         `<span class="mono">${c.hex}<br>${c.oklch}</span><p class="small">${esc(use(tokens.byName.get(name)?.description))}</p></div>`
     )
     .join("");
+  const screen = capture();
   const toc = SECTIONS.map(([id, title]) => `<li><a href="#${id}">${title}</a></li>`).join("");
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>dffy · Logo, palette and themes</title>
@@ -125,8 +149,8 @@ ${steps(palette.honey, "honey")}
 ${steps(palette.ash, "ash")}
 </section>
 
-<section>${heading("themes", "Themes", "Two light and two dark. Night is the default and paper follows the system; sand and char are the warmer and the softer of each. Every text color passes 4.5:1 on the page and on a panel, or the build fails.")}
-<div class="grid two">${palette.themes.map((t) => themeCard(tokens, t)).join("\n")}</div>
+<section>${heading("themes", "Themes", "Night is the default and paper follows the system. Beside each is its candidate on neutral grays, chalk and graphite, to choose between; sand and char are the warmer and the softer. Every text color passes 4.5:1 on the page and on a panel, or the build fails.")}
+<div class="grid two">${palette.themes.map((t) => themeCard(tokens, t, screen)).join("\n")}</div>
 </section>
 
 <section>${heading("diff", "Diff colors", "Added, removed and changed say what a diff means. They are not brand colors and the logo never uses them. Each has a text shade, a fill with a dark label, and a tint for a whole line; the number is its contrast.")}

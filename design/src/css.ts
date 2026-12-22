@@ -1,4 +1,4 @@
-// dist/tokens.css: the scales and the four themes as custom properties, for the site and for
+// dist/tokens.css: the scales and the themes as custom properties, for the site and for
 // design tools. Dark is the default, as on dffy.dev; data-theme picks a theme by name.
 
 import { toHex } from "./color.ts";
@@ -22,7 +22,7 @@ export function renderTokensCss(tokens: Tokens): string {
 ${scale.join("\n")}
 }
 
-/* Night is the default and paper follows the system; data-theme picks any of the four. */
+/* Night is the default and paper follows the system; data-theme picks any theme by name. */
 :root {
   color-scheme: dark light;
 ${theme("night", "  ")}

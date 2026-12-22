@@ -1,18 +1,21 @@
 // Loads design/tokens/*.tokens.json, checks them and resolves a token's value in a theme.
 //
 // A file holds groups; a group holds tokens. A token's $value is its color in the paper theme,
-// and $extensions.mode holds the themes where it differs. A value is `#rrggbb`, `oklch(L C H)`
+// and $extensions.mode holds the themes where it differs, by name. A value is `#rrggbb`, `oklch(L C H)`
 // or an alias, `{group.token}`.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inGamut, toHex } from "./color.ts";
 
-/** The themes: two light and two dark. A theme that leaves a token out takes it from `base`. */
+/** The themes, light and dark. A theme that leaves a token out takes it from `base`. Chalk and
+ * graphite are paper and night on neutral grays: candidates, listed beside the one they rival. */
 export const THEMES = [
   { name: "paper", scheme: "light", base: null, title: "Paper", note: "The light default: near-white with a warm cast, white panels." },
-  { name: "sand", scheme: "light", base: "paper", title: "Sand", note: "The warm light one: the logo's tile as the page." },
+  { name: "chalk", scheme: "light", base: "paper", title: "Chalk", note: "Paper on neutral grays. A candidate: honey is the only warm thing on the page." },
   { name: "night", scheme: "dark", base: null, title: "Night", note: "The dark default: a warm dark gray, a step under the badger's coat." },
+  { name: "graphite", scheme: "dark", base: "night", title: "Graphite", note: "Night on neutral grays. A candidate: honey is the only warm thing on the page." },
+  { name: "sand", scheme: "light", base: "paper", title: "Sand", note: "The warm light one: the logo's tile as the page." },
   { name: "char", scheme: "dark", base: "night", title: "Char", note: "The soft dark one: the badger's coat as the page, lower contrast." },
 ] as const;
 
@@ -89,7 +92,7 @@ function modesOf(entry: Json, where: string): Token["modes"] {
   for (const [name, value] of Object.entries(mode)) {
     const theme = THEMES.find((t) => t.name === name);
     if (!theme || theme.name === "paper" || typeof value !== "string") {
-      throw new Error(`${where}: mode ${name} is not sand, night or char with a string value`);
+      throw new Error(`${where}: mode ${name} is not a theme other than paper, with a string value`);
     }
     modes[theme.name] = value;
   }

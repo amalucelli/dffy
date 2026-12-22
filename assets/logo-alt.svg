@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="dffy">
   <!-- The same honey badger on a dark tile. Generated from design/. Do not edit; edit design/ and run `task design:build`. -->
   <g transform="translate(32 32) scale(.875)">
-    <g id="tile"><rect width="512" height="512" rx="116" fill="#2b2824"/></g>
+    <g id="tile"><rect width="512" height="512" rx="116" fill="#635d52"/></g>
     <g id="animal">
       <path fill="#0e0d0c" d="M92 322 C92 312 90 306 92 300 C120 262 150 236 176 214 C205 188 240 172 282 170 C318 168 345 176 368 184 C400 196 450 160 512 150 L512 396 A116 116 0 0 1 396 512 L150 512 C160 460 178 420 170 392 C150 382 124 372 106 352 C98 346 90 336 92 322 Z"/>
       <path fill="#f4efe3" d="M144.2 242 C155.1 231.7 165.9 222.6 176 214 C205 188 240 172 282 170 C318 168 345 176 368 184 C400 196 450 160 512 150 L512 334.3 C445.4 320.1 387.7 296.6 330 262 C271.4 226.8 203.2 214.6 144.2 242 Z"/>

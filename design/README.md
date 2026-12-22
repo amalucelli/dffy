@@ -13,34 +13,7 @@ task design:test    # the generator's tests
 The generator is TypeScript run with Bun, with no dependencies. The PNGs are drawn with
 `rsvg-convert`, which `assets/src/render.sh` needs too.
 
-## Layout
-
-```
-design/
-  tokens/
-    core.tokens.json       brand colors, the logo's fills, the honey scale, the ash neutrals
-    semantic.tokens.json   surfaces, text, honey in use, and the diff colors, in four themes
-  src/
-    build.ts               CLI: bun design/src/build.ts [logo|guide|all] | --check
-    tokens.ts              loads the token files, checks them, resolves aliases and themes
-    color.ts               oklch to hex and back, WCAG contrast
-    palette.ts             the resolved colors and ratios, palette.json, the contrast gate
-    logo.ts                the badger's shapes and the SVG files drawn from them
-    css.ts                 dist/tokens.css
-    guide.ts, guide.css    the style guide page
-  test/                    bun tests for the color math, the tokens, the gate and the logo
-  dist/                    gitignored: index.html, palette.json, tokens.css
-```
-
-| Output | Committed | Used by |
-|--------|-----------|---------|
-| `assets/logo.svg`, `assets/logo.png` | yes | the README header |
-| `assets/logo-alt.svg`, `assets/logo-alt.png` | yes | the logo on a dark tile |
-| `www/public/favicon.svg` | yes | the site's pages |
-| `www/public/icon.svg`, `www/public/apple-touch-icon.png` | yes | browser tabs, search results, home screens |
-| `design/dist/index.html` | no | the style guide: open it from disk |
-| `design/dist/palette.json` | no | design tools |
-| `design/dist/tokens.css` | no | the scales and the themes as custom properties |
+## Outputs
 
 Never edit an output by hand: the next build overwrites it, and `design:check` fails until it
 does. `--check` compares the SVGs only, because `rsvg-convert` draws a PNG differently from one
@@ -69,14 +42,19 @@ between them, and honey eyes.
 
 ## Themes
 
-Four, two light and two dark. Each sets the same names.
+Six, three light and three dark. Each sets the same names.
 
 | Theme | Scheme | Page |
 |-------|--------|------|
 | `paper` | light | near-white with a warm cast, white panels. The light default. |
-| `sand` | light | the logo's tile as the page. |
+| `chalk` | light | paper on neutral grays. A candidate against it. |
 | `night` | dark | a warm dark gray, a step under the coat. The default. |
+| `graphite` | dark | night on neutral grays. A candidate against it. |
+| `sand` | light | the logo's tile as the page. |
 | `char` | dark | the badger's coat as the page, lower contrast. |
+
+The style guide draws a captured dffy screen from `www/src/mocks` in each theme, to show how the
+theme sits around the real thing.
 
 | Name | For |
 |------|-----|
@@ -92,7 +70,7 @@ Four, two light and two dark. Each sets the same names.
 ## Tokens
 
 A token's `$value` is its color in `paper`. `$extensions.mode` holds the themes where it
-differs: `sand` falls back to `paper`, and `char` to `night`. A value is `#rrggbb`,
+differs: `chalk` and `sand` fall back to `paper`, `graphite` and `char` to `night`. A value is `#rrggbb`,
 `oklch(L C H)` or an alias, `{group.token}`. The brand colors are hex so the logo matches them
 exactly; the rest is OKLCH.
 

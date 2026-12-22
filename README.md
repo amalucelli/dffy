@@ -174,7 +174,7 @@ To contribute, start with [design.md](docs/design.md) and [architecture.md](docs
 
 ## Why a honey badger
 
-It's small, it takes on animals many times its size, and it doesn't back off. It digs out what's buried. And it wears a diff on its back: two tones, one clean line between them. dffy opens a kernel-sized diff in milliseconds and helps you find the one change that matters in everything your agent wrote.
+The logo is a honey badger because its coat looks like a diff: two tones with one line between them. It's also a small animal that takes on much bigger ones and digs out what's buried, as dffy does with a kernel-sized diff and with everything your agent wrote.
 
 ## Credits
 

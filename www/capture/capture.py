@@ -911,8 +911,8 @@ SCENES: dict[str, Scene] = {
 }
 
 THEMES = [
-    "dffy-dark", "dffy-light", "dracula", "tokyo-night", "catppuccin-mocha", "gruvbox-dark", "nord", "rose-pine",
-    "kanagawa", "github-light",
+    "dffy-dark", "dffy-light", "dffy-dusk", "dffy-matte", "dffy-sunset", "dracula", "tokyo-night",
+    "catppuccin-mocha", "gruvbox-dark", "nord", "rose-pine", "kanagawa", "github-light",
 ]  # fmt: skip
 
 

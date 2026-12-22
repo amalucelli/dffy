@@ -154,7 +154,7 @@ Opening Linux v6.0..v6.1 (13,168 changed files, a 48MB patch), time until the fi
 **Anywhere**
 - 📱 [Works on phones over SSH](docs/viewer.md#phones-and-small-screens), with plain-letter keys and a frameless layout.
 - 🖱️ [Mouse selection](docs/viewer.md#selection-and-copy) that copies over SSH.
-- 🎨 [18 themes](docs/themes.md) and a [config file](docs/config.md) for your dotfiles.
+- 🎨 [24 themes](docs/themes.md) and a [config file](docs/config.md) for your dotfiles.
 
 **Scripts and agents**
 - 🧱 [`--json`](docs/json.md): the diff as JSON Lines, with each line's kind and whether it moved or was only reformatted.

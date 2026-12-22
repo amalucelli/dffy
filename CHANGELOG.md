@@ -2,6 +2,16 @@
 
 Plugins and features marked experimental can still change between releases.
 
+## Unreleased
+
+### Added
+
+- dffy's own theme comes in four flavors, each with a dark and a light theme: Ember, Dusk (`dffy-dusk`, `dffy-dusk-light`), Matte (`dffy-matte`, `dffy-matte-light`) and Sunset (`dffy-sunset`, `dffy-sunset-light`). See [themes.md](docs/themes.md).
+
+### Changed
+
+- The themes `dffy-dark` and `dffy-light` are the Ember flavor: neutral dark gray and paper grounds in place of the warm charcoal and cream, with coral keywords, amber functions, gold types and teal strings.
+
 ## 0.10.0 (2026-12-22)
 
 The Homebrew cask moved to `dffydev/tap`. To keep getting updates, run `brew uninstall --cask dffy`, then `brew install --cask dffydev/tap/dffy`.

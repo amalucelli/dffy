@@ -11,7 +11,7 @@ export const THEME_KEYS = [
   "primary", "primary-text", "accent", "link", "ring",
 ] as const;
 export const DIFFS = ["added", "removed", "changed"] as const;
-export const CODE = ["gutter", "gold", "pink", "purple", "cyan", "peach"] as const;
+export const CODE = ["gutter", "keyword", "function", "type", "string", "number", "hint"] as const;
 
 export interface Step { step: string; hex: string; oklch: string; onPaper: number; onNight: number }
 export interface DiffColor { text: string; fill: string; onFill: string; bg: string; textOnBg: number; textOnPanel: number; textOnTint: number; labelOnFill: number }

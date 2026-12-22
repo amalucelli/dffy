@@ -7,8 +7,8 @@ import { SYNTAX } from "./app.ts";
 import { contrast } from "./color.ts";
 import { inlineLogo, logoColors } from "./logo.ts";
 import { DIFFS, type Palette, type Step, THEME_KEYS, type ThemePalette } from "./palette.ts";
-import { NAMED, type Scheme, spec } from "./theme.ts";
-import { hexOf, SHIPPED, THEMES, type Tokens } from "./tokens.ts";
+import { NAMED, spec } from "./theme.ts";
+import { FLAVORS, type Flavor, hexOf, type Scheme, SHIPPED, THEMES, type Tokens } from "./tokens.ts";
 
 const SECTIONS = [
   ["logo", "Logo"],
@@ -63,12 +63,12 @@ const SAMPLE: (string | [text: string, key: string])[] = [
   ["}", "punctuation"],
 ];
 
-/** The dffy theme of a scheme: the sample in the app's syntax colors, each named color with its
- * contrast on the background, and the terminal's sixteen. */
-function themeSpecCard(tokens: Tokens, palette: Palette, scheme: Scheme): string {
-  const t = palette.themes.find((x) => x.name === SHIPPED[scheme]);
-  if (!t) throw new Error(`the ${SHIPPED[scheme]} theme is missing`);
-  const { name, colors, ansi } = spec(tokens, scheme);
+/** A flavor's theme of a scheme: the sample in the app's syntax colors, each named color with
+ * its contrast on the background, and the terminal's sixteen. */
+function themeSpecCard(tokens: Tokens, palette: Palette, flavor: Flavor, scheme: Scheme): string {
+  const t = palette.themes.find((x) => x.name === flavor[scheme]);
+  if (!t) throw new Error(`the ${flavor[scheme]} theme is missing`);
+  const { name, colors, ansi } = spec(tokens, flavor, scheme);
   const code = SAMPLE.map((part) => {
     if (typeof part === "string") return esc(part);
     const [, token, attribute] = SYNTAX.find(([key]) => key === part[1]) ?? [];
@@ -199,7 +199,7 @@ ${steps(palette.honey, "honey")}
 ${steps(palette.ash, "ash")}
 </section>
 
-<section>${heading("themes", "Themes", `dffy ships in two of them: ${SHIPPED.dark}, and ${SHIPPED.light} where the system asks for light. They are dffy.dev's pages and the app's dffy-dark and dffy-light. Chalk and graphite are paper and night on neutral grays; sand is the warmer light one and night the deeper dark one. Every text color passes 4.5:1 on the page and on a panel, or the build fails.`)}
+<section>${heading("themes", "Themes", `The dffy theme has ${FLAVORS.length} flavors, each a dark and a light theme: ${FLAVORS.map((f) => f.name).join(", ")}. The default is ${SHIPPED.name}: dffy.dev's pages, light and then dark from the toggle, and the app's dffy-light and dffy-dark. Chalk and graphite are paper and night on neutral grays, and sand and char are the logo's own tile and coat as a page. Every text color passes 4.5:1 on the page and on a panel, or the build fails.`)}
 <div class="grid two">${palette.themes.map((t) => themeCard(tokens, t, screens[t.scheme])).join("\n")}</div>
 </section>
 
@@ -207,8 +207,8 @@ ${steps(palette.ash, "ash")}
 ${diffTable(palette)}
 </section>
 
-<section>${heading("theme", "The dffy theme", "The palette as another tool takes it: thirteen named colors and the terminal's sixteen, dark and light. The app's dffy-dark and dffy-light, the site and the ports in design/ports are this palette. Pastels on the dark ground, their deep shades on the light one. The number is the contrast on the background: text needs 4.5.")}
-<div class="grid two">${themeSpecCard(tokens, palette, "dark")}${themeSpecCard(tokens, palette, "light")}</div>
+<section>${heading("theme", "The dffy theme", "The palette as another tool takes it: fourteen named colors and the terminal's sixteen, for the dark and the light theme of each flavor. The app's dffy themes, the site and the ports in design/ports are this palette. A flavor's accents are light on its dark ground and their deep shades on its light one. The number is the contrast on the background: text needs 4.5.")}
+<div class="grid two">${FLAVORS.map((flavor) => themeSpecCard(tokens, palette, flavor, "dark") + themeSpecCard(tokens, palette, flavor, "light")).join("\n")}</div>
 <dl class="uses">${NAMED.map(([key, , use]) => `<dt class="mono">${key}</dt><dd>${esc(use)}</dd>`).join("")}</dl>
 </section>
 

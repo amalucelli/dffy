@@ -31,7 +31,7 @@ test("a theme takes a missing mode from its base, then from $value", () => {
 
 test("an alias to nothing, a mode that is no theme and a color outside sRGB are refused", () => {
   expect(() => parseTokens(sample({ $value: "{brand.missing}" }))).toThrow("names no token");
-  expect(() => parseTokens(sample({ $value: "#ffffff", $extensions: { mode: { dusk: "#000000" } } }))).toThrow("mode dusk");
+  expect(() => parseTokens(sample({ $value: "#ffffff", $extensions: { mode: { noon: "#000000" } } }))).toThrow("mode noon");
   expect(() => parseTokens(sample({ $value: "oklch(0.95 0.2 25)" }))).toThrow("outside sRGB");
 });
 
@@ -53,8 +53,8 @@ test("the gate names a code color that is too faint", () => {
   const palette = buildPalette(tokens);
   const paper = palette.themes[0];
   if (!paper) throw new Error("no theme");
-  paper.code.pink = paper.colors.line;
-  expect(contrastFailures(palette).some((f) => f.startsWith("paper: pink on bg"))).toBe(true);
+  paper.code.keyword = paper.colors.line;
+  expect(contrastFailures(palette).some((f) => f.startsWith("paper: keyword on bg"))).toBe(true);
 });
 
 test("the site takes the light shipped theme, then the dark one, in each name", () => {

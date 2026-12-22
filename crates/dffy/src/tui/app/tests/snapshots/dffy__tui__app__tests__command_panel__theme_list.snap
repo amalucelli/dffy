@@ -9,6 +9,9 @@ expression: "list.join(\"\\n\")"
 │                                                    │
 │ Dark                                               │
 │   dffy-dark                                        │
+│   dffy-dusk                                        │
+│   dffy-matte                                       │
+│   dffy-sunset                                      │
 │   github-dark                                      │
 │   tokyo-night                                      │
 │   catppuccin-mocha                                 │
@@ -22,6 +25,9 @@ expression: "list.join(\"\\n\")"
 │                                                    │
 │ Light                                              │
 │   dffy-light                                       │
+│   dffy-dusk-light                                  │
+│   dffy-matte-light                                 │
+│   dffy-sunset-light                                │
 │   github-light                                     │
 │   catppuccin-latte                                 │
 │   gruvbox-light                                    │

@@ -2,19 +2,19 @@
   "surface": {
     "$type": "color",
     "$description": "Surfaces, by lightness: bg-sunk, bg, panel, bg-raised. $value is the paper theme; the modes are the other themes.",
-    "bg": {"$value": "{ash.ash-50}", "$extensions": {"mode": {"sand": "{brand.paper}", "night": "oklch(0.2 0.006 75)", "char": "{brand.char}", "chalk": "oklch(0.985 0.001 286)", "graphite": "oklch(0.21 0.004 286)"}}},
-    "bg-sunk": {"$value": "{brand.paper}", "$extensions": {"mode": {"sand": "{ash.ash-200}", "night": "oklch(0.165 0.005 75)", "char": "oklch(0.215 0.006 75)", "chalk": "oklch(0.955 0.002 286)", "graphite": "oklch(0.175 0.004 286)"}}},
-    "panel": {"$value": "oklch(1 0 0)", "$extensions": {"mode": {"sand": "{ash.ash-50}", "night": "oklch(0.235 0.007 75)", "char": "oklch(0.29 0.008 75)", "graphite": "oklch(0.245 0.005 286)"}}},
-    "bg-raised": {"$value": "oklch(1 0 0)", "$extensions": {"mode": {"night": "oklch(0.27 0.008 75)", "char": "oklch(0.325 0.009 76)", "graphite": "oklch(0.28 0.005 286)"}}},
-    "line": {"$value": "oklch(0.9 0.018 87)", "$extensions": {"mode": {"sand": "oklch(0.87 0.024 86)", "night": "oklch(0.315 0.009 75)", "char": "oklch(0.36 0.01 76)", "chalk": "oklch(0.9 0.004 286)", "graphite": "oklch(0.32 0.006 286)"}}},
-    "line-strong": {"$value": "oklch(0.83 0.024 86)", "$extensions": {"mode": {"sand": "oklch(0.8 0.028 85)", "night": "oklch(0.385 0.011 76)", "char": "oklch(0.43 0.012 77)", "chalk": "oklch(0.83 0.006 286)", "graphite": "oklch(0.39 0.007 286)"}}}
+    "bg": {"$value": "{ash.ash-50}", "$extensions": {"mode": {"sand": "{brand.paper}", "dawn": "oklch(0.962 0.008 310)", "night": "oklch(0.2 0.006 75)", "char": "{brand.char}", "dusk": "oklch(0.25 0.018 292)", "chalk": "oklch(0.985 0.001 286)", "graphite": "oklch(0.21 0.004 286)", "matte": "oklch(0.2 0.003 285)", "ember": "oklch(0.25 0.004 285)", "sunset": "oklch(0.225 0.009 290)", "matte-light": "oklch(0.962 0.002 285)", "sunset-light": "oklch(0.962 0.005 300)"}}},
+    "bg-sunk": {"$value": "{brand.paper}", "$extensions": {"mode": {"sand": "{ash.ash-200}", "dawn": "oklch(0.935 0.012 305)", "night": "oklch(0.165 0.005 75)", "char": "oklch(0.215 0.006 75)", "dusk": "oklch(0.215 0.016 292)", "chalk": "oklch(0.955 0.002 286)", "graphite": "oklch(0.175 0.004 286)", "matte": "oklch(0.17 0.003 285)", "ember": "oklch(0.22 0.004 285)", "sunset": "oklch(0.195 0.009 290)", "matte-light": "oklch(0.935 0.003 285)", "sunset-light": "oklch(0.935 0.0075 300)"}}},
+    "panel": {"$value": "oklch(1 0 0)", "$extensions": {"mode": {"sand": "{ash.ash-50}", "dawn": "oklch(0.985 0.004 310)", "night": "oklch(0.235 0.007 75)", "char": "oklch(0.29 0.008 75)", "dusk": "oklch(0.29 0.02 292)", "graphite": "oklch(0.245 0.005 286)", "matte": "oklch(0.235 0.0033 285)", "ember": "oklch(0.285 0.0044 285)", "sunset": "oklch(0.26 0.0099 290)", "matte-light": "oklch(0.985 0.001 285)", "sunset-light": "oklch(0.985 0.0025 300)"}}},
+    "bg-raised": {"$value": "oklch(1 0 0)", "$extensions": {"mode": {"night": "oklch(0.27 0.008 75)", "char": "oklch(0.325 0.009 76)", "dusk": "oklch(0.325 0.022 292)", "graphite": "oklch(0.28 0.005 286)", "matte": "oklch(0.27 0.0036 285)", "ember": "oklch(0.32 0.0048 285)", "sunset": "oklch(0.295 0.0108 290)", "matte-light": "oklch(1 0 0)", "sunset-light": "oklch(1 0 0)"}}},
+    "line": {"$value": "oklch(0.9 0.018 87)", "$extensions": {"mode": {"sand": "oklch(0.87 0.024 86)", "dawn": "oklch(0.89 0.016 300)", "night": "oklch(0.315 0.009 75)", "char": "oklch(0.36 0.01 76)", "dusk": "oklch(0.36 0.024 292)", "chalk": "oklch(0.9 0.004 286)", "graphite": "oklch(0.32 0.006 286)", "matte": "oklch(0.31 0.0039 285)", "ember": "oklch(0.36 0.0052 285)", "sunset": "oklch(0.335 0.0117 290)", "matte-light": "oklch(0.892 0.004 285)", "sunset-light": "oklch(0.892 0.01 300)"}}},
+    "line-strong": {"$value": "oklch(0.83 0.024 86)", "$extensions": {"mode": {"sand": "oklch(0.8 0.028 85)", "dawn": "oklch(0.82 0.022 298)", "night": "oklch(0.385 0.011 76)", "char": "oklch(0.43 0.012 77)", "dusk": "oklch(0.43 0.028 292)", "chalk": "oklch(0.83 0.006 286)", "graphite": "oklch(0.39 0.007 286)", "matte": "oklch(0.38 0.0045 285)", "ember": "oklch(0.43 0.006 285)", "sunset": "oklch(0.405 0.0135 290)", "matte-light": "oklch(0.822 0.006 285)", "sunset-light": "oklch(0.822 0.015 300)"}}}
   },
   "text": {
     "$type": "color",
     "$description": "Text, by weight. All three pass 4.5:1 on bg and panel in every theme.",
-    "text": {"$value": "oklch(0.2 0.006 75)", "$extensions": {"mode": {"night": "{brand.paper}", "chalk": "oklch(0.2 0.005 286)", "graphite": "oklch(0.96 0.002 286)"}}},
-    "muted": {"$value": "oklch(0.46 0.018 80)", "$extensions": {"mode": {"sand": "oklch(0.44 0.018 80)", "night": "{ash.ash-400}", "char": "oklch(0.78 0.026 84)", "chalk": "oklch(0.46 0.012 286)", "graphite": "oklch(0.74 0.01 286)"}}},
-    "dim": {"$value": "oklch(0.54 0.02 82)", "$extensions": {"mode": {"sand": "oklch(0.49 0.02 82)", "night": "oklch(0.64 0.022 82)", "char": "oklch(0.70 0.022 82)", "chalk": "oklch(0.54 0.012 286)", "graphite": "oklch(0.64 0.01 286)"}}}
+    "text": {"$value": "oklch(0.2 0.006 75)", "$extensions": {"mode": {"dawn": "oklch(0.24 0.03 290)", "night": "{brand.paper}", "dusk": "oklch(0.957 0.008 290)", "chalk": "oklch(0.2 0.005 286)", "graphite": "oklch(0.96 0.002 286)", "matte": "oklch(0.935 0.001 285)", "ember": "oklch(0.95 0.0013 285)", "sunset": "oklch(0.945 0.003 290)", "matte-light": "oklch(0.22 0.004 285)", "sunset-light": "oklch(0.23 0.01 300)"}}},
+    "muted": {"$value": "oklch(0.46 0.018 80)", "$extensions": {"mode": {"sand": "oklch(0.44 0.018 80)", "dawn": "oklch(0.43 0.035 292)", "night": "{ash.ash-400}", "char": "oklch(0.78 0.026 84)", "dusk": "oklch(0.79 0.03 292)", "chalk": "oklch(0.46 0.012 286)", "graphite": "oklch(0.74 0.01 286)", "matte": "oklch(0.78 0.003 285)", "ember": "oklch(0.78 0.004 285)", "sunset": "oklch(0.78 0.009 290)", "matte-light": "oklch(0.42 0.006 285)", "sunset-light": "oklch(0.42 0.015 300)"}}},
+    "dim": {"$value": "oklch(0.54 0.02 82)", "$extensions": {"mode": {"sand": "oklch(0.49 0.02 82)", "dawn": "oklch(0.5 0.035 293)", "night": "oklch(0.64 0.022 82)", "char": "oklch(0.70 0.022 82)", "dusk": "oklch(0.7 0.04 292)", "chalk": "oklch(0.54 0.012 286)", "graphite": "oklch(0.64 0.01 286)", "matte": "oklch(0.66 0.0042 285)", "ember": "oklch(0.66 0.0056 285)", "sunset": "oklch(0.66 0.0126 290)", "matte-light": "oklch(0.5 0.006 285)", "sunset-light": "oklch(0.5 0.015 300)"}}}
   },
   "action": {
     "$type": "color",
@@ -27,28 +27,32 @@
   },
   "diff": {
     "$type": "color",
-    "$description": "What a diff means, not brand: added, removed, changed. Each has a text shade, a fill that takes on-fill as its label, and a -bg tint for a whole line. Never the only signal: a sign or a word goes with the color. moved-bg is the line tint of code that only moved, which the app draws in purple, and landed-bg the line a jump in the app lands on.",
+    "$description": "What a diff means, not brand: added, removed, changed. Each has a text shade, a fill that takes on-fill as its label, and a -bg tint for a whole line. Never the only signal: a sign or a word goes with the color. In the app, moved is the text of code that only moved, a quieter purple than an accent, and moved-bg its line tint, landed-bg the line a jump lands on, match-bg a search match in the light themes, and current-bg the current one.",
     "added": {"$value": "oklch(0.47 0.12 150)", "$extensions": {"mode": {"night": "oklch(0.8 0.12 150)"}}},
     "added-fill": {"$value": "oklch(0.6 0.14 150)", "$extensions": {"mode": {"night": "oklch(0.7 0.14 150)"}}},
-    "added-bg": {"$value": "oklch(0.95 0.03 150)", "$extensions": {"mode": {"sand": "oklch(0.925 0.028 155)", "night": "oklch(0.29 0.045 150)", "char": "oklch(0.30 0.027 165)"}}},
+    "added-bg": {"$value": "oklch(0.95 0.03 150)", "$extensions": {"mode": {"sand": "oklch(0.925 0.028 155)", "dawn": "oklch(0.935 0.023 157)", "night": "oklch(0.29 0.045 150)", "char": "oklch(0.30 0.027 165)", "dusk": "oklch(0.298 0.02 168)", "matte": "oklch(0.248 0.02 160)", "ember": "oklch(0.298 0.02 160)", "sunset": "oklch(0.273 0.02 160)", "matte-light": "oklch(0.935 0.021 157)", "sunset-light": "oklch(0.935 0.021 157)"}}},
     "removed": {"$value": "oklch(0.47 0.138 25)", "$extensions": {"mode": {"night": "oklch(0.8 0.1 25)"}}},
     "removed-fill": {"$value": "oklch(0.6 0.161 25)", "$extensions": {"mode": {"night": "oklch(0.7 0.161 25)"}}},
-    "removed-bg": {"$value": "oklch(0.95 0.022 25)", "$extensions": {"mode": {"sand": "oklch(0.925 0.026 25)", "night": "oklch(0.29 0.045 25)", "char": "oklch(0.30 0.035 25)"}}},
+    "removed-bg": {"$value": "oklch(0.95 0.022 25)", "$extensions": {"mode": {"sand": "oklch(0.925 0.026 25)", "dawn": "oklch(0.935 0.024 4)", "night": "oklch(0.29 0.045 25)", "char": "oklch(0.30 0.035 25)", "dusk": "oklch(0.297 0.026 349)", "matte": "oklch(0.247 0.026 12)", "ember": "oklch(0.297 0.026 12)", "sunset": "oklch(0.272 0.026 12)", "matte-light": "oklch(0.935 0.0234 4)", "sunset-light": "oklch(0.935 0.0234 4)"}}},
     "changed": {"$value": "oklch(0.47 0.12 255)", "$extensions": {"mode": {"night": "oklch(0.8 0.095 255)"}}},
     "changed-fill": {"$value": "oklch(0.6 0.14 255)", "$extensions": {"mode": {"night": "oklch(0.7 0.14 255)"}}},
-    "changed-bg": {"$value": "oklch(0.95 0.021 255)", "$extensions": {"mode": {"sand": "oklch(0.925 0.026 255)", "night": "oklch(0.29 0.045 255)", "char": "oklch(0.30 0.035 255)"}}},
-    "moved-bg": {"$value": "oklch(0.95 0.025 300)", "$extensions": {"mode": {"sand": "oklch(0.925 0.026 300)", "night": "oklch(0.29 0.045 300)", "char": "oklch(0.30 0.035 300)"}}},
-    "landed-bg": {"$value": "{honey.honey-100}", "$extensions": {"mode": {"sand": "{honey.honey-200}", "night": "oklch(0.32 0.05 80)", "char": "oklch(0.35 0.05 80)"}}},
-    "on-fill": {"$value": "{brand.night}"}
+    "changed-bg": {"$value": "oklch(0.95 0.021 255)", "$extensions": {"mode": {"sand": "oklch(0.925 0.026 255)", "dawn": "oklch(0.935 0.025 264)", "night": "oklch(0.29 0.045 255)", "char": "oklch(0.30 0.035 255)", "dusk": "oklch(0.301 0.038 268)", "matte": "oklch(0.25 0.036 264)", "ember": "oklch(0.3 0.036 264)", "sunset": "oklch(0.275 0.036 264)", "matte-light": "oklch(0.935 0.0252 264)", "sunset-light": "oklch(0.935 0.0252 264)"}}},
+    "moved": {"$value": "oklch(0.45 0.09 300)", "$extensions": {"mode": {"night": "oklch(0.82 0.06 302)"}}},
+    "moved-bg": {"$value": "oklch(0.95 0.025 300)", "$extensions": {"mode": {"sand": "oklch(0.925 0.026 300)", "dawn": "oklch(0.935 0.02 305)", "night": "oklch(0.29 0.045 300)", "char": "oklch(0.30 0.035 300)", "dusk": "oklch(0.297 0.028 305)", "matte": "oklch(0.247 0.026 302)", "ember": "oklch(0.297 0.026 302)", "sunset": "oklch(0.272 0.026 302)", "matte-light": "oklch(0.935 0.0198 302)", "sunset-light": "oklch(0.935 0.0198 302)"}}},
+    "landed-bg": {"$value": "{honey.honey-100}", "$extensions": {"mode": {"sand": "{honey.honey-200}", "dawn": "oklch(0.935 0.07 100)", "night": "oklch(0.32 0.05 80)", "char": "oklch(0.35 0.05 80)", "dusk": "oklch(0.34 0.04 100)", "matte": "oklch(0.29 0.04 100)", "ember": "oklch(0.34 0.04 100)", "sunset": "oklch(0.315 0.04 100)", "matte-light": "oklch(0.932 0.07 100)", "sunset-light": "oklch(0.932 0.07 100)"}}},
+    "match-bg": {"$value": "oklch(0.92 0.1 102)"},
+    "on-fill": {"$value": "{brand.night}"},
+    "current-bg": {"$value": "{honey.honey-400}", "$extensions": {"mode": {"night": "oklch(0.82 0.1 50)"}}}
   },
   "code": {
     "$type": "color",
-    "$description": "The accents of the dffy theme beside the diff colors, for code and for the viewer's own text: pastels on the dark theme, their deep shades on the light one. Gold is honey as text. Gutter is the line numbers. All pass 4.5:1 on bg, gutter 3:1.",
-    "gutter": {"$value": "{ash.ash-500}"},
-    "gold": {"$value": "oklch(0.47 0.095 80)", "$extensions": {"mode": {"night": "{honey.honey-300}"}}},
-    "pink": {"$value": "oklch(0.49 0.17 355)", "$extensions": {"mode": {"night": "oklch(0.77 0.14 352)"}}},
-    "purple": {"$value": "oklch(0.48 0.165 295)", "$extensions": {"mode": {"night": "oklch(0.81 0.11 300)"}}},
-    "cyan": {"$value": "oklch(0.43 0.055 192)", "$extensions": {"mode": {"night": "oklch(0.81 0.06 196)"}}},
-    "peach": {"$value": "oklch(0.49 0.13 45)", "$extensions": {"mode": {"night": "oklch(0.82 0.1 50)"}}}
+    "$description": "The colors of code and of the viewer's own text in a flavor, by what they color: pastels or a warm ramp on the dark theme, their deep shades on the light one. Hint is the viewer's hunk headers and hints, and gutter the line numbers. All pass 4.5:1 on bg, gutter 3:1.",
+    "gutter": {"$value": "{ash.ash-500}", "$extensions": {"mode": {"dawn": "oklch(0.62 0.03 295)", "dusk": "oklch(0.58 0.035 292)", "matte": "oklch(0.55 0.0036 285)", "ember": "oklch(0.58 0.0048 285)", "sunset": "oklch(0.55 0.0108 290)", "matte-light": "oklch(0.62 0.004 285)", "sunset-light": "oklch(0.62 0.01 300)"}}},
+    "keyword": {"$value": "oklch(0.49 0.17 355)", "$extensions": {"mode": {"night": "oklch(0.77 0.14 352)", "ember-light": "oklch(0.5 0.16 22)", "ember": "oklch(0.76 0.13 20)", "sunset-light": "oklch(0.5 0.16 22)", "sunset": "oklch(0.76 0.13 20)"}}},
+    "function": {"$value": "oklch(0.48 0.165 295)", "$extensions": {"mode": {"night": "oklch(0.81 0.11 300)", "ember-light": "oklch(0.5 0.115 62)", "ember": "oklch(0.82 0.12 70)"}}},
+    "type": {"$value": "oklch(0.47 0.1 100)", "$extensions": {"mode": {"night": "oklch(0.92 0.1 102)", "ember-light": "oklch(0.48 0.1 92)", "ember": "oklch(0.9 0.11 95)", "sunset-light": "oklch(0.48 0.1 92)", "sunset": "oklch(0.9 0.11 95)"}}},
+    "string": {"$value": "{diff.added}", "$extensions": {"mode": {"ember-light": "oklch(0.45 0.09 170)", "ember": "oklch(0.82 0.1 165)", "sunset-light": "oklch(0.45 0.09 170)", "sunset": "oklch(0.82 0.1 165)"}}},
+    "number": {"$value": "oklch(0.43 0.055 192)", "$extensions": {"mode": {"night": "oklch(0.81 0.06 196)", "ember-light": "oklch(0.5 0.105 80)", "ember": "oklch(0.86 0.1 85)"}}},
+    "hint": {"$value": "oklch(0.43 0.055 192)", "$extensions": {"mode": {"night": "oklch(0.81 0.06 196)"}}}
   }
 }

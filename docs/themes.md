@@ -1,6 +1,6 @@
 # Themes
 
-dffy ships 18 themes and reads your own from `~/.config/dffy/themes/`. To pick one, set `theme` in the config, or pass `--theme` for one run:
+dffy ships 24 themes and reads your own from `~/.config/dffy/themes/`. To pick one, set `theme` in the config, or pass `--theme` for one run:
 
 ```sh
 dffy --theme dracula
@@ -15,12 +15,19 @@ In the viewer, open the command panel (`space`) and press `enter` on the Theme r
 | Group | Themes |
 | --- | --- |
 | Terminal palette | `default`, `mono` |
-| Dark | `dffy-dark`, `github-dark`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `nord`, `dracula`, `one-dark`, `solarized-dark`, `rose-pine`, `kanagawa` |
-| Light | `dffy-light`, `github-light`, `catppuccin-latte`, `gruvbox-light`, `solarized-light` |
+| Dark | `dffy-dark`, `dffy-dusk`, `dffy-matte`, `dffy-sunset`, `github-dark`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `nord`, `dracula`, `one-dark`, `solarized-dark`, `rose-pine`, `kanagawa` |
+| Light | `dffy-light`, `dffy-dusk-light`, `dffy-matte-light`, `dffy-sunset-light`, `github-light`, `catppuccin-latte`, `gruvbox-light`, `solarized-light` |
 
 `default` uses only the 16 ANSI colors, so dffy draws in your terminal's palette. `mono` uses no colors, only bold, dim, italic, underline and reverse.
 
-`dffy-dark` and `dffy-light` are dffy's own colors, the ones of dffy.dev: pastels on a warm charcoal (`#25221e`), and their deep shades on the warm off-white of its logo (`#f4efe3`).
+The `dffy-` themes are dffy's own, in four flavors, each with a dark and a light theme:
+
+| Flavor | Themes | Colors |
+| --- | --- | --- |
+| Ember | `dffy-dark`, `dffy-light` | The default, and the colors of dffy.dev: coral, amber, gold and teal on a neutral dark gray (`#212123`) or a neutral paper (`#f2f2f4`). |
+| Dusk | `dffy-dusk`, `dffy-dusk-light` | Pink, purple, lemon, green and cyan pastels on a purple-tinted dark (`#22202a`) or a lavender-white (`#f4f1f7`). |
+| Matte | `dffy-matte`, `dffy-matte-light` | Dusk's pastels on a neutral near-black (`#161617`) or Ember's paper. |
+| Sunset | `dffy-sunset`, `dffy-sunset-light` | Ember's coral, gold and teal with Dusk's purple, on a ground between the two (`#1c1b20`, `#f3f2f5`). |
 
 The other built-ins are truecolor and don't paint the background, so pick one that matches your terminal.
 

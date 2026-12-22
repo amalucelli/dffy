@@ -349,7 +349,7 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
   h1 span {
     color: var(--accent);
   }
-  /* The theme's accents across the line, ending on honey. Forced colors drop
+  /* The theme's accents across the line, ending on its gold. Forced colors drop
      background images, which would leave transparent text. */
   @supports (background-clip: text) {
     @media (forced-colors: none) {
@@ -358,7 +358,7 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
         /* Room for the descenders, which the line's height of 1 would clip. */
         margin-bottom: -0.12em;
         padding-bottom: 0.12em;
-        background: linear-gradient(90deg, var(--pink), var(--peach) 50%, var(--gold));
+        background: linear-gradient(90deg, var(--keyword), var(--function) 50%, var(--type));
         background-clip: text;
         color: transparent;
       }

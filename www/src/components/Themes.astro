@@ -34,7 +34,7 @@ const scheme = ({ bg = '#000000' }: (typeof frames)[number]) =>
   <style is:inline set:html={stylesCss('.themes .screen', wide)}></style>
   <div class="page head">
     <p class="kicker">Themes</p>
-    <h2 id="themes-title">Eighteen themes, or your terminal's own colors</h2>
+    <h2 id="themes-title">Twenty-four themes, or your terminal's own colors</h2>
     <p>
       The default uses your terminal's 16 colors, so it matches your setup. The others use their official palettes, and
       your own can start from any of them.
@@ -172,7 +172,7 @@ const scheme = ({ bg = '#000000' }: (typeof frames)[number]) =>
     display: flex;
     align-items: center;
     gap: 12px;
-    min-height: 40px;
+    min-height: 36px;
     padding: 0 12px 0 8px;
     border: 0;
     border-radius: 9px;
@@ -226,6 +226,7 @@ const scheme = ({ bg = '#000000' }: (typeof frames)[number]) =>
     }
     .chips button {
       flex: none;
+      min-height: 40px;
     }
   }
 </style>

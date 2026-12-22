@@ -17,13 +17,37 @@ export const THEMES = [
   { name: "graphite", scheme: "dark", base: "night", title: "Graphite", note: "Night on neutral grays. A candidate: honey is the only warm thing on the page." },
   { name: "sand", scheme: "light", base: "paper", title: "Sand", note: "The warm light one: the logo's tile as the page." },
   { name: "char", scheme: "dark", base: "night", title: "Char", note: "The soft dark one: the badger's coat as the page, lower contrast." },
+  { name: "dawn", scheme: "light", base: "paper", title: "Dawn", note: "Dusk's light: lavender-white, plum ink and mauve grays." },
+  { name: "dusk", scheme: "dark", base: "night", title: "Dusk", note: "A purple-tinted dark with mauve grays and pastel accents, in the family of Dracula and Rosé Pine." },
+  { name: "matte-light", scheme: "light", base: "paper", title: "Matte light", note: "Matte's light: a neutral paper with gray text." },
+  { name: "matte", scheme: "dark", base: "night", title: "Matte", note: "A neutral near-black with gray text and dusk's pastel accents." },
+  { name: "ember-light", scheme: "light", base: "matte-light", title: "Ember light", note: "Ember's light: matte's paper with the warm accents in their deep shades." },
+  { name: "ember", scheme: "dark", base: "matte", title: "Ember", note: "The default: a neutral dark gray, two steps lighter than matte's ground, with warm accents, coral to amber to gold, and teal." },
+  { name: "sunset-light", scheme: "light", base: "paper", title: "Sunset light", note: "Sunset's light: a faintly cool paper." },
+  { name: "sunset", scheme: "dark", base: "night", title: "Sunset", note: "A ground between dusk and matte, with ember's coral, gold and teal and dusk's purple." },
 ] as const;
 
 export type Theme = (typeof THEMES)[number];
 export type ThemeName = Theme["name"];
 
-/** The two themes dffy ships in: dffy.dev's pages, and the app's `dffy-dark` and `dffy-light`. */
-export const SHIPPED = { dark: "char", light: "sand" } as const satisfies Record<string, ThemeName>;
+/** The flavors of the dffy theme: each is a dark and a light theme that go together. The first
+ * is the default, which dffy.dev's pages and the app's `dffy-dark` and `dffy-light` are. */
+export const FLAVORS = [
+  { name: "ember", dark: "ember", light: "ember-light" },
+  { name: "dusk", dark: "dusk", light: "dawn" },
+  { name: "matte", dark: "matte", light: "matte-light" },
+  { name: "sunset", dark: "sunset", light: "sunset-light" },
+] as const satisfies readonly { name: string; dark: ThemeName; light: ThemeName }[];
+
+export type Flavor = (typeof FLAVORS)[number];
+export type Scheme = "dark" | "light";
+
+/** The default flavor's two themes. */
+export const SHIPPED = FLAVORS[0];
+
+/** The name the app gives a flavor's theme: the default's are `dffy-dark` and `dffy-light`. */
+export const appTheme = (flavor: Flavor, scheme: Scheme) =>
+  flavor === SHIPPED ? `dffy-${scheme}` : `dffy-${flavor.name}${scheme === "light" ? "-light" : ""}`;
 
 export interface Token {
   name: string;
@@ -124,7 +148,12 @@ export function resolved(tokens: Tokens, name: string, themeName: ThemeName, see
   const token = tokenNamed(tokens, name);
   const theme = THEMES.find((t) => t.name === themeName);
   if (!theme) throw new Error(`no theme named ${themeName}`);
-  const value = token.modes[theme.name] ?? (theme.base ? token.modes[theme.base] : undefined) ?? token.value;
+  // Its own value, else the nearest base's that has one, else the paper value.
+  let value: string | undefined;
+  for (let t: Theme | undefined = theme; t && value === undefined; t = THEMES.find((x) => x.name === t?.base)) {
+    value = token.modes[t.name];
+  }
+  value ??= token.value;
   const alias = /^\{([a-z0-9-]+)\.([a-z0-9-]+)\}$/.exec(value);
   if (!alias) return value;
   const target = tokens.byName.get(alias[2] ?? "");

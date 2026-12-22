@@ -44,7 +44,7 @@ const nav = [
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="sitemap" href="/sitemap-index.xml" />
     {markdown && <link rel="alternate" type="text/markdown" href={markdown} />}
-    <meta name="theme-color" content="#f4efe3" />
+    <meta name="theme-color" content="#f2f2f4" />
     <script is:inline>
       // Before the first paint, so a remembered dark page never flashes light.
       // The page is light unless the visitor chose dark.
@@ -52,7 +52,7 @@ const nav = [
         const dark = theme === 'dark';
         if (dark) document.documentElement.dataset.theme = 'dark';
         else delete document.documentElement.dataset.theme;
-        document.querySelector('meta[name="theme-color"]').content = dark ? '#25221e' : '#f4efe3';
+        document.querySelector('meta[name="theme-color"]').content = dark ? '#212123' : '#f2f2f4';
       }
       applyTheme(localStorage.getItem('theme'));
     </script>

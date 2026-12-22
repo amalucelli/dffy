@@ -782,14 +782,18 @@ const LANDED_MIX: f64 = 0.22;
 /// text goes on it.
 const CHIP_MIX: f64 = 0.25;
 
-/// dffy's own colors, written by the generator in `design/`, which gates
-/// their contrast.
+/// dffy's own themes, a dark and a light for each flavor, written by the
+/// generator in `design/`, which gates their contrast. `DARK` and `LIGHT`
+/// are the default flavor.
 mod dffy;
 
 /// Dark themes first, then light ones, the order `dffy themes` groups them
 /// in and the command panel cycles through them.
-const PALETTES: [Palette; 16] = [
+const PALETTES: [Palette; 22] = [
     dffy::DARK,
+    dffy::DUSK,
+    dffy::MATTE,
+    dffy::SUNSET,
     // Primer primitives v7 through primer/github-vscode-theme (GitHub Dark
     // Default): https://github.com/primer/github-vscode-theme
     Palette {
@@ -1112,6 +1116,9 @@ syntax-tag = #e46876
 syntax-label = #7fb4ca",
     },
     dffy::LIGHT,
+    dffy::DUSK_LIGHT,
+    dffy::MATTE_LIGHT,
+    dffy::SUNSET_LIGHT,
     // Primer primitives v7 through primer/github-vscode-theme (GitHub Light
     // Default): https://github.com/primer/github-vscode-theme
     Palette {
@@ -1967,7 +1974,7 @@ mod tests {
 
     #[test]
     fn builtin_themes_set_every_key_without_warnings() {
-        assert_eq!(builtin_names().count(), 18);
+        assert_eq!(builtin_names().count(), 24);
         for name in builtin_names() {
             let source = builtin_source(name).expect("listed");
             let mut warnings = Vec::new();
@@ -2364,7 +2371,7 @@ mod tests {
         }
         insta::assert_snapshot!(
             seen.join(" → "),
-            @"default → mono → dffy-dark → github-dark → tokyo-night → catppuccin-mocha → gruvbox-dark → nord → dracula → one-dark → solarized-dark → rose-pine → kanagawa → dffy-light → github-light → catppuccin-latte → gruvbox-light → solarized-light → default"
+            @"default → mono → dffy-dark → dffy-dusk → dffy-matte → dffy-sunset → github-dark → tokyo-night → catppuccin-mocha → gruvbox-dark → nord → dracula → one-dark → solarized-dark → rose-pine → kanagawa → dffy-light → dffy-dusk-light → dffy-matte-light → dffy-sunset-light → github-light → catppuccin-latte → gruvbox-light → solarized-light → default"
         );
         assert_eq!(step_name(&names, "default", true), Some("solarized-light"));
         assert_eq!(step_name(&names, "mono", true), Some("default"));

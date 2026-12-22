@@ -24,13 +24,17 @@ const swatch = (frame: (typeof frames)[number]) => {
     }
   return [...count].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([fg]) => fg);
 };
+
+// The scheme of the frame's own background, for the text no style colors.
+const scheme = ({ bg = '#000000' }: (typeof frames)[number]) =>
+  [1, 3, 5].reduce((sum, i) => sum + parseInt(bg.slice(i, i + 2), 16), 0) > 3 * 128 ? 'light' : 'dark';
 ---
 
 <section class="panel reveal" aria-labelledby="themes-title">
-  <style is:inline set:html={stylesCss('.themes .screen', wide.styles)}></style>
+  <style is:inline set:html={stylesCss('.themes .screen', wide)}></style>
   <div class="page head">
     <p class="kicker">Themes</p>
-    <h2 id="themes-title">Sixteen themes, or your terminal's own colors</h2>
+    <h2 id="themes-title">Eighteen themes, or your terminal's own colors</h2>
     <p>
       The default uses your terminal's 16 colors, so it matches your setup. The others use their official palettes, and
       your own can start from any of them.
@@ -55,7 +59,7 @@ const swatch = (frame: (typeof frames)[number]) => {
       <a class="own" href="/docs/themes/#custom-themes">Make your own →</a>
     </div>
     <div class="screen" aria-hidden="true">
-      {frames.map((f, i) => <pre hidden={i > 0} set:html={linesHtml(f.lines)} />)}
+      {frames.map((f, i) => <pre hidden={i > 0} style={`color-scheme:${scheme(f)}`} set:html={linesHtml(f.lines)} />)}
     </div>
   </div>
 </section>
@@ -125,7 +129,7 @@ const swatch = (frame: (typeof frames)[number]) => {
     /* About Rex's own text size: 72 columns of 14-15px type. */
     width: 100%;
     padding: 16px 18px;
-    border: 1px solid rgb(255 255 255 / 0.12);
+    border: 1px solid var(--line-strong);
     border-radius: 16px;
     background: var(--bg);
     box-shadow: 0 30px 70px -28px rgb(0 0 0 / 0.8);
@@ -138,8 +142,7 @@ const swatch = (frame: (typeof frames)[number]) => {
     padding: 0;
     border: 0;
     border-radius: 0;
-    background: none !important;
-    color: var(--term-text);
+    background: none;
     font-size: calc(100cqi / (var(--cols) * 0.6));
     line-height: 1.32;
     font-variant-ligatures: none;
@@ -181,12 +184,12 @@ const swatch = (frame: (typeof frames)[number]) => {
     transition: color 0.15s, background 0.15s;
   }
   .chips button:hover {
-    background: var(--panel);
+    background: var(--bg-sunk);
     color: var(--text);
   }
   .chips button[aria-pressed='true'] {
-    background: color-mix(in srgb, var(--green) 14%, var(--panel));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+    box-shadow: inset 0 0 0 1px var(--accent);
     color: var(--text);
   }
   .swatch {
@@ -197,7 +200,7 @@ const swatch = (frame: (typeof frames)[number]) => {
     height: 24px;
     padding: 0 6px;
     border-radius: 7px;
-    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent);
   }
   .swatch i {
     width: 8px;

@@ -1,18 +1,18 @@
 ---
 // Everything else dffy does, each with the glyph or key it shows in the viewer.
-const features: { glyph: string; tone: 'red' | 'green' | 'cream' | 'blue'; title: string; text: string; href: string }[] = [
-  { glyph: '▌▐', tone: 'green', title: 'Split or unified', text: 'Side by side or in one column, picked by your terminal width. Changed words are highlighted.', href: '/docs/viewer/#modified-lines' },
-  { glyph: '~ »', tone: 'cream', title: 'Syntax-aware diff', text: 'Press d to mark code that was only reformatted (~) or moved (»), so you can skip it.', href: '/docs/viewer/' },
-  { glyph: 'K', tone: 'blue', title: 'Go to definition', text: 'In old or new code, with where a name is used. 18 languages, no language server.', href: '/docs/viewer/#go-to-definition' },
-  { glyph: 'l', tone: 'blue', title: 'File view', text: 'Open any file whole, old or new, with its changes marked.', href: '/docs/viewer/#file-view' },
-  { glyph: '◉', tone: 'green', title: '--watch', text: 'Updates live as you edit, stage and commit.', href: '/docs/watch/' },
-  { glyph: '±', tone: 'red', title: 'Stage and discard', text: 'Stage or discard lines and hunks from the viewer, and resolve merge conflicts.', href: '/docs/keys/#stage-discard--resolve' },
-  { glyph: '|', tone: 'cream', title: "git's pager", text: 'Use it as git\'s pager, for git add -p, or as a difftool. It compares folders outside git too.', href: '/docs/git/#as-gits-pager' },
-  { glyph: 'ssh', tone: 'green', title: 'Phones over SSH', text: 'A borderless layout and single-letter keys. Mouse selection copies over SSH.', href: '/docs/viewer/#phones-and-small-screens' },
-  { glyph: '{}', tone: 'blue', title: '--json and MCP', text: 'Print the diff as JSON Lines for scripts, or serve it to agents over MCP.', href: '/docs/json/' },
-  { glyph: '◐', tone: 'cream', title: '16 themes', text: 'Plus a config file for your dotfiles, and every key can be rebound.', href: '/docs/themes/' },
-  { glyph: '↩', tone: 'red', title: 'Back and forward', text: 'Jump back to where you were and forward again, like in a browser.', href: '/docs/viewer/#jumping-back' },
-  { glyph: '30', tone: 'green', title: '30 languages', text: 'Syntax highlighting, and renamed files detected the way git does it.', href: '/docs/viewer/' },
+const features: { glyph: string; title: string; text: string; href: string }[] = [
+  { glyph: '▌▐', title: 'Split or unified', text: 'Side by side or in one column, picked by your terminal width. Changed words are highlighted.', href: '/docs/viewer/#modified-lines' },
+  { glyph: '~ »', title: 'Syntax-aware diff', text: 'Press d to mark code that was only reformatted (~) or moved (»), so you can skip it.', href: '/docs/viewer/' },
+  { glyph: 'K', title: 'Go to definition', text: 'In old or new code, with where a name is used. 18 languages, no language server.', href: '/docs/viewer/#go-to-definition' },
+  { glyph: 'l', title: 'File view', text: 'Open any file whole, old or new, with its changes marked.', href: '/docs/viewer/#file-view' },
+  { glyph: '◉', title: '--watch', text: 'Updates live as you edit, stage and commit.', href: '/docs/watch/' },
+  { glyph: '±', title: 'Stage and discard', text: 'Stage or discard lines and hunks from the viewer, and resolve merge conflicts.', href: '/docs/keys/#stage-discard--resolve' },
+  { glyph: '|', title: "git's pager", text: 'Use it as git\'s pager, for git add -p, or as a difftool. It compares folders outside git too.', href: '/docs/git/#as-gits-pager' },
+  { glyph: 'ssh', title: 'Phones over SSH', text: 'A borderless layout and single-letter keys. Mouse selection copies over SSH.', href: '/docs/viewer/#phones-and-small-screens' },
+  { glyph: '{}', title: '--json and MCP', text: 'Print the diff as JSON Lines for scripts, or serve it to agents over MCP.', href: '/docs/json/' },
+  { glyph: '◐', title: '18 themes', text: 'Plus a config file for your dotfiles, and every key can be rebound.', href: '/docs/themes/' },
+  { glyph: '↩', title: 'Back and forward', text: 'Jump back to where you were and forward again, like in a browser.', href: '/docs/viewer/#jumping-back' },
+  { glyph: '30', title: '30 languages', text: 'Syntax highlighting, and renamed files detected the way git does it.', href: '/docs/viewer/' },
 ];
 ---
 
@@ -25,7 +25,7 @@ const features: { glyph: string; tone: 'red' | 'green' | 'cream' | 'blue'; title
       features.map((f) => (
         <li>
           <a href={f.href}>
-            <span class:list={['glyph', f.tone]} aria-hidden="true">
+            <span class="glyph" aria-hidden="true">
               {f.glyph}
             </span>
             <strong>{f.title}</strong>
@@ -72,7 +72,7 @@ const features: { glyph: string; tone: 'red' | 'green' | 'cream' | 'blue'; title
     transition: background 0.2s;
   }
   a:hover {
-    background: var(--bg-raised);
+    background: var(--bg-sunk);
     text-decoration: none;
   }
   .glyph {
@@ -82,26 +82,15 @@ const features: { glyph: string; tone: 'red' | 'green' | 'cream' | 'blue'; title
     width: 44px;
     height: 44px;
     border-radius: 11px;
-    background: var(--term);
-    box-shadow: inset 0 0 0 1px #2c2c2c;
+    background: var(--bg-sunk);
+    box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--link);
     font: 700 15px/1 var(--mono);
     letter-spacing: -0.04em;
     transition: transform 0.3s var(--ease);
   }
   a:hover .glyph {
     transform: scale(1.06) rotate(-4deg);
-  }
-  .red {
-    color: #f07a74;
-  }
-  .green {
-    color: #82d6a0;
-  }
-  .cream {
-    color: #f2dfae;
-  }
-  .blue {
-    color: var(--blue);
   }
   strong {
     font-weight: 600;

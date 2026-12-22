@@ -12,17 +12,15 @@ interface Props {
   title: string;
   setup?: string[];
   more?: { href: string; label: string };
-  // Glow color behind the section, from the vendor's mark.
-  tint?: string;
 }
 
-const { id, icon, kicker, title, setup = [], more, tint = 'var(--green)' } = Astro.props;
+const { id, icon, kicker, title, setup = [], more } = Astro.props;
 const setupHtml = setup
   .map((line) => `<span class="dollar" aria-hidden="true">$ </span>${line.replace(/&/g, '&amp;').replace(/</g, '&lt;')}`)
   .join('\n');
 ---
 
-<section class="band panel reveal" id={id} aria-labelledby={`${id}-title`} style={`--tint:${tint}`}>
+<section class="band panel reveal" id={id} aria-labelledby={`${id}-title`}>
   <div class="page">
     <div class="head">
       {
@@ -45,19 +43,6 @@ const setupHtml = setup
 </section>
 
 <style>
-  .band {
-    position: relative;
-    overflow: hidden;
-    isolation: isolate;
-  }
-  .band::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    background: radial-gradient(50% 40% at 10% 0%, color-mix(in srgb, var(--tint) 6%, transparent), transparent 70%);
-    pointer-events: none;
-  }
   .head {
     display: flex;
     gap: 24px;
@@ -72,10 +57,7 @@ const setupHtml = setup
     height: 72px;
     border: 1px solid var(--line-strong);
     border-radius: 20px;
-    background:
-      linear-gradient(160deg, color-mix(in srgb, var(--tint) 18%, transparent), transparent 70%),
-      var(--bg-raised);
-    box-shadow: 0 10px 30px -12px color-mix(in srgb, var(--tint) 60%, transparent);
+    background: var(--bg-raised);
     color: var(--text);
     transition: transform 0.3s var(--ease);
   }
@@ -107,7 +89,7 @@ const setupHtml = setup
     font-size: 14px;
   }
   .setup :global(.dollar) {
-    color: var(--green);
+    color: var(--link);
     user-select: none;
   }
   .more {

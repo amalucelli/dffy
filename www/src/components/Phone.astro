@@ -18,8 +18,8 @@ const prefix = `.ph-${name}-${frame}`;
 ---
 
 <figure class:list={['phone', `ph-${name}-${frame}`, className]} aria-label={`dffy on a phone: ${shown.caption}`}>
-  <style is:inline set:html={stylesCss(prefix, phone.styles)}></style>
-  <div class="bezel" aria-hidden="true">
+  <style is:inline set:html={stylesCss(prefix, phone)}></style>
+  <div class="bezel opposite" aria-hidden="true">
     <div class="status">
       <span>9:41</span>
       <span class="island"></span>
@@ -53,13 +53,13 @@ const prefix = `.ph-${name}-${frame}`;
     overflow: hidden;
     padding: 10px 10px 14px;
     border-radius: 44px;
-    background: var(--term);
+    background: var(--bg);
+    /* The hardware, black in both schemes. */
     box-shadow:
-      0 0 0 2px #3c3a46,
-      0 0 0 7px #17161c,
-      0 0 0 8px #4a4855,
+      0 0 0 2px #3a3a3a,
+      0 0 0 7px #161616,
+      0 0 0 8px #4a4a4a,
       0 40px 80px -30px rgb(0 0 0 / 0.8);
-    color: #f8f8f2;
   }
   .status {
     display: grid;
@@ -95,8 +95,7 @@ const prefix = `.ph-${name}-${frame}`;
     width: 30px;
     height: 30px;
     border-radius: 50%;
-    background: #33313e;
-    color: #f8f8f2;
+    background: color-mix(in srgb, var(--text) 8%, transparent);
     font-size: 18px;
   }
   .more {
@@ -118,7 +117,7 @@ const prefix = `.ph-${name}-${frame}`;
     text-overflow: ellipsis;
   }
   .name small {
-    color: #9b98ad;
+    color: var(--muted);
     font-size: 11px;
   }
   .screen {
@@ -132,8 +131,7 @@ const prefix = `.ph-${name}-${frame}`;
     padding: 0;
     border: 0;
     border-radius: 0;
-    background: none !important;
-    color: var(--term-text);
+    background: none;
     font-size: calc(100cqi / (var(--cols) * var(--cell)));
     line-height: 1.32;
     font-variant-ligatures: none;
@@ -153,7 +151,7 @@ const prefix = `.ph-${name}-${frame}`;
     height: 5px;
     margin: 12px auto 0;
     border-radius: 99px;
-    background: #f8f8f2;
+    background: var(--text);
     opacity: 0.85;
   }
 </style>

@@ -30,7 +30,7 @@ const methods: { label: string; icon?: Vendor; command: string }[] = [
   </div>
   {
     methods.map((m) => (
-      <div class="command" data-for={m.label}>
+      <div class="command opposite" data-for={m.label}>
         <code>
           <span class="dollar" aria-hidden="true">
             ${' '}
@@ -94,7 +94,7 @@ const methods: { label: string; icon?: Vendor; command: string }[] = [
     color: var(--text);
   }
   label:has(:focus-visible) {
-    outline: 2px solid var(--green);
+    outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
   input {
@@ -103,7 +103,7 @@ const methods: { label: string; icon?: Vendor; command: string }[] = [
     pointer-events: none;
   }
   .prompt {
-    color: var(--dim);
+    color: var(--muted);
     font-family: var(--mono);
   }
   .command {
@@ -112,10 +112,9 @@ const methods: { label: string; icon?: Vendor; command: string }[] = [
     gap: 8px;
     min-width: 0;
     padding: 6px 6px 6px 16px;
-    border: 1px solid var(--term-line);
+    border: 1px solid var(--line);
     border-radius: 12px;
-    background: var(--term);
-    color: var(--term-text);
+    background: var(--bg);
   }
   .install:has(input[value='Homebrew']:checked) [data-for='Homebrew'],
   .install:has(input[value='Script']:checked) [data-for='Script'],
@@ -134,7 +133,7 @@ const methods: { label: string; icon?: Vendor; command: string }[] = [
     scrollbar-width: none;
   }
   .dollar {
-    color: var(--green);
+    color: var(--link);
     user-select: none;
   }
   .copy {
@@ -147,20 +146,20 @@ const methods: { label: string; icon?: Vendor; command: string }[] = [
     border: 0;
     border-radius: 8px;
     background: transparent;
-    color: #9a9a9a;
+    color: var(--muted);
     cursor: pointer;
   }
   .copy:hover {
-    background: #222;
-    color: #fff;
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+    color: var(--text);
   }
   .done {
     position: absolute;
     right: 46px;
     padding: 4px 8px;
     border-radius: 6px;
-    background: var(--green-deep);
-    color: #fff;
+    background: var(--primary);
+    color: var(--primary-text);
     font-size: 12px;
     font-weight: 600;
     opacity: 0;

@@ -5,7 +5,8 @@ import sitemap from '@astrojs/sitemap';
 import { mermaidDiagrams } from './src/lib/diagrams.mjs';
 import { docLinks } from './src/lib/doc-links.mjs';
 import { referenceTables } from './src/lib/reference-tables.mjs';
-import theme from './src/lib/code-theme.json' with { type: 'json' };
+import dark from './src/lib/code-theme-dark.json' with { type: 'json' };
+import light from './src/lib/code-theme-light.json' with { type: 'json' };
 
 export default defineConfig({
   site: 'https://dffy.dev',
@@ -16,6 +17,7 @@ export default defineConfig({
   integrations: [mdx(), sitemap()],
   markdown: {
     processor: satteri({ mdastPlugins: [docLinks, mermaidDiagrams], hastPlugins: [referenceTables] }),
-    shikiConfig: { theme, wrap: false },
+    // Colors as variables only; styles/global.css picks the scheme's.
+    shikiConfig: { themes: { light, dark }, defaultColor: false, wrap: false },
   },
 });

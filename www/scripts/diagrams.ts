@@ -37,8 +37,8 @@ if (check) {
   process.exit(0);
 }
 
-// The site's dark surfaces and the mocks' Dracula theme, so a diagram sits
-// with the terminal screens around it.
+// Colors from `inks` in lib/diagrams.mjs, which the page replaces with the
+// theme's. One that isn't there would stay as it is in both schemes.
 const config = {
   theme: 'base',
   themeVariables: {

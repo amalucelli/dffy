@@ -22,7 +22,10 @@ export interface Frame {
 export interface Variant {
   cols: number;
   rows: number;
+  // The screen in dffy-dark, and with the same indexes in dffy-light. A style
+  // without a color has the terminal's own.
   styles: Style[];
+  light?: Style[];
   frames: Frame[];
 }
 
@@ -58,12 +61,16 @@ export { linesHtml } from './cells';
 
 // One class per style, scoped to the scene and variant, since the capture
 // numbers styles per variant.
-export function stylesCss(prefix: string, styles: Style[]): string {
+export function stylesCss(prefix: string, { styles, light = styles }: Variant): string {
+  const color = (property: string, light: string | undefined, dark: string | undefined, token: string) => {
+    if (light === dark) return dark && `${property}:${dark}`;
+    return `${property}:light-dark(${light ?? token},${dark ?? token})`;
+  };
   return styles
     .map((s, i) => {
       const rules = [
-        s.fg && `color:${s.fg}`,
-        s.bg && `background:${s.bg}`,
+        color('color', light[i].fg, s.fg, 'var(--text)'),
+        color('background', light[i].bg, s.bg, 'var(--bg)'),
         // JetBrains Mono's 700 is heavier than the terminal font's bold in Rex.
         s.b && 'font-weight:600',
         s.i && 'font-style:italic',

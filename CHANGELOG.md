@@ -2,7 +2,9 @@
 
 Plugins and features marked experimental can still change between releases.
 
-## Unreleased
+## 0.10.0 (2026-12-22)
+
+The Homebrew cask moved to `dffydev/tap`. To keep getting updates, run `brew uninstall --cask dffy`, then `brew install --cask dffydev/tap/dffy`.
 
 ### Added
 

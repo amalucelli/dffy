@@ -44,6 +44,12 @@ header p { font-size: 17px; }
 .dim { color: var(--dim); }
 .capture { margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .capture pre { margin: 0; padding: 12px 14px; border-radius: 12px; font-size: 10.5px; line-height: 1.4; overflow-x: auto; box-shadow: inset 0 0 0 1px var(--line-strong); }
+pre.code { margin: 0; padding: 14px 16px; border-radius: 12px; font-size: 13px; line-height: 1.6; overflow-x: auto; box-shadow: inset 0 0 0 1px var(--line); }
+.ansi { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+.ansi .chip { height: 22px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--line); }
+dl.uses { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 20px; color: var(--muted); font-size: 14px; }
+dl.uses dt { color: var(--text); }
+dl.uses dd { margin: 0; }
 .diffline { display: flex; gap: 10px; padding: 3px 14px; white-space: pre-wrap; }
 .diffline .sign { width: 1ch; flex: none; }
 .pill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }

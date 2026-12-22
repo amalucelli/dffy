@@ -11,6 +11,7 @@ export const THEME_KEYS = [
   "primary", "primary-text", "accent", "link", "ring",
 ] as const;
 export const DIFFS = ["added", "removed", "changed"] as const;
+export const CODE = ["gutter", "gold", "pink", "purple", "cyan", "peach"] as const;
 
 export interface Step { step: string; hex: string; oklch: string; onPaper: number; onNight: number }
 export interface DiffColor { text: string; fill: string; onFill: string; bg: string; textOnBg: number; textOnPanel: number; textOnTint: number; labelOnFill: number }
@@ -19,6 +20,7 @@ export interface ThemePalette {
   scheme: "light" | "dark";
   colors: Record<(typeof THEME_KEYS)[number], string>;
   diff: Record<(typeof DIFFS)[number], DiffColor>;
+  code: Record<(typeof CODE)[number], string>;
 }
 export interface Palette {
   brand: Record<string, { hex: string; oklch: string }>;
@@ -59,7 +61,8 @@ export function buildPalette(tokens: Tokens): Palette {
         }];
       })
     ) as ThemePalette["diff"];
-    return { name: theme.name, scheme: theme.scheme, colors, diff };
+    const code = Object.fromEntries(CODE.map((k) => [k, hex(k)])) as ThemePalette["code"];
+    return { name: theme.name, scheme: theme.scheme, colors, diff, code };
   });
   const logo = { light: logoColors(tokens), dark: logoColors(tokens, true) };
   return { brand, logo, honey: scale("honey"), ash: scale("ash"), themes };
@@ -78,7 +81,8 @@ export function contrastFailures(palette: Palette): string[] {
     need(`logo (${cut}): mantle on coat`, c.mantle, c.coat, 3);
     need(`logo (${cut}): eyes on coat`, c.eyes, c.coat, 3);
   }
-  for (const { name, colors, diff } of palette.themes) {
+  for (const { name, colors, diff, code } of palette.themes) {
+    for (const key of CODE) need(`${name}: ${key} on bg`, code[key], colors.bg, key === "gutter" ? 3 : 4.5);
     for (const surface of ["bg", "panel"] as const) {
       for (const key of ["text", "muted", "dim", "link"] as const) {
         need(`${name}: ${key} on ${surface}`, colors[key], colors[surface], 4.5);
@@ -102,7 +106,7 @@ export function contrastFailures(palette: Palette): string[] {
 }
 
 export function renderPaletteJson(palette: Palette): string {
-  const themes = Object.fromEntries(palette.themes.map((t) => [t.name, { scheme: t.scheme, ...t.colors, diff: t.diff }]));
+  const themes = Object.fromEntries(palette.themes.map((t) => [t.name, { scheme: t.scheme, ...t.colors, diff: t.diff, code: t.code }]));
   const steps = (scale: Step[]) =>
     Object.fromEntries(scale.map((s) => [s.step, { hex: s.hex, oklch: s.oklch, contrastOnPaper: s.onPaper, contrastOnNight: s.onNight }]));
   return `${JSON.stringify({ brand: palette.brand, logo: palette.logo, honey: steps(palette.honey), ash: steps(palette.ash), themes }, null, 2)}\n`;

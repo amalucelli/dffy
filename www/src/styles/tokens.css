@@ -1,0 +1,65 @@
+/* Generated from design/tokens. Do not edit; edit the tokens and run `task design:build`. */
+
+:root {
+  --brand-honey: #e3a530;
+  --brand-char: #25221e;
+  --brand-paper: #f4efe3;
+  --brand-bone: #ddd3be;
+  --brand-night: #0e0d0c;
+  --honey-50: #fefaee;
+  --honey-100: #fdf1d4;
+  --honey-200: #fae2ab;
+  --honey-300: #f8ca6a;
+  --honey-400: #e3a530;
+  --honey-500: #d48d1b;
+  --honey-600: #b4731b;
+  --honey-700: #8f5816;
+  --honey-800: #6d4111;
+  --honey-900: #512f0c;
+  --honey-950: #321c06;
+  --ash-50: #fcfaf6;
+  --ash-100: #f4efe3;
+  --ash-200: #e9e2d3;
+  --ash-300: #ddd3be;
+  --ash-400: #b3aa99;
+  --ash-500: #877f72;
+  --ash-600: #635d52;
+  --ash-700: #48433b;
+  --ash-800: #34302a;
+  --ash-900: #25221e;
+  --ash-950: #0e0d0c;
+}
+
+/* sand where color-scheme is light, char where it is dark. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f4efe3, #25221e);
+  --bg-sunk: light-dark(oklch(0.915 0.022 87), oklch(0.215 0.006 75));
+  --panel: light-dark(oklch(0.985 0.006 88), oklch(0.29 0.008 75));
+  --bg-raised: light-dark(oklch(1 0 0), oklch(0.325 0.009 76));
+  --line: light-dark(oklch(0.87 0.024 86), oklch(0.36 0.01 76));
+  --line-strong: light-dark(oklch(0.8 0.028 85), oklch(0.43 0.012 77));
+  --text: light-dark(oklch(0.2 0.006 75), #f4efe3);
+  --muted: light-dark(oklch(0.44 0.018 80), oklch(0.78 0.026 84));
+  --dim: light-dark(oklch(0.49 0.02 82), oklch(0.70 0.022 82));
+  --primary: light-dark(#25221e, #e3a530);
+  --primary-text: light-dark(#e3a530, #25221e);
+  --accent: light-dark(oklch(0.61 0.125 68), #e3a530);
+  --link: light-dark(oklch(0.51 0.105 65), oklch(0.86 0.125 84));
+  --ring: light-dark(oklch(0.61 0.125 68), #e3a530);
+  --added: light-dark(oklch(0.47 0.12 150), oklch(0.8 0.12 150));
+  --added-fill: light-dark(oklch(0.6 0.14 150), oklch(0.7 0.14 150));
+  --added-bg: light-dark(oklch(0.925 0.028 155), oklch(0.30 0.027 165));
+  --removed: light-dark(oklch(0.47 0.138 25), oklch(0.8 0.1 25));
+  --removed-fill: light-dark(oklch(0.6 0.161 25), oklch(0.7 0.161 25));
+  --removed-bg: light-dark(oklch(0.925 0.026 25), oklch(0.30 0.035 25));
+  --changed: light-dark(oklch(0.47 0.12 255), oklch(0.8 0.095 255));
+  --changed-fill: light-dark(oklch(0.6 0.14 255), oklch(0.7 0.14 255));
+  --changed-bg: light-dark(oklch(0.925 0.026 255), oklch(0.30 0.035 255));
+  --on-fill: #0e0d0c;
+  --gold: light-dark(oklch(0.47 0.095 80), oklch(0.86 0.125 84));
+  --pink: light-dark(oklch(0.49 0.17 355), oklch(0.77 0.14 352));
+  --purple: light-dark(oklch(0.48 0.165 295), oklch(0.81 0.11 300));
+  --cyan: light-dark(oklch(0.43 0.055 192), oklch(0.81 0.06 196));
+  --peach: light-dark(oklch(0.49 0.13 45), oklch(0.82 0.1 50));
+}

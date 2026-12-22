@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { renderAppThemes } from "../src/app.ts";
+import { renderSiteCss } from "../src/css.ts";
 import { logoColors, renderIcon, renderLogo } from "../src/logo.ts";
 import { buildPalette, contrastFailures } from "../src/palette.ts";
-import { hexOf, loadTokens, parseTokens, resolved, THEMES } from "../src/tokens.ts";
+import { hexOf, loadTokens, parseTokens, resolved, SHIPPED, THEMES } from "../src/tokens.ts";
 
 const tokens = loadTokens(join(import.meta.dir, "../tokens"));
 
@@ -45,6 +47,27 @@ test("the gate names a text color that is too faint", () => {
   if (!paper) throw new Error("no theme");
   paper.colors.dim = paper.colors.line;
   expect(contrastFailures(palette).some((f) => f.startsWith("paper: dim on bg"))).toBe(true);
+});
+
+test("the gate names a code color that is too faint", () => {
+  const palette = buildPalette(tokens);
+  const paper = palette.themes[0];
+  if (!paper) throw new Error("no theme");
+  paper.code.pink = paper.colors.line;
+  expect(contrastFailures(palette).some((f) => f.startsWith("paper: pink on bg"))).toBe(true);
+});
+
+test("the site takes the light shipped theme, then the dark one, in each name", () => {
+  const [light, dark] = [resolved(tokens, "bg", SHIPPED.light), resolved(tokens, "bg", SHIPPED.dark)];
+  expect(renderSiteCss(tokens)).toContain(`--bg: light-dark(${light}, ${dark});`);
+});
+
+test("the app's themes are the shipped themes, on their backgrounds", () => {
+  const rust = renderAppThemes(tokens);
+  expect(rust).toContain(`name: "dffy-dark",\n    bg: "${hexOf(tokens, "bg", SHIPPED.dark)}",`);
+  expect(rust).toContain(`name: "dffy-light",\n    bg: "${hexOf(tokens, "bg", SHIPPED.light)}",`);
+  expect(rust).toContain(`syntax-comment = italic ${hexOf(tokens, "dim", SHIPPED.light)}\n`);
+  expect(rust).toContain(`added-tint = ${hexOf(tokens, "added-bg", SHIPPED.dark)}\n`);
 });
 
 test("the gate names a logo whose coat is lost on its tile", () => {

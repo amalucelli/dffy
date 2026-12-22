@@ -1,6 +1,6 @@
 # Themes
 
-dffy ships 16 themes and reads your own from `~/.config/dffy/themes/`. To pick one, set `theme` in the config, or pass `--theme` for one run:
+dffy ships 18 themes and reads your own from `~/.config/dffy/themes/`. To pick one, set `theme` in the config, or pass `--theme` for one run:
 
 ```sh
 dffy --theme dracula
@@ -15,10 +15,12 @@ In the viewer, open the command panel (`space`) and press `enter` on the Theme r
 | Group | Themes |
 | --- | --- |
 | Terminal palette | `default`, `mono` |
-| Dark | `github-dark`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `nord`, `dracula`, `one-dark`, `solarized-dark`, `rose-pine`, `kanagawa` |
-| Light | `github-light`, `catppuccin-latte`, `gruvbox-light`, `solarized-light` |
+| Dark | `dffy-dark`, `github-dark`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `nord`, `dracula`, `one-dark`, `solarized-dark`, `rose-pine`, `kanagawa` |
+| Light | `dffy-light`, `github-light`, `catppuccin-latte`, `gruvbox-light`, `solarized-light` |
 
 `default` uses only the 16 ANSI colors, so dffy draws in your terminal's palette. `mono` uses no colors, only bold, dim, italic, underline and reverse.
+
+`dffy-dark` and `dffy-light` are dffy's own colors, the ones of dffy.dev: pastels on a warm charcoal (`#25221e`), and their deep shades on the warm off-white of its logo (`#f4efe3`).
 
 The other built-ins are truecolor and don't paint the background, so pick one that matches your terminal.
 
@@ -60,6 +62,7 @@ For example, `bold #f8f8f2 on #44475a`.
 | Keys | What they color |
 | --- | --- |
 | `background` | Not drawn. The background the theme is made for, which tints mix into. |
+| `added-tint`, `removed-tint`, `modified-tint`, `moved-tint` | The [tint](#tints) of changed lines: one `#rrggbb` color, or nothing for dffy's own. |
 | `context` | Unchanged lines. |
 | `added`, `removed`, `modified` | Changed lines without syntax colors, with their signs and bars. |
 | `moved` | Lines the syntax diff found moved whole. |
@@ -82,7 +85,17 @@ The syntax keys set only the text color and attributes. They are `syntax-keyword
 
 With `indicators = background`, the default on truecolor terminals, changed lines get a tinted background. Each tint is a hue mixed into the theme's `background`, or into the terminal's for themes without one.
 
-To use your own diff colors instead, give the roles a background. A role with its own background keeps it:
+To pick a tint yourself, set its key to the background you want on those lines:
+
+```
+inherit = gruvbox-dark
+added-tint = #20352c
+removed-tint = #442a28
+```
+
+The line number and the changed words get stronger steps of the same color, and conflict markers take `added-tint`. A tint key you leave empty keeps the mixed hue. The keys do nothing with the other `indicators`.
+
+To set each background yourself, give the roles one. It's drawn with every value of `indicators`, and a role with its own background gets no tint:
 
 ```
 inherit = github-dark

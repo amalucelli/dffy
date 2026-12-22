@@ -2,6 +2,17 @@
 
 Plugins and features marked experimental can still change between releases.
 
+## Unreleased
+
+### Added
+
+- The themes `dffy-dark` and `dffy-light`, in the colors of dffy's logo and site. See [themes.md](docs/themes.md).
+- Themes can set the background of changed lines under `indicators = background` with `added-tint`, `removed-tint`, `modified-tint` and `moved-tint`. See [themes.md](docs/themes.md#tints).
+
+### Fixed
+
+- Scrolling through a very long line with wrapping on, such as a minified JSON file's, no longer lags.
+
 ## 0.9.1 (2026-12-21)
 
 ### Added

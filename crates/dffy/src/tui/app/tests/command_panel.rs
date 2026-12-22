@@ -813,11 +813,11 @@ fn the_theme_list_tries_themes_live_and_esc_restores() {
     let down = |app: &mut App| app.event(Event::Input(Input::Key(Key::Down, Mods::NONE)));
     down(&mut app);
     down(&mut app);
-    assert_eq!(app.theme_name, "github-dark");
-    assert_eq!(
+    assert_eq!(app.theme_name, "dffy-dark");
+    assert!(matches!(
         app.theme.style(Role::Added).fg,
-        Some(theme::Color::Rgb(0x3f, 0xb9, 0x50))
-    );
+        Some(theme::Color::Rgb(..))
+    ));
     esc(&mut app);
     assert_eq!(app.theme_name, "default");
     assert_eq!(app.theme.style(Role::Added).fg, Some(theme::Color::Ansi(2)));

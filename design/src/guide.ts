@@ -3,9 +3,12 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { SYNTAX } from "./app.ts";
+import { contrast } from "./color.ts";
 import { inlineLogo, logoColors } from "./logo.ts";
 import { DIFFS, type Palette, type Step, THEME_KEYS, type ThemePalette } from "./palette.ts";
-import { THEMES, type Tokens } from "./tokens.ts";
+import { NAMED, type Scheme, spec } from "./theme.ts";
+import { hexOf, SHIPPED, THEMES, type Tokens } from "./tokens.ts";
 
 const SECTIONS = [
   ["logo", "Logo"],
@@ -14,29 +17,76 @@ const SECTIONS = [
   ["ash", "Ash neutrals"],
   ["themes", "Themes"],
   ["diff", "Diff colors"],
+  ["theme", "The dffy theme"],
   ["rules", "Rules"],
 ] as const;
 
-// A dffy screen the site's capture recorded, drawn in its own colors: the default dffy theme
-// on the ground www gives a terminal. It shows how a theme sits around the real thing.
-const CAPTURE = { file: "../../www/src/mocks/hero.json", rows: 22, ground: "#22212b", ink: "#f8f8f2" } as const;
+// A dffy screen the site's capture recorded in the app's two themes. A theme's card draws the
+// one of its scheme, on the background that theme is made for, to show how the theme sits
+// around the real thing.
+const CAPTURE = { file: "../../www/src/mocks/hero.json", rows: 22 } as const;
 
-interface Capture { styles: { fg?: string; bg?: string; b?: 1 }[]; frames: { lines: [number, string][][] }[] }
+interface CaptureStyle { fg?: string; bg?: string; b?: 1 }
+interface Capture { styles: CaptureStyle[]; light?: CaptureStyle[]; frames: { lines: [number, string][][] }[] }
 
-function capture(): string {
+function capture(tokens: Tokens, scheme: Scheme): string {
   const path = join(import.meta.dir, CAPTURE.file);
   if (!existsSync(path)) return "";
   const phone: Capture = JSON.parse(readFileSync(path, "utf8")).phone;
+  const styles = scheme === "dark" ? phone.styles : phone.light;
+  if (!styles) return "";
   const lines = (phone.frames[0]?.lines ?? []).slice(0, CAPTURE.rows).map((line) =>
     line
       .map(([style, text]) => {
-        const s = phone.styles[style] ?? {};
+        const s = styles[style] ?? {};
         const css = [s.fg && `color: ${s.fg}`, s.bg && `background: ${s.bg}`, s.b && "font-weight: 600"].filter(Boolean).join("; ");
         return css ? `<span style="${css}">${esc(text)}</span>` : esc(text);
       })
       .join("")
   );
-  return `<figure class="capture"><pre class="mono" style="background: ${CAPTURE.ground}; color: ${CAPTURE.ink}">${lines.join("\n")}</pre><figcaption class="mono dim">A real dffy screen, in its default theme.</figcaption></figure>`;
+  const [ground, ink] = [hexOf(tokens, "bg", SHIPPED[scheme]), hexOf(tokens, "text", SHIPPED[scheme])];
+  return `<figure class="capture"><pre class="mono" style="background: ${ground}; color: ${ink}">${lines.join("\n")}</pre><figcaption class="mono dim">A real dffy screen, in its dffy-${scheme} theme.</figcaption></figure>`;
+}
+
+// A few lines of Rust, as the syntax keys theme.rs would color them.
+const SAMPLE: (string | [text: string, key: string])[] = [
+  ["// The rows a viewport of forty lines shows.", "comment"], "\n",
+  ["#[must_use]", "attribute"], "\n",
+  ["fn", "keyword"], " ", ["visible", "function"], ["(", "punctuation"], "rows", [":", "punctuation"], " ", ["&", "operator"],
+  ["[", "punctuation"], ["Row", "type"], ["]", "punctuation"], [",", "punctuation"], " top", [":", "punctuation"], " ", ["usize", "type"],
+  [")", "punctuation"], " ", ["->", "operator"], " ", ["&", "operator"], ["[", "punctuation"], ["Row", "type"], ["]", "punctuation"], " ", ["{", "punctuation"], "\n",
+  "    ", ["let", "keyword"], " end ", ["=", "operator"], " ", ["(", "punctuation"], "top ", ["+", "operator"], " ", ["40", "number"], [")", "punctuation"],
+  [".", "punctuation"], ["min", "function"], ["(", "punctuation"], "rows", [".", "punctuation"], ["len", "function"], ["()", "punctuation"], [")", "punctuation"], [";", "punctuation"], "\n",
+  "    ", ["debug_assert!", "function"], ["(", "punctuation"], "top ", ["<=", "operator"], " end", [",", "punctuation"], " ", ['"top is past the end', "string"],
+  ["\\n", "escape"], ['"', "string"], [")", "punctuation"], [";", "punctuation"], "\n",
+  "    ", ["&", "operator"], ["self", "variable-builtin"], [".", "punctuation"], "rows", ["[", "punctuation"], "top", ["..", "operator"], "end", ["]", "punctuation"], "\n",
+  ["}", "punctuation"],
+];
+
+/** The dffy theme of a scheme: the sample in the app's syntax colors, each named color with its
+ * contrast on the background, and the terminal's sixteen. */
+function themeSpecCard(tokens: Tokens, palette: Palette, scheme: Scheme): string {
+  const t = palette.themes.find((x) => x.name === SHIPPED[scheme]);
+  if (!t) throw new Error(`the ${SHIPPED[scheme]} theme is missing`);
+  const { name, colors, ansi } = spec(tokens, scheme);
+  const code = SAMPLE.map((part) => {
+    if (typeof part === "string") return esc(part);
+    const [, token, attribute] = SYNTAX.find(([key]) => key === part[1]) ?? [];
+    const css = [token && `color: ${hexOf(tokens, token, t.name)}`, attribute && `font-style: ${attribute}`].filter(Boolean).join("; ");
+    return css ? `<span style="${css}">${esc(part[0])}</span>` : esc(part[0]);
+  }).join("");
+  const swatches = NAMED.map(
+    ([key, , use]) =>
+      `<div class="stack"><div class="chip" style="background: ${colors[key]}" title="${esc(use)}"></div>` +
+      `<span class="mono">${key}<br>${colors[key]} · ${contrast(colors[key], colors.background).toFixed(1)}</span></div>`
+  ).join("");
+  const sixteen = ansi.map((color, i) => `<div class="chip" style="background: ${color}" title="${i}: ${color}"></div>`).join("");
+  return `<div class="theme" style="${vars(t.colors)}">
+<div class="bar"><span>${name}</span><span class="tag mono">${t.name}</span></div>
+<pre class="code mono">${code}</pre>
+<div class="swatches">${swatches}</div>
+<div class="ansi">${sixteen}</div>
+</div>`;
 }
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -120,7 +170,7 @@ export function renderGuide(tokens: Tokens, palette: Palette): string {
         `<span class="mono">${c.hex}<br>${c.oklch}</span><p class="small">${esc(use(tokens.byName.get(name)?.description))}</p></div>`
     )
     .join("");
-  const screen = capture();
+  const screens = { light: capture(tokens, "light"), dark: capture(tokens, "dark") };
   const toc = SECTIONS.map(([id, title]) => `<li><a href="#${id}">${title}</a></li>`).join("");
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>dffy · Logo, palette and themes</title>
@@ -149,12 +199,17 @@ ${steps(palette.honey, "honey")}
 ${steps(palette.ash, "ash")}
 </section>
 
-<section>${heading("themes", "Themes", "Night is the default and paper follows the system. Beside each is its candidate on neutral grays, chalk and graphite, to choose between; sand and char are the warmer and the softer. Every text color passes 4.5:1 on the page and on a panel, or the build fails.")}
-<div class="grid two">${palette.themes.map((t) => themeCard(tokens, t, screen)).join("\n")}</div>
+<section>${heading("themes", "Themes", `dffy ships in two of them: ${SHIPPED.dark}, and ${SHIPPED.light} where the system asks for light. They are dffy.dev's pages and the app's dffy-dark and dffy-light. Chalk and graphite are paper and night on neutral grays; sand is the warmer light one and night the deeper dark one. Every text color passes 4.5:1 on the page and on a panel, or the build fails.`)}
+<div class="grid two">${palette.themes.map((t) => themeCard(tokens, t, screens[t.scheme])).join("\n")}</div>
 </section>
 
 <section>${heading("diff", "Diff colors", "Added, removed and changed say what a diff means. They are not brand colors and the logo never uses them. Each has a text shade, a fill with a dark label, and a tint for a whole line; the number is its contrast.")}
 ${diffTable(palette)}
+</section>
+
+<section>${heading("theme", "The dffy theme", "The palette as another tool takes it: thirteen named colors and the terminal's sixteen, dark and light. The app's dffy-dark and dffy-light, the site and the ports in design/ports are this palette. Pastels on the dark ground, their deep shades on the light one. The number is the contrast on the background: text needs 4.5.")}
+<div class="grid two">${themeSpecCard(tokens, palette, "dark")}${themeSpecCard(tokens, palette, "light")}</div>
+<dl class="uses">${NAMED.map(([key, , use]) => `<dt class="mono">${key}</dt><dd>${esc(use)}</dd>`).join("")}</dl>
 </section>
 
 <section>${heading("rules", "Rules", "What keeps the brand one thing.")}

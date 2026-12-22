@@ -12,16 +12,19 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { renderTokensCss } from "./css.ts";
+import { renderAppThemes } from "./app.ts";
+import { renderCodeTheme } from "./code.ts";
+import { renderSiteCss, renderTokensCss } from "./css.ts";
 import { renderGuide } from "./guide.ts";
 import { logoColors, renderIcon, renderLogo, renderTouch } from "./logo.ts";
 import { buildPalette, contrastFailures, renderPaletteJson } from "./palette.ts";
+import { renderGhostty, renderTerminal } from "./theme.ts";
 import { loadTokens, type Tokens } from "./tokens.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const DIST = join(ROOT, "design/dist");
 
-/** Committed SVGs, by path from the repo root. */
+/** Committed text outputs, by path from the repo root. */
 function committedOutputs(tokens: Tokens): Record<string, string> {
   const light = logoColors(tokens);
   const logo = renderLogo(light, "The honey badger: a pale mantle over a dark coat, on a tile.");
@@ -30,6 +33,13 @@ function committedOutputs(tokens: Tokens): Record<string, string> {
     "assets/logo-alt.svg": renderLogo(logoColors(tokens, true), "The same honey badger on a dark tile."),
     "www/public/favicon.svg": logo,
     "www/public/icon.svg": renderIcon(light),
+    "www/src/styles/tokens.css": renderSiteCss(tokens),
+    "www/src/lib/code-theme-light.json": renderCodeTheme(tokens, "light"),
+    "www/src/lib/code-theme-dark.json": renderCodeTheme(tokens, "dark"),
+    "crates/dffy/src/theme/dffy.rs": renderAppThemes(tokens),
+    "www/capture/terminal.json": renderTerminal(tokens),
+    "design/ports/ghostty/dffy-dark": renderGhostty(tokens, "dark"),
+    "design/ports/ghostty/dffy-light": renderGhostty(tokens, "light"),
   };
 }
 

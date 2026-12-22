@@ -9,8 +9,9 @@
 //! removed color, and changed tokens keep their emphasis style whole (the
 //! default reverses them). Under `indicators = background` changed lines are
 //! tinted with hues mixed into the theme's `background` (or the terminal's,
-//! for themes without one); a theme that gives `added-line` and the other
-//! tinted roles a background of its own keeps it instead.
+//! for themes without one), or with the colors of the theme's `-tint` keys;
+//! a theme that gives `added-line` and the other tinted roles a background
+//! of its own keeps it instead.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -180,10 +181,13 @@ impl Ink {
     }
 }
 
-/// Every key a complete theme file sets: the background, the roles, then
-/// the syntax roles. Files may also start from a built-in with `inherit`.
+/// Every key a complete theme file sets: the background, the tints, the
+/// roles, then the syntax roles. Files may also start from a built-in with
+/// `inherit`.
 pub(crate) fn keys() -> Vec<String> {
-    std::iter::once("background".to_owned())
+    std::iter::once("background")
+        .chain(Tint::ALL.map(Tint::key))
+        .map(str::to_owned)
         .chain(Role::THEMED.iter().map(|r| r.key().to_owned()))
         .chain(Syntax::ALL.iter().map(|s| format!("syntax-{}", s.key())))
         .collect()
@@ -324,6 +328,8 @@ pub(crate) struct Theme {
     /// The background the theme's colors were picked for. dffy doesn't
     /// paint it; tints mix into it, and it sorts the theme dark or light.
     background: Option<Rgb>,
+    /// The line tints the theme sets itself, by [`Tint`].
+    tints: [Option<Rgb>; Tint::ALL.len()],
 }
 
 pub(crate) type Rgb = (u8, u8, u8);
@@ -339,10 +345,11 @@ pub(crate) const LIGHT_BACKGROUND: Rgb = (0xff, 0xff, 0xff);
 const ADDED_HUE: f64 = 145.0;
 const REMOVED_HUE: f64 = 25.0;
 const MOVED_HUE: f64 = 305.0;
-/// Modified lines take the hue of the theme's `modified` color, its own
-/// blue, when it falls in this band of blues and indigos, clear of the
-/// added, removed and moved hues; otherwise (a palette color, whose value
-/// isn't known, or a theme whose blue is a teal or a purple) this one.
+/// Without a `modified-tint`, modified lines take the hue of the theme's
+/// `modified` color, its own blue, when it falls in this band of blues and
+/// indigos, clear of the added, removed and moved hues; otherwise (a
+/// palette color, whose value isn't known, or a theme whose blue is a teal
+/// or a purple) this one.
 const MODIFIED_HUES: std::ops::RangeInclusive<f64> = 225.0..=280.0;
 const MODIFIED_HUE: f64 = 260.0;
 const HUE_LIGHTNESS: f64 = 0.66;
@@ -355,19 +362,42 @@ const LINE_TINT: f64 = 0.15;
 const GUTTER_TINT: f64 = 0.25;
 const EMPH_TINT: f64 = 0.35;
 
-/// The tints of `indicators = background`: each role's hue (`None` for the
-/// theme's modified hue) and share; reformatted code (dim) gets none.
-const TINTS: [(Role, Option<f64>, f64); 10] = [
-    (Role::AddedLine, Some(ADDED_HUE), LINE_TINT),
-    (Role::AddedNumber, Some(ADDED_HUE), GUTTER_TINT),
-    (Role::AddedEmph, Some(ADDED_HUE), EMPH_TINT),
-    (Role::RemovedLine, Some(REMOVED_HUE), LINE_TINT),
-    (Role::RemovedNumber, Some(REMOVED_HUE), GUTTER_TINT),
-    (Role::RemovedEmph, Some(REMOVED_HUE), EMPH_TINT),
-    (Role::ModifiedLine, None, LINE_TINT),
-    (Role::ModifiedNumber, None, GUTTER_TINT),
-    (Role::Moved, Some(MOVED_HUE), LINE_TINT),
-    (Role::ConflictMarker, Some(ADDED_HUE), LINE_TINT),
+/// The kinds of change that are tinted, each with a theme key for the
+/// color of its line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tint {
+    Added,
+    Removed,
+    Modified,
+    Moved,
+}
+
+impl Tint {
+    const ALL: [Self; 4] = [Self::Added, Self::Removed, Self::Modified, Self::Moved];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Added => "added-tint",
+            Self::Removed => "removed-tint",
+            Self::Modified => "modified-tint",
+            Self::Moved => "moved-tint",
+        }
+    }
+}
+
+/// The tints of `indicators = background`: each role's kind of change and
+/// share; reformatted code (dim) gets none.
+const TINTS: [(Role, Tint, f64); 10] = [
+    (Role::AddedLine, Tint::Added, LINE_TINT),
+    (Role::AddedNumber, Tint::Added, GUTTER_TINT),
+    (Role::AddedEmph, Tint::Added, EMPH_TINT),
+    (Role::RemovedLine, Tint::Removed, LINE_TINT),
+    (Role::RemovedNumber, Tint::Removed, GUTTER_TINT),
+    (Role::RemovedEmph, Tint::Removed, EMPH_TINT),
+    (Role::ModifiedLine, Tint::Modified, LINE_TINT),
+    (Role::ModifiedNumber, Tint::Modified, GUTTER_TINT),
+    (Role::Moved, Tint::Moved, LINE_TINT),
+    (Role::ConflictMarker, Tint::Added, LINE_TINT),
 ];
 
 /// Color math for the tints: sRGB to Oklab and back, where mixing keeps
@@ -452,7 +482,8 @@ pub(crate) mod color {
         from_oklab([lightness, chroma * hue.cos(), chroma * hue.sin()])
     }
 
-    /// `share` of `top` over `base`, mixed in Oklab.
+    /// `share` of `top` over `base`, mixed in Oklab. A share over 1 goes
+    /// past `top`, on the line from `base` through it.
     pub(crate) fn blend(base: Rgb, top: Rgb, share: f64) -> Rgb {
         let (a, b) = (to_oklab(base), to_oklab(top));
         from_oklab([0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * share))
@@ -496,6 +527,10 @@ pub(crate) const BUILTIN: [(&str, &str); 2] = [
         "default",
         "# 16 ANSI colors, so dffy follows the terminal's palette.
 background =
+added-tint =
+removed-tint =
+modified-tint =
+moved-tint =
 context =
 added = green
 removed = red
@@ -545,6 +580,10 @@ syntax-label = cyan",
         "mono",
         "# No colors, only attributes.
 background =
+added-tint =
+removed-tint =
+modified-tint =
+moved-tint =
 context =
 added = bold
 removed = dim
@@ -595,7 +634,8 @@ syntax-label =",
 /// A bundled truecolor theme: colors from its published palette, laid onto
 /// the roles the same way for every theme by [`Palette::source`], and its
 /// own syntax colors. Emphasis is reversed and line roles set no
-/// background, so `indicators = background` derives every tint from `bg`.
+/// background, so `indicators = background` lays every tint: from a
+/// `-tint` line of `own` where there is one, else a hue mixed into `bg`.
 struct Palette {
     name: &'static str,
     bg: &'static str,
@@ -616,12 +656,19 @@ struct Palette {
     purple: &'static str,
     /// The current search match.
     orange: &'static str,
+    /// Lines the palette sets itself, each replacing the one of its key
+    /// that [`Palette::source`] lays from the colors above: a `-tint`, or
+    /// a role where the shared rule doesn't suit the palette.
+    own: &'static str,
     /// Every `syntax-` line.
     syntax: &'static str,
 }
 
 impl Palette {
     fn source(&self) -> String {
+        fn key(line: &str) -> &str {
+            line.split_once(" =").map_or(line, |(key, _)| key)
+        }
         let Self {
             bg,
             fg,
@@ -634,6 +681,7 @@ impl Palette {
             cyan,
             purple,
             orange,
+            own,
             syntax,
             ..
         } = self;
@@ -659,18 +707,27 @@ impl Palette {
         let landed = hex(color::blend(rgb(bg), rgb(cyan), LANDED_MIX));
         // Modified lines take the blue, unless it's a purple or a teal
         // (Dracula, Gruvbox, Nord) that moved or added code would share:
-        // then a blue as light and colorful as it.
+        // then a color as light and colorful as it, in the hue of the
+        // palette's modified tint if it has one.
         let modified = {
             let blue = rgb(blue);
             if MODIFIED_HUES.contains(&color::hue(blue)) {
                 hex(blue)
             } else {
+                let hue = own
+                    .lines()
+                    .find_map(|line| line.strip_prefix("modified-tint = "))
+                    .map_or(MODIFIED_HUE, |tint| color::hue(rgb(tint)));
                 let [l, a, b] = color::to_oklab(blue);
-                hex(color::oklch(l, a.hypot(b), MODIFIED_HUE))
+                hex(color::oklch(l, a.hypot(b), hue))
             }
         };
-        format!(
+        let laid = format!(
             "background = {bg}
+added-tint =
+removed-tint =
+modified-tint =
+moved-tint =
 context = {fg}
 added = {green}
 removed = {red}
@@ -701,7 +758,12 @@ selection = on {selection}
 selection-inactive = on {inactive}
 landed = on {landed}
 {syntax}"
-        )
+        );
+        let lines: Vec<&str> = laid
+            .lines()
+            .map(|line| own.lines().find(|o| key(o) == key(line)).unwrap_or(line))
+            .collect();
+        lines.join("\n")
     }
 }
 
@@ -720,9 +782,14 @@ const LANDED_MIX: f64 = 0.22;
 /// text goes on it.
 const CHIP_MIX: f64 = 0.25;
 
+/// dffy's own colors, written by the generator in `design/`, which gates
+/// their contrast.
+mod dffy;
+
 /// Dark themes first, then light ones, the order `dffy themes` groups them
 /// in and the command panel cycles through them.
-const PALETTES: [Palette; 14] = [
+const PALETTES: [Palette; 16] = [
+    dffy::DARK,
     // Primer primitives v7 through primer/github-vscode-theme (GitHub Dark
     // Default): https://github.com/primer/github-vscode-theme
     Palette {
@@ -738,6 +805,7 @@ const PALETTES: [Palette; 14] = [
         cyan: "#79c0ff",
         purple: "#d2a8ff",
         orange: "#ffa657",
+        own: "",
         syntax: "syntax-keyword = #ff7b72
 syntax-string = #a5d6ff
 syntax-escape = #ff7b72
@@ -769,6 +837,7 @@ syntax-label = #ffa657",
         cyan: "#7dcfff",
         purple: "#bb9af7",
         orange: "#ff9e64",
+        own: "",
         syntax: "syntax-keyword = #bb9af7
 syntax-string = #9ece6a
 syntax-escape = #bb9af7
@@ -800,6 +869,7 @@ syntax-label = #7aa2f7",
         cyan: "#89dceb",
         purple: "#cba6f7",
         orange: "#fab387",
+        own: "",
         syntax: "syntax-keyword = #cba6f7
 syntax-string = #a6e3a1
 syntax-escape = #f5c2e7
@@ -831,6 +901,7 @@ syntax-label = #74c7ec",
         cyan: "#8ec07c",
         purple: "#d3869b",
         orange: "#fe8019",
+        own: "",
         syntax: "syntax-keyword = #fb4934
 syntax-string = #b8bb26
 syntax-escape = #fe8019
@@ -863,6 +934,7 @@ syntax-label = #fb4934",
         cyan: "#8fbcbb",
         purple: "#b48ead",
         orange: "#d08770",
+        own: "",
         syntax: "syntax-keyword = #81a1c1
 syntax-string = #a3be8c
 syntax-escape = #ebcb8b
@@ -893,6 +965,7 @@ syntax-label = #8fbcbb",
         cyan: "#8be9fd",
         purple: "#bd93f9",
         orange: "#ffb86c",
+        own: "",
         syntax: "syntax-keyword = #ff79c6
 syntax-string = #f1fa8c
 syntax-escape = #ff79c6
@@ -924,6 +997,7 @@ syntax-label = #8be9fd",
         cyan: "#56b6c2",
         purple: "#c678dd",
         orange: "#d19a66",
+        own: "",
         syntax: "syntax-keyword = #c678dd
 syntax-string = #98c379
 syntax-escape = #56b6c2
@@ -955,6 +1029,7 @@ syntax-label = #c678dd",
         cyan: "#2aa198",
         purple: "#6c71c4",
         orange: "#cb4b16",
+        own: "",
         syntax: "syntax-keyword = #859900
 syntax-string = #2aa198
 syntax-escape = #dc322f
@@ -987,6 +1062,7 @@ syntax-label = #859900",
         cyan: "#ebbcba",
         purple: "#c4a7e7",
         orange: "#ebbcba",
+        own: "",
         syntax: "syntax-keyword = #31748f
 syntax-string = #f6c177
 syntax-escape = #31748f
@@ -1018,6 +1094,7 @@ syntax-label = #9ccfd8",
         cyan: "#7fb4ca",
         purple: "#957fb8",
         orange: "#ffa066",
+        own: "",
         syntax: "syntax-keyword = #957fb8
 syntax-string = #98bb6c
 syntax-escape = #c0a36e
@@ -1034,6 +1111,7 @@ syntax-attribute = #e6c384
 syntax-tag = #e46876
 syntax-label = #7fb4ca",
     },
+    dffy::LIGHT,
     // Primer primitives v7 through primer/github-vscode-theme (GitHub Light
     // Default): https://github.com/primer/github-vscode-theme
     Palette {
@@ -1049,6 +1127,7 @@ syntax-label = #7fb4ca",
         cyan: "#0550ae",
         purple: "#8250df",
         orange: "#bc4c00",
+        own: "",
         syntax: "syntax-keyword = #cf222e
 syntax-string = #0a3069
 syntax-escape = #cf222e
@@ -1080,6 +1159,7 @@ syntax-label = #953800",
         cyan: "#04a5e5",
         purple: "#8839ef",
         orange: "#fe640b",
+        own: "",
         syntax: "syntax-keyword = #8839ef
 syntax-string = #40a02b
 syntax-escape = #ea76cb
@@ -1111,6 +1191,7 @@ syntax-label = #209fb5",
         cyan: "#427b58",
         purple: "#8f3f71",
         orange: "#af3a03",
+        own: "",
         syntax: "syntax-keyword = #9d0006
 syntax-string = #79740e
 syntax-escape = #af3a03
@@ -1142,6 +1223,7 @@ syntax-label = #9d0006",
         cyan: "#2aa198",
         purple: "#6c71c4",
         orange: "#cb4b16",
+        own: "",
         syntax: "syntax-keyword = #859900
 syntax-string = #2aa198
 syntax-escape = #dc322f
@@ -1210,6 +1292,7 @@ impl Theme {
             sgr: Vec::new(),
             tinted: 0,
             background: None,
+            tints: [None; Tint::ALL.len()],
         };
         empty.parse_onto("default", BUILTIN[0].1, &mut Vec::new())
     }
@@ -1233,7 +1316,13 @@ impl Theme {
         let keys: Vec<&str> = std::iter::once("inherit")
             .chain(keys.iter().map(String::as_str))
             .collect();
-        let roles = 2..2 + Role::THEMED.len();
+        let tints = 2..2 + Tint::ALL.len();
+        let roles = tints.end..tints.end + Role::THEMED.len();
+        let rgb = |value: &str| match Color::parse(value) {
+            _ if value.is_empty() => Ok(None),
+            Some(Color::Rgb(r, g, b)) => Ok(Some((r, g, b))),
+            _ => Err(format!("'{value}' is not a #rrggbb color")),
+        };
         config::parse_lines(source, &keys, warnings, |key, value| {
             match key {
                 // Applied before any line, by `parse`.
@@ -1242,13 +1331,8 @@ impl Theme {
                         return Err(unknown_builtin(value).into());
                     }
                 }
-                1 => {
-                    self.background = match Color::parse(value) {
-                        _ if value.is_empty() => None,
-                        Some(Color::Rgb(r, g, b)) => Some((r, g, b)),
-                        _ => return Err(format!("'{value}' is not a #rrggbb color").into()),
-                    };
-                }
+                1 => self.background = rgb(value)?,
+                _ if tints.contains(&key) => self.tints[key - tints.start] = rgb(value)?,
                 _ if roles.contains(&key) => {
                     self.styles[Role::THEMED[key - roles.start].index()] = Style::parse(value)?;
                 }
@@ -1303,7 +1387,10 @@ impl Theme {
     /// Lays the background tints of `indicators = background` over the
     /// roles of changed lines, each its hue mixed at its share into the
     /// theme's background, or the terminal's background `bg` when the
-    /// theme names none. A role the theme already gives a background keeps
+    /// theme names none. A kind of change the theme has a tint for gets
+    /// that color on its line, and on its number and changed words the
+    /// same step from the background made as much longer as their share is
+    /// larger. A role the theme already gives a background keeps
     /// it; reversed emphasis turns into a stronger tint under the text
     /// color, so syntax colors stay on top; line numbers get a color that
     /// reads on their tint. Calling it again replaces the tints it laid.
@@ -1311,8 +1398,17 @@ impl Theme {
         let bg = self.background.unwrap_or(bg);
         let text = self.styles[Role::Context.index()].fg;
         let modified = self.modified_hue();
-        for (i, &(role, hue, share)) in TINTS.iter().enumerate() {
-            let hue = hue.unwrap_or(modified);
+        for (i, &(role, kind, share)) in TINTS.iter().enumerate() {
+            let set = self.tints[kind as usize];
+            let hue = set.map_or(
+                match kind {
+                    Tint::Added => ADDED_HUE,
+                    Tint::Removed => REMOVED_HUE,
+                    Tint::Modified => modified,
+                    Tint::Moved => MOVED_HUE,
+                },
+                color::hue,
+            );
             let style = &mut self.styles[role.index()];
             let ours = self.tinted & (1 << i) != 0;
             if style.bg.is_some() && !ours {
@@ -1322,7 +1418,10 @@ impl Theme {
                 style.attributes.0 &= !Attributes::REVERSE.0;
                 style.fg = text;
             }
-            let tint = color::blend(bg, color::oklch(HUE_LIGHTNESS, HUE_CHROMA, hue), share);
+            let tint = match set {
+                Some(line) => color::blend(bg, line, share / LINE_TINT),
+                None => color::blend(bg, color::oklch(HUE_LIGHTNESS, HUE_CHROMA, hue), share),
+            };
             style.bg = Some(Color::Rgb(tint.0, tint.1, tint.2));
             if matches!(
                 role,
@@ -1340,8 +1439,12 @@ impl Theme {
         self.cache_sgr();
     }
 
-    /// The hue modified lines are tinted with; see [`MODIFIED_HUES`].
+    /// The hue modified lines are tinted with: the theme's `modified-tint`'s,
+    /// or see [`MODIFIED_HUES`].
     fn modified_hue(&self) -> f64 {
+        if let Some(tint) = self.tints[Tint::Modified as usize] {
+            return color::hue(tint);
+        }
         match self.styles[Role::Modified.index()].fg {
             Some(Color::Rgb(r, g, b)) => Some(color::hue((r, g, b))),
             _ => None,
@@ -1765,6 +1868,19 @@ mod tests {
         assert!(Style::parse("red on").is_err());
     }
 
+    /// A palette's own lines are in its source, each once: the loop over
+    /// every built-in's keys would see one laid twice.
+    #[test]
+    fn a_palettes_own_lines_replace_the_ones_laid_from_its_colors() {
+        for palette in [&dffy::DARK, &dffy::LIGHT] {
+            let source = palette.source();
+            assert!(!palette.own.is_empty(), "{}", palette.name);
+            for own in palette.own.lines() {
+                assert!(source.lines().any(|line| line == own), "{own}");
+            }
+        }
+    }
+
     /// Every built-in marks the landed line, apart from the selection, the
     /// search's matches and the tints of changed lines.
     #[test]
@@ -1851,7 +1967,7 @@ mod tests {
 
     #[test]
     fn builtin_themes_set_every_key_without_warnings() {
-        assert_eq!(builtin_names().count(), 16);
+        assert_eq!(builtin_names().count(), 18);
         for name in builtin_names() {
             let source = builtin_source(name).expect("listed");
             let mut warnings = Vec::new();
@@ -1963,6 +2079,107 @@ mod tests {
             old.style(Role::Modified),
             builtin("nord").style(Role::Modified)
         );
+    }
+
+    /// A tint key is its line's background as written, with stronger steps
+    /// of it on the number and the changed words. The other kinds keep the
+    /// tints they have without it.
+    #[test]
+    fn a_tint_key_colors_the_line_and_steps_up_from_the_background() {
+        const PINE: Rgb = (0x20, 0x35, 0x2c);
+        let bg = (0x25, 0x22, 0x1e);
+        let rgb = |color: Option<Color>| match color {
+            Some(Color::Rgb(r, g, b)) => (r, g, b),
+            other => panic!("{other:?} is not truecolor"),
+        };
+        let mut warnings = Vec::new();
+        let mut plain = Theme::parse("t", "background = #25221e", &mut warnings);
+        let mut set = Theme::parse(
+            "t",
+            "background = #25221e\nadded-tint = #20352c",
+            &mut warnings,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        plain.tint(DARK_BACKGROUND);
+        set.tint(DARK_BACKGROUND);
+        assert_eq!(rgb(set.style(Role::AddedLine).bg), PINE);
+        assert_eq!(rgb(set.style(Role::ConflictMarker).bg), PINE);
+
+        let from_bg = |rgb| {
+            let (from, to) = (color::to_oklab(bg), color::to_oklab(rgb));
+            [0, 1, 2].map(|i| to[i] - from[i])
+        };
+        let line = from_bg(PINE);
+        for (role, share) in [
+            (Role::AddedNumber, GUTTER_TINT),
+            (Role::AddedEmph, EMPH_TINT),
+        ] {
+            let step = from_bg(rgb(set.style(role).bg));
+            for i in 0..3 {
+                let expected = line[i] * share / LINE_TINT;
+                assert!(
+                    (step[i] - expected).abs() < 0.003,
+                    "{role:?}: {step:?} from {line:?}"
+                );
+            }
+        }
+        for role in [
+            Role::RemovedLine,
+            Role::RemovedNumber,
+            Role::RemovedEmph,
+            Role::ModifiedLine,
+            Role::ModifiedNumber,
+            Role::Moved,
+        ] {
+            assert_eq!(set.style(role), plain.style(role), "{role:?}");
+        }
+
+        let once = set.styles;
+        set.tint(LIGHT_BACKGROUND);
+        assert_eq!(set.styles, once);
+    }
+
+    /// The tint keys paint nothing in the other indicator modes, and leave
+    /// a role with a background of its own alone.
+    #[test]
+    fn tint_keys_only_color_what_tint_lays() {
+        let keys = "added-tint = #20352c\nremoved-tint = #40282a\n\
+                    modified-tint = #26323f\nmoved-tint = #352b40\n";
+        let own = "removed-line = on #102030\n";
+        let mut warnings = Vec::new();
+        let mut theme = Theme::parse("t", &format!("{keys}{own}"), &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let plain = Theme::parse("t", own, &mut warnings);
+        assert_eq!(theme.styles, plain.styles);
+        assert_eq!(theme.sgr, plain.sgr);
+
+        theme.tint(DARK_BACKGROUND);
+        let bg = |role| theme.style(role).bg;
+        assert_eq!(bg(Role::RemovedLine), Some(Color::Rgb(0x10, 0x20, 0x30)));
+        assert_eq!(bg(Role::ModifiedLine), Some(Color::Rgb(0x26, 0x32, 0x3f)));
+        assert_eq!(bg(Role::Moved), Some(Color::Rgb(0x35, 0x2b, 0x40)));
+    }
+
+    /// `modified-tint` sets the hue of modified lines, also outside the
+    /// band a theme's own blue has to fall in, and a number that doesn't
+    /// read on it is redrawn in that hue.
+    #[test]
+    fn a_modified_tint_sets_the_modified_hue() {
+        let mut theme = Theme::parse(
+            "t",
+            "background = #25221e\nmodified = #7aa2f7\nmodified-number = #303030\n\
+             modified-tint = #3a3216",
+            &mut Vec::new(),
+        );
+        let hue = color::hue((0x3a, 0x32, 0x16));
+        assert!((theme.modified_hue() - hue).abs() < f64::EPSILON);
+        theme.tint(DARK_BACKGROUND);
+        let style = theme.style(Role::ModifiedNumber);
+        let (Some(Color::Rgb(r, g, b)), Some(Color::Rgb(br, bg, bb))) = (style.fg, style.bg) else {
+            panic!("{style:?}");
+        };
+        assert!(color::contrast((r, g, b), (br, bg, bb)) >= 4.5);
+        assert!((color::hue((r, g, b)) - hue).abs() < 5.0, "{style:?}");
     }
 
     /// In every built-in, modified lines never take the hue of added,
@@ -2128,6 +2345,7 @@ mod tests {
                 assert_eq!(copy.styles, original.styles, "{name} {terminal:?}");
                 assert_eq!(copy.syntax, original.syntax, "{name}");
                 assert_eq!(copy.background, original.background, "{name}");
+                assert_eq!(copy.tints, original.tints, "{name}");
                 assert_eq!(copy.sgr, original.sgr, "{name}");
             }
         }
@@ -2146,7 +2364,7 @@ mod tests {
         }
         insta::assert_snapshot!(
             seen.join(" → "),
-            @"default → mono → github-dark → tokyo-night → catppuccin-mocha → gruvbox-dark → nord → dracula → one-dark → solarized-dark → rose-pine → kanagawa → github-light → catppuccin-latte → gruvbox-light → solarized-light → default"
+            @"default → mono → dffy-dark → github-dark → tokyo-night → catppuccin-mocha → gruvbox-dark → nord → dracula → one-dark → solarized-dark → rose-pine → kanagawa → dffy-light → github-light → catppuccin-latte → gruvbox-light → solarized-light → default"
         );
         assert_eq!(step_name(&names, "default", true), Some("solarized-light"));
         assert_eq!(step_name(&names, "mono", true), Some("default"));

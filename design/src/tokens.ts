@@ -22,6 +22,9 @@ export const THEMES = [
 export type Theme = (typeof THEMES)[number];
 export type ThemeName = Theme["name"];
 
+/** The two themes dffy ships in: dffy.dev's pages, and the app's `dffy-dark` and `dffy-light`. */
+export const SHIPPED = { dark: "char", light: "sand" } as const satisfies Record<string, ThemeName>;
+
 export interface Token {
   name: string;
   group: string;

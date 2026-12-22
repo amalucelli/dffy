@@ -154,7 +154,7 @@ Opening Linux v6.0..v6.1 (13,168 changed files, a 48MB patch), time until the fi
 **Anywhere**
 - 📱 [Works on phones over SSH](docs/viewer.md#phones-and-small-screens), with plain-letter keys and a frameless layout.
 - 🖱️ [Mouse selection](docs/viewer.md#selection-and-copy) that copies over SSH.
-- 🎨 [16 themes](docs/themes.md) and a [config file](docs/config.md) for your dotfiles.
+- 🎨 [18 themes](docs/themes.md) and a [config file](docs/config.md) for your dotfiles.
 
 **Scripts and agents**
 - 🧱 [`--json`](docs/json.md): the diff as JSON Lines, with each line's kind and whether it moved or was only reformatted.
@@ -171,6 +171,10 @@ Opening Linux v6.0..v6.1 (13,168 changed files, a 48MB patch), time until the fi
 - [Changelog](CHANGELOG.md)
 
 To contribute, start with [design.md](docs/design.md) and [architecture.md](docs/architecture.md).
+
+## Why a honey badger
+
+The logo is a honey badger because its coat looks like a diff: two tones with one line between them. It's also a small animal that takes on much bigger ones and digs out what's buried, as dffy does with a kernel-sized diff and with everything your agent wrote.
 
 ## Credits
 

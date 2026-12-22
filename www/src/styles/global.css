@@ -1,3 +1,5 @@
+@import './tokens.css';
+
 @font-face {
   font-family: 'Inter';
   src: url('../assets/fonts/inter.woff2') format('woff2');
@@ -28,60 +30,42 @@
 }
 
 :root {
-  color-scheme: dark light;
-
-  /* The terminal surfaces are dark in both schemes, so mocks look as they do in dffy. */
-  /* The Rex theme the mocks are captured in. */
-  --term: #22212b;
-  --term-line: #3b3948;
-  --term-text: #f8f8f2;
-
-  --red: #e8766b;
-  --red-deep: #c94440;
-  --green: #6fc98a;
-  --green-deep: #2f9e5a;
-  --cream: #fff4d6;
-  --yellow: #e5c07b;
-  --blue: #7cb7ff;
-
-  --bg: #1a1a1a;
-  --panel: #212121;
-  --bg-raised: #272727;
-  --bg-sunk: #151515;
-  --line: #313131;
-  --line-strong: #3f3f3f;
-  --text: #ededed;
-  --muted: #a3a3a3;
-  --dim: #7a7a7a;
-  --accent: var(--green);
-  --link: #9ad9ad;
+  /* The page is light, whatever the system's setting, until the header's toggle says dark. */
+  color-scheme: light;
+  /* The scheme the page is not in, for the surfaces under .opposite. */
+  --opposite: dark;
 
   --sans: 'Inter', 'Inter Fallback', system-ui, sans-serif;
   --mono: 'JetBrains Mono', 'Mono Fallback', ui-monospace, monospace;
 
   --radius: 14px;
   --radius-lg: 22px;
-  --shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 24px 60px -20px rgb(0 0 0 / 0.7);
   --page: min(1180px, 100% - 2 * var(--gutter));
   --gutter: clamp(16px, 4vw, 32px);
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #e9e9e9;
-    --panel: #f6f6f6;
-    --bg-raised: #ffffff;
-    --bg-sunk: #ececec;
-    --line: #dedede;
-    --line-strong: #cacaca;
-    --text: #161616;
-    --muted: #5c5c5c;
-    --dim: #8a8a8a;
-    --accent: var(--green-deep);
-    --link: #1f7a45;
-    --shadow: 0 1px 0 rgb(255 255 255 / 0.6) inset, 0 24px 50px -24px rgb(40 30 10 / 0.35);
-  }
+/* The header's toggle. */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --opposite: light;
+}
+
+/* A terminal surface, in the scheme the page is not in, like the logo's dark
+   badger on its light tile. The theme's names resolve again at an element that
+   sets its own scheme, so everything in one takes its colors from the same
+   --bg, --text and --line as the page. */
+.opposite,
+pre {
+  color-scheme: var(--opposite);
+  color: var(--text);
+}
+
+/* Inside the edge: around it, the ring would be on the page, whose scheme its
+   color is not for. */
+.opposite:focus-visible,
+pre:focus-visible {
+  outline-offset: -2px;
 }
 
 *,
@@ -107,7 +91,7 @@ body {
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--green) 32%, transparent);
+  background: color-mix(in srgb, var(--honey-400) 24%, transparent);
 }
 
 img,
@@ -126,7 +110,7 @@ a:hover {
 }
 
 :focus-visible {
-  outline: 2px solid var(--green);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
   border-radius: 6px;
 }
@@ -164,12 +148,21 @@ pre {
   margin: 0;
   overflow-x: auto;
   padding: 16px 18px;
-  border: 1px solid var(--term-line);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--term) !important;
-  color: var(--term-text);
+  background: var(--bg);
   line-height: 1.6;
   tab-size: 4;
+}
+
+pre:focus-visible {
+  border-radius: var(--radius);
+}
+
+/* Shiki writes a token's color in each of its two themes as a variable. */
+.astro-code span {
+  color: light-dark(var(--shiki-light), var(--shiki-dark));
+  font-style: var(--shiki-light-font-style);
 }
 
 /* Block elements in captured screens (lib/cells.ts): whole-cell fills in the
@@ -200,19 +193,15 @@ pre {
   margin-inline: auto;
 }
 
-/* A section on its own gray panel, a little in from the window's edges. */
+/* A section: a band of the page, with a line above it. */
 .panel {
-  margin: 10px;
   padding-block: 96px;
-  border-radius: 28px;
-  background: var(--panel);
+  border-top: 1px solid var(--line);
 }
 
 @media (max-width: 640px) {
   .panel {
-    margin: 6px;
     padding-block: 64px;
-    border-radius: 20px;
   }
 }
 
@@ -225,22 +214,11 @@ pre {
   white-space: nowrap;
 }
 
-/* A section's kicker: its subject after the icon's red and green seam. */
+/* A section's kicker: its subject, in honey. */
 .kicker {
-  display: flex;
-  align-items: center;
-  gap: 10px;
   margin: 0 0 14px;
-  color: var(--muted);
+  color: var(--link);
   font: 600 14px/1.2 var(--sans);
-}
-
-.kicker::before {
-  content: '';
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-  background: linear-gradient(90deg, var(--red) 50%, var(--green) 50%);
 }
 
 .button {
@@ -269,8 +247,8 @@ pre {
 
 .button.primary {
   border-color: transparent;
-  background: var(--text);
-  color: var(--bg);
+  background: var(--primary);
+  color: var(--primary-text);
 }
 
 /* Sections fade up as they enter, where the browser can tie it to scrolling. */
@@ -296,7 +274,9 @@ pre {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+    /* Not a short duration: that gives every element a transition, and a change
+       of theme then goes down the page a level of nesting per frame. */
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }

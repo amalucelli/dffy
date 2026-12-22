@@ -317,6 +317,7 @@ dffy has its own terminal layer (`term`) and no TUI library.
 
 - The screen is a double-buffered cell grid. Each flush sends only changed cells, inside synchronized output (`CSI ? 2026 h` / `l`).
 - When only the diff's position changed, rows still on screen are copied, and the terminal moves them with a scroll region.
+- A wrapped line taller than the pane is laid out whole once for its diff and layout, which keeps where each of its screen rows starts. A frame draws only the rows of it on screen, so scrolling through one costs a screen, whatever its length.
 - Input is raw termios and dffy's own parser. The one extension is the kitty keyboard protocol's disambiguate flag, for `shift+enter`. Every action has a key that works without it.
 - The one query is the background color (OSC 11), with a 200ms timeout and a dark fallback.
 - The terminal is restored on exit, on panic (release builds abort, so a hook does it), on SIGINT, SIGTERM and SIGHUP, and while the editor runs.
@@ -348,20 +349,20 @@ Budgets, on the kernel clone with a warm page cache:
 | Line diff, worst file | 1.5× imara-diff |
 | Syntax diff, per large file | 500ms and 256MB |
 
-A change that could affect speed or memory is gated against a build of another commit on the same machine ([benchmarks.md](benchmarks.md#checking-a-change-for-regressions)). `task perf:quick` counts instructions and allocations, on Linux. `task perf` adds timing and peak memory. `task perf:full` runs every group with fresh layout bands before a release. A timing or memory metric fails past 1% or its layout band, an instruction count past 0.5%, and an allocation count on any increase. The gate that counts runs on the reference Linux machine.
+A change that could affect speed or memory is gated against a build of another commit on the same machine ([benchmarks.md](benchmarks.md#checking-a-change-for-regressions)). `task dffy:perf:quick` counts instructions and allocations, on Linux. `task dffy:perf` adds timing and peak memory. `task dffy:perf:full` runs every group with fresh layout bands before a release. A timing or memory metric fails past 1% or its layout band, an instruction count past 0.5%, and an allocation count on any increase. The gate that counts runs on the reference Linux machine.
 
 ## Testing
 
 | Command | Runs |
 |---|---|
-| `task ci` | `fmt:check`, `lint`, `test`, `docs:check`, `doc`, `deny`, `machete`, `typos`, in order |
-| `task ci:quick` | `fmt:check`, `lint`, `typos`, `deny`, `machete`, and marks the pushed commit on GitHub with `gh signoff` as they pass |
+| `task ci` | `dffy:fmt:check`, `dffy:lint`, `dffy:test`, `dffy:docs:check`, `dffy:doc`, `dffy:deny`, `dffy:machete`, `typos`, in order |
+| `task ci:quick` | `dffy:fmt:check`, `dffy:lint`, `typos`, `dffy:deny`, `dffy:machete`, and marks the pushed commit on GitHub with `gh signoff` as they pass |
 | `task ci:complete` | `ci:quick`, then the tests, the docs and the website, marked the same way. The speed gate is apart |
-| `task test` | Every test with cargo-nextest, then doctests |
-| `task test:kernel` | The kernel tests, in release mode |
-| `task bench:compare` | dffy against other diff tools |
-| `task docs` | Regenerates [keys.md](keys.md) and the settings table in [config.md](config.md) |
-| `task setup` | Installs the tools the other tasks use |
+| `task dffy:test` | Every test with cargo-nextest, then doctests |
+| `task dffy:test:kernel` | The kernel tests, in release mode |
+| `task dffy:bench:compare` | dffy against other diff tools |
+| `task dffy:docs` | Regenerates [keys.md](keys.md) and the settings table in [config.md](config.md) |
+| `task dffy:setup` | Installs the tools the other tasks use |
 
 | Kind | Where and how |
 |---|---|
@@ -372,13 +373,13 @@ A change that could affect speed or memory is gated against a build of another c
 | CLI | `crates/dffy/tests/cli.rs` runs the binary on fixture repositories with an empty config, state and cache. |
 | Stub programs | Editors, agents and other programs a test runs are files under `crates/dffy/tests/fixtures/stubs/`, never inline shell. |
 
-`task docs:check` fails when the generated pages differ. After changing a config key, an action, a default key or a remembered setting, run `task docs`.
+`task dffy:docs:check` fails when the generated pages differ. After changing a config key, an action, a default key or a remembered setting, run `task dffy:docs`.
 
 ## Code rules and dependencies
 
 - Lints live in `[workspace.lints]`. `unsafe_code` is denied, allowed only in the FSEvents backend. Clippy `all` is denied, `pedantic` warns, and CI fails on any warning.
 - MSRV is Rust 1.90, set by tree-sitter. The release profile uses fat LTO, one codegen unit and `panic = "abort"`.
-- A dependency must be an established crate, added with `cargo add` only when a few lines can't do the job. `task deny` checks advisories, licenses, bans and sources, and `task machete` finds unused ones.
+- A dependency must be an established crate, added with `cargo add` only when a few lines can't do the job. `task dffy:deny` checks advisories, licenses, bans and sources, and `task dffy:machete` finds unused ones.
 - gix is built without `max-performance`, which pulls in an MPL-2.0 crate.
 - dffy has no JSON crate. All its JSON is hand-written.
 
@@ -387,9 +388,9 @@ A change that could affect speed or memory is gated against a build of another c
 goreleaser builds the release from `.goreleaser.yaml`: macOS with the native toolchain and Linux through cargo-zigbuild, each for x86_64 and aarch64. Each archive, `dffy_<os>_<arch>.tar.gz`, holds `dffy` and the built-in plugins in its `dffy-plugins` folder. The Homebrew cask `dffy` goes to `amalucelli/homebrew-tap` and links only `dffy` into Homebrew's `bin`. dffy finds the folder beside the file the link leads to. The install script and mise install the same archive. dffy looks in that folder before `PATH`, so the plugins that run are the ones released with it.
 
 ```sh
-task bump VERSION=0.3.0    # set the version in every Cargo.toml and Cargo.lock, then commit
-task snapshot              # build the artifacts locally, no tag, no publish
-task release TAG=v0.3.0    # sign and push the tag, then publish with goreleaser
+task dffy:bump VERSION=0.3.0    # set the version in every Cargo.toml and Cargo.lock, then commit
+task dffy:snapshot              # build the artifacts locally, no tag, no publish
+task dffy:release TAG=v0.3.0    # sign and push the tag, then publish with goreleaser
 ```
 
-`task bump` only edits files. `task release` refuses a tag that doesn't match dffy's and dffy-core's versions, and reads a GitHub token from `gh auth token`. The tag is pushed before goreleaser runs, because goreleaser reads it from the remote.
+`task dffy:bump` only edits files. `task dffy:release` refuses a tag that doesn't match dffy's and dffy-core's versions, and reads a GitHub token from `gh auth token`. The tag is pushed before goreleaser runs, because goreleaser reads it from the remote.

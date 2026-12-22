@@ -1,8 +1,9 @@
 ---
 // A Rex window as Rex draws one with its sidebar on: the machines and their
 // sessions on the left, the session's panes on the right, without headers,
-// in the Dracula theme the captures are recorded in. The panes go in the
-// slot as RexPane elements.
+// on the background the captures are recorded on. The panes go in the slot as
+// RexPane elements. Whatever holds the window puts it in the opposite scheme,
+// since that also draws over it.
 import Icon from './Icon.astro';
 
 interface Session {
@@ -72,21 +73,16 @@ const { project = 'limiter', sessions, split = false, sidebar = true, class: cla
 
 <style>
   .rex {
-    --rex-bg: #22212b;
-    --rex-line: #34323f;
-    --rex-text: #f8f8f2;
-    --rex-dim: #9b98ad;
     position: relative;
     display: grid;
     grid-template-columns: 216px minmax(0, 1fr);
     overflow: hidden;
-    border: 1px solid #3b3948;
+    border: 1px solid var(--line-strong);
     border-radius: 14px;
-    background: var(--rex-bg);
-    box-shadow:
-      0 0 0 1px rgb(0 0 0 / 0.55),
-      0 30px 70px -24px rgb(0 0 0 / 0.75);
-    color: var(--rex-text);
+    background: var(--bg);
+    /* The window is in the scheme the page is not, so the soft shadow is the one for a dark
+       window, on the light page. */
+    box-shadow: 0 24px 60px -30px light-dark(rgb(0 0 0 / 0.6), rgb(0 0 0 / 0.28));
     font: 500 13px/1.2 var(--sans);
   }
   .side {
@@ -95,7 +91,7 @@ const { project = 'limiter', sessions, split = false, sidebar = true, class: cla
     gap: 2px;
     min-width: 0;
     padding: 0 10px 12px;
-    border-right: 1px solid var(--rex-line);
+    border-right: 1px solid var(--line);
   }
   .top {
     display: flex;
@@ -103,7 +99,7 @@ const { project = 'limiter', sessions, split = false, sidebar = true, class: cla
     gap: 14px;
     height: 42px;
     padding-left: 4px;
-    color: var(--rex-dim);
+    color: var(--muted);
   }
   .lights {
     display: flex;
@@ -142,18 +138,17 @@ const { project = 'limiter', sessions, split = false, sidebar = true, class: cla
   .host svg,
   .new svg {
     flex: none;
-    color: var(--rex-dim);
+    color: var(--muted);
   }
   .other {
     margin-top: 14px;
   }
   .new {
-    color: var(--rex-text);
     font-weight: 500;
   }
   .project {
     margin: 4px 6px 4px;
-    color: var(--rex-dim);
+    color: var(--muted);
     font-size: 12px;
     font-weight: 500;
   }
@@ -171,12 +166,10 @@ const { project = 'limiter', sessions, split = false, sidebar = true, class: cla
     min-width: 0;
     padding: 6px 8px;
     border-radius: 9px;
-    color: #dcdae6;
     white-space: nowrap;
   }
   li.on {
-    background: #3a3947;
-    color: var(--rex-text);
+    background: color-mix(in srgb, var(--text) 10%, transparent);
   }
   .t {
     overflow: hidden;
@@ -184,7 +177,7 @@ const { project = 'limiter', sessions, split = false, sidebar = true, class: cla
   }
   .more {
     margin-left: auto;
-    color: var(--rex-dim);
+    color: var(--muted);
     font-size: 9px;
     letter-spacing: 1px;
   }
@@ -195,15 +188,8 @@ const { project = 'limiter', sessions, split = false, sidebar = true, class: cla
     width: 20px;
     height: 20px;
     border-radius: 6px;
-    background: #44425a;
-    color: #f8f8f2;
+    background: color-mix(in srgb, var(--text) 10%, transparent);
     font: 700 9.5px/1 var(--mono);
-  }
-  .badge.dffy {
-    background: #2c2b38;
-  }
-  .badge.claude {
-    background: #4a3330;
   }
   .panes {
     display: grid;

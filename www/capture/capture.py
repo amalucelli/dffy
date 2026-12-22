@@ -7,7 +7,13 @@ presses in the mock, and keeps each screen as runs of styled text. Plugins
 are the release renderers and stubs for the code host and the agent
 (stubs/), so no frame depends on a network, a model or the clock beyond
 "just now". The screens are read as assets/src/html2svg.py reads them for
-the README's images, in the colors of the Rex theme below.
+the README's images.
+
+A scene is recorded twice, in the dark and the light scheme of terminal.json:
+dffy in the scheme's theme, on a terminal of the scheme's colors. Both show
+the same text, so a mock has its frames once and a style table for each
+scheme, `styles` (dark) and `light`, which its runs index alike. A style
+leaves out a color that is its terminal's own, for the site to draw.
 
     python3 -I www/capture/capture.py            # every scene
     python3 -I www/capture/capture.py hero pr    # some of them
@@ -25,9 +31,10 @@ import sys
 import tempfile
 import time
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,23 +49,27 @@ import fixture  # noqa: E402
 SIZES = {"wide": (150, 44), "phone": (48, 40)}
 
 
-def rgb(hex_: str) -> tuple[int, int, int]:
+Rgb = tuple[int, int, int]
+
+
+def rgb(hex_: str) -> Rgb:
     return (int(hex_[1:3], 16), int(hex_[3:5], 16), int(hex_[5:7], 16))
 
 
-# The Rex theme the site's mocks are drawn in, a Dracula of its own: what the
-# blocks are given as their colors and what `var(--vt-palette-N)` in Rex's
-# HTML stands for. dffy's default theme draws its chrome and syntax in the
-# palette, and mixes its diff tints into the background it asks the terminal
-# for, which Rex sends as rgb() and the mocks keep as they are.
-BG = rgb("#22212b")
-FG = rgb("#f8f8f2")
-PALETTE = {
-    i: rgb(c)
-    for i, c in enumerate(
-        "#444156 #f09a85 #a7fc8e #feff91 #c4aaf4 #ee86bc #a0fcea #f7f8f2 "
-        "#4f4c64 #f2ad9c #b7fca3 #feffa5 #c4aaf4 #f09dc9 #b0fcee #feffff".split()
-    )
+@dataclass(frozen=True, slots=True)
+class Terminal:
+    """What a Rex block is given as its colors: the background dffy asks it
+    for, and what `var(--vt-palette-N)` in Rex's HTML stands for."""
+
+    theme: str
+    bg: Rgb
+    fg: Rgb
+    palette: tuple[Rgb, ...] = ()
+
+
+SCHEMES = {
+    scheme: Terminal(t["theme"], rgb(t["bg"]), rgb(t["fg"]), tuple(rgb(c) for c in t["palette"]))
+    for scheme, t in json.loads((HERE / "terminal.json").read_text()).items()
 }
 
 CONFIG = """\
@@ -85,18 +96,19 @@ Style = tuple[tuple[str, object], ...]
 Cell = tuple[str, Style]
 
 
-# Palette indexes past the theme's 16, drawn in the default text color, for
+# Palette indexes the terminal has no color for, drawn in its text color, for
 # the run's report.
 UNMAPPED: set[str] = set()
 
 
-def color(value: str) -> tuple[int, int, int]:
+def color(value: str, terminal: Terminal) -> Rgb:
     m = re.fullmatch(r"var\(--vt-palette-(\d+)\)", value)
     if m:
         index = int(m.group(1))
-        if index not in PALETTE:
-            UNMAPPED.add(f"palette {index}")
-        return PALETTE.get(index, FG)
+        if index < len(terminal.palette):
+            return terminal.palette[index]
+        UNMAPPED.add(f"palette {index} in {terminal.theme}")
+        return terminal.fg
     m = re.fullmatch(r"rgb\((\d+), (\d+), (\d+)\)", value)
     if m:
         r, g, b = (int(x) for x in m.groups())
@@ -104,12 +116,12 @@ def color(value: str) -> tuple[int, int, int]:
     raise CaptureError(f"unknown color {value!r}")
 
 
-def mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+def mix(a: Rgb, b: Rgb, t: float) -> Rgb:
     r, g, bl = (round(x + (y - x) * t) for x, y in zip(a, b, strict=True))
     return (r, g, bl)
 
 
-def hexc(c: tuple[int, int, int]) -> str:
+def hexc(c: Rgb) -> str:
     return "#%02x%02x%02x" % c
 
 
@@ -118,9 +130,9 @@ class Screen(html.parser.HTMLParser):
     mocks draw it in: colors as hex, the screen's own colors left out, and
     dimmed text mixed into its color."""
 
-    def __init__(self, bg: tuple[int, int, int], fg: tuple[int, int, int]) -> None:
+    def __init__(self, terminal: Terminal) -> None:
         super().__init__(convert_charrefs=True)
-        self.bg, self.fg = bg, fg
+        self.terminal = terminal
         self.stack: list[dict[str, object]] = [{}]
         self.rows: list[list[Cell]] = [[]]
         self.unknown: set[str] = set()
@@ -131,9 +143,9 @@ class Screen(html.parser.HTMLParser):
             key, _, value = part.partition(":")
             key, value = key.strip(), value.strip()
             if key == "color":
-                style["fg"] = color(value)
+                style["fg"] = color(value, self.terminal)
             elif key == "background-color":
-                style["bg"] = color(value)
+                style["bg"] = color(value, self.terminal)
             elif key == "font-weight" and value == "bold":
                 style["b"] = 1
             elif key == "font-style" and value == "italic":
@@ -157,29 +169,28 @@ class Screen(html.parser.HTMLParser):
             if ch == "\n":
                 self.rows.append([])
             else:
-                self.rows[-1].append((ch, drawn(ch, style, self.bg, self.fg)))
+                self.rows[-1].append((ch, drawn(ch, style, self.terminal)))
 
 
-def drawn(ch: str, style: dict[str, object], screen_bg: tuple[int, int, int], screen_fg: tuple[int, int, int]) -> Style:
-    """A cell's style as the mocks keep it: no bg where it's the screen's,
-    which the site paints, and no fg where it's FG, the site's default text
-    color. Text with no color of its own takes the screen's."""
+def drawn(ch: str, style: dict[str, object], terminal: Terminal) -> Style:
+    """A cell's style as the mocks keep it: no bg and no fg where they're the
+    terminal's own, which the site draws."""
     bg = style.get("bg")
     if style.get("inv"):
         # Rex draws reverse video as a CSS filter; a terminal swaps the colors.
-        fg = style.get("fg", screen_fg)
-        style = {**style, "fg": bg if isinstance(bg, tuple) else screen_bg, "bg": fg}
+        fg = style.get("fg", terminal.fg)
+        style = {**style, "fg": bg if isinstance(bg, tuple) else terminal.bg, "bg": fg}
         bg = style["bg"]
     if ch == " " and not style.get("u"):
         # A blank looks the same whatever its text style.
-        return (("bg", hexc(bg)),) if isinstance(bg, tuple) and bg != screen_bg else ()
+        return (("bg", hexc(bg)),) if isinstance(bg, tuple) and bg != terminal.bg else ()
     out: dict[str, object] = {}
-    fg = style.get("fg", screen_fg)
+    fg = style.get("fg", terminal.fg)
     if isinstance(fg, tuple) and style.get("d"):
-        fg = mix(bg if isinstance(bg, tuple) else screen_bg, fg, 0.5)
-    if isinstance(fg, tuple) and fg != FG:
+        fg = mix(bg if isinstance(bg, tuple) else terminal.bg, fg, 0.5)
+    if isinstance(fg, tuple) and fg != terminal.fg:
         out["fg"] = hexc(fg)
-    if isinstance(bg, tuple) and bg != screen_bg:
+    if isinstance(bg, tuple) and bg != terminal.bg:
         out["bg"] = hexc(bg)
     for flag in ("b", "i", "u"):
         if style.get(flag):
@@ -187,10 +198,8 @@ def drawn(ch: str, style: dict[str, object], screen_bg: tuple[int, int, int], sc
     return tuple(out.items())
 
 
-def parse(
-    page: str, rows: int, bg: tuple[int, int, int] = BG, fg: tuple[int, int, int] = FG
-) -> tuple[list[list[Cell]], set[str]]:
-    screen = Screen(bg, fg)
+def parse(page: str, rows: int, terminal: Terminal) -> tuple[list[list[Cell]], set[str]]:
+    screen = Screen(terminal)
     screen.feed(page)
     # Rex ends its output with a line break, which starts no row.
     if screen.rows and not screen.rows[-1]:
@@ -240,27 +249,22 @@ def plain(lines: list[list[Cell]]) -> str:
     return "\n".join("".join(ch for ch, _ in row).rstrip() for row in lines).rstrip()
 
 
-@dataclass(slots=True)
-class Styles:
-    """A variant's styles, each once, by index."""
-
-    list: list[dict[str, object]] = field(default_factory=list)
-    index: dict[Style, int] = field(default_factory=dict)
-
-    def of(self, style: Style) -> int:
-        if style not in self.index:
-            self.index[style] = len(self.list)
-            self.list.append(dict(style))
-        return self.index[style]
-
-
-def runs(row: list[Cell], styles: Styles) -> list[list[object]]:
+def trimmed(row: list[Cell]) -> list[Cell]:
     end = len(row)
     while end and row[end - 1] == (" ", ()):
         end -= 1
+    return row[:end]
+
+
+# A variant's styles, each once, by index: a cell's style in every scheme the
+# variant has a table for.
+Styles = dict[tuple[Style, ...], int]
+
+
+def runs(row: Iterable[tuple[str, tuple[Style, ...]]], styles: Styles) -> list[list[object]]:
     out: list[list[object]] = []
-    for ch, style in row[:end]:
-        i = styles.of(style)
+    for ch, style in row:
+        i = styles.setdefault(style, len(styles))
         if out and out[-1][0] == i:
             out[-1][1] = str(out[-1][1]) + ch
         else:
@@ -286,8 +290,7 @@ class Viewer:
     block: str
     cols: int
     rows: int
-    bg: tuple[int, int, int] = BG
-    fg: tuple[int, int, int] = FG
+    terminal: Terminal
 
     def target(self) -> list[str]:
         return ["-s", self.session, "-b", self.block]
@@ -339,7 +342,7 @@ class Viewer:
 
     def cells(self) -> list[list[Cell]]:
         for _ in range(5):
-            lines, unknown = parse(rex("capture", *self.target(), "--format=html"), self.rows, self.bg, self.fg)
+            lines, unknown = parse(rex("capture", *self.target(), "--format=html"), self.rows, self.terminal)
             for u in sorted(unknown):
                 print(f"capture: unknown style {u!r}, drawn without it", file=sys.stderr)
             # Two captures: the screen may change between them.
@@ -418,13 +421,11 @@ class Run:
             raise CaptureError("dffy comments --json listed no comments")
         return comments
 
-    def start(
-        self, argv: list[str], cols: int, rows: int, bg: tuple[int, int, int] = BG, fg: tuple[int, int, int] = FG
-    ) -> Viewer:
-        """A viewer of dffy argv in a block of cols by rows in the colors
-        bg and fg, which dffy asks the terminal for and mixes its tints into."""
+    def start(self, argv: list[str], cols: int, rows: int, terminal: Terminal) -> Viewer:
+        """A viewer of dffy argv, in terminal's theme, in a block of cols by
+        rows of terminal's colors."""
         gate = self.work / f"go-{time.monotonic_ns()}"
-        dffy = [str(self.work / "bin" / "dffy"), *argv]
+        dffy = [str(self.work / "bin" / "dffy"), *argv, "--theme", terminal.theme]
         environment = [f"{k}={v}" for k, v in self.env.items()]
         # dffy starts only once the block has its size: a viewer that opens
         # narrow lays out for a phone and keeps the tree closed.
@@ -435,9 +436,13 @@ class Run:
             "/bin/sh", "-c", script, str(gate), *environment, *dffy,
         )  # fmt: skip
         block = json.loads(made)["block_ids"][0]
-        viewer = Viewer(self.session, block, cols, rows, bg, fg)
-        rex("block", "call", *viewer.target(), "set_theme",
-            json.dumps({"background": hexc(bg), "foreground": hexc(fg)}))  # fmt: skip
+        viewer = Viewer(self.session, block, cols, rows, terminal)
+        colors = {
+            "background": hexc(terminal.bg),
+            "foreground": hexc(terminal.fg),
+            "palette": [f"{i}={hexc(c)}" for i, c in enumerate(terminal.palette)],
+        }
+        rex("block", "call", *viewer.target(), "set_theme", json.dumps(colors))
         if not viewer.resize():
             raise CaptureError(f"the block won't take {cols}x{rows}; keep the capture session out of view")
         gate.touch()
@@ -566,18 +571,17 @@ class Scene:
     sizes: dict[str, tuple[int, int]] = field(default_factory=lambda: SIZES)
 
 
-def capture(scene: Scene, variant: str, show: bool) -> tuple[dict[str, object], set[str]]:
+def capture(scene: Scene, variant: str, scheme: str, show: bool) -> list[tuple[Frame, list[list[Cell]]]]:
+    """The scene's frames in one scheme, each with its screen."""
     cols, rows = scene.sizes[variant]
-    styles = Styles()
-    frames: list[dict[str, object]] = []
-    wide: set[str] = set()
+    frames: list[tuple[Frame, list[list[Cell]]]] = []
     # A layout rather than auto, so that s goes to the other one. Under 100
     # columns a configured split is drawn split all the same, so the phone
     # keeps auto.
     view = f"view = {'split' if scene.split else 'unified'}\n" if cols >= 100 else ""
     with run(scene.tree, f"{view}agent = {scene.agent}\n") as r:
         scene.setup(r)
-        viewer = r.start(scene.argv(r), cols, rows)
+        viewer = r.start(scene.argv(r), cols, rows, SCHEMES[scheme])
         last: list[list[Cell]] = []
         for step in scene.steps(variant):
             if isinstance(step, Do):
@@ -603,20 +607,51 @@ def capture(scene: Scene, variant: str, show: bool) -> tuple[dict[str, object], 
                 viewer.type(step.typed)
             lines = viewer.frame(step.expect, step.timeout)
             if lines == last:
-                raise CaptureError(f"{scene.name} {variant}: {step.key} changed nothing on screen")
+                raise CaptureError(f"{scene.name} {variant} {scheme}: {step.key} changed nothing on screen")
             last = lines
-            wide |= {ch for row in lines for ch, _ in row if unicodedata.east_asian_width(ch) in "WF"}
-            frames.append(
-                {
-                    "key": step.key,
-                    "caption": step.caption,
-                    "lines": [runs(row, styles) for row in lines],
-                }
-            )
-            print(f"  {variant} {len(frames)} {step.key or '-'}: {step.caption}", file=sys.stderr)
+            frames.append((step, lines))
+            print(f"  {variant} {scheme} {len(frames)} {step.key or '-'}: {step.caption}", file=sys.stderr)
             if show:
                 print(plain(lines), file=sys.stderr)
-    return {"cols": cols, "rows": rows, "styles": styles.list, "frames": frames}, wide
+    return frames
+
+
+def paired(dark: list[Cell], light: list[Cell]) -> list[tuple[str, tuple[Style, ...]]] | None:
+    """A row's cells with their style in each scheme, or None where the
+    schemes show other text."""
+    cells = list(zip_longest(trimmed(dark), trimmed(light), fillvalue=(" ", ())))
+    if any(a != b for (a, _), (b, _) in cells):
+        return None
+    return [(ch, (style, light_style)) for (ch, style), (_, light_style) in cells]
+
+
+def both(scene: Scene, variant: str, show: bool) -> dict[str, object]:
+    """The variant as the mock has it, from a capture in each scheme."""
+    cols, rows = scene.sizes[variant]
+    styles: Styles = {}
+    frames: list[dict[str, object]] = []
+    dark, light = (capture(scene, variant, scheme, show) for scheme in ("dark", "light"))
+    for (step, in_dark), (_, in_light) in zip(dark, light, strict=True):
+        lines = []
+        for y, (row, light_row) in enumerate(zip(in_dark, in_light, strict=True), start=1):
+            cells = paired(row, light_row)
+            if cells is None:
+                raise CaptureError(
+                    f"{scene.name} {variant}, frame {len(frames) + 1} ({step.key or 'first'}), line {y}: "
+                    f"the schemes show different text\n  dark:  {plain([row])}\n  light: {plain([light_row])}"
+                )
+            lines.append(runs(cells, styles))
+        frames.append({"key": step.key, "caption": step.caption, "lines": lines})
+    wide = {ch for _, screen in dark for row in screen for ch, _ in row if unicodedata.east_asian_width(ch) in "WF"}
+    if wide:
+        print(f"  {variant}: wide characters {''.join(sorted(wide))}", file=sys.stderr)
+    return {
+        "cols": cols,
+        "rows": rows,
+        "styles": [dict(style) for style, _ in styles],
+        "light": [dict(light_style) for _, light_style in styles],
+        "frames": frames,
+    }
 
 
 def branch(path: str) -> Callable[[Run], list[str]]:
@@ -875,15 +910,20 @@ SCENES: dict[str, Scene] = {
     ]
 }
 
-THEMES = ["dracula", "tokyo-night", "catppuccin-mocha", "gruvbox-dark", "nord", "rose-pine", "kanagawa", "github-light"]
+THEMES = [
+    "dffy-dark", "dffy-light", "dracula", "tokyo-night", "catppuccin-mocha", "gruvbox-dark", "nord", "rose-pine",
+    "kanagawa", "github-light",
+]  # fmt: skip
 
 
 def themes(show: bool) -> dict[str, object]:
     """The themes scene: one frame of the same hunk in each of THEMES, each
     in a block of the theme's own colors, which dffy doesn't paint itself.
-    Each frame carries that background as its bg. A phone shows the same."""
+    Each frame carries that background as its bg, and its styles name the
+    theme's text color, so it draws the same in either scheme of the site
+    and needs one table. A phone shows the same."""
     cols, rows = 72, 24
-    styles = Styles()
+    styles: Styles = {}
     frames: list[dict[str, object]] = []
     print("themes", file=sys.stderr)
     # Unified: at 72 columns a split pane has about 29 for code, and wraps
@@ -891,15 +931,27 @@ def themes(show: bool) -> dict[str, object]:
     with run("branch", "view = unified\n") as r:
         for name in THEMES:
             colors = dict(re.findall(r"^(background|context) = (#[0-9a-f]{6})$", r.dffy("themes", "--dump", name), re.M))
-            bg, fg = rgb(colors["background"]), rgb(colors["context"])
-            viewer = r.start(["main...", "--goto", "limit/limiter.go", "--theme", name], cols, rows, bg, fg)
+            terminal = Terminal(name, rgb(colors["background"]), rgb(colors["context"]))
+            viewer = r.start(["main...", "--goto", "limit/limiter.go"], cols, rows, terminal)
             lines = viewer.frame("limiter.go", 8)
-            frames.append({"key": None, "caption": name, "bg": hexc(bg), "lines": [runs(row, styles) for row in lines]})
+            text = ("fg", hexc(terminal.fg))
+            cells = [
+                [(ch, (style if "fg" in dict(style) else (text, *style),)) for ch, style in trimmed(row)]
+                for row in lines
+            ]
+            frames.append(
+                {
+                    "key": None,
+                    "caption": name,
+                    "bg": hexc(terminal.bg),
+                    "lines": [runs(row, styles) for row in cells],
+                }
+            )
             print(f"  {len(frames)}: {name}", file=sys.stderr)
             if show:
                 print(plain(lines), file=sys.stderr)
             viewer.press("q")
-    variant = {"cols": cols, "rows": rows, "styles": styles.list, "frames": frames}
+    variant = {"cols": cols, "rows": rows, "styles": [dict(style) for (style,) in styles], "frames": frames}
     return {"scene": "themes", "wide": variant, "phone": variant}
 
 
@@ -910,9 +962,7 @@ def record(name: str, show: bool) -> dict[str, object]:
     print(scene.name, file=sys.stderr)
     mock: dict[str, object] = {"scene": scene.name}
     for variant in scene.sizes:
-        mock[variant], wide = capture(scene, variant, show)
-        if wide:
-            print(f"  {variant}: wide characters {''.join(sorted(wide))}", file=sys.stderr)
+        mock[variant] = both(scene, variant, show)
     return mock
 
 
@@ -921,8 +971,9 @@ def differences(a: dict[str, object], b: dict[str, object]) -> Iterator[str]:
         x, y = a.get(variant), b.get(variant)
         if not (isinstance(x, dict) and isinstance(y, dict)):
             continue
-        if x["styles"] != y["styles"]:
-            yield f"{variant}: the styles differ"
+        for table in ("styles", "light"):
+            if x.get(table) != y.get(table):
+                yield f"{variant}: the {table} table differs"
         for i, (f, g) in enumerate(zip(x["frames"], y["frames"], strict=True), start=1):
             for row, (p, q) in enumerate(zip(f["lines"], g["lines"], strict=True), start=1):
                 if p != q:
@@ -945,7 +996,7 @@ def report() -> None:
     print(f"{OUT}: {raw:,} bytes, {packed:,} gzipped", file=sys.stderr)
     print(f"non-ASCII: {''.join(sorted(ch for ch in chars if ord(ch) > 127))}", file=sys.stderr)
     for u in sorted(UNMAPPED):
-        print(f"not in the theme, drawn in its text color: {u}", file=sys.stderr)
+        print(f"no color for it, drawn in the text color: {u}", file=sys.stderr)
 
 
 def main() -> None:

@@ -1,0 +1,116 @@
+{
+  "name": "dffy-dark",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#25221e",
+    "editor.foreground": "#f4efe3"
+  },
+  "tokenColors": [
+    {
+      "scope": [
+        "comment",
+        "punctuation.definition.comment"
+      ],
+      "settings": {
+        "foreground": "#a59d8f",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "scope": [
+        "keyword",
+        "storage",
+        "variable.language",
+        "entity.name.tag",
+        "constant.character.escape"
+      ],
+      "settings": {
+        "foreground": "#f78dbe"
+      }
+    },
+    {
+      "scope": [
+        "string",
+        "punctuation.definition.string",
+        "markup.inline.raw"
+      ],
+      "settings": {
+        "foreground": "#f8ca6a"
+      }
+    },
+    {
+      "scope": [
+        "entity.name.type",
+        "entity.name.class",
+        "support.type",
+        "support.class"
+      ],
+      "settings": {
+        "foreground": "#93cecd"
+      }
+    },
+    {
+      "scope": [
+        "constant",
+        "entity.other.attribute-name"
+      ],
+      "settings": {
+        "foreground": "#f9b189"
+      }
+    },
+    {
+      "scope": [
+        "entity.name.function",
+        "entity.name.command",
+        "support.function",
+        "entity.name.section",
+        "markup.heading"
+      ],
+      "settings": {
+        "foreground": "#ccb1fe"
+      }
+    },
+    {
+      "scope": [
+        "punctuation",
+        "keyword.operator"
+      ],
+      "settings": {
+        "foreground": "#bfb6a5"
+      }
+    },
+    {
+      "scope": [
+        "variable",
+        "support.type.property-name"
+      ],
+      "settings": {
+        "foreground": "#f4efe3"
+      }
+    },
+    {
+      "scope": [
+        "markup.inserted"
+      ],
+      "settings": {
+        "foreground": "#83d494"
+      }
+    },
+    {
+      "scope": [
+        "markup.deleted"
+      ],
+      "settings": {
+        "foreground": "#f8a49d"
+      }
+    },
+    {
+      "scope": [
+        "markup.changed"
+      ],
+      "settings": {
+        "foreground": "#94c1fa"
+      }
+    }
+  ]
+}

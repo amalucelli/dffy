@@ -1,0 +1,49 @@
+{
+  "brand": {
+    "$type": "color",
+    "$description": "Brand: the colors of the honey badger logo. Hex, so the logo files match them exactly.\nHoney is the one accent. It is never body text on a light surface: use honey-700 or darker.",
+    "honey": { "$value": "#e3a530", "$description": "Honey: the accent. The badger's eyes, buttons, links on dark." },
+    "char": { "$value": "#25221e", "$description": "Char: the badger's coat. Text and dark surfaces." },
+    "paper": { "$value": "#f4efe3", "$description": "Paper: the logo's tile. Warm off-white, the light surface." },
+    "bone": { "$value": "#ddd3be", "$description": "Bone: the badger's mantle, one step under paper." },
+    "night": { "$value": "#0e0d0c", "$description": "Night: the coat on the dark tile. The deepest dark." }
+  },
+  "logo": {
+    "$type": "color",
+    "$description": "What each part of the logo is filled with. The night mode is logo-alt: a tile dark enough to sit on a light page\nand light enough that the coat, and a dark page around it, still show.",
+    "logo-tile": { "$value": "{brand.paper}", "$extensions": { "mode": { "night": "{ash.ash-600}" } } },
+    "logo-coat": { "$value": "{brand.char}", "$extensions": { "mode": { "night": "{brand.night}" } } },
+    "logo-mantle": { "$value": "{brand.bone}", "$extensions": { "mode": { "night": "{brand.paper}" } } },
+    "logo-eyes": { "$value": "{brand.honey}" }
+  },
+  "honey": {
+    "$type": "color",
+    "$description": "The accent's scale. 400 is the brand honey. 300 and lighter read on dark, 700 and darker on light.",
+    "honey-50": { "$value": "oklch(0.985 0.016 90)" },
+    "honey-100": { "$value": "oklch(0.96 0.04 89)" },
+    "honey-200": { "$value": "oklch(0.92 0.075 87)" },
+    "honey-300": { "$value": "oklch(0.86 0.125 84)" },
+    "honey-400": { "$value": "{brand.honey}" },
+    "honey-500": { "$value": "oklch(0.7 0.143 72)" },
+    "honey-600": { "$value": "oklch(0.61 0.125 68)" },
+    "honey-700": { "$value": "oklch(0.51 0.105 65)" },
+    "honey-800": { "$value": "oklch(0.42 0.086 63)" },
+    "honey-900": { "$value": "oklch(0.34 0.068 62)" },
+    "honey-950": { "$value": "oklch(0.25 0.048 62)" }
+  },
+  "ash": {
+    "$type": "color",
+    "$description": "The neutrals, warm like the logo. 100 is paper, 300 bone, 900 char and 950 night.",
+    "ash-50": { "$value": "oklch(0.985 0.006 88)" },
+    "ash-100": { "$value": "{brand.paper}" },
+    "ash-200": { "$value": "oklch(0.915 0.022 87)" },
+    "ash-300": { "$value": "{brand.bone}" },
+    "ash-400": { "$value": "oklch(0.74 0.026 84)" },
+    "ash-500": { "$value": "oklch(0.6 0.022 82)" },
+    "ash-600": { "$value": "oklch(0.48 0.018 80)" },
+    "ash-700": { "$value": "oklch(0.385 0.014 78)" },
+    "ash-800": { "$value": "oklch(0.31 0.011 76)" },
+    "ash-900": { "$value": "{brand.char}" },
+    "ash-950": { "$value": "{brand.night}" }
+  }
+}

@@ -12,6 +12,7 @@
 )]
 
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -19,7 +20,7 @@ use std::thread::LocalKey;
 
 use dffy::bench::{AllFiles, Frame, Peeking, Picking, Trees};
 use dffy_core::cache::Cache;
-use dffy_core::diff::Options;
+use dffy_core::diff::{Options, Text, hunks};
 use dffy_core::git::{FileChange, FileDiff, Repo};
 
 #[path = "../../dffy-core/benches/counted/mod.rs"]
@@ -160,6 +161,64 @@ fn scroll_by_one(bencher: divan::Bencher, case: &str) {
     let mut down = true;
     counted::local(bencher, || {
         frame.scroll(down);
+        down = !down;
+        frame.draw()
+    });
+}
+
+/// A viewer inside a line of 200KB a side, as minified JSON is, that wraps
+/// to thousands of rows: a word differs in each of its records, most of it
+/// is printable ASCII and every twentieth record has a wider glyph.
+fn wrapped_line() -> Frame {
+    let (_, highlighted) = DIFFS.clone().expect("checked in main");
+    let side = |word: &str| {
+        let mut text = String::new();
+        for n in 0.. {
+            if text.len() >= 200_000 {
+                break;
+            }
+            let _ = write!(text, r##"{{"id":{n},"fg":"#fdcecf","text":"{word}"}},"##);
+            if n % 20 == 0 {
+                text.push('│');
+            }
+        }
+        text.push('\n');
+        Text::new(text.into_bytes())
+    };
+    let (old, new) = (side("before"), side("after"));
+    let diff = FileDiff {
+        hunks: hunks(&old, &new, &Options::default()),
+        old,
+        new,
+        ..highlighted
+    };
+    let mut frame = Frame::with_wrap(diff, SIZE.0, SIZE.1);
+    for _ in 0..10 {
+        frame.scroll(true);
+    }
+    frame.draw();
+    frame
+}
+
+/// One `j` or `k` inside the wrapped line.
+#[divan::bench]
+fn wrapped_line_scroll_by_one(bencher: divan::Bencher) {
+    let mut frame = wrapped_line();
+    let mut down = true;
+    counted::local(bencher, || {
+        frame.scroll(down);
+        down = !down;
+        frame.draw()
+    });
+}
+
+/// A page down or up inside the wrapped line: no row of the screen stays.
+#[divan::bench]
+fn wrapped_line_page(bencher: divan::Bencher) {
+    let mut frame = wrapped_line();
+    let mut down = true;
+    counted::local(bencher, || {
+        frame.page(down);
         down = !down;
         frame.draw()
     });

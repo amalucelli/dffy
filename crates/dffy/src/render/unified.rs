@@ -52,9 +52,9 @@ pub(super) fn line(layout: &Layout, w: usize, line: &Line, c: &mut Canvas) {
     } else {
         (false, style.number)
     };
-    let mut cursor = Cursor::default();
-    let mut first = true;
+    let ([mut cursor, _], mut first, mut rows) = c.wrapped();
     loop {
+        c.note_start([cursor, Cursor::default()]);
         let shown = if first {
             [line.old, line.new]
         } else {
@@ -69,7 +69,8 @@ pub(super) fn line(layout: &Layout, w: usize, line: &Line, c: &mut Canvas) {
         }
         c.end_line();
         first = false;
-        if cursor.pos >= line.text.len() {
+        rows = rows.saturating_sub(1);
+        if rows == 0 || cursor.pos >= line.text.len() {
             break;
         }
     }

@@ -89,8 +89,12 @@ fn doc(layout: Layout, height: usize) -> Doc {
 
 /// Print mode's rows of the file, without its header and rule.
 fn print_rows(layout: Layout) -> Vec<String> {
+    print_rows_of(&diff(), layout)
+}
+
+fn print_rows_of(fd: &FileDiff, layout: Layout) -> Vec<String> {
     let mut c = Canvas::default();
-    print::file(&layout, &diff(), None, None, &mut c);
+    print::file(&layout, fd, None, None, &mut c);
     c.rows()
         .skip(2)
         .map(|row| {
@@ -307,6 +311,40 @@ fn scrolling_moves_one_screen_row_at_a_time_through_wrapped_rows() {
             ..Pos::default()
         }
     );
+}
+
+/// A line taller than the pane is laid out once, and a frame draws only the
+/// rows of it on screen: wherever a scroll leaves the top, forward or back,
+/// a row or pages at a time, the screen is print mode's rows there. Edited
+/// under the viewer, it's laid out again.
+#[test]
+fn a_line_taller_than_the_pane_draws_the_rows_on_screen() {
+    let theme = Theme::default_theme();
+    let text = |word: &str| format!("fn main() {{}}\n{}\nlast\n", format!("{word} ").repeat(60));
+    let fd = |new: &str| file_diff("src/main.rs", &text("before"), &text(new));
+    let height = 4;
+    for split in [false, true] {
+        let layout = layout(split, true);
+        let expected = print_rows_of(&fd("after"), layout);
+        let mut doc = doc_of(fd("after"), layout, height);
+        let mut top = 0_usize;
+        for by in [1, 1, 4, 7, -3, 4, -1, 100, -5, -100, 9] {
+            doc.scroll(by);
+            top = top.saturating_add_signed(by).min(expected.len() - height);
+            let (_, rows) = grid_rows(&mut doc, &theme);
+            assert_eq!(rows, expected[top..top + height], "split {split}, {top}");
+        }
+        assert!(!doc.tall.is_empty(), "split {split}");
+        // The file changes: it's drawn as it was until its diff is loaded.
+        doc.document.restale();
+        let (_, rows) = grid_rows(&mut doc, &theme);
+        assert_eq!(rows, expected[top..top + height], "split {split}, stale");
+        let expected = print_rows_of(&fd("later"), layout);
+        load(&mut doc, 0, fd("later"));
+        doc.normalize();
+        let (_, rows) = grid_rows(&mut doc, &theme);
+        assert_eq!(rows, expected[top..top + height], "split {split}, edited");
+    }
 }
 
 #[test]

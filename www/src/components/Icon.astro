@@ -1,25 +1,33 @@
 ---
 import { vendors, type Vendor } from '../lib/vendors';
+import moon from '../icons/moon.svg?raw';
+import sun from '../icons/sun.svg?raw';
+
+const marks = {
+  ...vendors,
+  moon: { svg: moon, color: 'currentColor' },
+  sun: { svg: sun, color: 'currentColor' },
+};
 
 interface Props {
-  name: Vendor;
+  name: Vendor | 'moon' | 'sun';
   size?: number;
   class?: string;
 }
 
 const { name, size = 24, class: className } = Astro.props;
-const vendor = vendors[name];
+const mark = marks[name];
 const svg =
-  'svg' in vendor
-    ? vendor.svg
+  'svg' in mark
+    ? mark.svg
         .replace(/<title>.*?<\/title>/, '')
-        .replace('<svg', `<svg width="${size}" height="${size}" fill="${vendor.color}" aria-hidden="true" focusable="false"`)
+        .replace('<svg', `<svg width="${size}" height="${size}" fill="${mark.color}" aria-hidden="true" focusable="false"`)
     : '';
 ---
 
 {
-  'src' in vendor ? (
-    <img class:list={['icon', className]} src={vendor.src} width={size} height={size} alt="" loading="lazy" decoding="async" />
+  'src' in mark ? (
+    <img class:list={['icon', className]} src={mark.src} width={size} height={size} alt="" loading="lazy" decoding="async" />
   ) : (
     <span class:list={['icon', className]} set:html={svg} />
   )

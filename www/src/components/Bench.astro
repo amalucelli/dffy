@@ -96,7 +96,7 @@ const rows: { what: string; unit: 'time' | 'memory'; values: [string, number | n
     letter-spacing: -0.025em;
   }
   .num {
-    color: var(--green);
+    color: var(--link);
     font-family: var(--mono);
     letter-spacing: -0.04em;
   }
@@ -153,7 +153,7 @@ const rows: { what: string; unit: 'time' | 'memory'; values: [string, number | n
     min-width: 0;
     height: 100%;
     border-radius: 99px;
-    background: color-mix(in srgb, var(--red) 70%, var(--bg-raised));
+    background: var(--dim);
     transform-origin: left;
   }
   .us dt,
@@ -163,8 +163,7 @@ const rows: { what: string; unit: 'time' | 'memory'; values: [string, number | n
   }
   .us .fill {
     min-width: 10px;
-    background: var(--green);
-    box-shadow: 0 0 12px var(--green);
+    background: var(--accent);
   }
   .value {
     color: var(--muted);

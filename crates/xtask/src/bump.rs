@@ -1,5 +1,5 @@
 //! `cargo xtask bump <version>`: sets the release version everywhere it's
-//! written, so `task release` finds the tag matching Cargo. That's the
+//! written, so `task dffy:release` finds the tag matching Cargo. That's the
 //! workspace version, the own version of any member that doesn't inherit it
 //! (dffy-core), and the version requirement of every path dependency between
 //! workspace crates, in every manifest of the workspace. `Cargo.lock` is
@@ -49,7 +49,7 @@ pub(crate) fn main(args: &[String]) -> Result<()> {
     } else {
         println!("{version} in {} and Cargo.lock", changed.join(", "));
     }
-    println!("then commit, and run task release TAG=v{version}");
+    println!("then commit, and run task dffy:release TAG=v{version}");
     Ok(())
 }
 

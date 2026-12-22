@@ -95,8 +95,8 @@ const format = (date: string) =>
   .latest {
     padding: 2px 8px;
     border-radius: 6px;
-    background: color-mix(in srgb, var(--green) 16%, transparent);
-    color: var(--green);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    color: var(--link);
     font-size: 12px;
     font-weight: 600;
   }
@@ -123,16 +123,16 @@ const format = (date: string) =>
   }
   .body :global(h3#added::before),
   .body :global(h3[id^='added']::before) {
-    background: var(--green);
+    background: var(--added-fill);
   }
   .body :global(h3[id^='changed']::before) {
-    background: var(--yellow);
+    background: var(--changed-fill);
   }
   .body :global(h3[id^='fixed']::before) {
-    background: var(--blue);
+    background: var(--accent);
   }
   .body :global(h3[id^='removed']::before) {
-    background: var(--red);
+    background: var(--removed-fill);
   }
   @media (max-width: 720px) {
     .release {

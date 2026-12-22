@@ -403,7 +403,7 @@ fn structural_research_files() {
     // The syntax diff's parse budget is wall-clock, and a debug build misses it on the
     // 1.1MB generated table, so this only means something in release.
     if cfg!(debug_assertions) {
-        eprintln!("skipping in a debug build; run `task test:kernel`");
+        eprintln!("skipping in a debug build; run `task dffy:test:kernel`");
         return;
     }
     let grammars = dffy_core::highlight::Registry::builtin();
@@ -481,9 +481,9 @@ fn structural_research_files() {
 fn structural_hunks_reproduce_new_on_sampled_c_files() {
     let Some(dir) = bench_repo() else { return };
     // The syntax diff's parse budget is wall-clock, which a loaded debug build
-    // can miss; `task test:kernel` runs this in release.
+    // can miss; `task dffy:test:kernel` runs this in release.
     if cfg!(debug_assertions) {
-        eprintln!("skipping in a debug build; run `task test:kernel`");
+        eprintln!("skipping in a debug build; run `task dffy:test:kernel`");
         return;
     }
     let repo = Repo::discover(&dir).expect("repo");
@@ -566,7 +566,7 @@ fn highlight_timings() {
     // Before any other parse, so the allocator has no freed pages to reuse.
     let before = rss();
     let Some(parsed) = highlight::parse(c, text.bytes(), highlight::PARSE_BUDGET) else {
-        eprintln!("fair.c: the parse ran past its budget; run `task test:kernel`");
+        eprintln!("fair.c: the parse ran past its budget; run `task dffy:test:kernel`");
         return;
     };
     eprintln!(

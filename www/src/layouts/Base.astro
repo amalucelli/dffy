@@ -44,8 +44,18 @@ const nav = [
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="sitemap" href="/sitemap-index.xml" />
     {markdown && <link rel="alternate" type="text/markdown" href={markdown} />}
-    <meta name="theme-color" content="#1a1a1a" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#e9e9e9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#f4efe3" />
+    <script is:inline>
+      // Before the first paint, so a remembered dark page never flashes light.
+      // The page is light unless the visitor chose dark.
+      function applyTheme(theme) {
+        const dark = theme === 'dark';
+        if (dark) document.documentElement.dataset.theme = 'dark';
+        else delete document.documentElement.dataset.theme;
+        document.querySelector('meta[name="theme-color"]').content = dark ? '#25221e' : '#f4efe3';
+      }
+      applyTheme(localStorage.getItem('theme'));
+    </script>
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="dffy" />
     <meta property="og:title" content={fullTitle} />
@@ -77,6 +87,10 @@ const nav = [
             <Icon name="github" size={20} />
           </a>
         </nav>
+        <button type="button" class="theme" aria-label="Switch between light and dark">
+          <Icon name="sun" size={20} class="sun" />
+          <Icon name="moon" size={20} class="moon" />
+        </button>
       </div>
     </header>
     <main id="main">
@@ -101,6 +115,33 @@ const nav = [
     </footer>
   </body>
 </html>
+
+<script>
+  declare global {
+    // Defined in the head, where it also runs before the first paint.
+    function applyTheme(theme: string | null): void;
+  }
+
+  const button = document.querySelector<HTMLButtonElement>('button.theme')!;
+  const other = () => (document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  const label = () => {
+    button.ariaLabel = button.title = `Switch to ${other()} theme`;
+  };
+  label();
+  button.addEventListener('click', () => {
+    const theme = other();
+    applyTheme(theme);
+    label();
+    if (theme === 'dark') localStorage.setItem('theme', theme);
+    else localStorage.removeItem('theme');
+  });
+  // The back button can bring a page back as it was, before a choice made on another one.
+  addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    applyTheme(localStorage.getItem('theme'));
+    label();
+  });
+</script>
 
 <style>
   .skip {
@@ -189,12 +230,71 @@ const nav = [
     background: var(--bg-raised);
     box-shadow: inset 0 0 0 1px var(--line);
   }
-  @media (max-width: 440px) {
-    .ver {
+  /* Both icons share one cell, and the scheme colors in the one for the theme
+     a press switches to. */
+  .theme {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    margin-left: -8px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .theme:hover {
+    color: var(--text);
+  }
+  .theme > :global(.icon) {
+    grid-area: 1 / 1;
+    /* Forced colors would paint the hidden one too. */
+    forced-color-adjust: none;
+  }
+  .theme > :global(.sun) {
+    color: light-dark(transparent, var(--muted));
+  }
+  .theme > :global(.moon) {
+    color: light-dark(var(--muted), transparent);
+  }
+  .theme:hover > :global(.sun) {
+    color: light-dark(transparent, var(--text));
+  }
+  .theme:hover > :global(.moon) {
+    color: light-dark(var(--text), transparent);
+  }
+  @media (scripting: none) {
+    .theme {
       display: none;
     }
+  }
+  @media (max-width: 440px) {
+    .ver,
+    nav[aria-label='Site'] .gh {
+      display: none;
+    }
+    .mast-inner {
+      gap: 8px;
+    }
+    nav[aria-label='Site'] {
+      gap: 0;
+    }
     nav[aria-label='Site'] a {
-      padding: 0 8px;
+      padding: 0 7px;
+      font-size: 14px;
+    }
+    .theme {
+      margin-left: -4px;
+      margin-right: -8px;
+    }
+  }
+  /* The logo alone, unless it's the text alone, at the top of the home page. */
+  @media (max-width: 350px) {
+    :global(html:not(.hero-top)) .brand span {
+      display: none;
     }
   }
   .foot {

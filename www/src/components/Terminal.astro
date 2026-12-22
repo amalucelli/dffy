@@ -42,7 +42,7 @@ const Frame = bare ? Fragment : RexWindow;
 const frameProps = bare ? {} : { sessions, sidebar };
 const data = load(name);
 const frames = data.wide.frames;
-const css = stylesCss(`.m-${name} .wide`, data.wide.styles) + stylesCss(`.m-${name} .phone`, data.phone.styles);
+const css = stylesCss(`.m-${name} .wide`, data.wide) + stylesCss(`.m-${name} .phone`, data.phone);
 const glyphs: Record<string, string> = { space: '␣', enter: '↵', tab: '⇥', 'shift+tab': '⇤', backspace: '⌫' };
 const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
 ---
@@ -57,7 +57,7 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
   aria-label={title}
 >
   <style is:inline set:html={css}></style>
-  <div class:list={['window', bare && 'bare']} tabindex="0">
+  <div class:list={['window', 'opposite', bare && 'bare']} tabindex="0">
     <Frame {...frameProps}>
       <RexPane focused={bare}>
         <div class="screen wide" style={`--cols:${data.wide.cols};--rows:${data.wide.rows}`}>
@@ -141,14 +141,12 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
   }
   .window {
     position: relative;
-    border-radius: 16px;
+    border-radius: 14px;
     cursor: default;
-    outline: none;
-    transition: box-shadow 0.3s;
   }
   .window.bare {
     border-radius: 9px;
-    background: var(--term);
+    background: var(--bg);
   }
   .expand {
     display: grid;
@@ -159,13 +157,13 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
     z-index: 2;
     width: 30px;
     height: 30px;
-    border: 1px solid #3b3948;
+    border: 1px solid var(--line-strong);
     border-radius: 8px;
-    background: #2c2b38;
-    color: #c9c7d6;
+    background: var(--bg-raised);
+    color: var(--muted);
     cursor: pointer;
     opacity: 0.7;
-    transition: opacity 0.2s, background 0.2s;
+    transition: opacity 0.2s, color 0.2s;
   }
   .window:hover .expand,
   .expand:focus-visible,
@@ -173,7 +171,7 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
     opacity: 1;
   }
   .expand:hover {
-    background: #3a3947;
+    color: var(--text);
   }
   .expand .shut,
   .window:global(.zoomed) .expand .open {
@@ -218,10 +216,6 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
       width: calc(100vw - 16px);
     }
   }
-  /* Only for keyboard focus; a click shows focus through the hint under the mock. */
-  .window:focus-visible {
-    box-shadow: 0 0 0 2px #6a6680;
-  }
   /* A grid, so the fading copy of the last frame stacks on the current one. */
   .screen {
     display: grid;
@@ -236,8 +230,7 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
     padding: 0;
     border: 0;
     border-radius: 0;
-    background: none !important;
-    color: var(--term-text);
+    background: none;
     font-size: calc(100cqi / (var(--cols) * var(--cell)));
     line-height: 1.32;
     font-weight: 400;
@@ -280,11 +273,11 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
     right: 14px;
     bottom: 14px;
     padding: 6px 12px;
-    border: 1px solid #3a3a3a;
+    border: 1px solid var(--line-strong);
     border-bottom-width: 3px;
     border-radius: 9px;
-    background: #222;
-    color: #f2f2f2;
+    background: var(--bg-raised);
+    color: var(--text);
     font: 600 18px/1.2 var(--mono);
     opacity: 0;
     transform: translateY(6px) scale(0.96);
@@ -328,7 +321,7 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
     stroke: var(--line-strong);
   }
   .play .lap {
-    stroke: var(--green);
+    stroke: var(--accent);
     stroke-linecap: round;
     stroke-dasharray: 1;
     stroke-dashoffset: 1;
@@ -397,8 +390,8 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
     color: var(--text);
   }
   .steps button[aria-current='step'] {
-    border-color: var(--green);
-    background: color-mix(in srgb, var(--green) 16%, var(--panel));
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, var(--panel));
     color: var(--text);
   }
   .caption {
@@ -424,11 +417,11 @@ const keyLabel = (key: string) => glyphs[key] ?? key.replace(/^ctrl\+/, '⌃');
     cursor: pointer;
   }
   .next:hover {
-    background: var(--panel);
+    background: var(--bg-sunk);
     color: var(--text);
   }
   .next kbd {
-    border-color: var(--green);
+    border-color: var(--accent);
   }
   /* On the last frame the button starts the scene again. */
   .next:global(.again) .press,

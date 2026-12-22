@@ -3933,24 +3933,24 @@ fn the_theme_list_tries_themes_and_the_choice_is_remembered() {
     // The theme row by filtering, then enter opens the list on it.
     term.send(" /theme\r\r");
     term.wait_for("the list", |t| t.contains("─ themes ─"));
-    // default, mono, then github-dark.
+    // default, mono, then dffy-dark.
     term.send("\x1b[B\x1b[B");
-    term.wait_for("github-dark's colors", truecolor);
+    term.wait_for("dffy-dark's colors", truecolor);
     term.send("\x1b");
     term.wait_for("the default theme again", |t| !truecolor(t));
     assert!(!term.contains("─ themes ─"), "esc closes the list");
     term.send("\r");
     term.send("\x1b[B\x1b[B\r");
-    term.wait_for("github-dark kept", truecolor);
+    term.wait_for("dffy-dark kept", truecolor);
     term.send("\x1b\x1b");
     term.send("q");
     assert!(term.wait_exit().success());
     let state = std::fs::read_to_string(repo.path().join(".git/dffy-test-state/dffy/state"))
         .expect("state file");
-    assert!(state.contains("theme = github-dark\n"), "{state}");
+    assert!(state.contains("theme = dffy-dark\n"), "{state}");
     let mut term = Term::spawn(repo.path(), 160, 40, &[]);
     term.wait_for("the diffs", |t| t.contains(" +3 -3"));
-    term.wait_for("github-dark again", truecolor);
+    term.wait_for("dffy-dark again", truecolor);
     term.send("q");
     assert!(term.wait_exit().success());
 }
@@ -5116,7 +5116,7 @@ impl Agents {
         let plugin = Path::new(env!("CARGO_BIN_EXE_dffy")).with_file_name("dffy-agent");
         assert!(
             plugin.exists(),
-            "{} isn't built: cargo build -p dffy-agent (task test builds it)",
+            "{} isn't built: cargo build -p dffy-agent (task dffy:test builds it)",
             plugin.display()
         );
         let bin = tempfile::tempdir().expect("tempdir");

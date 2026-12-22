@@ -10,6 +10,8 @@ import Terminal from '../components/Terminal.astro';
 import Themes from '../components/Themes.astro';
 import Base from '../layouts/Base.astro';
 import { vendors, type Vendor } from '../lib/vendors';
+// Inline, so its layers can move: the badger comes up into its tile and blinks.
+import badger from '../../public/icon.svg?raw';
 
 const others: { icon: Vendor; how: string; href: string }[] = [
   { icon: 'pi', how: 'Reads diffs and answers threads, set up with dffy agents setup.', href: '/docs/agents/' },
@@ -26,10 +28,9 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
 
 <Base hero markdown="/index.md">
   <section class="hero">
-    <div class="glow" aria-hidden="true"></div>
     <div class="page hero-inner">
       <div class="hero-text">
-        <img class="logo" src="/favicon.svg" width="88" height="88" alt="" fetchpriority="high" />
+        <span class="logo" aria-hidden="true" set:html={badger} />
         <h1>Read diffs fast.<br /><span>Review your agent's work.</span></h1>
         <p class="lede">dffy is a fast git diff viewer for the terminal, built for reviewing the code your agent writes.</p>
         <Install />
@@ -104,7 +105,6 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
   <Band
     id="claude"
     icon="claude"
-    tint="#d97757"
     kicker="Claude Code"
     title="Comment on a line. Claude answers in the thread."
     setup={['claude plugin marketplace add amalucelli/dffy', 'claude plugin install dffy@dffy']}
@@ -121,7 +121,6 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
   <Band
     id="codex"
     icon="codex"
-    tint="#8ab4ff"
     kicker="Codex"
     title="Ask Codex what you need to decide"
     setup={['dffy agents setup']}
@@ -159,7 +158,6 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
   <Band
     id="rex"
     icon="rex"
-    tint="#ff8a4c"
     kicker="Rex"
     title="dffy in Rex's command palette"
     more={{ href: '/guides/dffy-in-rex/', label: 'dffy in Rex' }}
@@ -231,6 +229,10 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
       ([entry]) => document.documentElement.classList.toggle('hero-top', entry.isIntersecting),
       { rootMargin: '-60px 0px 0px 0px' },
     ).observe(logo);
+    document.querySelector('button.theme')?.addEventListener('click', () => {
+      logo.classList.add('shut');
+      setTimeout(() => logo.classList.remove('shut'), 450);
+    });
   }
 </script>
 
@@ -241,40 +243,99 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     overflow: hidden;
     isolation: isolate;
   }
-  .glow {
-    position: absolute;
-    inset: -20% 0 auto;
-    z-index: -1;
-    height: 900px;
-    background:
-      radial-gradient(40% 45% at 30% 30%, rgb(232 118 107 / 0.09), transparent 70%),
-      radial-gradient(40% 45% at 70% 30%, rgb(111 201 138 / 0.08), transparent 70%);
-    pointer-events: none;
-  }
-  /* A grid of terminal cells, fading out, behind the hero. */
-  .glow::after {
+  /* A faint grid of terminal cells behind the hero's text, fading out before the screens. */
+  .hero::before {
     content: '';
     position: absolute;
-    inset: 0;
+    inset: 0 0 auto;
+    z-index: -1;
+    height: 640px;
     background-image:
-      linear-gradient(to right, rgb(255 255 255 / 0.035) 1px, transparent 1px),
-      linear-gradient(to bottom, rgb(255 255 255 / 0.035) 1px, transparent 1px);
+      linear-gradient(to right, color-mix(in srgb, var(--text) 3.5%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--text) 3.5%, transparent) 1px, transparent 1px);
     background-size: 12px 24px;
-    mask-image: radial-gradient(60% 50% at 50% 35%, #000, transparent 75%);
-  }
-  @media (prefers-color-scheme: light) {
-    .glow::after {
-      background-image:
-        linear-gradient(to right, rgb(0 0 0 / 0.04) 1px, transparent 1px),
-        linear-gradient(to bottom, rgb(0 0 0 / 0.04) 1px, transparent 1px);
-    }
+    mask-image: radial-gradient(70% 70% at 40% 30%, #000, transparent 80%);
+    pointer-events: none;
   }
   .logo {
     display: block;
-    /* The icon file has a 1/16 margin around the face; pull the face to the text's edge. */
-    margin: 0 0 20px -5.5px;
-    filter: drop-shadow(0 18px 30px rgb(0 0 0 / 0.45));
+    width: 77px;
+    height: 77px;
+    margin: 5.5px 0 25.5px;
+    filter: drop-shadow(0 14px 24px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.45)));
     animation: arrive 0.9s var(--ease) both;
+  }
+  /* The file's tile reaches every edge, so the corners that clip the badger as it moves are
+     rounded here, by the tile's own radius. */
+  .logo :global(svg) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 22.66%;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    /* Lengths are in the drawing's 512 units: 380 puts the badger under the tile's edge, and
+       185 leaves its eyes and back above it, so the tile is never empty under the pointer. */
+    .logo :global(#animal),
+    .logo :global(#accent) {
+      transition: transform 0.45s var(--ease);
+      animation: rise 0.7s 0.35s var(--ease) backwards;
+    }
+    .logo :global(#accent circle) {
+      transform-box: fill-box;
+      transform-origin: center;
+      transition: transform 0.12s;
+      animation: blink 6.5s 2s infinite;
+    }
+    /* Eyes shut while the page changes theme. */
+    .logo.shut :global(#accent circle) {
+      transform: scaleY(0.1);
+      animation: none;
+    }
+    /* On the dark page its eyes catch the light: a glow only there, in the drawing's units. */
+    .logo :global(#accent) {
+      --glow: light-dark(transparent, var(--brand-honey));
+      animation:
+        rise 0.7s 0.35s var(--ease) backwards,
+        glow 4s 1.2s ease-in-out infinite;
+    }
+    @media (hover: hover) {
+      .logo:hover :global(#animal),
+      .logo:hover :global(#accent) {
+        transform: translateY(185px);
+      }
+    }
+  }
+  @keyframes rise {
+    from {
+      transform: translateY(380px);
+    }
+  }
+  @keyframes glow {
+    0%,
+    100% {
+      filter: drop-shadow(0 0 10px var(--glow));
+    }
+    50% {
+      filter: drop-shadow(0 0 30px var(--glow)) drop-shadow(0 0 12px var(--glow));
+    }
+  }
+  /* One blink, then two close together. */
+  @keyframes blink {
+    0%,
+    3%,
+    60%,
+    63%,
+    66%,
+    100% {
+      transform: scaleY(1);
+    }
+    1.5%,
+    61.5%,
+    64.5% {
+      transform: scaleY(0.1);
+    }
   }
   h1 {
     margin: 0 0 20px;
@@ -284,18 +345,24 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     letter-spacing: -0.04em;
     animation: arrive 0.9s 0.08s var(--ease) both;
   }
+  /* Honey at display size, where 3:1 is enough; body text takes --link. */
   h1 span {
-    background: linear-gradient(90deg, var(--red) 0%, #f2b27a 40%, var(--green) 85%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
+    color: var(--accent);
   }
-  /* The gradient is drawn through transparent text, which a selection would
-     leave blank. */
-  h1 span::selection {
-    background: color-mix(in srgb, var(--green) 32%, transparent);
-    color: var(--text);
-    -webkit-text-fill-color: var(--text);
+  /* The theme's accents across the line, ending on honey. Forced colors drop
+     background images, which would leave transparent text. */
+  @supports (background-clip: text) {
+    @media (forced-colors: none) {
+      h1 span {
+        display: inline-block;
+        /* Room for the descenders, which the line's height of 1 would clip. */
+        margin-bottom: -0.12em;
+        padding-bottom: 0.12em;
+        background: linear-gradient(90deg, var(--pink), var(--peach) 50%, var(--gold));
+        background-clip: text;
+        color: transparent;
+      }
+    }
   }
   .lede {
     max-width: 620px;
@@ -317,30 +384,24 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     margin: 36px auto 0;
     animation: arrive 1.1s 0.3s var(--ease) both;
   }
-  /* The Rex window on a wallpaper, with dffy's phone layout on a phone beside
-     it, as Rex runs on both. */
+  /* The Rex window with dffy's phone layout on a phone beside it, as Rex runs
+     on both. */
   .stage {
     position: relative;
     /* The right padding is the phone's column, so it never covers the window
        or its controls. */
-    padding: clamp(18px, 4vw, 56px) calc(var(--phone) + clamp(24px, 3vw, 48px)) clamp(18px, 4vw, 56px)
-      clamp(16px, 4vw, 56px);
+    padding-right: calc(var(--phone) + clamp(24px, 3vw, 48px));
     --phone: clamp(200px, 18vw, 270px);
-    border-radius: 28px;
-    background:
-      radial-gradient(70% 90% at 0% 0%, rgb(232 118 107 / 0.42), transparent 60%),
-      radial-gradient(70% 90% at 100% 100%, rgb(111 201 138 / 0.34), transparent 60%),
-      linear-gradient(135deg, #3a2b3c, #232633 50%, #1f3a32);
   }
   .stage :global(.hero-phone) {
     position: absolute;
-    top: clamp(18px, 4vw, 56px);
-    right: clamp(12px, 2vw, 32px);
+    top: 0;
+    right: 0;
     width: var(--phone);
   }
   @media (max-width: 900px) {
     .stage {
-      padding: 14px;
+      padding-right: 0;
     }
     .stage :global(.hero-phone) {
       display: none;
@@ -451,13 +512,13 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     height: 40px;
     margin-bottom: 10px;
     border-radius: 10px;
-    background: var(--term);
-    box-shadow: inset 0 0 0 1px #2c2c2c;
-    color: #82d6a0;
+    background: var(--bg-sunk);
+    box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--link);
     font: 700 14px/1 var(--mono);
   }
   .kind {
-    color: var(--dim);
+    color: var(--muted);
     font-size: 12.5px;
     font-weight: 600;
   }

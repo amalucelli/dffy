@@ -83,7 +83,8 @@
 
 .prose :not(pre) > code {
   border-color: transparent;
-  background: color-mix(in srgb, var(--text) 8%, transparent);
+  /* As dark as it can be with a link's color still at 4.5:1 on it. */
+  background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--text);
   white-space: normal;
 }
@@ -128,15 +129,15 @@
   white-space: nowrap;
 }
 
-/* A Mermaid diagram rendered ahead of time (lib/diagrams.mjs), on the mocks'
-   terminal color in both schemes, like code blocks. */
+/* A Mermaid diagram rendered ahead of time (lib/diagrams.mjs), on a terminal
+   surface like code blocks. */
 .prose .diagram {
   margin: 0 0 24px;
   padding: 20px;
   overflow-x: auto;
-  border: 1px solid var(--term-line);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--term);
+  background: var(--bg);
   text-align: center;
 }
 
@@ -195,7 +196,8 @@
 .prose blockquote {
   margin: 0 0 20px;
   padding: 12px 18px;
-  border-left: 3px solid var(--green);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
   border-radius: 0 10px 10px 0;
   background: var(--bg-raised);
   color: var(--muted);

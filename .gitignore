@@ -2,6 +2,9 @@
 /target/
 /dist/
 
+# The style guide, palette and token CSS that `task design:build` writes
+/design/dist/
+
 # insta snapshot scratch files; reviewed snapshots are `.snap` and stay tracked
 *.pending-snap
 *.snap.new

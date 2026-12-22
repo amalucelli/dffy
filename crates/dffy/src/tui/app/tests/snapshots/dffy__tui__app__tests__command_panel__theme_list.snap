@@ -1,5 +1,5 @@
 ---
-source: crates/dffy/src/tui/app.rs
+source: crates/dffy/src/tui/app/tests/command_panel.rs
 expression: "list.join(\"\\n\")"
 ---
 ┌─ themes ─────────────────────────────── esc close ─┐
@@ -8,6 +8,7 @@ expression: "list.join(\"\\n\")"
 │   mono                                             │
 │                                                    │
 │ Dark                                               │
+│   dffy-dark                                        │
 │   github-dark                                      │
 │   tokyo-night                                      │
 │   catppuccin-mocha                                 │
@@ -20,6 +21,7 @@ expression: "list.join(\"\\n\")"
 │   kanagawa                                         │
 │                                                    │
 │ Light                                              │
+│   dffy-light                                       │
 │   github-light                                     │
 │   catppuccin-latte                                 │
 │   gruvbox-light                                    │

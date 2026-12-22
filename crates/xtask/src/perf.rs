@@ -317,7 +317,7 @@ fn measure(
         let measured = fs::read_to_string(&layout).unwrap_or_default();
         match measured.lines().next().and_then(|l| l.strip_prefix("# ")) {
             Some(header) => eprintln!("layout bands: {} ({header})", layout.display()),
-            None => eprintln!("layout bands: none; task perf:full measures them"),
+            None => eprintln!("layout bands: none; task dffy:perf:full measures them"),
         }
     }
     // The layouts' sets are built for their bands alone.

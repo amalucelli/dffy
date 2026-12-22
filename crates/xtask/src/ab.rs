@@ -264,7 +264,7 @@ pub(crate) fn quick_supported() -> Result<()> {
         return Ok(());
     }
     Err(format!(
-        "the quick tier counts instructions with Linux perf events, which {} doesn't have; use task perf here, or task perf:quick on Linux",
+        "the quick tier counts instructions with Linux perf events, which {} doesn't have; use task dffy:perf here, or task dffy:perf:quick on Linux",
         std::env::consts::OS
     ))
 }

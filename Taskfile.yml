@@ -6,43 +6,43 @@ includes:
     dir: ./www
 
 tasks:
-  setup:
+  dffy:setup:
     desc: Install the dev tools used by the other tasks
     cmds:
-      - task: setup:binstall
+      - task: dffy:setup:binstall
       - cargo binstall -y cargo-nextest cargo-deny taplo-cli typos-cli cargo-machete
 
-  setup:binstall:
+  dffy:setup:binstall:
     internal: true
     status:
       - command -v cargo-binstall
     cmds:
       - curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
 
-  fmt:
+  dffy:fmt:
     desc: Format Rust and TOML
     cmds:
       - cargo fmt --all
       - taplo fmt
 
-  fmt:check:
+  dffy:fmt:check:
     desc: Check Rust and TOML formatting
     cmds:
       - cargo fmt --all --check
       - taplo fmt --check
 
-  lint:
+  dffy:lint:
     desc: Run clippy on all targets, warnings are errors
     cmds:
       - cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-  test:
+  dffy:test:
     desc: Run tests with nextest, then doctests
     cmds:
       - cargo nextest run --workspace --no-tests=pass
       - cargo test --workspace --doc
 
-  test:kernel:
+  dffy:test:kernel:
     desc: Run the tests against the Linux kernel clone in DFFY_BENCH_REPO
     requires:
       vars: [DFFY_BENCH_REPO]
@@ -53,19 +53,19 @@ tasks:
       # build misses it on the 1.1MB generated table.
       - cargo nextest run --release --workspace --test kernel --test watch --no-tests=pass
 
-  doc:
+  dffy:doc:
     desc: Build docs, warnings are errors
     env:
       RUSTDOCFLAGS: -D warnings
     cmds:
       - cargo doc --workspace --no-deps
 
-  deny:
+  dffy:deny:
     desc: Check advisories, licenses, bans and sources
     cmds:
       - cargo deny check
 
-  machete:
+  dffy:machete:
     desc: Find unused dependencies
     cmds:
       - cargo machete
@@ -75,13 +75,13 @@ tasks:
     cmds:
       - typos
 
-  bench:
+  dffy:bench:
     desc: Run benchmarks; they need DFFY_BENCH_REPO pointing at the kernel clone and skip without it
     cmds:
       - cargo bench --workspace
 
-  bench:compare:
-    desc: "Time dffy, built from the checkout, against other diff tools on the kernel range, for the tables in docs/benchmarks.md; other tools' rows measured before are reused, task bench:compare -- --fresh measures them again"
+  dffy:bench:compare:
+    desc: "Time dffy, built from the checkout, against other diff tools on the kernel range, for the tables in docs/benchmarks.md; other tools' rows measured before are reused, task dffy:bench:compare -- --fresh measures them again"
     requires:
       vars: [DFFY_BENCH_REPO]
     env:
@@ -94,8 +94,8 @@ tasks:
   # The perf tasks measure the checkout against a build of a revision
   # (default HEAD~1) and only print and save results in target/perf/runs.
   # Arguments after `--` go to `cargo xtask perf`.
-  perf:
-    desc: "Timing, instructions and allocations of the checkout against a revision, of the groups the change can affect unless --only names them, e.g. task perf -- --rev main --only frame,print"
+  dffy:perf:
+    desc: "Timing, instructions and allocations of the checkout against a revision, of the groups the change can affect unless --only names them, e.g. task dffy:perf -- --rev main --only frame,print"
     requires:
       vars: [DFFY_BENCH_REPO]
     env:
@@ -103,8 +103,8 @@ tasks:
     cmds:
       - cargo xtask perf {{.CLI_ARGS}}
 
-  perf:quick:
-    desc: "Instruction and allocation counts of the checkout against a revision, of the groups the change can affect; Linux only. e.g. task perf:quick -- --rev main"
+  dffy:perf:quick:
+    desc: "Instruction and allocation counts of the checkout against a revision, of the groups the change can affect; Linux only. e.g. task dffy:perf:quick -- --rev main"
     requires:
       vars: [DFFY_BENCH_REPO]
     env:
@@ -112,8 +112,8 @@ tasks:
     cmds:
       - cargo xtask perf --quick {{.CLI_ARGS}}
 
-  perf:full:
-    desc: "Every group of the checkout against a revision, measuring layout bands when missing or more than 30 days old. e.g. task perf:full -- --rev main"
+  dffy:perf:full:
+    desc: "Every group of the checkout against a revision, measuring layout bands when missing or more than 30 days old. e.g. task dffy:perf:full -- --rev main"
     requires:
       vars: [DFFY_BENCH_REPO]
     env:
@@ -121,36 +121,36 @@ tasks:
     cmds:
       - cargo xtask perf --full {{.CLI_ARGS}}
 
-  build:
+  dffy:build:
     desc: Build the release binary
     cmds:
       - cargo build --release --workspace
 
-  man:
+  dffy:man:
     desc: Write the man page to target/dffy.1
     cmds:
       - mkdir -p target
       - cargo run -q --release -p dffy -- man > target/dffy.1
 
-  docs:
+  dffy:docs:
     desc: Regenerate docs/keys.md and the settings table in docs/config.md
     cmds:
-      - task: docs:generate
+      - task: dffy:docs:generate
         vars: { OUT: docs }
 
-  docs:check:
-    desc: Fail when docs/keys.md or docs/config.md differ from what task docs writes
+  dffy:docs:check:
+    desc: Fail when docs/keys.md or docs/config.md differ from what task dffy:docs writes
     vars:
       OUT:
         sh: mktemp -d
     cmds:
       - defer: rm -rf "{{.OUT}}"
-      - task: docs:generate
+      - task: dffy:docs:generate
         vars: { OUT: "{{.OUT}}" }
       - diff -u docs/keys.md "{{.OUT}}/keys.md"
       - diff -u docs/config.md "{{.OUT}}/config.md"
 
-  docs:generate:
+  dffy:docs:generate:
     internal: true
     requires:
       vars: [OUT]
@@ -162,7 +162,7 @@ tasks:
       # first marker to the second; a docs/config.md without them fails.
       - >-
         awk -v section="{{.OUT}}/config.section.md"
-        '/^<!-- generated by task docs/ { while ((getline line < section) > 0) print line; found = 1; skip = 1; next }
+        '/^<!-- generated by task dffy:docs/ { while ((getline line < section) > 0) print line; found = 1; skip = 1; next }
         skip && /^<!-- end of generated section -->/ { skip = 0; next }
         !skip { print }
         END { exit !found }'
@@ -173,7 +173,7 @@ tasks:
 
   # The plugins go where a release puts them, in the dffy-plugins folder beside
   # dffy, and copies of them left in ~/.local/bin by an older install go.
-  install:
+  dffy:install:
     desc: Install dffy to ~/.local/bin, with its plugins in ~/.local/bin/dffy-plugins
     vars:
       PLUGINS: dffy-render-markdown dffy-render-mermaid dffy-review-github dffy-agent
@@ -184,20 +184,20 @@ tasks:
       - for: { var: PLUGINS, split: " " }
         cmd: install -m 755 target/release/{{.ITEM}} ~/.local/bin/dffy-plugins/ && rm -f ~/.local/bin/{{.ITEM}}
 
-  snapshot:
+  dffy:snapshot:
     desc: Build the release artifacts locally without tagging or publishing
     cmds:
       - goreleaser release --snapshot --clean --skip=publish
 
-  bump:
-    desc: Set the release version in every Cargo.toml and Cargo.lock, e.g. task bump VERSION=0.3.0
+  dffy:bump:
+    desc: Set the release version in every Cargo.toml and Cargo.lock, e.g. task dffy:bump VERSION=0.3.0
     requires:
       vars: [VERSION]
     cmds:
       - cargo xtask bump {{.VERSION}}
 
-  release:
-    desc: Tag and publish a release, e.g. task release TAG=v0.1.0
+  dffy:release:
+    desc: Tag and publish a release, e.g. task dffy:release TAG=v0.1.0
     requires:
       vars: [TAG]
     preconditions:
@@ -211,7 +211,7 @@ tasks:
       - sh: >-
           test -z "$(cargo metadata --no-deps --format-version 1
           | jq -r --arg v '{{trimPrefix "v" .TAG}}' '.packages[] | select(.version != $v) | .name')"
-        msg: 'a workspace crate isn''t at {{.TAG}}; run task bump VERSION={{trimPrefix "v" .TAG}}'
+        msg: 'a workspace crate isn''t at {{.TAG}}; run task dffy:bump VERSION={{trimPrefix "v" .TAG}}'
       - sh: grep -q "^## {{trimPrefix "v" .TAG}} " CHANGELOG.md
         msg: "CHANGELOG.md has no section for {{.TAG}}; add one first"
     env:
@@ -230,18 +230,34 @@ tasks:
       - git push --follow-tags
       - goreleaser release --clean --release-notes target/release-notes.md
 
+  design:build:
+    desc: Write the logo files, the site's colors, the app's dffy themes and the style guide from design/
+    cmds:
+      - bun design/src/build.ts
+
+  design:check:
+    desc: Fail when a committed output is stale against design/, or a color fails the contrast gate
+    cmds:
+      - bun design/src/build.ts --check
+
+  design:test:
+    desc: Run the design generator's tests
+    dir: design
+    cmds:
+      - bun test
+
   # Sequential on purpose: `deps:` would run these in parallel.
   ci:
     desc: Everything CI runs, in order
     cmds:
-      - task: fmt:check
-      - task: lint
-      - task: test
+      - task: dffy:fmt:check
+      - task: dffy:lint
+      - task: dffy:test
       # After test, which builds the binary it runs.
-      - task: docs:check
-      - task: doc
-      - task: deny
-      - task: machete
+      - task: dffy:docs:check
+      - task: dffy:doc
+      - task: dffy:deny
+      - task: dffy:machete
       - task: typos
 
   # These two mark the pushed commit on GitHub as each check passes. `gh
@@ -250,15 +266,15 @@ tasks:
   ci:quick:
     desc: Checks that need no tests run, each signed off on GitHub
     cmds:
-      - task: fmt:check
+      - task: dffy:fmt:check
       - task: ci:signoff
         vars: { CONTEXT: format }
-      - task: lint
+      - task: dffy:lint
       - task: typos
       - task: ci:signoff
         vars: { CONTEXT: lint }
-      - task: deny
-      - task: machete
+      - task: dffy:deny
+      - task: dffy:machete
       - task: ci:signoff
         vars: { CONTEXT: security }
 
@@ -266,18 +282,18 @@ tasks:
     desc: Everything but the speed gate, each signed off on GitHub; with the kernel tests where DFFY_BENCH_REPO is set
     cmds:
       - task: ci:quick
-      - task: test
+      - task: dffy:test
       - cmd: |
           if [ -n "${DFFY_BENCH_REPO:-}" ]; then
-            task test:kernel
+            task dffy:test:kernel
           else
             echo "DFFY_BENCH_REPO isn't set: the kernel tests didn't run"
           fi
       - task: ci:signoff
         vars: { CONTEXT: tests }
       # After test, which builds the binary it runs.
-      - task: docs:check
-      - task: doc
+      - task: dffy:docs:check
+      - task: dffy:doc
       - task: www:lint
       - task: www:budget
       - task: ci:signoff

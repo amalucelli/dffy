@@ -17,7 +17,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use dffy_core::annotation::{Placement, Since};
 use dffy_core::bstr::BString;
@@ -36,7 +36,7 @@ use super::peek::{self, Peek};
 use super::piped::Body;
 use super::skim::line_of;
 use crate::pager;
-use crate::render::{Canvas, Layout, Mapped};
+use crate::render::{Canvas, Layout, Mapped, RowStart};
 use crate::review::groups::walkthrough::{Page, Walkthrough};
 use crate::review::model::{At, Look, Thread, ThreadComment};
 use crate::term::Grid;
@@ -937,6 +937,27 @@ pub(crate) struct Doc {
     /// The last frame marked a line: the next one draws every row, so a
     /// mark let go doesn't stay in rows copied from it.
     landed_drawn: bool,
+    /// The rows of code taller than the pane last laid out. A frame draws
+    /// the screen rows it shows of one from where they start, and none is
+    /// laid out again to be counted: a line of hundreds of kilobytes,
+    /// wrapped to thousands of rows, costs a screen to scroll through.
+    /// Two are kept, as many as a pane shows parts of.
+    tall: Vec<Tall>,
+}
+
+/// A row of code taller than the pane, as it was laid out whole.
+struct Tall {
+    /// Its first screen row.
+    pos: Pos,
+    /// What it was laid out from: the lines it shows, of this diff, in
+    /// this layout. It's kept for no other. The diff and not its entry's
+    /// version, which is new before the diff it's for is loaded, while the
+    /// one before still shows.
+    lines: [Option<usize>; 2],
+    diff: Weak<FileDiff>,
+    layout: Layout,
+    /// Where each of its screen rows starts.
+    starts: Vec<RowStart>,
 }
 
 /// Whether the changed `line` is among `lines`.
@@ -957,7 +978,7 @@ impl Doc {
             document: Document::default(),
             layout,
             height,
-            scratch: Canvas::default(),
+            scratch: Canvas::measuring(),
             mapped: Canvas::mapped(),
             search_spans: Vec::new(),
             overview: false,
@@ -978,6 +999,7 @@ impl Doc {
             landed: None,
             landings: 0,
             landed_drawn: false,
+            tall: Vec::new(),
         }
     }
 
@@ -1794,6 +1816,9 @@ impl Doc {
         if one {
             return 1;
         }
+        if let Some(tall) = self.tall(pos, layout) {
+            return self.tall[tall].starts.len();
+        }
         self.code_rows(pos, layout).max(1)
     }
 
@@ -1804,8 +1829,45 @@ impl Doc {
         c.clear();
         self.render_code(pos, layout, &mut c);
         let rows = c.len();
+        self.keep_tall(pos, layout, &c);
         self.scratch = c;
         rows
+    }
+
+    /// Which of [`Doc::tall`] the logical row at `pos` is, when it's kept
+    /// as `layout` lays it out and still shows what it did.
+    fn tall(&mut self, pos: Pos, layout: &Layout) -> Option<usize> {
+        let pos = Pos { offset: 0, ..pos };
+        let tall = (self.tall.iter()).position(|t| t.pos == pos && t.layout == *layout)?;
+        let diff = Arc::as_ptr(self.document.diff_of(pos.file)?);
+        let lines = self.document.row_lines(pos, arrange(layout, &self.boxes));
+        let kept = &self.tall[tall];
+        (std::ptr::eq(kept.diff.as_ptr(), diff) && kept.lines == lines).then_some(tall)
+    }
+
+    /// Keeps the logical row at `pos` as `c` has it, laid out whole with
+    /// `layout`, when it's taller than the pane. A rendered view's rows
+    /// aren't kept: what they show can change under the same lines.
+    fn keep_tall(&mut self, pos: Pos, layout: &Layout, c: &Canvas) {
+        let starts = c.starts();
+        if starts.len() <= self.height || starts.len() != c.len() || self.is_rendered(pos.file) {
+            return;
+        }
+        let Some(diff) = self.document.diff_of(pos.file).map(Arc::downgrade) else {
+            return;
+        };
+        let pos = Pos { offset: 0, ..pos };
+        self.tall.retain(|t| t.pos != pos);
+        if self.tall.len() == 2 {
+            self.tall.remove(0);
+        }
+        self.tall.push(Tall {
+            pos,
+            lines: self.document.row_lines(pos, arrange(layout, &self.boxes)),
+            diff,
+            layout: *layout,
+            starts: starts.to_vec(),
+        });
     }
 
     /// Takes `threads`, those of `file`, the file shown, as its blocks; the
@@ -2811,9 +2873,14 @@ impl Doc {
         }
         let overview = (self.overview && end > x + 1).then_some(end - 1);
         let end = overview.unwrap_or(end);
-        let mut c = Canvas::default();
         let file = self.document.pos.file;
         let layout = self.file_layout(file);
+        // Only wrapped rows can be taller than the pane.
+        let mut c = if layout.wrap {
+            Canvas::measuring()
+        } else {
+            Canvas::default()
+        };
         let area = (x, end, top);
         self.painted = Some(area);
         let reused = previous
@@ -2898,11 +2965,22 @@ impl Doc {
         let mut last = pos;
         while y < rows.end {
             c.clear();
+            // A row taller than the pane is drawn from the row of it at the
+            // top of what's left to fill, when it's kept from an earlier
+            // layout; laid out whole here, it's kept for the next frame.
+            let tall = self.tall(pos, layout);
+            if let Some(start) = tall.and_then(|tall| self.tall[tall].starts.get(pos.offset)) {
+                c.resume(pos.offset, *start, rows.end - y);
+            }
             let drawn = self.render(pos, layout, c);
+            if tall.is_none() {
+                self.keep_tall(pos, layout, c);
+            }
             if drawn.separator && pos.offset == 0 {
                 self.separators.push((y, pos));
             }
-            for (i, row) in c.rows().enumerate().skip(pos.offset) {
+            let first = c.first_row();
+            for (i, row) in c.rows().enumerate().skip(pos.offset - first) {
                 if y == rows.end {
                     break;
                 }
@@ -2913,7 +2991,10 @@ impl Doc {
                 if let Some(card) = &drawn.card {
                     card.tint(grid, (x, end, top + y), theme);
                 }
-                self.drawn[y] = Some(Pos { offset: i, ..pos });
+                self.drawn[y] = Some(Pos {
+                    offset: first + i,
+                    ..pos
+                });
                 y += 1;
             }
             last = pos;

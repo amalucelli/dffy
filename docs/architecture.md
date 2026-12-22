@@ -317,6 +317,7 @@ dffy has its own terminal layer (`term`) and no TUI library.
 
 - The screen is a double-buffered cell grid. Each flush sends only changed cells, inside synchronized output (`CSI ? 2026 h` / `l`).
 - When only the diff's position changed, rows still on screen are copied, and the terminal moves them with a scroll region.
+- A wrapped line taller than the pane is laid out whole once for its diff and layout, which keeps where each of its screen rows starts. A frame draws only the rows of it on screen, so scrolling through one costs a screen, whatever its length.
 - Input is raw termios and dffy's own parser. The one extension is the kitty keyboard protocol's disambiguate flag, for `shift+enter`. Every action has a key that works without it.
 - The one query is the background color (OSC 11), with a 200ms timeout and a dark fallback.
 - The terminal is restored on exit, on panic (release builds abort, so a hook does it), on SIGINT, SIGTERM and SIGHUP, and while the editor runs.

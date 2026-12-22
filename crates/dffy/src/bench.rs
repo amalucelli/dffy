@@ -57,6 +57,16 @@ impl Frame {
         Self::with_config(diff, width, height, false, &config)
     }
 
+    /// [`Frame::new`] with long lines wrapped.
+    #[must_use]
+    pub fn with_wrap(diff: FileDiff, width: usize, height: usize) -> Self {
+        let config = Config {
+            wrap: true,
+            ..Config::default()
+        };
+        Self::with_config(diff, width, height, false, &config)
+    }
+
     fn with_config(
         diff: FileDiff,
         width: usize,
@@ -551,6 +561,12 @@ impl Frame {
         let key = if down { 'j' } else { 'k' };
         self.app
             .event(Event::Input(Input::Key(Key::Char(key), Mods::NONE)));
+    }
+
+    /// Presses `page_down` (`down`) or `page_up`.
+    pub fn page(&mut self, down: bool) {
+        let key = if down { Key::PageDown } else { Key::PageUp };
+        self.app.event(Event::Input(Input::Key(key, Mods::NONE)));
     }
 
     /// Forgets what the terminal shows, so the next frame is drawn whole.

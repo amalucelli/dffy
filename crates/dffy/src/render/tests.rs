@@ -148,6 +148,38 @@ fn word_wrap_breaks_between_words_and_keeps_styles() {
     );
 }
 
+/// A row that starts inside its line takes up the line's emphasis and
+/// highlighting there: marks that end before it, cross into it and start
+/// in it.
+#[test]
+fn wrapped_rows_take_up_the_marks_where_they_start() {
+    let text = b"let total = first + second;";
+    let emphasis = [4..9, 20..26];
+    let run = |start, end, syntax| Run { start, end, syntax };
+    let syntax = [run(0, 3, Syntax::Keyword), run(12, 17, Syntax::Function)];
+    let mut c = Canvas::default();
+    let mut cursor = Cursor::default();
+    while cursor.pos < text.len() {
+        put_text(
+            &mut c,
+            text,
+            (&emphasis, &syntax, &[]),
+            (Role::Plain, Role::AddedEmph),
+            4,
+            7,
+            &mut cursor,
+        );
+        c.end_line();
+    }
+    assert_eq!(
+        c.markup(),
+        "<:keyword>let</> <added-emph>tot</>\n\
+         <added-emph>al</> = <:function>fi</>\n\
+         <:function>rst</> + <added-emph>s</>\n\
+         <added-emph>econd</>;\n"
+    );
+}
+
 /// A word wider than the row breaks inside, as a hyphenated or slashed
 /// one does after its hyphens and slashes.
 #[test]
@@ -194,6 +226,41 @@ fn display_width_handles_tabs_wide_combining_controls_and_bad_utf8() {
     assert_eq!(c.markup(), "    x日本 e\u{301} ^[[31m \u{fffd} end\n");
     // 4 (tab) + 1 + 4 (two wide) + 1 + 1 (e + combining) + 1 + 6 + 1 + 1 + 1 + 3
     assert_eq!(used, 24);
+}
+
+/// Text is decoded a glyph at a time, and has to be replaced where the
+/// standard library's lossy decoding of the whole text replaces it: one
+/// U+FFFD for each longest prefix of a character that's cut short.
+#[test]
+fn invalid_utf8_is_replaced_as_lossy_decoding_replaces_it() {
+    // Leads of two, three and four bytes, the continuations that only some
+    // of them take, and a byte no character has.
+    const BYTES: [u8; 11] = [
+        b'a', 0x80, 0x90, 0xa0, 0xbf, 0xc3, 0xe0, 0xed, 0xf0, 0xf4, 0xff,
+    ];
+    for n in 0..BYTES.len().pow(4) {
+        let text: Vec<u8> = (0..4)
+            .map(|place| BYTES[n / BYTES.len().pow(place) % BYTES.len()])
+            .collect();
+        for len in 1..=text.len() {
+            let text = &text[..len];
+            assert_eq!(escape(text), String::from_utf8_lossy(text), "{text:x?}");
+        }
+    }
+}
+
+/// A run of printable ASCII longer than what's read ahead of it comes in
+/// pieces, with nothing lost or misread where one ends.
+#[test]
+fn a_long_line_reads_the_same_in_pieces() {
+    for lead in RUN_WINDOW - 3..=RUN_WINDOW + 1 {
+        let mut text = "x".repeat(lead).into_bytes();
+        text.extend_from_slice(b"\xe6\x97\xa5\xff\xc3\xa9");
+        text.extend(std::iter::repeat_n(b'y', 3 * RUN_WINDOW));
+        text.extend_from_slice(b"\xf0\x90\x80");
+        assert_eq!(escape(&text), String::from_utf8_lossy(&text), "{lead}");
+        assert_eq!(width(&text, 4), lead + 2 + 1 + 1 + 3 * RUN_WINDOW + 1);
+    }
 }
 
 /// Bidirectional overrides and isolates would reorder the text around them

@@ -1,7 +1,7 @@
 //! Two columns, old on the left and new on the right. Removed and added
 //! lines of a change block pair up in order, one row per pair.
 
-use super::{Canvas, Cursor, Layout, Line, NO_NEWLINE, line_style};
+use super::{Canvas, Layout, Line, NO_NEWLINE, line_style};
 use crate::theme::Role;
 
 /// One logical row, spanning several screen rows when a side wraps.
@@ -11,9 +11,9 @@ pub(super) fn row(layout: &Layout, w: usize, lines: [Option<&Line>; 2], c: &mut 
     let right = width - 1 - left;
     let gutter = layout.lead_width() + w + layout.mark_width();
     let sides = [left - gutter, right - gutter];
-    let mut cursors = [Cursor::default(); 2];
-    let mut first = true;
+    let (mut cursors, mut first, mut rows) = c.wrapped();
     loop {
+        c.note_start(cursors);
         for side in 0..2 {
             if side == 1 {
                 c.push(Role::Dim, "│");
@@ -63,8 +63,9 @@ pub(super) fn row(layout: &Layout, w: usize, lines: [Option<&Line>; 2], c: &mut 
         }
         c.end_line();
         first = false;
+        rows = rows.saturating_sub(1);
         let done = |side: usize| lines[side].is_none_or(|l| cursors[side].pos >= l.text.len());
-        if done(0) && done(1) {
+        if rows == 0 || (done(0) && done(1)) {
             break;
         }
     }

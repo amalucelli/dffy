@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::ops::{ControlFlow, Range};
 
+use dffy_core::bstr::{decode_last_utf8, decode_utf8};
 use dffy_core::view::{
     self, Arrangement, Attributes, FileHeader, FileStatus, HunkHeader, Kind, Line, LineState,
     Paint, Run, Side,
@@ -51,7 +52,20 @@ pub(crate) struct Canvas {
     /// The fill of the row being written.
     fill: Option<Ink>,
     map: Option<Box<CodeMap>>,
+    /// Where each row of the wrapped lines written started, on a canvas
+    /// that keeps them.
+    starts: Option<Vec<RowStart>>,
+    /// The rows of the wrapped line written next to write, when not all:
+    /// from where the first of them starts, and how many.
+    part: Option<(RowStart, usize)>,
+    /// The row of its line the first row written is, on a canvas given a
+    /// part of one.
+    first_row: usize,
 }
+
+/// Where a screen row of a wrapped logical row starts in the line of each
+/// side. A row that isn't split has one line, in the first.
+pub(crate) type RowStart = [Cursor; 2];
 
 /// Where a canvas's code went, cell by cell, so a screen cell can be
 /// traced back to the byte of the line it shows (mouse selection). The
@@ -99,6 +113,56 @@ impl Canvas {
 
     pub(crate) fn map(&self) -> Option<&CodeMap> {
         self.map.as_deref()
+    }
+
+    /// A canvas that keeps where each row of a wrapped line starts
+    /// ([`Canvas::starts`]).
+    pub(crate) fn measuring() -> Self {
+        Self {
+            starts: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+
+    /// Where each row of the wrapped lines written since the last clear
+    /// started, on a [measuring](Canvas::measuring) canvas: as many as
+    /// [`Canvas::len`] when one logical row of code is all it holds.
+    pub(crate) fn starts(&self) -> &[RowStart] {
+        self.starts.as_deref().unwrap_or_default()
+    }
+
+    /// Has the wrapped line written next start at its row `row`, which
+    /// `start` is the start of as an earlier rendering of the same line
+    /// with the same layout [kept](Canvas::starts) it, and stop after
+    /// `rows` rows. The rows written are the ones the whole line has
+    /// there, so a line of thousands of rows costs a screen to draw.
+    pub(crate) fn resume(&mut self, row: usize, start: RowStart, rows: usize) {
+        self.part = Some((start, rows));
+        self.first_row = row;
+    }
+
+    /// The row of its line the canvas's first row is: 0 unless it was
+    /// [resumed](Canvas::resume) further in.
+    pub(crate) fn first_row(&self) -> usize {
+        self.first_row
+    }
+
+    /// For the loop that writes a wrapped line's rows: where its first row
+    /// to write starts, whether that's the line's first, and how many rows
+    /// to write at most.
+    fn wrapped(&mut self) -> (RowStart, bool, usize) {
+        match self.part.take() {
+            Some((start, rows)) => (start, self.first_row == 0, rows),
+            None => (RowStart::default(), true, usize::MAX),
+        }
+    }
+
+    /// Notes that the row written next starts at `start` of its line.
+    #[inline]
+    fn note_start(&mut self, start: RowStart) {
+        if let Some(starts) = &mut self.starts {
+            starts.push(start);
+        }
     }
 
     /// Code written from now on is `side`'s (0 old, 1 new).
@@ -290,6 +354,11 @@ impl Canvas {
         if let Some(map) = &mut self.map {
             **map = CodeMap::default();
         }
+        if let Some(starts) = &mut self.starts {
+            starts.clear();
+        }
+        self.part = None;
+        self.first_row = 0;
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -1140,7 +1209,7 @@ fn line_style(line: &Line, layout: &Layout) -> LineStyle {
 const NO_NEWLINE: &str = "\\ No newline at end of file";
 /// Position within a line's text across wrapped rows.
 #[derive(Debug, Default, Clone, Copy)]
-struct Cursor {
+pub(crate) struct Cursor {
     pos: usize,
     /// Display column within the whole line, for tab stops.
     col: usize,
@@ -1227,58 +1296,68 @@ fn for_each_piece(
     from: usize,
     mut f: impl FnMut(usize, Piece) -> ControlFlow<(), usize>,
 ) {
-    let mut offset = from;
-    for chunk in text[from..].utf8_chunks() {
-        let valid = chunk.valid();
-        let mut i = 0;
-        while i < valid.len() {
-            let printable = valid.as_bytes()[i..]
-                .iter()
-                .position(|b| !matches!(b, b' '..=b'~'))
-                .unwrap_or(valid.len() - i);
-            if printable > 0 {
-                let end = i + printable;
-                while i < end {
-                    match f(offset + i, Piece::Printable(&valid[i..end])) {
-                        ControlFlow::Continue(n) => i += n.max(1),
-                        ControlFlow::Break(()) => return,
-                    }
+    // Where the valid UTF-8 up to `i` starts: a selector looks back no
+    // further for its character.
+    let mut valid_from = from;
+    let mut i = from;
+    while i < text.len() {
+        let window = &text[i..text.len().min(i + RUN_WINDOW)];
+        let printable = window
+            .iter()
+            .position(|b| !matches!(b, b' '..=b'~'))
+            .unwrap_or(window.len());
+        if printable > 0
+            && let Ok(run) = str::from_utf8(&window[..printable])
+        {
+            let mut taken = 0;
+            while taken < run.len() {
+                match f(i + taken, Piece::Printable(&run[taken..])) {
+                    ControlFlow::Continue(n) => taken += n.max(1),
+                    ControlFlow::Break(()) => return,
                 }
-                continue;
             }
-            let Some(ch) = valid[i..].chars().next() else {
-                break;
-            };
-            let glyph = match ch {
-                '\t' => Glyph::Tab,
-                '\0'..='\x1f' | '\x7f' => Glyph::Control(ch as u8),
-                '\u{80}'..='\u{9f}' => Glyph::Replacement(2),
-                c @ ('\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => Glyph::Bidi(c),
-                columns::SELECTOR if selected(valid, i) => Glyph::Selector,
-                c => Glyph::Char(c),
-            };
-            if f(offset + i, Piece::Glyph(glyph)).is_break() {
-                return;
-            }
-            i += ch.len_utf8();
+            i += taken;
+            continue;
         }
-        offset += valid.len();
-        if !chunk.invalid().is_empty() {
-            let glyph = Glyph::Replacement(chunk.invalid().len());
-            if f(offset, Piece::Glyph(glyph)).is_break() {
-                return;
-            }
-            offset += chunk.invalid().len();
+        let (glyph, len) = match text[i] {
+            b'\t' => (Glyph::Tab, 1),
+            b @ (..=0x1f | 0x7f) => (Glyph::Control(b), 1),
+            _ => match decode_utf8(&text[i..]) {
+                (Some(ch), len) => {
+                    let glyph = match ch {
+                        '\u{80}'..='\u{9f}' => Glyph::Replacement(2),
+                        c @ ('\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => Glyph::Bidi(c),
+                        columns::SELECTOR if selected(&text[valid_from..i]) => Glyph::Selector,
+                        c => Glyph::Char(c),
+                    };
+                    (glyph, len)
+                }
+                (None, len) => {
+                    valid_from = i + len;
+                    (Glyph::Replacement(len), len)
+                }
+            },
+        };
+        if f(i, Piece::Glyph(glyph)).is_break() {
+            return;
         }
+        i += len;
     }
 }
 
-/// Whether a [`columns::SELECTOR`] at byte `at` of `s` makes the character
-/// before it an emoji.
+/// The bytes [`for_each_piece`] reads ahead for a run of printable ASCII.
+/// A caller that stops after a row's worth then reads about a row of a
+/// line, not the rest of it, which on a line of hundreds of kilobytes
+/// wrapped to thousands of rows is the difference between a frame and a
+/// second. Longer runs come in pieces of this size.
+const RUN_WINDOW: usize = 256;
+
+/// Whether a [`columns::SELECTOR`] after `before`, valid UTF-8, makes the
+/// character it follows an emoji.
 #[cold]
 #[inline(never)]
-fn selected(s: &str, at: usize) -> bool {
-    s[..at].chars().next_back().is_some_and(columns::selectable)
+fn selected(before: &[u8]) -> bool {
+    decode_last_utf8(before).0.is_some_and(columns::selectable)
 }
 
 /// Where the character before the [`Glyph::Selector`] at byte `at` of `text`
@@ -1379,6 +1458,20 @@ fn word_break(text: &[u8], from: Cursor, tab_width: usize, max: usize) -> usize 
     end
 }
 
+/// The first of a line's `marks`, which come in order and end where `end`
+/// says, that ends after byte `from`: where a row starting there takes them
+/// up. Looked for from the first mark instead, each row of a line wrapped
+/// to thousands would pass every mark before it. A line's first row, nearly
+/// every call, has nothing to skip.
+#[inline]
+fn first_ending_after<T>(marks: &[T], from: usize, end: impl Fn(&T) -> usize) -> usize {
+    if from == 0 {
+        0
+    } else {
+        marks.partition_point(|mark| end(mark) <= from)
+    }
+}
+
 /// Writes `text` from `cursor` until the next glyph would exceed `max`
 /// columns or the text ends, advancing the cursor. `roles` are the normal
 /// and emphasized roles; `marks` are the emphasis ranges, syntax runs and
@@ -1429,7 +1522,7 @@ fn put_painted(
     max: usize,
     cursor: &mut Cursor,
 ) -> usize {
-    let mut next = 0;
+    let mut next = first_ending_after(paint, cursor.pos, |p| p.end as usize);
     let painted = |offset: usize| {
         while paint.get(next).is_some_and(|p| p.end as usize <= offset) {
             next += 1;
@@ -1467,8 +1560,8 @@ fn put_glyphs(
     cursor: &mut Cursor,
 ) -> usize {
     let mut used = 0;
-    let mut next_range = 0;
-    let mut next_run = 0;
+    let mut next_range = first_ending_after(emphasis, cursor.pos, |r| r.end);
+    let mut next_run = first_ending_after(syntax, cursor.pos, |r| r.end as usize);
     let mut end = text.len();
     // Runs of printable ASCII in one ink go in whole, a byte per column,
     // unless paint can change the ink at any byte or the canvas maps each

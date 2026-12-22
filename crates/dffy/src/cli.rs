@@ -285,7 +285,7 @@ pub(crate) enum Command {
         #[arg(long)]
         default: bool,
         /// Print a reference page of docs/ in Markdown, from the built-in
-        /// defaults; `task docs` writes them
+        /// defaults; `task dffy:docs` writes them
         #[arg(
             long,
             value_enum,

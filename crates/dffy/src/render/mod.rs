@@ -52,14 +52,22 @@ pub(crate) struct Canvas {
     /// The fill of the row being written.
     fill: Option<Ink>,
     map: Option<Box<CodeMap>>,
-    /// Where each row of the wrapped lines written started, on a canvas
-    /// that keeps them.
-    starts: Option<Vec<RowStart>>,
+    // Boxed like the map: the viewer keeps canvases by the row, and few
+    // of them measure.
+    wrap: Option<Box<Wrap>>,
+}
+
+/// What a [measuring](Canvas::measuring) canvas keeps of the wrapped lines
+/// written to it.
+#[derive(Debug, Default, Clone)]
+struct Wrap {
+    /// Where each of their rows started.
+    starts: Vec<RowStart>,
     /// The rows of the wrapped line written next to write, when not all:
     /// from where the first of them starts, and how many.
     part: Option<(RowStart, usize)>,
-    /// The row of its line the first row written is, on a canvas given a
-    /// part of one.
+    /// The row of its line the first row written is, when given a part of
+    /// one.
     first_row: usize,
 }
 
@@ -119,7 +127,7 @@ impl Canvas {
     /// ([`Canvas::starts`]).
     pub(crate) fn measuring() -> Self {
         Self {
-            starts: Some(Vec::new()),
+            wrap: Some(Box::default()),
             ..Self::default()
         }
     }
@@ -128,7 +136,7 @@ impl Canvas {
     /// started, on a [measuring](Canvas::measuring) canvas: as many as
     /// [`Canvas::len`] when one logical row of code is all it holds.
     pub(crate) fn starts(&self) -> &[RowStart] {
-        self.starts.as_deref().unwrap_or_default()
+        self.wrap.as_ref().map_or(&[], |wrap| &wrap.starts)
     }
 
     /// Has the wrapped line written next start at its row `row`, which
@@ -137,22 +145,24 @@ impl Canvas {
     /// `rows` rows. The rows written are the ones the whole line has
     /// there, so a line of thousands of rows costs a screen to draw.
     pub(crate) fn resume(&mut self, row: usize, start: RowStart, rows: usize) {
-        self.part = Some((start, rows));
-        self.first_row = row;
+        let wrap = self.wrap.get_or_insert_default();
+        wrap.part = Some((start, rows));
+        wrap.first_row = row;
     }
 
     /// The row of its line the canvas's first row is: 0 unless it was
     /// [resumed](Canvas::resume) further in.
     pub(crate) fn first_row(&self) -> usize {
-        self.first_row
+        self.wrap.as_ref().map_or(0, |wrap| wrap.first_row)
     }
 
     /// For the loop that writes a wrapped line's rows: where its first row
     /// to write starts, whether that's the line's first, and how many rows
     /// to write at most.
     fn wrapped(&mut self) -> (RowStart, bool, usize) {
-        match self.part.take() {
-            Some((start, rows)) => (start, self.first_row == 0, rows),
+        let part = (self.wrap.as_mut()).and_then(|wrap| Some((wrap.part.take()?, wrap.first_row)));
+        match part {
+            Some(((start, rows), first_row)) => (start, first_row == 0, rows),
             None => (RowStart::default(), true, usize::MAX),
         }
     }
@@ -160,8 +170,8 @@ impl Canvas {
     /// Notes that the row written next starts at `start` of its line.
     #[inline]
     fn note_start(&mut self, start: RowStart) {
-        if let Some(starts) = &mut self.starts {
-            starts.push(start);
+        if let Some(wrap) = &mut self.wrap {
+            wrap.starts.push(start);
         }
     }
 
@@ -354,11 +364,11 @@ impl Canvas {
         if let Some(map) = &mut self.map {
             **map = CodeMap::default();
         }
-        if let Some(starts) = &mut self.starts {
-            starts.clear();
+        if let Some(wrap) = &mut self.wrap {
+            wrap.starts.clear();
+            wrap.part = None;
+            wrap.first_row = 0;
         }
-        self.part = None;
-        self.first_row = 0;
     }
 
     pub(crate) fn is_empty(&self) -> bool {

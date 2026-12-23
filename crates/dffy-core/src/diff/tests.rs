@@ -27,7 +27,7 @@ fn myers_changes(old: &Text, new: &Text, ws: Whitespace) -> Changes {
 
 fn tiny_cutoff_changes(old: &Text, new: &Text, limit: usize) -> Changes {
     diff_with(old, new, Whitespace::Exact, |a, b, _, r, d| {
-        myers::diff_with_limit(a, b, r, d, limit);
+        myers::diff_with_limit(&mut myers::Scratch::default(), a, b, r, d, limit);
     })
 }
 
@@ -191,6 +191,34 @@ proptest! {
     }
 
     #[test]
+    fn histogram_past_its_limits_stays_valid(
+        (o, n) in pair(),
+        exact in 0usize..200,
+        more in 0usize..400,
+    ) {
+        let (old, new) = (text(&o), text(&n));
+        let limits = histogram::Limits { exact, total: exact + more };
+        let c = diff_with(&old, &new, Whitespace::Exact, |a, b, tokens, r, d| {
+            histogram::diff_within(a, b, tokens, r, d, limits);
+        });
+        check_changes(&old, &new, &c, Whitespace::Exact);
+        prop_assert_eq!(apply(&old, &new, &build_hunks(&old, &c, 3)), new.bytes());
+    }
+
+    #[test]
+    fn parts_split_at_runs_leave_only_equal_lines_out((o, n) in pair(), long in 1usize..6) {
+        let (old, new) = (text(&o), text(&n));
+        let (prefix, suffix) = common_lines(&old, &new);
+        let whole = (prefix..old.len() - suffix, prefix..new.len() - suffix);
+        let mut c = Changes { removed: vec![false; old.len()], added: vec![false; new.len()] };
+        for (a, b) in split_at_runs(&old, &new, whole, long) {
+            c.removed[a].fill(true);
+            c.added[b].fill(true);
+        }
+        check_changes(&old, &new, &c, Whitespace::Exact);
+    }
+
+    #[test]
     fn whitespace_modes_are_valid(
         (o, n) in pair(),
         ws in prop_oneof![Just(Whitespace::IgnoreAll), Just(Whitespace::IgnoreChange)],
@@ -249,6 +277,31 @@ fn frequent_lines_fall_back_to_myers() {
     let c = changes(&old, &new, Whitespace::Exact);
     check_changes(&old, &new, &c, Whitespace::Exact);
     assert_eq!(c, myers_changes(&old, &new, Whitespace::Exact));
+}
+
+/// Edits at regular intervals leave regions that are all equally good.
+/// Splitting one off at a time would search the rest of the file for each.
+#[test]
+fn edits_all_over_a_large_file_take_a_few_passes() {
+    let side = |edit: &str| {
+        let lines: Vec<String> = (0..50_000)
+            .map(|i| format!("{edit} {i}\nkept {i}\n"))
+            .collect();
+        Text::new(lines.concat().into_bytes())
+    };
+    let (old, new) = (side("old"), side("new"));
+    let mut read = 0;
+    let c = diff_with(&old, &new, Whitespace::Exact, |a, b, tokens, r, d| {
+        let limits = histogram::Limits {
+            exact: 0,
+            total: usize::MAX,
+        };
+        read = histogram::diff_within(a, b, tokens, r, d, limits);
+    });
+    let every_other: Vec<bool> = (0..100_000).map(|i| i % 2 == 0).collect();
+    assert_eq!((&c.removed, &c.added), (&every_other, &every_other));
+    assert!(read <= 4 * (old.len() + new.len()), "read {read} lines");
+    assert_eq!(c, changes(&old, &new, Whitespace::Exact));
 }
 
 #[test]
@@ -348,6 +401,37 @@ fn edited_lines_are_paired_and_rewrites_are_not() {
             })
             .collect::<Vec<_>>()
     );
+}
+
+/// A hunk long enough to pair on several threads has the pairs of its lines
+/// paired in order, whether its pieces guessed right (lines edited in
+/// place) or not (lines added at the top of the block).
+#[test]
+fn a_long_hunk_pairs_as_on_one_thread() {
+    let line = |i: usize, word: &str| format!("let value_{i} = compute({word}, {});\n", i * 7);
+    let old: Vec<String> = (0..12_000).map(|i| line(i, "before")).collect();
+    for shift in [0, 3] {
+        let mut new: Vec<String> = (0..shift).map(|i| format!("// note {i}\n")).collect();
+        new.extend((0..12_000).map(|i| line(i, "after")));
+        let bytes = |lines: &[String]| -> Vec<Vec<u8>> {
+            lines.iter().map(|l| l.clone().into_bytes()).collect()
+        };
+        let (removed, added) = (bytes(&old), bytes(&new));
+        let slices = |lines: &[Vec<u8>]| -> Vec<&'static [u8]> {
+            lines.iter().map(|l| &*l.clone().leak()).collect()
+        };
+        let mut serial = vec![(Vec::new(), false); old.len() + new.len()];
+        emphasize_lines(&slices(&removed), &slices(&added), |i, j, a, b| {
+            serial[i] = (a, true);
+            serial[old.len() + j] = (b, true);
+        });
+        assert!(serial[..old.len()].iter().all(|(_, paired)| *paired));
+
+        let text = |lines: &[String]| Text::new(lines.concat().into_bytes());
+        let (old, new) = (text(&old), text(&new));
+        let hunk = &hunks_without_emphasis(&old, &new, &Options::default())[0];
+        assert_eq!(paired_emphasis(&old, &new, hunk, None, None), serial);
+    }
 }
 
 /// A line that starts a block keeps the removed lines before it from

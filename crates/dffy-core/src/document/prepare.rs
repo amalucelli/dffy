@@ -8,7 +8,7 @@ use gix::bstr::ByteSlice;
 
 use super::{File, Side, sources};
 use crate::cache::Cache;
-use crate::diff::{Emphasis, Hunk, Text, Whitespace, emphasize};
+use crate::diff::{Emphasis, Hunk, Text, Whitespace, emphasize, hunk_bytes, threads_for};
 use crate::git::FileDiff;
 use crate::highlight::{FileSyntax, Highlighter, HunkSyntax, PARSE_BUDGET, Registry, Source};
 use crate::structural::{self, Structural, Unavailable};
@@ -176,12 +176,40 @@ impl Prepare<'_> {
 /// on the way, for a caller without syntax tokens to replace it; without,
 /// returns nothing and allocates nothing for it.
 pub fn pair(old: &Text, new: &Text, hunks: &mut [Hunk], keep: bool) -> Vec<Vec<Emphasis>> {
-    let mut kept = Vec::new();
-    for hunk in hunks {
-        let emphasis = crate::diff::pair(old, new, hunk);
-        if keep {
-            kept.push(emphasis);
+    let some = |hunks: &mut [Hunk]| {
+        let mut kept = Vec::new();
+        for hunk in hunks {
+            let emphasis = crate::diff::pair(old, new, hunk);
+            if keep {
+                kept.push(emphasis);
+            }
         }
+        kept
+    };
+    let bytes: usize = hunks.iter().map(|h| hunk_bytes(old, new, h)).sum();
+    let threads = threads_for(bytes);
+    if threads < 2 || hunks.len() < 2 {
+        return some(hunks);
     }
-    kept
+    // Neighboring hunks go to one thread up to its share of the bytes. One
+    // long hunk is split further by its own pairing.
+    std::thread::scope(|scope| {
+        let (mut rest, mut parts) = (hunks, Vec::with_capacity(threads));
+        while !rest.is_empty() {
+            let mut taken = 0;
+            let len = (rest.iter())
+                .take_while(|h| {
+                    let more = taken < bytes / threads;
+                    taken += hunk_bytes(old, new, h);
+                    more
+                })
+                .count();
+            let (part, after) = rest.split_at_mut(len);
+            rest = after;
+            parts.push(scope.spawn(move || some(part)));
+        }
+        (parts.into_iter())
+            .flat_map(|p| p.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    })
 }

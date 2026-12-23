@@ -798,19 +798,11 @@ impl Renderer<'_> {
         threads: &[Hung],
         emit: &mut dyn FnMut(Vec<u8>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let (mut c, mut emitted) = (Canvas::default(), Ok(()));
-        let mut flush = |c: &mut Canvas| {
-            if emitted.is_ok() {
-                let mut part = Vec::new();
-                emitted = match c.write_to(&mut part, self.theme) {
-                    Ok(()) => {
-                        part.shrink_to_fit();
-                        emit(part)
-                    }
-                    Err(e) => Err(e.into()),
-                };
-            }
-            c.clear();
+        let mut c = Canvas::default();
+        let mut parts = Parts {
+            theme: self.theme,
+            emit,
+            emitted: Ok(()),
         };
         file_parts(
             &self.layout,
@@ -819,12 +811,82 @@ impl Renderer<'_> {
             structural.as_ref(),
             plain,
             (threads, self.now),
-            (&mut c, &mut flush),
+            (&mut c, Some(&mut parts)),
         );
         drop((syntax, structural));
-        flush(&mut c);
-        emitted
+        parts.flush(&mut c);
+        parts.emitted
     }
+}
+
+/// Where a file's output goes, encoded, as it's laid out.
+struct Parts<'a> {
+    theme: Option<&'a crate::theme::Theme>,
+    emit: &'a mut dyn FnMut(Vec<u8>) -> Result<(), Error>,
+    /// The first failure, after which nothing more is emitted.
+    emitted: Result<(), Error>,
+}
+
+impl Parts<'_> {
+    /// Emits the rows of `c` and clears it.
+    fn flush(&mut self, c: &mut Canvas) {
+        if self.emitted.is_ok() {
+            self.emitted = encoded(c, self.theme).and_then(&mut *self.emit);
+        }
+        c.clear();
+    }
+
+    /// Emits `rows` rows, in order, that `draw` draws from any of `threads`
+    /// threads, [`PART_ROWS`] at a time.
+    fn draw(&mut self, rows: usize, threads: usize, draw: impl Fn(usize, &mut Canvas) + Sync) {
+        let (theme, next) = (self.theme, std::sync::atomic::AtomicUsize::new(0));
+        // Bounded, so the threads wait when the output stalls.
+        let (done, results) = std::sync::mpsc::sync_channel(threads * 2);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                let (done, next, draw) = (done.clone(), &next, &draw);
+                scope.spawn(move || {
+                    let mut c = Canvas::default();
+                    loop {
+                        let part = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let start = part * PART_ROWS;
+                        if start >= rows {
+                            break;
+                        }
+                        for i in start..rows.min(start + PART_ROWS) {
+                            draw(i, &mut c);
+                        }
+                        let encoded = encoded(&c, theme);
+                        c.clear();
+                        // Nobody listens once emitting failed.
+                        if done.send((part, encoded)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(done);
+            let (mut pending, mut first) = (std::collections::BTreeMap::new(), 0);
+            for (part, encoded) in results {
+                pending.insert(part, encoded);
+                while let Some(encoded) = pending.remove(&first) {
+                    first += 1;
+                    self.emitted = encoded.and_then(&mut *self.emit);
+                    if self.emitted.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// The rows of `c` as they're written.
+fn encoded(c: &Canvas, theme: Option<&crate::theme::Theme>) -> Result<Vec<u8>, Error> {
+    let mut part = Vec::new();
+    c.write_to(&mut part, theme)?;
+    part.shrink_to_fit();
+    Ok(part)
 }
 
 /// A worker: diffs and encodes files from `queue` until it closes, sending
@@ -1208,19 +1270,14 @@ pub(crate) fn file(
     structural: Option<&Result<Structural, Unavailable>>,
     c: &mut Canvas,
 ) {
-    file_parts(
-        layout,
-        fd,
-        syntax,
-        structural,
-        &mut [],
-        (&[], 0),
-        (c, &mut |_| {}),
-    );
+    file_parts(layout, fd, syntax, structural, &mut [], (&[], 0), (c, None));
 }
 
 /// Rows laid out before [`file_parts`] hands the canvas over.
 const PART_ROWS: usize = 1024;
+
+/// Rows of one hunk from which they're drawn on several threads.
+const PARALLEL_ROWS: usize = 8 * PART_ROWS;
 
 /// Lays out a file diff: its line hunks, or with `structural` (asked for
 /// with `--syntax`) the syntax diff's, falling back to the line hunks with
@@ -1228,8 +1285,8 @@ const PART_ROWS: usize = 1024;
 /// hunks, which the syntax diff's match one for one. `plain` may have each
 /// of `fd`'s hunks' emphasis from [`diff::pair`], taken for the
 /// hunks without syntax spans. Every [`PART_ROWS`] rows or so, always
-/// between rows, `flush` gets the canvas, so a long file needn't be laid out
-/// whole; it may clear the canvas, and whatever it leaves is drawn on.
+/// between rows, `parts` takes what's on the canvas, so a long file needn't
+/// be laid out whole; without it, everything stays on the canvas.
 /// `threads` (placed on `fd`, with the time `now` their ages are from) are
 /// drawn as boxes where [`hang`] puts them.
 #[expect(
@@ -1243,7 +1300,7 @@ fn file_parts(
     structural: Option<&Result<Structural, Unavailable>>,
     plain: &mut [Vec<diff::Emphasis>],
     (threads, now): (&[Hung], u64),
-    (c, flush): (&mut Canvas, &mut dyn FnMut(&mut Canvas)),
+    (c, mut parts): (&mut Canvas, Option<&mut Parts>),
 ) {
     let structural_note = structural.and_then(structural_note);
     let header_note = document::note(fd)
@@ -1343,6 +1400,36 @@ fn file_parts(
                 }
             })
         };
+        // Unified rows are the lines in order, with nothing to work out
+        // ahead of drawing them.
+        let split = layout.arrangement(&header) == Arrangement::Split;
+        let mut pairs = Vec::new();
+        if split {
+            view::rows(
+                Arrangement::Split,
+                len,
+                |i| {
+                    let line = row_line(i);
+                    (line.state.kind(), line.block_start)
+                },
+                &mut pairs,
+            );
+        }
+        let rows = if split { pairs.len() } else { len };
+        let row_at = |i: usize| if split { pairs[i] } else { Row::Line(i) };
+        if let Some(parts) = &mut parts
+            && rows >= PARALLEL_ROWS
+            && here.is_empty()
+            && cores() > 1
+        {
+            layout.hunk_row(&header, Row::Header, row_line, c);
+            boxes(Hang::Gap(i), c);
+            parts.flush(c);
+            parts.draw(rows, cores(), |i, c| {
+                layout.hunk_row(&header, row_at(i), row_line, c);
+            });
+            continue;
+        }
         let mut draw = |row| {
             layout.hunk_row(&header, row, row_line, c);
             match row {
@@ -1364,28 +1451,14 @@ fn file_parts(
                 // Printed output never reads one side alone, nor folds.
                 Row::Marker | Row::One { .. } | Row::Hidden { .. } | Row::Fold { .. } => {}
             }
-            if c.len() >= PART_ROWS {
-                flush(c);
+            if let Some(parts) = &mut parts
+                && c.len() >= PART_ROWS
+            {
+                parts.flush(c);
             }
         };
         draw(Row::Header);
-        // Unified rows are the lines in order, with nothing to work out
-        // ahead of drawing them.
-        if layout.arrangement(&header) == Arrangement::Split {
-            let mut rows = Vec::new();
-            view::rows(
-                Arrangement::Split,
-                len,
-                |i| {
-                    let line = row_line(i);
-                    (line.state.kind(), line.block_start)
-                },
-                &mut rows,
-            );
-            rows.into_iter().for_each(draw);
-        } else {
-            (0..len).map(Row::Line).for_each(draw);
-        }
+        (0..rows).map(row_at).for_each(draw);
     }
     if !hunks.is_empty() && shown_to < fd.old.len() {
         layout.separator(fd.old.len() - shown_to, None, false, c);

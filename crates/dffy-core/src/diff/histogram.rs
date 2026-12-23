@@ -2,6 +2,14 @@
 //! region seeded by the rarest lines of the old side, split around it, and
 //! repeat on both halves. When every common line is too frequent to seed a
 //! region, the range goes to Myers, as git does.
+//!
+//! Each search reads its whole range, so a large file whose edits split off
+//! a little at a time would take quadratic time in git's version. Here a diff
+//! that has read more than [`Limits::exact`] lines splits around every region
+//! as good as the best one at once, and past [`Limits::total`] the ranges
+//! left go to Myers.
+
+use std::ops::Range;
 
 use super::myers;
 
@@ -11,6 +19,28 @@ const MAX_CHAIN_LEN: u32 = 64;
 
 const NONE: u32 = u32::MAX;
 
+/// How many lines the searches of one diff may read.
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    /// Up to here the regions found are git's.
+    pub(super) exact: usize,
+    /// Past here nothing more is searched.
+    pub(super) total: usize,
+}
+
+impl Limits {
+    /// The limits for two sides of `lines` lines in all. Splits that land
+    /// evenly read each line about 2 ln(regions) times, under 30 for a
+    /// million regions. The constants keep files small enough for a quadratic
+    /// search to take milliseconds the same as git's.
+    fn new(lines: usize) -> Self {
+        Self {
+            exact: (4 * lines).max(1 << 21),
+            total: (32 * lines).max(1 << 23),
+        }
+    }
+}
+
 pub(super) fn diff(
     before: &[u32],
     after: &[u32],
@@ -18,40 +48,36 @@ pub(super) fn diff(
     removed: &mut [bool],
     added: &mut [bool],
 ) {
+    let limits = Limits::new(before.len() + after.len());
+    diff_within(before, after, tokens, removed, added, limits);
+}
+
+/// [`diff`] with its limits given. Returns how many lines the searches read.
+pub(super) fn diff_within(
+    before: &[u32],
+    after: &[u32],
+    tokens: usize,
+    removed: &mut [bool],
+    added: &mut [bool],
+    limits: Limits,
+) -> usize {
     let mut h = Histogram {
         before,
         after,
         count: vec![0; tokens],
         first: vec![NONE; tokens],
         next: vec![NONE; before.len()],
+        ties: Vec::new(),
     };
-    let mut stack = vec![(0..before.len(), 0..after.len())];
-    while let Some((a, b)) = stack.pop() {
-        if a.is_empty() {
-            added[b].fill(true);
-            continue;
-        }
-        if b.is_empty() {
-            removed[a].fill(true);
-            continue;
-        }
-        match h.find_lcs(a.clone(), b.clone()) {
-            Lcs::Fallback => myers::diff(
-                &before[a.clone()],
-                &after[b.clone()],
-                &mut removed[a],
-                &mut added[b],
-            ),
-            Lcs::None => {
-                removed[a].fill(true);
-                added[b].fill(true);
-            }
-            Lcs::Found { a: la, b: lb } => {
-                stack.push((a.start..la.start, b.start..lb.start));
-                stack.push((la.end..a.end, lb.end..b.end));
-            }
-        }
+    let mut left = vec![(0..before.len(), 0..after.len())];
+    let mut read = h.split::<false>(&mut left, 0, limits.exact, removed, added);
+    if !left.is_empty() {
+        read = h.split::<true>(&mut left, read, limits.total, removed, added);
     }
+    for (a, b) in left {
+        h.myers(a, b, removed, added);
+    }
+    read
 }
 
 enum Lcs {
@@ -59,10 +85,15 @@ enum Lcs {
     Fallback,
     /// No line is common to both ranges.
     None,
-    Found {
-        a: std::ops::Range<usize>,
-        b: std::ops::Range<usize>,
-    },
+    /// The region to split around, before those in [`Histogram::ties`].
+    Found(Region),
+}
+
+/// Equal lines: `len` of them, from `a` in the old side and `b` in the new.
+struct Region {
+    a: usize,
+    b: usize,
+    len: usize,
 }
 
 struct Histogram<'a> {
@@ -74,10 +105,61 @@ struct Histogram<'a> {
     /// ascending order. Both are cleared after each search.
     first: Vec<u32>,
     next: Vec<u32>,
+    /// The regions after the last search's best that are as good, in order on
+    /// both sides.
+    ties: Vec<Region>,
 }
 
 impl Histogram<'_> {
-    fn find_lcs(&mut self, a: std::ops::Range<usize>, b: std::ops::Range<usize>) -> Lcs {
+    /// Diffs the ranges in `left`, splitting each around its best region, or
+    /// with `TIES` around every region as good. `read` is how many lines the
+    /// searches have read; returns the new count. Stops once it's past `limit`,
+    /// with the ranges not yet diffed in `left`.
+    fn split<const TIES: bool>(
+        &mut self,
+        left: &mut Vec<(Range<usize>, Range<usize>)>,
+        mut read: usize,
+        limit: usize,
+        removed: &mut [bool],
+        added: &mut [bool],
+    ) -> usize {
+        while read <= limit
+            && let Some((a, b)) = left.pop()
+        {
+            if a.is_empty() {
+                added[b].fill(true);
+                continue;
+            }
+            if b.is_empty() {
+                removed[a].fill(true);
+                continue;
+            }
+            read += a.len() + b.len();
+            match self.find_lcs::<TIES>(a.clone(), b.clone()) {
+                Lcs::Fallback => self.myers(a, b, removed, added),
+                Lcs::None => {
+                    removed[a].fill(true);
+                    added[b].fill(true);
+                }
+                Lcs::Found(best) => {
+                    left.push((a.start..best.a, b.start..best.b));
+                    let (mut a0, mut b0) = (best.a + best.len, best.b + best.len);
+                    if TIES {
+                        for region in &self.ties {
+                            left.push((a0..region.a, b0..region.b));
+                            (a0, b0) = (region.a + region.len, region.b + region.len);
+                        }
+                    }
+                    left.push((a0..a.end, b0..b.end));
+                }
+            }
+        }
+        read
+    }
+
+    /// Finds the best region of the two ranges, and with `TIES` puts those
+    /// after it that are as long and as rare in [`Self::ties`].
+    fn find_lcs<const TIES: bool>(&mut self, a: Range<usize>, b: Range<usize>) -> Lcs {
         let (before, after) = (self.before, self.after);
         for i in a.clone().rev() {
             let t = before[i] as usize;
@@ -86,7 +168,7 @@ impl Histogram<'_> {
             self.count[t] = self.count[t].saturating_add(1);
         }
 
-        let mut best: Option<(usize, usize, usize)> = None;
+        let mut best: Option<Region> = None;
         let mut best_len = 0;
         let mut best_cnt = MAX_CHAIN_LEN;
         let mut has_common = false;
@@ -123,10 +205,20 @@ impl Histogram<'_> {
                     b1 += 1;
                 }
                 b_next = b_next.max(b1);
-                if a1 - a0 > best_len || rc < best_cnt {
-                    best = Some((a0, b0, a1 - a0));
-                    best_len = a1 - a0;
+                let len = a1 - a0;
+                if len > best_len || rc < best_cnt {
+                    if TIES {
+                        self.ties.clear();
+                    }
+                    best = Some(Region { a: a0, b: b0, len });
+                    best_len = len;
                     best_cnt = rc;
+                } else if TIES
+                    && (len, rc) == (best_len, best_cnt)
+                    && (self.ties.last().or(best.as_ref()))
+                        .is_some_and(|last| a0 >= last.a + last.len && b0 >= last.b + last.len)
+                {
+                    self.ties.push(Region { a: a0, b: b0, len });
                 }
                 let mut np = self.next[ai];
                 while np != NONE && (np as usize) < a1 {
@@ -147,14 +239,58 @@ impl Histogram<'_> {
         }
 
         match best {
-            Some((a0, b0, len)) => Lcs::Found {
-                a: a0..a0 + len,
-                b: b0..b0 + len,
-            },
+            Some(best) => Lcs::Found(best),
             None if has_common => Lcs::Fallback,
             None => Lcs::None,
         }
     }
+
+    /// Diffs the two ranges with Myers. A line the other range lacks is
+    /// changed whatever Myers finds, and its time grows with the changes, so
+    /// it runs on the other lines alone.
+    #[inline(never)]
+    fn myers(
+        &mut self,
+        a: Range<usize>,
+        b: Range<usize>,
+        removed: &mut [bool],
+        added: &mut [bool],
+    ) {
+        let (before, after) = (self.before, self.after);
+        let old = shared(before, a.clone(), &after[b.clone()], &mut self.count);
+        let new = shared(after, b.clone(), &before[a.clone()], &mut self.count);
+        let ids =
+            |side: &[u32], kept: &[usize]| -> Vec<u32> { kept.iter().map(|&i| side[i]).collect() };
+        let mut old_changed = vec![false; old.len()];
+        let mut new_changed = vec![false; new.len()];
+        myers::diff(
+            &ids(before, &old),
+            &ids(after, &new),
+            &mut old_changed,
+            &mut new_changed,
+        );
+        for (flags, range, kept, changed) in
+            [(removed, a, old, old_changed), (added, b, new, new_changed)]
+        {
+            flags[range].fill(true);
+            for (i, changed) in kept.into_iter().zip(changed) {
+                flags[i] = changed;
+            }
+        }
+    }
+}
+
+/// The positions in `range` of `side` whose token is also in `other`.
+/// `count` is scratch space, zero for every token before and after.
+fn shared(side: &[u32], range: Range<usize>, other: &[u32], count: &mut [u32]) -> Vec<usize> {
+    for &t in other {
+        count[t as usize] = 1;
+    }
+    let kept = range.filter(|&i| count[side[i] as usize] != 0).collect();
+    for &t in other {
+        count[t as usize] = 0;
+    }
+    kept
 }
 
 #[expect(

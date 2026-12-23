@@ -11,34 +11,61 @@
 /// Git's `XDL_MAX_COST_MIN`.
 const MIN_COST_LIMIT: usize = 256;
 
-pub(super) fn diff(a: &[u32], b: &[u32], removed: &mut [bool], added: &mut [bool]) {
-    let cost_limit = (a.len() + b.len() + 3).isqrt().max(MIN_COST_LIMIT);
-    diff_with_limit(a, b, removed, added, cost_limit);
+/// The memory a diff works in, kept between many small ones.
+#[derive(Default)]
+pub(super) struct Scratch {
+    fwd: Vec<isize>,
+    bwd: Vec<isize>,
+    stack: Vec<Box>,
 }
 
-pub(super) fn diff_with_limit(
-    a: &[u32],
-    b: &[u32],
+pub(super) fn diff(a: &[u32], b: &[u32], removed: &mut [bool], added: &mut [bool]) {
+    diff_in(&mut Scratch::default(), a, b, removed, added);
+}
+
+/// [`diff`] of any tokens, in `scratch`.
+pub(super) fn diff_in<T: PartialEq>(
+    scratch: &mut Scratch,
+    a: &[T],
+    b: &[T],
+    removed: &mut [bool],
+    added: &mut [bool],
+) {
+    let cost_limit = (a.len() + b.len() + 3).isqrt().max(MIN_COST_LIMIT);
+    diff_with_limit(scratch, a, b, removed, added, cost_limit);
+}
+
+pub(super) fn diff_with_limit<T: PartialEq>(
+    Scratch { fwd, bwd, stack }: &mut Scratch,
+    a: &[T],
+    b: &[T],
     removed: &mut [bool],
     added: &mut [bool],
     cost_limit: usize,
 ) {
+    // A search writes every entry before reading it, so what an earlier
+    // diff left does no harm.
     let diagonals = a.len() + b.len() + 3;
+    if fwd.len() < diagonals {
+        fwd.resize(diagonals, 0);
+        bwd.resize(diagonals, 0);
+    }
     let mut search = Search {
         a,
         b,
-        fwd: vec![0; diagonals],
-        bwd: vec![0; diagonals],
+        fwd,
+        bwd,
         koff: signed(b.len() + 1),
         cost_limit: signed(cost_limit),
     };
-    let mut stack = vec![Box {
+    stack.clear();
+    stack.push(Box {
         a0: 0,
         a1: a.len(),
         b0: 0,
         b1: b.len(),
         need_min: false,
-    }];
+    });
     while let Some(mut bx) = stack.pop() {
         while bx.a0 < bx.a1 && bx.b0 < bx.b1 && a[bx.a0] == b[bx.b0] {
             bx.a0 += 1;
@@ -111,18 +138,18 @@ struct Split {
 
 /// Frontiers are indexed by diagonal `d = x - y` shifted by `koff`, so every
 /// diagonal of the outermost box lands at a valid index.
-struct Search<'a> {
-    a: &'a [u32],
-    b: &'a [u32],
+struct Search<'a, T> {
+    a: &'a [T],
+    b: &'a [T],
     /// Furthest x reached per diagonal by the forward search.
-    fwd: Vec<isize>,
+    fwd: &'a mut [isize],
     /// Smallest x reached per diagonal by the backward search.
-    bwd: Vec<isize>,
+    bwd: &'a mut [isize],
     koff: isize,
     cost_limit: isize,
 }
 
-impl Search<'_> {
+impl<T: PartialEq> Search<'_, T> {
     fn snake_fwd(&self, mut x: isize, mut y: isize, lim1: isize, lim2: isize) -> isize {
         while x < lim1 && y < lim2 && self.a[unsigned(x)] == self.b[unsigned(y)] {
             x += 1;

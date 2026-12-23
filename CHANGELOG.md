@@ -2,6 +2,17 @@
 
 Plugins and features marked experimental can still change between releases.
 
+## Unreleased
+
+### Changed
+
+- Large files with many changed lines, very long lines or a few edits far apart diff and print faster.
+- In a large file with edits all over it, a few lines can be matched differently than before, so others show as removed and added.
+
+### Fixed
+
+- Diffing a large file with edits all over it, such as every other line changed, no longer takes seconds or minutes.
+
 ## 0.11.0 (2026-12-22)
 
 ### Added

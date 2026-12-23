@@ -10,10 +10,10 @@ use std::ops::Range;
 
 use rustc_hash::FxHashMap;
 
-pub(crate) use intraline::paired_emphasis;
 pub use intraline::{
     Emphasis, emphasize, emphasize_lines, emphasize_with, pair, pair_lines, similar, tokenize,
 };
+pub(crate) use intraline::{hunk_bytes, paired_emphasis, threads_for};
 
 /// Lines longer than this get no intra-line emphasis; minified files would
 /// otherwise spend most of the diff time on token diffs nobody can read.
@@ -329,59 +329,118 @@ fn diff_with(
     old: &Text,
     new: &Text,
     whitespace: Whitespace,
-    algorithm: impl FnOnce(&[u32], &[u32], usize, &mut [bool], &mut [bool]),
+    mut algorithm: impl FnMut(&[u32], &[u32], usize, &mut [bool], &mut [bool]),
 ) -> Changes {
     let lens = [old.len(), new.len()];
+    let mut changes = Changes {
+        removed: vec![false; lens[0]],
+        added: vec![false; lens[1]],
+    };
+    let between = |(prefix, suffix)| (prefix..lens[0] - suffix, prefix..lens[1] - suffix);
     match whitespace {
-        Whitespace::Exact => diff_keys(
-            lens,
-            common_lines(old, new),
-            |i| old.line(i),
-            |j| new.line(j),
-            algorithm,
-        ),
+        Whitespace::Exact => {
+            let (a, b) = between(common_lines(old, new));
+            let mut diff = |part| {
+                let lines = (|i| old.line(i), |j| new.line(j));
+                diff_keys(part, lines, &mut algorithm, &mut changes);
+            };
+            if a.len().min(b.len()) < SPLIT_LINES {
+                diff((a, b));
+            } else {
+                split_at_runs(old, new, (a, b), LONG_RUN)
+                    .into_iter()
+                    .for_each(diff);
+            }
+        }
         mode => {
             let mut arena = Vec::with_capacity(old.bytes.len() + new.bytes.len());
             let old_ranges = normalize(old, mode, &mut arena);
             let new_ranges = normalize(new, mode, &mut arena);
             let old_key = |i: usize| &arena[old_ranges[i].clone()];
             let new_key = |j: usize| &arena[new_ranges[j].clone()];
-            diff_keys(
-                lens,
-                common_keys(lens, old_key, new_key),
-                old_key,
-                new_key,
-                algorithm,
-            )
+            let part = between(common_keys(lens, old_key, new_key));
+            diff_keys(part, (old_key, new_key), &mut algorithm, &mut changes);
         }
+    }
+    changes
+}
+
+/// Lines on both sides from which a diff is split at long equal runs
+/// first. In smaller files hashing every line takes a few milliseconds.
+const SPLIT_LINES: usize = 1 << 16;
+
+/// Equal lines in a row that split a large diff.
+const LONG_RUN: usize = 4096;
+
+/// How many lines, both sides together, may be changed between two long
+/// runs.
+const RUN_WINDOW: usize = 64;
+
+/// Splits the lines `a` of `old` and `b` of `new`, whose first lines differ,
+/// around runs of at least `long` equal lines that start again within
+/// [`RUN_WINDOW`] lines of a change. The runs are found by comparing bytes,
+/// so a huge file with a few edits hashes only the lines around them. Past
+/// the first change with no such run after it, the rest is one part.
+fn split_at_runs(
+    old: &Text,
+    new: &Text,
+    (mut a, mut b): (Range<usize>, Range<usize>),
+    long: usize,
+) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut parts = Vec::new();
+    loop {
+        // The nearest long run, by how many lines it leaves changed.
+        let run = (1..=RUN_WINDOW)
+            .flat_map(|lines| (0..=lines).map(move |i| (i, lines - i)))
+            .find_map(|(i, j)| {
+                let (o, n) = (a.start + i, b.start + j);
+                let most = a.end.checked_sub(o)?.min(b.end.checked_sub(n)?);
+                if most < long || old.line(o) != new.line(n) {
+                    return None;
+                }
+                let len = equal_lines(old, new, (o, n), most);
+                (len >= long).then_some((o, n, len))
+            });
+        let Some((o, n, len)) = run else {
+            parts.push((a, b));
+            return parts;
+        };
+        parts.push((a.start..o, b.start..n));
+        (a.start, b.start) = (o + len, n + len);
     }
 }
 
-/// [`diff_with`] over each side's lines as compared, `old(i)` and `new(j)`.
-/// The `(prefix, suffix)` lines both sides share are trimmed before
-/// interning: a large file with a small change then hashes only the lines
-/// around the change.
+/// How many lines are equal from line `o` of `old` and `n` of `new` on, up
+/// to `most`.
+fn equal_lines(old: &Text, new: &Text, (o, n): (usize, usize), most: usize) -> usize {
+    let same = common_prefix(&old.bytes[old.starts[o]..], &new.bytes[new.starts[n]..]);
+    let end = old.starts[o] + same;
+    let len = old.starts[o + 1..=o + most].partition_point(|&start| start <= end);
+    // A last line without a newline can end inside the other side's line.
+    if len > 0 && old.line(o + len - 1) != new.line(n + len - 1) {
+        len - 1
+    } else {
+        len
+    }
+}
+
+/// Diffs one part of the two sides, given by its lines on each, over the
+/// lines as compared, `old(i)` and `new(j)`. Only a part's lines are hashed,
+/// so what the sides share around it costs nothing here.
 fn diff_keys<'a>(
-    [old_len, new_len]: [usize; 2],
-    (prefix, suffix): (usize, usize),
-    old: impl Fn(usize) -> &'a [u8],
-    new: impl Fn(usize) -> &'a [u8],
-    algorithm: impl FnOnce(&[u32], &[u32], usize, &mut [bool], &mut [bool]),
-) -> Changes {
-    let (old_mid, new_mid) = (prefix..old_len - suffix, prefix..new_len - suffix);
-    let interned = intern(old_mid.clone().map(old), new_mid.clone().map(new));
-    let mut changes = Changes {
-        removed: vec![false; old_len],
-        added: vec![false; new_len],
-    };
+    (old_part, new_part): (Range<usize>, Range<usize>),
+    (old, new): (impl Fn(usize) -> &'a [u8], impl Fn(usize) -> &'a [u8]),
+    algorithm: &mut impl FnMut(&[u32], &[u32], usize, &mut [bool], &mut [bool]),
+    changes: &mut Changes,
+) {
+    let interned = intern(old_part.clone().map(old), new_part.clone().map(new));
     algorithm(
         &interned.old,
         &interned.new,
         interned.tokens,
-        &mut changes.removed[old_mid],
-        &mut changes.added[new_mid],
+        &mut changes.removed[old_part],
+        &mut changes.added[new_part],
     );
-    changes
 }
 
 /// How many lines `old` and `new` share at the start, then how many of the
@@ -493,7 +552,7 @@ fn intern<'a>(
 }
 
 /// Git's whitespace class (`isspace` in the C locale).
-fn is_space(b: u8) -> bool {
+const fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
 }
 

@@ -3,9 +3,11 @@
 //! changed tokens become emphasis ranges. Pairs that share too little are left
 //! unpaired so unrelated rewrites don't light up as noise.
 
+use std::hash::BuildHasher as _;
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::FxBuildHasher;
 
 use super::{Hunk, LineKind, MAX_INTRALINE_LINE_BYTES, Text, myers};
 use crate::view::{Kind, Spans};
@@ -20,22 +22,35 @@ const PAIR_WINDOW: usize = 4;
 /// bytes. Ranges cover the whole input in order.
 #[must_use]
 pub fn tokenize(line: &[u8]) -> Vec<Range<usize>> {
-    #[derive(PartialEq)]
+    let mut tokens = Vec::new();
+    tokenize_into(line, &mut tokens);
+    tokens
+}
+
+/// Appends the tokens of [`tokenize`] to `tokens`.
+fn tokenize_into(line: &[u8], tokens: &mut Vec<Range<usize>>) {
+    #[derive(Clone, Copy, PartialEq)]
     enum Class {
         Word,
         Space,
         Punct,
     }
-    let class = |b: u8| {
-        if b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80 {
-            Class::Word
-        } else if super::is_space(b) {
-            Class::Space
-        } else {
-            Class::Punct
+    const CLASSES: [Class; 256] = {
+        let mut classes = [Class::Punct; 256];
+        let mut b = 0u8;
+        loop {
+            if b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80 {
+                classes[b as usize] = Class::Word;
+            } else if super::is_space(b) {
+                classes[b as usize] = Class::Space;
+            }
+            if b == u8::MAX {
+                break classes;
+            }
+            b += 1;
         }
     };
-    let mut tokens = Vec::new();
+    let class = |b: u8| CLASSES[usize::from(b)];
     let mut i = 0;
     while i < line.len() {
         let start = i;
@@ -56,7 +71,6 @@ pub fn tokenize(line: &[u8]) -> Vec<Range<usize>> {
         }
         tokens.push(start..i);
     }
-    tokens
 }
 
 /// Intra-line emphasis for each line of `hunk`, in order. Lines without a
@@ -108,19 +122,19 @@ pub(crate) fn paired_emphasis(
     old_spans: Option<&Spans>,
     new_spans: Option<&Spans>,
 ) -> Vec<(Emphasis, bool)> {
-    fn tokens<'a>(text: &'a Text, spans: Option<&Spans>, i: usize) -> Tokens<'a> {
+    fn read<'a>(into: &mut Tokens<'a>, text: &'a Text, spans: Option<&Spans>, i: usize) {
         match spans {
-            Some(spans) => Tokens::new(content(text.line(i)), || spans.tokens(text, i)),
-            None => Tokens::plain(text.line(i)),
+            Some(spans) => into.read(content(text.line(i)), |t| *t = spans.tokens(text, i)),
+            None => into.read_plain(text.line(i)),
         }
     }
     let lines = &hunk.lines;
     pair_blocks(
-        lines.len(),
+        (lines.len(), hunk_bytes(old, new, hunk)),
         |i| Some(lines[i].kind),
         |i| lines[i].block_start,
-        |i| tokens(old, old_spans, lines[i].old),
-        |i| tokens(new, new_spans, lines[i].new),
+        |i, into| read(into, old, old_spans, lines[i].old),
+        |i, into| read(into, new, new_spans, lines[i].new),
     )
 }
 
@@ -131,10 +145,10 @@ pub(crate) fn paired_emphasis(
 /// change block's lines is skipped, as if it weren't there.
 pub fn pair_lines<'a>(
     len: usize,
-    line: impl Fn(usize) -> (Kind, &'a [u8]),
+    line: impl Fn(usize) -> (Kind, &'a [u8]) + Sync,
 ) -> Vec<(Emphasis, bool)> {
     pair_blocks(
-        len,
+        (len, (0..len).map(|i| line(i).1.len()).sum()),
         |i| match line(i).0 {
             Kind::Context => Some(LineKind::Context),
             Kind::Removed => Some(LineKind::Removed),
@@ -142,54 +156,194 @@ pub fn pair_lines<'a>(
             Kind::NoNewline => None,
         },
         |_| false,
-        |i| Tokens::plain(line(i).1),
-        |i| Tokens::plain(line(i).1),
+        |i, into| into.read_plain(line(i).1),
+        |i, into| into.read_plain(line(i).1),
     )
 }
 
-/// Emphasis and pairing for `len` hunk lines, block by block. A change
-/// block is removed lines, then added lines, up to context or a line that
-/// `block_start`s the next block. `kind` is `None` for a line of neither
-/// side (a no-newline marker), which a block takes in and pairing skips.
+/// Emphasis and pairing for `len` hunk lines of `bytes` bytes in all, block
+/// by block, on several threads when that's a lot. A change block is removed
+/// lines, then added lines, up to context or a line that `block_start`s the
+/// next block. `kind` is `None` for a line of neither side (a no-newline
+/// marker), which a block takes in and pairing skips.
 fn pair_blocks<'a>(
-    len: usize,
-    kind: impl Fn(usize) -> Option<LineKind>,
+    (len, bytes): (usize, usize),
+    kind: impl Fn(usize) -> Option<LineKind> + Sync,
     block_start: impl Fn(usize) -> bool,
-    old_line: impl Fn(usize) -> Tokens<'a>,
-    new_line: impl Fn(usize) -> Tokens<'a>,
+    old_line: impl Fn(usize, &mut Tokens<'a>) + Sync,
+    new_line: impl Fn(usize, &mut Tokens<'a>) + Sync,
 ) -> Vec<(Emphasis, bool)> {
     let mut out = vec![(Vec::new(), false); len];
-    let mut i = 0;
-    while i < len {
-        if kind(i) == Some(LineKind::Context) {
-            i += 1;
-            continue;
+    let blocks = |found: &mut dyn FnMut(Range<usize>, Range<usize>)| {
+        let mut i = 0;
+        while i < len {
+            if kind(i) == Some(LineKind::Context) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let continues = |i: usize| i == start || !block_start(i);
+            while i < len && matches!(kind(i), Some(LineKind::Removed) | None) && continues(i) {
+                i += 1;
+            }
+            let plus = i;
+            while i < len && matches!(kind(i), Some(LineKind::Added) | None) && continues(i) {
+                i += 1;
+            }
+            if plus > start && i > plus {
+                found(start..plus, plus..i);
+            }
         }
-        let start = i;
-        let continues = |i: usize| i == start || !block_start(i);
-        while i < len && matches!(kind(i), Some(LineKind::Removed) | None) && continues(i) {
-            i += 1;
-        }
-        let plus = i;
-        while i < len && matches!(kind(i), Some(LineKind::Added) | None) && continues(i) {
-            i += 1;
-        }
-        if plus == start || i == plus {
-            continue;
-        }
-        pair_block(
-            start..plus,
-            plus..i,
+    };
+    let pair = |pairing: &mut Pairing<'a>, piece: &Piece, set: &mut dyn FnMut(Pair)| {
+        pairing.pair_block(
+            piece,
             |k| kind(k).is_some(),
             &old_line,
             &new_line,
-            |a, b, old_emph, new_emph| {
-                out[a] = (old_emph, true);
-                out[b] = (new_emph, true);
-            },
-        );
+            |a, b, old_emph, new_emph| set((a, b, old_emph, new_emph)),
+        )
+    };
+    let mut set = |(a, b, old_emph, new_emph): Pair| {
+        out[a] = (old_emph, true);
+        out[b] = (new_emph, true);
+    };
+    let threads = threads_for(bytes);
+    if threads < 2 {
+        let mut pairing = Pairing::default();
+        blocks(&mut |removed, added| {
+            pair(&mut pairing, &Piece::whole(removed, added), &mut set);
+        });
+    } else {
+        let lines = (len * PIECE_BYTES / bytes).max(1);
+        let mut pieces = Vec::new();
+        blocks(&mut |removed, added| Piece::cut(&removed, &added, lines, &mut pieces));
+        pair_pieces(&pieces, lines, threads, pair, set);
     }
     out
+}
+
+/// A pair's lines, removed and added, and the emphasis of each.
+type Pair = (usize, usize, Emphasis, Emphasis);
+
+/// Threads worth using on hunks showing `bytes` bytes in all: one below the
+/// point where starting them costs as much as they save.
+pub(crate) fn threads_for(bytes: usize) -> usize {
+    if bytes < 4 * PIECE_BYTES {
+        return 1;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    cores.min(bytes / PIECE_BYTES)
+}
+
+/// The bytes of the lines `hunk` shows, both sides together.
+pub(crate) fn hunk_bytes(old: &Text, new: &Text, hunk: &Hunk) -> usize {
+    let side = |text: &Text, start, len| text.offset(start + len) - text.offset(start);
+    side(old, hunk.old_start, hunk.old_len) + side(new, hunk.new_start, hunk.new_len)
+}
+
+/// About how much of a hunk a thread takes at a time.
+const PIECE_BYTES: usize = 64 << 10;
+
+/// A change block's removed lines, or some of a long block's, to pair with
+/// its added lines.
+struct Piece {
+    removed: Range<usize>,
+    added: Range<usize>,
+    /// The first added line the first of them can pair with. In a block it's
+    /// the one after the last paired, so for a later piece it's a guess: the
+    /// line as far into the block, right for a block edited in place.
+    from: usize,
+    /// Whether the piece before is of the same block.
+    follows: bool,
+}
+
+impl Piece {
+    fn whole(removed: Range<usize>, added: Range<usize>) -> Self {
+        Self {
+            from: added.start,
+            removed,
+            added,
+            follows: false,
+        }
+    }
+
+    /// Appends the block's pieces to `pieces`, each of `lines` removed lines.
+    fn cut(removed: &Range<usize>, added: &Range<usize>, lines: usize, pieces: &mut Vec<Self>) {
+        for start in removed.clone().step_by(lines) {
+            pieces.push(Self {
+                removed: start..removed.end.min(start + lines),
+                added: added.clone(),
+                from: added.end.min(added.start + (start - removed.start)),
+                follows: start > removed.start,
+            });
+        }
+    }
+}
+
+/// Pairs `pieces` on `threads` threads, each taking about `lines` removed
+/// lines at a time, and hands each pair to `set`. A piece that started from a
+/// wrong guess is paired again from where the one before it ended, so the
+/// pairs are those of one thread.
+fn pair_pieces<'a>(
+    pieces: &[Piece],
+    lines: usize,
+    threads: usize,
+    pair: impl Fn(&mut Pairing<'a>, &Piece, &mut dyn FnMut(Pair)) -> usize + Sync,
+    mut set: impl FnMut(Pair),
+) {
+    let mut batches = Vec::new();
+    let (mut start, mut held) = (0, 0);
+    for (i, piece) in pieces.iter().enumerate() {
+        held += piece.removed.len();
+        if held >= lines || i + 1 == pieces.len() {
+            batches.push(start..i + 1);
+            (start, held) = (i + 1, 0);
+        }
+    }
+    let next = AtomicUsize::new(0);
+    // A batch's pairs, and for each piece where its pairs end and the added
+    // line the block goes on from.
+    let work = || {
+        let (mut pairing, mut done) = (Pairing::default(), Vec::new());
+        while let Some(batch) = batches.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let (mut pairs, mut ends) = (Vec::new(), Vec::with_capacity(batch.len()));
+            for piece in &pieces[batch.clone()] {
+                let end = pair(&mut pairing, piece, &mut |found| pairs.push(found));
+                ends.push((pairs.len(), end));
+            }
+            done.push((batch.start, pairs, ends));
+        }
+        done
+    };
+    let mut done: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        (threads.into_iter())
+            .flat_map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    done.sort_unstable_by_key(|&(start, ..)| start);
+    let (mut pairing, mut last) = (Pairing::default(), 0);
+    for (first, pairs, ends) in done {
+        let (mut pairs, mut taken) = (pairs.into_iter(), 0);
+        for (piece, (upto, end)) in pieces[first..].iter().zip(ends) {
+            let found = pairs.by_ref().take(upto - taken);
+            taken = upto;
+            if piece.follows && piece.from != last {
+                found.for_each(drop);
+                let piece = Piece {
+                    removed: piece.removed.clone(),
+                    added: piece.added.clone(),
+                    from: last,
+                    follows: true,
+                };
+                last = pair(&mut pairing, &piece, &mut set);
+            } else {
+                found.for_each(&mut set);
+                last = end;
+            }
+        }
+    }
 }
 
 /// Emphasis for a change block given as its removed and added lines, for
@@ -204,12 +358,11 @@ pub fn emphasize_lines(
 ) {
     // One index space for both: removed lines first, then added ones.
     let r = removed.len();
-    pair_block(
-        0..r,
-        r..r + added.len(),
+    Pairing::default().pair_block(
+        &Piece::whole(0..r, r..r + added.len()),
         |_| true,
-        |i| Tokens::plain(removed[i]),
-        |j| Tokens::plain(added[j - r]),
+        |i, into| into.read_plain(removed[i]),
+        |j, into| into.read_plain(added[j - r]),
         |i, j, old_emph, new_emph| set(i, j - r, old_emph, new_emph),
     );
 }
@@ -219,67 +372,167 @@ pub fn emphasize_lines(
 /// several lines; text over [`MAX_INTRALINE_LINE_BYTES`] never pairs.
 #[must_use]
 pub fn similar(old: &[u8], new: &[u8]) -> bool {
-    emphasize_pair(
-        &Tokens::plain(old),
-        &Tokens::plain(new),
-        &mut FxHashMap::default(),
-    )
-    .is_some()
+    let (mut a, mut b) = (Tokens::default(), Tokens::default());
+    a.read_plain(old);
+    b.read_plain(new);
+    Matcher::default().emphasize(&a, &b).is_some()
 }
 
+/// A token's text, and how many of its bytes aren't whitespace.
+struct Word<'a> {
+    text: &'a [u8],
+    solid: usize,
+}
+
+/// Groups of tokens by hash in [`Tokens::groups`].
+const GROUPS: usize = 32;
+
+/// Groups of tokens by other bits of the hash in [`Tokens::fine_groups`].
+/// Enough that a line's tokens rarely share one.
+const FINE_GROUPS: usize = 128;
+
+/// A line cut into tokens, with what comparing it to many others needs.
+/// Its buffers are reused from line to line.
 struct Tokens<'a> {
-    content: &'a [u8],
-    tokens: Vec<Range<usize>>,
+    /// Over [`MAX_INTRALINE_LINE_BYTES`], so it pairs with nothing and has
+    /// no tokens.
+    too_long: bool,
+    ranges: Vec<Range<usize>>,
+    words: Vec<Word<'a>>,
+    /// Each word's hash, on its own so that a diff compares them side by side.
+    hashes: Vec<u64>,
+    /// The line's bytes that aren't whitespace.
+    solid: usize,
+    /// Those bytes by the group their token's hash falls in. Tokens two
+    /// lines share are in the same group, so the smaller of the two counts,
+    /// summed over the groups, is at least what the lines have in common.
+    groups: [u16; GROUPS],
+    /// The same by [`FINE_GROUPS`]: a closer bound that takes longer, for
+    /// lines the first doesn't tell apart.
+    fine_groups: [u16; FINE_GROUPS],
+}
+
+impl Default for Tokens<'_> {
+    fn default() -> Self {
+        Self {
+            too_long: false,
+            ranges: Vec::new(),
+            words: Vec::new(),
+            hashes: Vec::new(),
+            solid: 0,
+            groups: [0; GROUPS],
+            fine_groups: [0; FINE_GROUPS],
+        }
+    }
 }
 
 impl<'a> Tokens<'a> {
-    /// Lines too long to pair aren't tokenized at all.
-    fn new(content: &'a [u8], tokens: impl FnOnce() -> Vec<Range<usize>>) -> Self {
-        Tokens {
-            content,
-            tokens: if content.len() > MAX_INTRALINE_LINE_BYTES {
-                Vec::new()
-            } else {
-                tokens()
-            },
+    /// Takes the line `content`, whose tokens `tokens` puts in the empty
+    /// vector it's given.
+    fn read(&mut self, content: &'a [u8], tokens: impl FnOnce(&mut Vec<Range<usize>>)) {
+        self.ranges.clear();
+        self.words.clear();
+        self.hashes.clear();
+        self.solid = 0;
+        self.groups = [0; GROUPS];
+        self.fine_groups = [0; FINE_GROUPS];
+        self.too_long = content.len() > MAX_INTRALINE_LINE_BYTES;
+        if self.too_long {
+            return;
+        }
+        tokens(&mut self.ranges);
+        for range in &self.ranges {
+            let text = &content[range.clone()];
+            let hash = FxBuildHasher.hash_one(text);
+            let solid = solid(text);
+            self.solid += solid;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "at most MAX_INTRALINE_LINE_BYTES"
+            )]
+            let bytes = solid as u16;
+            let [coarse, fine, ..] = hash.to_le_bytes();
+            self.groups[usize::from(coarse) % GROUPS] += bytes;
+            self.fine_groups[usize::from(fine) % FINE_GROUPS] += bytes;
+            self.words.push(Word { text, solid });
+            self.hashes.push(hash);
         }
     }
 
-    fn plain(line: &'a [u8]) -> Self {
+    fn read_plain(&mut self, line: &'a [u8]) {
         let content = content(line);
-        Tokens::new(content, || tokenize(content))
+        self.read(content, |tokens| tokenize_into(content, tokens));
+    }
+
+    /// Whether a diff of the two lines' tokens can leave as many bytes
+    /// unchanged, whitespace aside, as `enough` asks for.
+    fn can_share(&self, other: &Self, enough: impl Fn(usize) -> bool) -> bool {
+        fn at_most<const N: usize>(a: &[u16; N], b: &[u16; N]) -> usize {
+            (a.iter().zip(b))
+                .map(|(&a, &b)| a.min(b))
+                .sum::<u16>()
+                .into()
+        }
+        enough(at_most(&self.groups, &other.groups))
+            && enough(at_most(&self.fine_groups, &other.fine_groups))
     }
 }
 
-/// Pairs the removed lines `removed` with the added lines `added`, both
-/// hunk line indices; indices that aren't `is_line` (markers) are skipped.
-/// Calls `set(i, j, removed_emphasis, added_emphasis)` for each pair.
-fn pair_block<'a>(
-    removed: Range<usize>,
-    added: Range<usize>,
-    is_line: impl Fn(usize) -> bool,
-    old_line: impl Fn(usize) -> Tokens<'a>,
-    new_line: impl Fn(usize) -> Tokens<'a>,
-    mut set: impl FnMut(usize, usize, Emphasis, Emphasis),
-) {
-    let mut next_plus = added.start;
-    // An added line is tried against up to PAIR_WINDOW removed lines, so
-    // its tokens are kept once made.
-    let mut news: Vec<Option<Tokens>> = std::iter::repeat_with(|| None).take(added.len()).collect();
-    let mut ids = FxHashMap::default();
-    for i in removed.filter(|&i| is_line(i)) {
-        let old = old_line(i);
-        for j in (next_plus..added.end)
-            .filter(|&j| is_line(j))
-            .take(PAIR_WINDOW)
-        {
-            let new = news[j - added.start].get_or_insert_with(|| new_line(j));
-            if let Some((old_emph, new_emph)) = emphasize_pair(&old, new, &mut ids) {
-                set(i, j, old_emph, new_emph);
-                next_plus = j + 1;
+/// How many bytes of `text` aren't whitespace.
+fn solid(text: &[u8]) -> usize {
+    text.iter().filter(|&&b| !super::is_space(b)).count()
+}
+
+/// Pairs lines block by block, keeping its buffers between blocks.
+#[derive(Default)]
+struct Pairing<'a> {
+    old: Tokens<'a>,
+    /// The added lines last read, each at its index modulo the window, as
+    /// one is tried against several removed lines.
+    news: [(Option<usize>, Tokens<'a>); PAIR_WINDOW],
+    matcher: Matcher,
+}
+
+impl<'a> Pairing<'a> {
+    /// Pairs the removed lines of `piece` with its added lines, both hunk
+    /// line indices; indices that aren't `is_line` (markers) are skipped.
+    /// `old_line` and `new_line` read a line's tokens. Calls `set(i, j,
+    /// removed_emphasis, added_emphasis)` for each pair. Returns the added
+    /// line the block's next removed lines go on from.
+    fn pair_block(
+        &mut self,
+        piece: &Piece,
+        is_line: impl Fn(usize) -> bool,
+        old_line: impl Fn(usize, &mut Tokens<'a>),
+        new_line: impl Fn(usize, &mut Tokens<'a>),
+        mut set: impl FnMut(usize, usize, Emphasis, Emphasis),
+    ) -> usize {
+        for (held, _) in &mut self.news {
+            *held = None;
+        }
+        let (added, mut next_plus) = (&piece.added, piece.from);
+        for i in piece.removed.clone().filter(|&i| is_line(i)) {
+            if next_plus == added.end {
                 break;
             }
+            old_line(i, &mut self.old);
+            for j in (next_plus..added.end)
+                .filter(|&j| is_line(j))
+                .take(PAIR_WINDOW)
+            {
+                let (held, new) = &mut self.news[j % PAIR_WINDOW];
+                if *held != Some(j) {
+                    new_line(j, new);
+                    *held = Some(j);
+                }
+                if let Some((old_emph, new_emph)) = self.matcher.emphasize(&self.old, new) {
+                    set(i, j, old_emph, new_emph);
+                    next_plus = j + 1;
+                    break;
+                }
+            }
         }
+        next_plus
     }
 }
 
@@ -292,55 +545,50 @@ fn content(line: &[u8]) -> &[u8] {
 /// Changed byte ranges within one line.
 pub type Emphasis = Vec<Range<usize>>;
 
-/// Diffs the tokens of two lines. Returns the changed byte ranges of each, or
-/// `None` if the lines are too long or too different to pair. `ids` is
-/// scratch space for interning, kept between calls for its allocation.
-fn emphasize_pair<'a>(
-    old: &Tokens<'a>,
-    new: &Tokens<'a>,
-    ids: &mut FxHashMap<&'a [u8], u32>,
-) -> Option<(Emphasis, Emphasis)> {
-    let (old_tokens, new_tokens) = (&old.tokens, &new.tokens);
-    let (old, new) = (old.content, new.content);
-    if old.len() > MAX_INTRALINE_LINE_BYTES || new.len() > MAX_INTRALINE_LINE_BYTES {
-        return None;
-    }
-    ids.clear();
-    let mut intern = |line: &'a [u8], tokens: &[Range<usize>]| -> Vec<u32> {
-        tokens
-            .iter()
-            .map(|r| {
-                let next = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-                *ids.entry(&line[r.clone()]).or_insert(next)
-            })
-            .collect()
-    };
-    let a = intern(old, old_tokens);
-    let b = intern(new, new_tokens);
-    let mut removed = vec![false; a.len()];
-    let mut added = vec![false; b.len()];
-    myers::diff(&a, &b, &mut removed, &mut added);
+/// Diffs pairs of lines, keeping its buffers between pairs.
+#[derive(Default)]
+struct Matcher {
+    removed: Vec<bool>,
+    added: Vec<bool>,
+    scratch: myers::Scratch,
+}
 
-    let solid = |line: &[u8], r: &Range<usize>| {
-        line[r.clone()]
-            .iter()
-            .filter(|&&b| !super::is_space(b))
-            .count()
-    };
-    let common: usize = old_tokens
-        .iter()
-        .zip(&removed)
-        .filter(|&(_, &changed)| !changed)
-        .map(|(r, _)| solid(old, r))
-        .sum();
-    let total = old_tokens.iter().map(|r| solid(old, r)).sum::<usize>()
-        + new_tokens.iter().map(|r| solid(new, r)).sum::<usize>();
-    // Pair when at least 40% of the non-whitespace bytes are shared (delta's
-    // default `max-line-distance` of 0.6).
-    if common * 5 < total {
-        return None;
+impl Matcher {
+    /// Diffs the tokens of two lines. Returns the changed byte ranges of
+    /// each, or `None` if the lines are too long or too different to pair.
+    fn emphasize(&mut self, old: &Tokens, new: &Tokens) -> Option<(Emphasis, Emphasis)> {
+        // Pair when at least 40% of the non-whitespace bytes are shared
+        // (delta's default `max-line-distance` of 0.6).
+        let enough = |common: usize| common * 5 >= old.solid + new.solid;
+        if old.too_long || new.too_long || !old.can_share(new, enough) {
+            return None;
+        }
+        let Self {
+            removed,
+            added,
+            scratch,
+        } = self;
+        for (flags, tokens) in [(&mut *removed, old), (&mut *added, new)] {
+            flags.clear();
+            flags.resize(tokens.words.len(), false);
+        }
+        myers::diff_in(scratch, &old.hashes, &new.hashes, removed, added);
+        let mut common = 0;
+        for (a, b) in kept(&old.words, removed).zip(kept(&new.words, added)) {
+            // Different words of one hash. Lines can be made to have them, and
+            // must not show a changed word as unchanged.
+            if a.text != b.text {
+                return None;
+            }
+            common += a.solid;
+        }
+        enough(common).then(|| (ranges(&old.ranges, removed), ranges(&new.ranges, added)))
     }
-    Some((ranges(old_tokens, &removed), ranges(new_tokens, &added)))
+}
+
+/// The words that aren't changed.
+fn kept<'a>(words: &'a [Word<'a>], changed: &'a [bool]) -> impl Iterator<Item = &'a Word<'a>> {
+    (words.iter().zip(changed)).filter_map(|(word, &changed)| (!changed).then_some(word))
 }
 
 /// Merges the changed tokens into maximal contiguous byte ranges.

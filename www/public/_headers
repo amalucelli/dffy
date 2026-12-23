@@ -1,13 +1,19 @@
-# Pages, .md twins and mocks keep Cloudflare's default, revalidated on each
-# load, so a deploy shows at once; hashed and versioned files never change.
+# A page prefetched on hover is reused by the click only if the browser may
+# keep it, so pages, .md twins and mocks are kept for a minute; a deploy shows
+# after that. Hashed and versioned files never change.
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
+  Cache-Control: public, max-age=60
 
+# Cloudflare joins the values of every matching rule, so these drop the value
+# above first.
 /_astro/*
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
 /fonts/*
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
 /*.md

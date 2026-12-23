@@ -3,7 +3,10 @@ import { getCollection, render } from 'astro:content';
 import Base from '../layouts/Base.astro';
 import '../styles/prose.css';
 
-const entries = (await getCollection('changelog')).sort((a, b) => b.data.date.localeCompare(a.data.date));
+// By version, not date: two releases can share a day.
+const entries = (await getCollection('changelog')).sort((a, b) =>
+  b.data.version.localeCompare(a.data.version, undefined, { numeric: true }),
+);
 const releases = await Promise.all(entries.map(async (e) => ({ ...e.data, Content: (await render(e)).Content })));
 const format = (date: string) =>
   new Date(`${date}T00:00:00Z`).toLocaleDateString('en', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });

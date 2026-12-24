@@ -64,8 +64,7 @@ pub(super) fn diff_within(
     let mut h = Histogram {
         before,
         after,
-        count: vec![0; tokens],
-        first: vec![NONE; tokens],
+        seen: vec![Seen::NEVER; tokens],
         next: vec![NONE; before.len()],
         ties: Vec::new(),
     };
@@ -96,14 +95,27 @@ struct Region {
     len: usize,
 }
 
+/// Where a token is in the old range being searched.
+#[derive(Clone, Copy)]
+struct Seen {
+    count: u32,
+    /// Its first position; [`Histogram::next`] chains the rest.
+    first: u32,
+}
+
+impl Seen {
+    const NEVER: Self = Self {
+        count: 0,
+        first: NONE,
+    };
+}
+
 struct Histogram<'a> {
     before: &'a [u32],
     after: &'a [u32],
-    /// Occurrences of each token in the old range being searched.
-    count: Vec<u32>,
-    /// First position of each token in that range; `next` chains the rest in
-    /// ascending order. Both are cleared after each search.
-    first: Vec<u32>,
+    /// By token, cleared after each search.
+    seen: Vec<Seen>,
+    /// By old position, the same token's next position in the range.
     next: Vec<u32>,
     /// The regions after the last search's best that are as good, in order on
     /// both sides.
@@ -159,47 +171,55 @@ impl Histogram<'_> {
 
     /// Finds the best region of the two ranges, and with `TIES` puts those
     /// after it that are as long and as rare in [`Self::ties`].
+    ///
+    /// Most of a diff's time goes here, in loops of a few instructions.
+    /// Inlined, they'd share registers with the caller's state and spill.
+    #[inline(never)]
     fn find_lcs<const TIES: bool>(&mut self, a: Range<usize>, b: Range<usize>) -> Lcs {
-        let (before, after) = (self.before, self.after);
-        for i in a.clone().rev() {
-            let t = before[i] as usize;
-            self.next[i] = self.first[t];
-            self.first[t] = pos(i);
-            self.count[t] = self.count[t].saturating_add(1);
+        let Self {
+            seen, next, ties, ..
+        } = self;
+        let (seen, next) = (&mut seen[..], &mut next[..a.end]);
+        let (before, after) = (&self.before[..a.end], &self.after[..b.end]);
+        let lines = before[a.clone()].iter().zip(&mut next[a.clone()]);
+        for ((&t, next), i) in lines.zip(pos(a.start)..pos(a.end)).rev() {
+            let seen = &mut seen[t as usize];
+            *next = seen.first;
+            seen.first = i;
+            seen.count += 1;
         }
 
         let mut best: Option<Region> = None;
         let mut best_len = 0;
         let mut best_cnt = MAX_CHAIN_LEN;
-        let mut has_common = false;
+        // Nonzero once a line of the new range is also in the old one.
+        let mut common = 0;
         let mut bi = b.start;
-        while bi < b.end {
-            let t = after[bi] as usize;
-            let cnt = self.count[t];
+        // Skips the lines that are too frequent, and those not in the old
+        // range, whose zero wraps around. The two alternate in ways the
+        // processor can't predict, so they share a branch.
+        while let Some(skipped) = after[bi..].iter().position(|&t| {
+            let cnt = seen[t as usize].count;
+            common |= cnt;
+            cnt.wrapping_sub(1) < best_cnt
+        }) {
+            bi += skipped;
+            let Seen { count: cnt, first } = seen[after[bi] as usize];
             let mut b_next = bi + 1;
-            if cnt == 0 {
-                bi = b_next;
-                continue;
-            }
-            has_common = true;
-            if cnt > best_cnt {
-                bi = b_next;
-                continue;
-            }
-            let mut ai = self.first[t] as usize;
+            let mut ai = first as usize;
             loop {
                 let (mut a0, mut b0, mut rc) = (ai, bi, cnt);
                 while a0 > a.start && b0 > b.start && before[a0 - 1] == after[b0 - 1] {
                     a0 -= 1;
                     b0 -= 1;
                     if rc > 1 {
-                        rc = rc.min(self.count[before[a0] as usize]);
+                        rc = rc.min(seen[before[a0] as usize].count);
                     }
                 }
                 let (mut a1, mut b1) = (ai + 1, bi + 1);
-                while a1 < a.end && b1 < b.end && before[a1] == after[b1] {
+                while a1 < before.len() && b1 < after.len() && before[a1] == after[b1] {
                     if rc > 1 {
-                        rc = rc.min(self.count[before[a1] as usize]);
+                        rc = rc.min(seen[before[a1] as usize].count);
                     }
                     a1 += 1;
                     b1 += 1;
@@ -208,21 +228,21 @@ impl Histogram<'_> {
                 let len = a1 - a0;
                 if len > best_len || rc < best_cnt {
                     if TIES {
-                        self.ties.clear();
+                        ties.clear();
                     }
                     best = Some(Region { a: a0, b: b0, len });
                     best_len = len;
                     best_cnt = rc;
                 } else if TIES
                     && (len, rc) == (best_len, best_cnt)
-                    && (self.ties.last().or(best.as_ref()))
+                    && (ties.last().or(best.as_ref()))
                         .is_some_and(|last| a0 >= last.a + last.len && b0 >= last.b + last.len)
                 {
-                    self.ties.push(Region { a: a0, b: b0, len });
+                    ties.push(Region { a: a0, b: b0, len });
                 }
-                let mut np = self.next[ai];
+                let mut np = next[ai];
                 while np != NONE && (np as usize) < a1 {
-                    np = self.next[np as usize];
+                    np = next[np as usize];
                 }
                 if np == NONE {
                     break;
@@ -232,15 +252,13 @@ impl Histogram<'_> {
             bi = b_next;
         }
 
-        for i in a {
-            let t = before[i] as usize;
-            self.count[t] = 0;
-            self.first[t] = NONE;
+        for &t in &before[a] {
+            seen[t as usize] = Seen::NEVER;
         }
 
         match best {
             Some(best) => Lcs::Found(best),
-            None if has_common => Lcs::Fallback,
+            None if common != 0 => Lcs::Fallback,
             None => Lcs::None,
         }
     }
@@ -257,8 +275,8 @@ impl Histogram<'_> {
         added: &mut [bool],
     ) {
         let (before, after) = (self.before, self.after);
-        let old = shared(before, a.clone(), &after[b.clone()], &mut self.count);
-        let new = shared(after, b.clone(), &before[a.clone()], &mut self.count);
+        let old = shared(before, a.clone(), &after[b.clone()], &mut self.seen);
+        let new = shared(after, b.clone(), &before[a.clone()], &mut self.seen);
         let ids =
             |side: &[u32], kept: &[usize]| -> Vec<u32> { kept.iter().map(|&i| side[i]).collect() };
         let mut old_changed = vec![false; old.len()];
@@ -281,14 +299,14 @@ impl Histogram<'_> {
 }
 
 /// The positions in `range` of `side` whose token is also in `other`.
-/// `count` is scratch space, zero for every token before and after.
-fn shared(side: &[u32], range: Range<usize>, other: &[u32], count: &mut [u32]) -> Vec<usize> {
+/// `seen` is scratch space, with no token counted before and after.
+fn shared(side: &[u32], range: Range<usize>, other: &[u32], seen: &mut [Seen]) -> Vec<usize> {
     for &t in other {
-        count[t as usize] = 1;
+        seen[t as usize].count = 1;
     }
-    let kept = range.filter(|&i| count[side[i] as usize] != 0).collect();
+    let kept = (range.filter(|&i| seen[side[i] as usize].count != 0)).collect();
     for &t in other {
-        count[t as usize] = 0;
+        seen[t as usize].count = 0;
     }
     kept
 }

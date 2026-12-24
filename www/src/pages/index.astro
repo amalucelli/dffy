@@ -10,8 +10,22 @@ import Terminal from '../components/Terminal.astro';
 import Themes from '../components/Themes.astro';
 import Base from '../layouts/Base.astro';
 import { vendors, type Vendor } from '../lib/vendors';
-// Inline, so its layers can move: the badger comes up into its tile and blinks.
+// Inline, so its layers can move: the badger digs itself out of the earth, throwing up + and -,
+// and watches the pointer until it falls asleep.
 import badger from '../../public/icon.svg?raw';
+
+// How far each sign flies from the earth, in the drawing's 512 units.
+const thrown = [[-150, -330], [120, -380], [-60, -420], [210, -300], [-190, -260], [60, -340], [-110, -390], [170, -250], [20, -430], [-170, -310]];
+const sign = (i: number) => {
+  const r = 9 + ((i * 4) % 7);
+  return `M${215 + (i % 4) * 26 - r} 470h${2 * r}${i % 2 ? '' : `m-${r}-${r}v${2 * r}`}`;
+};
+const logo = badger.replace('<g id="animal">', '<g class="turn">$&').replace(
+  '</svg>',
+  `</g>${[24, 40, 24, 40].map((w, i) => `<path class="z" style="--i:${i}" d="M${112 - w / 2} ${238 - w}h${w}l-${w} ${w}h${w}"/>`).join('')}
+  ${thrown.map(([x, y], i) => `<path class="sign" style="--i:${i};--x:${x}px;--y:${y}px" d="${sign(i)}"/>`).join('')}
+  <path class="earth" d="M0 560V478C80 440 170 456 256 448C340 440 440 446 512 480V560Z"/></svg>`,
+);
 
 const others: { icon: Vendor; how: string; href: string }[] = [
   { icon: 'pi', how: 'Reads diffs and answers threads, set up with dffy agents setup.', href: '/docs/agents/' },
@@ -30,7 +44,7 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
   <section class="hero">
     <div class="page hero-inner">
       <div class="hero-text">
-        <span class="logo" aria-hidden="true" set:html={badger} />
+        <span class="logo" aria-hidden="true" set:html={logo} />
         <div class="headline">
           <h1>Agents write fast.<br /><span>Review faster.</span></h1>
           <div class="thread" aria-hidden="true">
@@ -230,7 +244,73 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
 </Base>
 
 <script>
-  const logo = document.querySelector('.hero .logo');
+  const logo = document.querySelector<HTMLElement>('.hero .logo');
+  if (logo && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    // Until the page hears from the pointer: the side it was on before a refresh, or toward the
+    // headline, where it is on most screens.
+    const before = sessionStorage.getItem('pointer');
+    let right = before ? before === 'right' : matchMedia('(hover: hover)').matches;
+    logo.classList.toggle('right', right);
+    // Gone from the list if the page took longer to load than the badger to dig itself out.
+    const animal = logo.querySelector('#animal');
+    const dig = animal?.getAnimations()[0];
+    // Ducks, and comes up facing the pointer.
+    const turn = () => {
+      if (dig?.playState === 'running') {
+        // Still under the earth, where nobody sees it turn. After that the digging has the
+        // badger's transform until it ends.
+        if (Number(dig.currentTime) < 900) logo.classList.toggle('right', right);
+        return;
+      }
+      if (logo.classList.contains('down') || logo.classList.contains('right') === right) return;
+      logo.classList.add('down');
+      setTimeout(() => {
+        logo.classList.toggle('right', right);
+        logo.classList.remove('down');
+      }, 320);
+    };
+
+    let idle = 0;
+    const stir = () => {
+      clearTimeout(idle);
+      idle = window.setTimeout(() => logo.classList.add('asleep'), 15_000);
+      if (!logo.classList.contains('asleep')) return;
+      logo.classList.remove('asleep');
+      for (const layer of logo.querySelectorAll('#animal, #accent')) {
+        layer.animate(
+          { transform: ['none', 'translateY(34px) rotate(6deg)', 'rotate(-3deg)', 'none'] },
+          { duration: 480, easing: 'ease-out', composite: 'add' },
+        );
+      }
+    };
+    stir();
+    for (const event of ['pointermove', 'pointerdown', 'keydown', 'scroll']) {
+      addEventListener(event, stir, { passive: true });
+    }
+
+    const watch = (e: MouseEvent) => {
+      if (!document.documentElement.classList.contains('hero-top')) return;
+      const box = logo.getBoundingClientRect();
+      const dx = e.clientX - box.x - box.width / 2;
+      const dy = e.clientY - box.y - box.height / 2;
+      const reach = Math.max(160, Math.hypot(dx, dy));
+      logo.style.setProperty('--x', (dx / reach).toFixed(2));
+      logo.style.setProperty('--y', (dy / reach).toFixed(2));
+      // Clear of the logo, so it doesn't turn back and forth with the pointer above or below it.
+      if (Math.abs(dx) > box.width / 2) {
+        right = dx > 0;
+        sessionStorage.setItem('pointer', right ? 'right' : 'left');
+      }
+      turn();
+    };
+    // For a pointer that changed sides while it came up.
+    animal?.addEventListener('animationend', turn, { once: true });
+    addEventListener('pointermove', watch);
+    // Where it left the page, on its way to the refresh button.
+    document.documentElement.addEventListener('mouseleave', watch);
+    // Comes for a pointer at rest too, once the page appears under it.
+    addEventListener('mouseover', watch);
+  }
   if (logo) {
     // Less the sticky header's height, which the logo passes under.
     new IntersectionObserver(
@@ -282,42 +362,160 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     overflow: hidden;
     border-radius: 22.66%;
   }
+  .logo :global(.earth),
+  .logo :global(.sign) {
+    fill: #7d6243;
+    transform: translateY(90px);
+  }
+  .logo :global(.sign) {
+    stroke: #7d6243;
+    stroke-width: 9;
+    stroke-linecap: round;
+  }
+  .logo :global(.sign:nth-of-type(3n)) {
+    stroke: #5c4731;
+  }
+  .logo :global(.z) {
+    fill: none;
+    stroke: var(--brand-char);
+    stroke-width: 11;
+    transform-box: fill-box;
+    opacity: 0;
+  }
+  /* Lengths are in the drawing's 512 units: 430 hides the badger, and 90 the earth, under the
+     tile's edge. The pointer moves the badger with translate and rotate, which leaves transform
+     to the digging. */
   @media (prefers-reduced-motion: no-preference) {
-    /* Lengths are in the drawing's 512 units: 380 puts the badger under the tile's edge, and
-       185 leaves its eyes and back above it, so the tile is never empty under the pointer. */
+    .logo {
+      --x: 0;
+      --y: 0;
+      --turn: 1;
+    }
+    .logo.right {
+      --turn: -1;
+    }
+    .logo :global(.turn) {
+      transform: scaleX(var(--turn));
+      transform-origin: 256px 0;
+    }
+    /* Moved and not mirrored, which would turn the letters around. */
+    .logo.right :global(.z) {
+      translate: 288px 0;
+    }
     .logo :global(#animal),
     .logo :global(#accent) {
-      transition: transform 0.45s var(--ease);
-      animation: rise 0.7s 0.35s var(--ease) backwards;
+      transform-origin: 460px 512px;
+      /* Only ever forward, which is left in the drawing: an eye sliding back looks wrong. */
+      translate: min(0px, var(--x) * var(--turn) * 9px) max(var(--y) * -40px, var(--y) * 8px);
+      rotate: calc(var(--y) * -6deg);
+      transition:
+        transform 0.26s cubic-bezier(0.3, 0.7, 0.3, 1),
+        translate 0.35s var(--ease),
+        rotate 0.35s var(--ease);
+      animation: dig 1.9s 0.2s backwards;
     }
-    .logo :global(#accent circle) {
+    .logo.down :global(#animal),
+    .logo.down :global(#accent) {
+      transform: translateY(430px);
+    }
+    .logo :global(.earth) {
+      animation: earth 1.9s 0.2s;
+    }
+    .logo :global(.sign) {
+      animation: throw 0.62s calc(0.3s + var(--i) * 0.1s) backwards;
+    }
+    .logo :global(#accent path) {
       transform-box: fill-box;
       transform-origin: center;
-      transition: transform 0.12s;
-      animation: blink 6.5s 2s infinite;
+      translate: min(0px, var(--x) * var(--turn) * 13px) calc(var(--y) * 10px);
+      transition:
+        transform 0.12s,
+        translate 0.15s;
+      animation: blink-eye 6.5s 3s infinite;
     }
-    /* Eyes shut while the page changes theme. */
-    .logo.shut :global(#accent circle) {
+    /* Eye shut while the page changes theme. */
+    .logo.shut :global(#accent path) {
       transform: scaleY(0.1);
       animation: none;
     }
-    /* On the dark page its eyes catch the light: a glow only there, in the drawing's units. */
+    .logo.asleep :global(#animal),
+    .logo.asleep :global(#accent) {
+      translate: 0 0;
+      rotate: -8deg;
+      transition-duration: 1.4s;
+    }
+    .logo.asleep :global(#accent path) {
+      transform: scaleY(0.1);
+      translate: 0 0;
+      transition-duration: 0.9s;
+      animation: none;
+    }
+    .logo.asleep :global(.z) {
+      /* Three rounds, then still: the headline beside it is there to be read. */
+      animation: snore 3.2s calc(0.8s + var(--i) * 0.8s) linear 3 backwards;
+    }
+    /* On the dark page its eye catches the light: a glow only there. */
     .logo :global(#accent) {
       --glow: light-dark(transparent, var(--brand-honey));
       animation:
-        rise 0.7s 0.35s var(--ease) backwards,
-        glow 4s 1.2s ease-in-out infinite;
-    }
-    @media (hover: hover) {
-      .logo:hover :global(#animal),
-      .logo:hover :global(#accent) {
-        transform: translateY(185px);
-      }
+        dig 1.9s 0.2s backwards,
+        glow 4s 2.1s ease-in-out infinite;
     }
   }
-  @keyframes rise {
-    from {
-      transform: translateY(380px);
+  /* Out of the earth, past the top, then a shake. */
+  @keyframes dig {
+    0%,
+    38% {
+      transform: translateY(430px);
+      animation-timing-function: cubic-bezier(0.2, 0.9, 0.3, 1);
+    }
+    52% {
+      transform: translateY(-14px);
+    }
+    60%,
+    88% {
+      transform: none;
+    }
+    66%,
+    76% {
+      transform: translateY(24px) rotate(4deg);
+    }
+    71%,
+    81% {
+      transform: rotate(-4deg);
+    }
+  }
+  @keyframes earth {
+    10%,
+    72% {
+      transform: none;
+    }
+  }
+  @keyframes snore {
+    0% {
+      opacity: 0;
+      transform: translate(calc(var(--turn) * -30px), 20px);
+    }
+    20%,
+    70% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+      transform: translate(calc(var(--turn) * 50px), -190px);
+    }
+  }
+  @keyframes throw {
+    0% {
+      transform: translateY(80px);
+      animation-timing-function: ease-out;
+    }
+    50% {
+      transform: translate(calc(var(--x) * 0.55), var(--y));
+      animation-timing-function: ease-in;
+    }
+    100% {
+      transform: translate(var(--x), 100px);
     }
   }
   @keyframes glow {
@@ -330,7 +528,7 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     }
   }
   /* One blink, then two close together. */
-  @keyframes blink {
+  @keyframes blink-eye {
     0%,
     3%,
     60%,

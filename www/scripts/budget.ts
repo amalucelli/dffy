@@ -8,7 +8,7 @@ import { join, relative } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 const dist = new URL('../dist/', import.meta.url).pathname;
-const budget = { first: 150_000, script: 15_000, mocks: 200_000 };
+const budget = { first: 155_000, script: 15_000, mocks: 200_000 };
 
 const gz = (path: string) => gzipSync(readFileSync(path), { level: 9 }).length;
 const pages = (dir: string): string[] =>

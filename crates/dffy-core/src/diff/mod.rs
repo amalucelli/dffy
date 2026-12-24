@@ -6,14 +6,15 @@ mod histogram;
 mod intraline;
 mod myers;
 
+use std::hash::BuildHasher as _;
 use std::ops::Range;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
-pub(crate) use intraline::paired_emphasis;
 pub use intraline::{
     Emphasis, emphasize, emphasize_lines, emphasize_with, pair, pair_lines, similar, tokenize,
 };
+pub(crate) use intraline::{hunk_bytes, paired_emphasis, threads_for};
 
 /// Lines longer than this get no intra-line emphasis; minified files would
 /// otherwise spend most of the diff time on token diffs nobody can read.
@@ -329,59 +330,127 @@ fn diff_with(
     old: &Text,
     new: &Text,
     whitespace: Whitespace,
-    algorithm: impl FnOnce(&[u32], &[u32], usize, &mut [bool], &mut [bool]),
+    mut algorithm: impl FnMut(&[u32], &[u32], usize, &mut [bool], &mut [bool]),
 ) -> Changes {
     let lens = [old.len(), new.len()];
+    let mut changes = Changes {
+        removed: vec![false; lens[0]],
+        added: vec![false; lens[1]],
+    };
+    let between = |(prefix, suffix)| (prefix..lens[0] - suffix, prefix..lens[1] - suffix);
     match whitespace {
-        Whitespace::Exact => diff_keys(
-            lens,
-            common_lines(old, new),
-            |i| old.line(i),
-            |j| new.line(j),
-            algorithm,
-        ),
+        Whitespace::Exact => {
+            let (a, b) = between(common_lines(old, new));
+            let long = if a.len().min(b.len()) < SPLIT_LINES {
+                usize::MAX
+            } else {
+                LONG_RUN
+            };
+            // Small files go through the loop too: with a second call of
+            // `diff_keys`, the compiler stops inlining the hashing of a line.
+            for part in split_at_runs(old, new, (a, b), long) {
+                let lines = (|i| old.line(i), |j| new.line(j));
+                diff_keys(part, lines, &mut algorithm, &mut changes);
+            }
+        }
         mode => {
             let mut arena = Vec::with_capacity(old.bytes.len() + new.bytes.len());
             let old_ranges = normalize(old, mode, &mut arena);
             let new_ranges = normalize(new, mode, &mut arena);
             let old_key = |i: usize| &arena[old_ranges[i].clone()];
             let new_key = |j: usize| &arena[new_ranges[j].clone()];
-            diff_keys(
-                lens,
-                common_keys(lens, old_key, new_key),
-                old_key,
-                new_key,
-                algorithm,
-            )
+            let part = between(common_keys(lens, old_key, new_key));
+            diff_keys(part, (old_key, new_key), &mut algorithm, &mut changes);
         }
+    }
+    changes
+}
+
+/// Lines on both sides from which a diff is split at long equal runs
+/// first. In smaller files hashing every line takes a few milliseconds.
+const SPLIT_LINES: usize = 1 << 16;
+
+/// Equal lines in a row that split a large diff.
+const LONG_RUN: usize = 4096;
+
+/// How many lines, both sides together, may be changed between two long
+/// runs.
+const RUN_WINDOW: usize = 64;
+
+/// Splits the lines `a` of `old` and `b` of `new`, whose first lines differ,
+/// around runs of at least `long` equal lines that start again within
+/// [`RUN_WINDOW`] lines of a change. The runs are found by comparing bytes,
+/// so a huge file with a few edits hashes only the lines around them. Past
+/// the first change with no such run after it, the rest is one part.
+fn split_at_runs(
+    old: &Text,
+    new: &Text,
+    whole: (Range<usize>, Range<usize>),
+    long: usize,
+) -> impl Iterator<Item = (Range<usize>, Range<usize>)> {
+    let mut rest = Some(whole);
+    std::iter::from_fn(move || {
+        let (a, b) = rest.take()?;
+        if a.len().min(b.len()) < long {
+            return Some((a, b));
+        }
+        // The nearest long run, by how many lines it leaves changed.
+        let run = (1..=RUN_WINDOW)
+            .flat_map(|lines| (0..=lines).map(move |i| (i, lines - i)))
+            .find_map(|(i, j)| {
+                let (o, n) = (a.start + i, b.start + j);
+                let most = a.end.checked_sub(o)?.min(b.end.checked_sub(n)?);
+                if most < long || old.line(o) != new.line(n) {
+                    return None;
+                }
+                let len = equal_lines(old, new, (o, n), most);
+                (len >= long).then_some((o, n, len))
+            });
+        let Some((o, n, len)) = run else {
+            return Some((a, b));
+        };
+        rest = Some((o + len..a.end, n + len..b.end));
+        Some((a.start..o, b.start..n))
+    })
+}
+
+/// How many lines are equal from line `o` of `old` and `n` of `new` on, up
+/// to `most`.
+fn equal_lines(old: &Text, new: &Text, (o, n): (usize, usize), most: usize) -> usize {
+    let same = common_prefix(&old.bytes[old.starts[o]..], &new.bytes[new.starts[n]..]);
+    let end = old.starts[o] + same;
+    let len = old.starts[o + 1..=o + most].partition_point(|&start| start <= end);
+    // A last line without a newline can end inside the other side's line.
+    if len > 0 && old.line(o + len - 1) != new.line(n + len - 1) {
+        len - 1
+    } else {
+        len
     }
 }
 
-/// [`diff_with`] over each side's lines as compared, `old(i)` and `new(j)`.
-/// The `(prefix, suffix)` lines both sides share are trimmed before
-/// interning: a large file with a small change then hashes only the lines
-/// around the change.
+/// Diffs one part of the two sides, given by its lines on each, over the
+/// lines as compared, `old(i)` and `new(j)`. Only a part's lines are hashed,
+/// so what the sides share around it costs nothing here.
 fn diff_keys<'a>(
-    [old_len, new_len]: [usize; 2],
-    (prefix, suffix): (usize, usize),
-    old: impl Fn(usize) -> &'a [u8],
-    new: impl Fn(usize) -> &'a [u8],
-    algorithm: impl FnOnce(&[u32], &[u32], usize, &mut [bool], &mut [bool]),
-) -> Changes {
-    let (old_mid, new_mid) = (prefix..old_len - suffix, prefix..new_len - suffix);
-    let interned = intern(old_mid.clone().map(old), new_mid.clone().map(new));
-    let mut changes = Changes {
-        removed: vec![false; old_len],
-        added: vec![false; new_len],
-    };
+    (old_part, new_part): (Range<usize>, Range<usize>),
+    (old, new): (impl Fn(usize) -> &'a [u8], impl Fn(usize) -> &'a [u8]),
+    algorithm: &mut impl FnMut(&[u32], &[u32], usize, &mut [bool], &mut [bool]),
+    changes: &mut Changes,
+) {
+    let (ids, tokens) = intern(old_part.len() + new_part.len(), |i| {
+        match i.checked_sub(old_part.len()) {
+            None => old(old_part.start + i),
+            Some(j) => new(new_part.start + j),
+        }
+    });
+    let (old_ids, new_ids) = ids.split_at(old_part.len());
     algorithm(
-        &interned.old,
-        &interned.new,
-        interned.tokens,
-        &mut changes.removed[old_mid],
-        &mut changes.added[new_mid],
+        old_ids,
+        new_ids,
+        tokens,
+        &mut changes.removed[old_part],
+        &mut changes.added[new_part],
     );
-    changes
 }
 
 /// How many lines `old` and `new` share at the start, then how many of the
@@ -406,26 +475,23 @@ fn common_lines(old: &Text, new: &Text) -> (usize, usize) {
     let same = common_prefix(&old.bytes, &new.bytes);
     // Lines end at the same offsets in both texts up to `same`, except that
     // a last line without a newline can end there in one text only.
-    let mut prefix = 0;
-    while prefix < shorter
-        && old.starts[prefix + 1] <= same
-        && old.starts[prefix + 1] == new.starts[prefix + 1]
-    {
-        prefix += 1;
+    let mut prefix = old.starts[1..=shorter].partition_point(|&end| end <= same);
+    if old.starts[prefix] != new.starts[prefix] {
+        prefix -= 1;
     }
     let same = common_suffix(
         &old.bytes[old.starts[prefix]..],
         &new.bytes[new.starts[prefix]..],
     );
-    // The common tail can begin mid-line: a line is shared only if it
-    // starts inside the tail, as far from the end in both texts.
-    let mut suffix = 0;
-    while suffix < shorter - prefix {
-        let from_end = old.bytes.len() - old.starts[old.len() - suffix - 1];
-        if from_end > same || new.bytes.len() - new.starts[new.len() - suffix - 1] != from_end {
-            break;
-        }
-        suffix += 1;
+    // Lines start as far from the end in both texts inside the common tail,
+    // except that where the tail begins can be mid-line in one text only.
+    let rest = shorter - prefix;
+    let tail = old.bytes.len() - same;
+    let mut suffix =
+        rest - old.starts[old.len() - rest..old.len()].partition_point(|&start| start < tail);
+    let from_end = |text: &Text| text.bytes.len() - text.starts[text.len() - suffix];
+    if from_end(old) != from_end(new) {
+        suffix -= 1;
     }
     (prefix, suffix)
 }
@@ -463,37 +529,44 @@ fn common_suffix(a: &[u8], b: &[u8]) -> usize {
             .count()
 }
 
-struct Interned {
-    old: Vec<u32>,
-    new: Vec<u32>,
-    tokens: usize,
-}
-
+/// Numbers the distinct keys among `key(0)..key(len)` from 0 as they first
+/// appear. Returns each key's number, and how many there are.
+///
+/// Half of a small file's diff is spent here, so it probes a table of its own:
+/// an entry is one more than the position of a key's first appearance, or zero
+/// when it's free. At most a quarter of them are taken, so few keys meet
+/// another's entry, and comparing the two costs less than keeping hashes.
 #[expect(
     clippy::expect_used,
-    reason = "2^32 distinct lines take at least 4 GiB of text; sides read from git stop at MAX_DIFF_BYTES (64 MiB), other callers aren't capped"
+    clippy::cast_possible_truncation,
+    reason = "2^32 lines take at least 4 GiB of text; sides read from git stop at MAX_DIFF_BYTES (64 MiB), other callers aren't capped. Of a hash, the table uses only the low bits"
 )]
-fn intern<'a>(
-    old: impl ExactSizeIterator<Item = &'a [u8]>,
-    new: impl ExactSizeIterator<Item = &'a [u8]>,
-) -> Interned {
-    let mut map: FxHashMap<&[u8], u32> = FxHashMap::default();
-    map.reserve(old.len() + new.len());
-    let mut id = |line: &'a [u8]| {
-        let next = u32::try_from(map.len()).expect("fewer than 2^32 distinct lines");
-        *map.entry(line).or_insert(next)
-    };
-    let old = old.map(&mut id).collect();
-    let new = new.map(&mut id).collect();
-    Interned {
-        old,
-        new,
-        tokens: map.len(),
+fn intern<'a>(len: usize, key: impl Fn(usize) -> &'a [u8]) -> (Vec<u32>, usize) {
+    let mut table = vec![0_u32; (4 * len).next_power_of_two()];
+    let mask = table.len() - 1;
+    let mut ids = Vec::with_capacity(len);
+    let mut tokens = 0;
+    for entry in 1..=u32::try_from(len).expect("fewer than 2^32 lines") {
+        let line = key(entry as usize - 1);
+        let mut at = FxBuildHasher.hash_one(line) as usize & mask;
+        let id = loop {
+            let Some(first) = (table[at] as usize).checked_sub(1) else {
+                table[at] = entry;
+                tokens += 1;
+                break tokens - 1;
+            };
+            if key(first) == line {
+                break ids[first];
+            }
+            at = (at + 1) & mask;
+        };
+        ids.push(id);
     }
+    (ids, tokens as usize)
 }
 
 /// Git's whitespace class (`isspace` in the C locale).
-fn is_space(b: u8) -> bool {
+const fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
 }
 

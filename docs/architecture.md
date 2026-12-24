@@ -277,8 +277,8 @@ Printed output resolves revisions before writing anything, so errors never land 
 
 ## The engine
 
-- **Line diff.** dffy's own histogram diff, falling back to Myers as git does. Lines keep their terminators, so a missing final newline is a difference.
-- **Intra-line diff.** A block's removed and added lines pair in order and each pair's tokens are diffed. Pairs that share too little stay unpaired. Lines over 4KB get no emphasis.
+- **Line diff.** dffy's own histogram diff, falling back to Myers as git does, and also past a limit on the lines histogram's searches read, which keeps a large file with edits all over it from taking quadratic time. A file of 65,536 lines or more is first split at long equal runs, so only the lines around its changes are hashed. Lines keep their terminators, so a missing final newline is a difference.
+- **Intra-line diff.** A block's removed and added lines pair in order and each pair's tokens are diffed. Pairs that share too little stay unpaired. Lines over 4KB get no emphasis. Large hunks are paired on several threads, with the pairs one thread would find.
 - **Renames.** Following git's diffcore-rename, so pairs match `git diff -M`: exact matches, then unique names at 75% similarity, then scored pairs down to 50%.
 - **git access.** gix provides the object database, packs, refs and revision parsing. Tree diffs, the status scan and the untracked walk are dffy's own, so they stream in path order and can stop early.
 

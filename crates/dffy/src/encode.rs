@@ -18,7 +18,6 @@ use dffy_core::diff::{self, Hunk, LineKind, Options, Text, Unchanged, Whitespace
 use dffy_core::document::{self, File, Side};
 use dffy_core::git::{DiffSpec, FileChange, FileDiff, MAX_DIFF_BYTES, Repo, StatStore, Status};
 use dffy_core::highlight::{HunkSyntax, Registry, Source};
-use dffy_core::navigate;
 use dffy_core::outline::{Group, Id, Mark, Mentions, Outline, Place, Unlisted, Uses};
 use dffy_core::structural::{Structural, Unavailable};
 use dffy_core::view::{Heading, Spans, line_bytes};
@@ -235,15 +234,19 @@ const MAX_USERS: usize = 20;
 
 /// The part of a file's hunks a file object holds, for a host that pages
 /// through long diffs: from line `line` of hunk `hunk`, at most `max_lines`
-/// lines and, past the first line, `max_bytes` bytes of their text. A hunk
-/// that fits in a window of its own isn't split across two; a hunk cut
-/// short gets the numbers of the lines it holds.
+/// lines and, past the first line, `max_bytes` bytes of their text, with
+/// `line_extra` more for what the host writes beside each and `hunk_extra`
+/// for each hunk's header. A hunk that fits in a window of its own isn't
+/// split across two; a hunk cut short gets the numbers of the lines it
+/// holds.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Window {
     pub hunk: usize,
     pub line: usize,
     pub max_lines: usize,
     pub max_bytes: usize,
+    pub line_extra: usize,
+    pub hunk_extra: usize,
 }
 
 /// A file object written through a [`Window`].
@@ -580,7 +583,7 @@ fn write_hunks(
                 break;
             }
             lines_out += end - start;
-            bytes_out += text_bytes(fd, &hunk.lines[start..end]);
+            bytes_out += w.hunk_extra + w.bytes(fd, &hunk.lines[start..end]);
         }
         if written > 0 {
             s.push(',');
@@ -657,6 +660,11 @@ fn text_bytes(fd: &FileDiff, lines: &[diff::Line]) -> usize {
 }
 
 impl Window {
+    /// What `lines` take of `max_bytes`, their hunk's header aside.
+    fn bytes(&self, fd: &FileDiff, lines: &[diff::Line]) -> usize {
+        text_bytes(fd, lines) + lines.len() * self.line_extra
+    }
+
     /// Where the part of a hunk of `lines` from `start` that this window
     /// holds ends, when `taken` (lines, bytes) are already in it; `start`
     /// when the hunk waits for the next window.
@@ -669,7 +677,7 @@ impl Window {
     ) -> usize {
         let (lines_out, bytes_out) = taken;
         let whole = lines.len() - start;
-        let bytes = text_bytes(fd, &lines[start..]);
+        let bytes = self.hunk_extra + self.bytes(fd, &lines[start..]);
         if lines_out + whole <= self.max_lines && bytes_out + bytes <= self.max_bytes {
             return lines.len();
         }
@@ -682,9 +690,9 @@ impl Window {
         // one; a window's first line is always kept, so every window moves
         // on.
         let mut end = start;
-        let mut held = bytes_out;
+        let mut held = bytes_out + self.hunk_extra;
         while end < lines.len() && end - start < room {
-            let next = text_bytes(fd, &lines[end..=end]);
+            let next = self.bytes(fd, &lines[end..=end]);
             if held + next > self.max_bytes && (end > start || lines_out > 0) {
                 break;
             }
@@ -948,7 +956,7 @@ fn annotations(threads: &[Hung], reverse: bool, s: &mut String) {
 /// it was written on; `reverse` (`-R`) swaps that side as placing swaps a
 /// placed one's. Returns false, writing nothing, for a thread that isn't on
 /// lines.
-pub(crate) fn placement(at: &At, root: &review::Comment, reverse: bool, s: &mut String) -> bool {
+fn placement(at: &At, root: &review::Comment, reverse: bool, s: &mut String) -> bool {
     let (side, lines, since) = match (at, root.range()) {
         (At::Line { side, lines }, _) => (*side, Some(lines), None),
         (At::Changed { side, lines, since }, _) => (*side, Some(lines), Some(*since)),
@@ -969,45 +977,6 @@ pub(crate) fn placement(at: &At, root: &review::Comment, reverse: bool, s: &mut 
     });
     quoted_or_null(s, since);
     true
-}
-
-/// A definition go to definition found, or a text match standing in for
-/// one, its lines 1-based; `line` is its first line's text, trimmed.
-pub(crate) fn candidate(c: &navigate::Candidate, line: Option<&str>, s: &mut String) {
-    s.push_str(r#"{"path":"#);
-    string(s, &c.path.to_string());
-    let _ = write!(s, r#","start":{},"end":{},"kind":"#, c.start + 1, c.end + 1);
-    match c.kind {
-        Some(kind) => string(s, &format!("{kind:?}").to_lowercase()),
-        None => s.push_str("null"),
-    }
-    s.push_str(r#","container":"#);
-    match &c.container {
-        Some(container) => string(s, container),
-        None => s.push_str("null"),
-    }
-    let _ = write!(s, r#","changed":{},"in_hunk":"#, c.changed);
-    optional(s, c.in_hunk);
-    let _ = write!(s, r#","text_match":{},"text":"#, c.kind.is_none());
-    match line {
-        Some(line) => string(s, line),
-        None => s.push_str("null"),
-    }
-    s.push('}');
-}
-
-/// A line using a name, 1-based, with `more`, its file's uses past those
-/// listed, on the file's last one listed.
-pub(crate) fn reference(hit: &navigate::Reference, s: &mut String) {
-    s.push_str(r#"{"path":"#);
-    string(s, &hit.candidate.path.to_string());
-    let _ = write!(s, r#","line":{},"text":"#, hit.candidate.start + 1);
-    string(s, &hit.text);
-    let _ = write!(
-        s,
-        r#","changed":{},"more":{}}}"#,
-        hit.candidate.changed, hit.more
-    );
 }
 
 pub(crate) fn side(side: Side) -> &'static str {

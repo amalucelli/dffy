@@ -31,7 +31,7 @@ src/lib.rs:12-14
     Fixed, thanks.
 ```
 
-Each comment shows its `id`, its author (`you` when empty), its time, and `posted`, `pending` or `not posted:` with the reason. A filter judges a thread by its first comment:
+Each comment shows its `id`, its author (`you` when empty), its time, and `posted`, `pending` or `not posted:` with the reason. A suggestion comes under its comment's text, as `suggestion:`, or `suggestion, applied:` once it's applied. A filter judges a thread by its first comment:
 
 | Flag | Lists |
 |---|---|

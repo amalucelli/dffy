@@ -37,6 +37,7 @@ mod tui;
 #[doc(hidden)]
 pub mod bench;
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -882,7 +883,7 @@ fn list_comments(
         review::Branches::On(branch) => branch,
         review::Branches::All => current,
     };
-    print::comments(&listed, here, &[], &mut c);
+    print::comments(&listed, here, &[], &HashMap::new(), &mut c);
     if branches != review::Branches::All {
         let everywhere = review::Select {
             branches: review::Branches::All,

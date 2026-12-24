@@ -229,9 +229,67 @@ impl Call {
         self.line[start..end].to_owned()
     }
 
-    fn cursor(&self) -> Option<&str> {
-        self.structured().get("next_cursor").and_then(Value::as_str)
+    /// What a read tool answers: text, and nothing beside it.
+    fn read(&self) -> &str {
+        assert!(!self.is_error(), "{}", self.text());
+        assert_eq!(self.result.get("structuredContent"), None, "{}", self.line);
+        self.text()
     }
+
+    fn cursor(&self) -> Option<&str> {
+        let (_, rest) = self.read().split_once("next_cursor ")?;
+        rest.split(' ').next()
+    }
+
+    /// The files a read tool lists, by the line each has.
+    fn paths(&self) -> Vec<&str> {
+        (self.read().lines())
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(status, _)| ["A", "D", "M", "R", "T", "U", "?"].contains(status))
+            .filter_map(|(_, rest)| rest.split(' ').next())
+            .collect()
+    }
+
+    /// The ids of the comments `list_comments` lists.
+    fn ids(&self) -> Vec<&str> {
+        (self.read().lines())
+            .filter_map(|line| line.strip_prefix("  "))
+            .filter(|line| !line.starts_with(' '))
+            .filter_map(|line| line.split(' ').next())
+            .collect()
+    }
+
+    /// The first line `definitions` lists.
+    fn first_found(&self) -> &str {
+        self.read().lines().nth(1).unwrap_or_default()
+    }
+
+    /// The heading of the uses `definitions` lists, and each one's place.
+    fn uses(&self) -> (&str, Vec<String>) {
+        let mut lines =
+            (self.read().lines()).skip_while(|line| !line.contains(" lines use it in "));
+        let heading = lines.next().expect("references");
+        let places = lines
+            .filter_map(|line| {
+                let mut parts = line.split(':');
+                let (path, number) = (parts.next()?, parts.next()?);
+                (number.parse::<usize>().is_ok()).then(|| format!("{path}:{number}"))
+            })
+            .collect();
+        (heading, places)
+    }
+}
+
+/// `definitions` as `ask` says, once the index is whole.
+fn indexed(server: &mut Server, ask: &str) -> Call {
+    for _ in 0..200 {
+        let call = server.call("definitions", ask);
+        if !call.read().contains("the index is partial") {
+            return call;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the index was never built");
 }
 
 /// `parts` for a snapshot, with cursors replaced so it holds no hashes.
@@ -483,15 +541,8 @@ fn since_checkpoint_shows_only_what_changed_after_it() {
     write(d, "math.c", "// after it\n");
     let mut server = Server::start(d);
     initialize(&mut server);
-    let paths = |call: &Call| -> Vec<String> {
-        (call.structured().get("files").and_then(Value::as_array))
-            .expect("files")
-            .iter()
-            .filter_map(|f| f.get("path").and_then(Value::as_str).map(str::to_owned))
-            .collect()
-    };
     let latest = server.call("changed_files", r#"{"since_checkpoint":"latest"}"#);
-    assert_eq!(paths(&latest), ["math.c"]);
+    assert_eq!(latest.paths(), ["math.c"]);
     assert!(
         latest.text().contains("since the latest checkpoint"),
         "{}",
@@ -512,8 +563,7 @@ fn since_checkpoint_shows_only_what_changed_after_it() {
     assert!(gone.is_error(), "{}", gone.text());
 }
 
-/// The handshake, the tool list, a page of changed files and the next,
-/// and `dffy --json`'s file objects in the results.
+/// The handshake, the tool list, and a page of changed files and the next.
 #[test]
 fn changed_files_pages_through_the_list_after_the_handshake() {
     let repo = repo();
@@ -559,17 +609,8 @@ fn changed_files_pages_through_the_list_after_the_handshake() {
         &format!("{{{range},\"limit\":4,\"cursor\":\"{cursor}\"}}"),
     );
     assert_eq!(second.cursor(), None, "the second page is the last");
-    let paths = |call: &Call| -> Vec<String> {
-        call.structured()
-            .get("files")
-            .and_then(Value::as_array)
-            .expect("files")
-            .iter()
-            .filter_map(|f| f.get("path").and_then(Value::as_str).map(str::to_owned))
-            .collect()
-    };
-    let mut all = paths(&first);
-    all.extend(paths(&second));
+    let mut all = first.paths();
+    all.extend(second.paths());
     assert_eq!(
         all,
         [
@@ -584,12 +625,194 @@ fn changed_files_pages_through_the_list_after_the_handshake() {
     let enumerated = server.call("changed_files", &format!("{{{range},\"counts\":false}}"));
     insta::assert_snapshot!(
         "mcp_changed_files",
-        snapshot(&[
-            first.raw_structured(),
-            first.text().to_owned(),
-            enumerated.raw_structured(),
-        ])
+        snapshot(&[first.text().to_owned(), enumerated.text().to_owned()])
     );
+}
+
+/// The tools that read a change or its comments answer in text alone: a
+/// client that prefers a result's objects would show the model those, at
+/// several times the length. A tool with an output schema must send them,
+/// so these have none.
+#[test]
+fn the_reading_tools_have_no_output_schema() {
+    let repo = repo();
+    let mut server = Server::start(repo.path());
+    initialize(&mut server);
+    let (line, tools) = server.request("tools/list", "");
+    let with_schema: Vec<_> = (tools.get("result").and_then(|r| r.get("tools")))
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{line}"))
+        .iter()
+        .filter(|t| t.get("outputSchema").is_some())
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        with_schema,
+        [
+            "reply_to_thread",
+            "apply_suggestion",
+            "open_in_viewer",
+            "focus_thread",
+            "viewer_selection",
+            "walkthrough",
+            "write_walkthrough",
+            "add_findings"
+        ]
+    );
+}
+
+/// What's said besides the counts: a file's language, its mode when that
+/// changed, and above the files, that the config leaves whitespace out.
+#[test]
+fn a_file_says_its_language_and_mode_and_a_diff_what_it_ignores() {
+    let repo = repo();
+    let d = repo.path();
+    git(d, &["update-index", "--chmod=+x", "lib.rs"]);
+    git(d, &["commit", "-q", "-m", "mode"]);
+    write(d, ".no-config/dffy/config", "ignore-all-space = true\n");
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    for (tool, args) in [
+        ("changed_files", r#"{"range":"HEAD~1 HEAD"}"#),
+        ("outline", r#"{"range":"HEAD~1 HEAD"}"#),
+        ("file_diff", r#"{"range":"HEAD~1 HEAD","path":"lib.rs"}"#),
+        ("diff", r#"{"range":"HEAD~1 HEAD"}"#),
+    ] {
+        let call = server.call(tool, args);
+        for says in [
+            "whitespace is ignored: a line with no other change shows as unchanged\n",
+            "M lib.rs +0 -0 (rust) (mode 100644 -> 100755)",
+        ] {
+            assert!(call.read().contains(says), "{tool}: {}", call.read());
+        }
+    }
+}
+
+/// A page of hunks holds at most 40KB of text, short lines and long ones
+/// alike, since a client may show the model only the start of a longer
+/// result. Read to the end, every file is there once.
+#[test]
+fn pages_of_hunks_stay_within_what_clients_show() {
+    const MOST: usize = 41 << 10;
+    let repo = repo();
+    let d = repo.path();
+    write(d, "blank.txt", &"\n".repeat(12_000));
+    let long = format!("{}\n", "x".repeat(150));
+    for i in 0..6 {
+        write(d, &format!("wide{i}.txt"), &long.repeat(100));
+    }
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let (mut lines, mut cursor) = (0, String::new());
+    loop {
+        let part = server.call(
+            "file_diff",
+            &format!(r#"{{"path":"blank.txt","max_lines":20000{cursor}}}"#),
+        );
+        assert!(part.read().len() <= MOST, "{}", part.read().len());
+        lines += (part.read().lines()).filter(|l| l.ends_with(" + ")).count();
+        match part.cursor() {
+            Some(next) => cursor = format!(r#","cursor":"{next}""#),
+            None => break,
+        }
+    }
+    assert_eq!(lines, 12_000);
+
+    let (mut paths, mut pages, mut cursor) = (Vec::new(), 0, String::new());
+    loop {
+        let page = server.call("diff", &format!(r#"{{"max_lines_per_file":200{cursor}}}"#));
+        assert!(page.read().len() <= MOST, "{}", page.read().len());
+        paths.extend(page.paths().into_iter().map(str::to_owned));
+        pages += 1;
+        match page.cursor() {
+            Some(next) => cursor = format!(r#","cursor":"{next}""#),
+            None => break,
+        }
+    }
+    let wide = (0..6).map(|i| format!("wide{i}.txt"));
+    let all: Vec<String> = std::iter::once("blank.txt".to_owned())
+        .chain(wide)
+        .collect();
+    assert_eq!(paths, all);
+    assert!(pages > 1, "{pages} page");
+
+    // Many hunks of a line or two each, whose headers are most of the text.
+    let name = "n".repeat(200);
+    let code = |body: &str| -> String {
+        (0..1_500).fold(String::new(), |mut s, i| {
+            let _ = writeln!(s, "fn f{i}_{name}() {{\n    {body}\n}}");
+            s
+        })
+    };
+    write(d, "many.rs", &code("1"));
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "many"]);
+    write(d, "many.rs", &code("2"));
+    let (mut lines, mut cursor) = (0, String::new());
+    loop {
+        let part = server.call(
+            "file_diff",
+            &format!(r#"{{"path":"many.rs","context":0,"max_lines":20000{cursor}}}"#),
+        );
+        assert!(part.read().len() <= MOST, "{}", part.read().len());
+        lines += (part.read().lines())
+            .filter(|l| l.ends_with(" +     2"))
+            .count();
+        match part.cursor() {
+            Some(next) => cursor = format!(r#","cursor":"{next}""#),
+            None => break,
+        }
+    }
+    assert_eq!(lines, 1_500);
+}
+
+/// Threads beside a page of hunks don't make it longer than a client shows:
+/// those with no room are named, for `thread_prompt`, and the cursor is
+/// still there at the end.
+#[test]
+fn threads_that_dont_fit_a_page_of_hunks_are_named() {
+    let repo = repo();
+    let d = repo.path();
+    let long = format!("{}\n", "x".repeat(150));
+    write(d, "wide.txt", &long.repeat(1_000));
+    let thread = |i: usize, text: &str| {
+        format!(
+            r#"{{"id":"w{i}","path":"wide.txt","side":"new","start":{{"old":null,"new":{i}}},"end":{{"old":null,"new":{i}}},"text":"{text}","author":"ana","created":"t1","resolved":false,"anchor":{{"before":[],"lines":["{}"],"after":[]}}}}"#,
+            long.trim_end()
+        )
+    };
+    let threads: Vec<String> = std::iter::once(thread(1, "Short."))
+        .chain((2..=80).map(|i| thread(i, &"words ".repeat(500))))
+        .collect();
+    write(
+        d,
+        ".git/dffy/comments.json",
+        &format!(r#"{{"version":1,"comments":[{}]}}"#, threads.join(",")),
+    );
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    for (tool, args) in [
+        (
+            "file_diff",
+            r#"{"path":"wide.txt","comments":true,"max_lines":20000}"#,
+        ),
+        (
+            "diff",
+            r#"{"paths":["wide.txt"],"comments":true,"max_lines_per_file":20000}"#,
+        ),
+    ] {
+        let call = server.call(tool, args);
+        let text = call.read();
+        assert!(text.len() < 50_000, "{tool}: {}", text.len());
+        for says in [
+            "  w1 on new line 1:\n",
+            "  no room for w",
+            "more; list_comments lists them (read each with thread_prompt)\n",
+            "[truncated: ",
+        ] {
+            assert!(text.contains(says), "{tool}, {says}: {text}");
+        }
+    }
 }
 
 /// A file cut short continues from its cursor until the end, and the parts
@@ -607,46 +830,38 @@ fn file_diff_continues_a_truncated_file_to_its_end() {
         format!(r#"{{"path":"long.txt","range":["main~1","main"],"max_lines":5{cursor}}}"#)
     };
     let whole = server.call("file_diff", r#"{"path":"long.txt","range":"main~1 main"}"#);
-    let lines = |call: &Call| -> Vec<Value> {
-        let file = call.structured().get("file").expect("file");
-        file.get("hunks")
-            .and_then(Value::as_array)
-            .expect("hunks")
-            .iter()
-            .flat_map(|h| {
-                let lines = h.get("lines").and_then(Value::as_array).expect("lines");
-                let count = |kind: &str| {
-                    lines
-                        .iter()
-                        .filter(|l| l.get("kind").and_then(Value::as_str) != Some(kind))
-                        .count()
-                };
-                assert_eq!(
-                    h.get("old_lines").and_then(Value::as_usize),
-                    Some(count("added"))
-                );
-                assert_eq!(
-                    h.get("new_lines").and_then(Value::as_usize),
-                    Some(count("removed"))
-                );
-                // A side's start is its first line's number, when it has one.
-                for side in ["old", "new"] {
-                    let first = lines
-                        .iter()
-                        .find_map(|l| l.get(side).and_then(Value::as_usize));
-                    if first.is_some() {
-                        let start = h.get(&format!("{side}_start")).and_then(Value::as_usize);
-                        assert_eq!(start, first, "{side}_start of {}", call.line);
-                    }
+    // Each line's number, sign and text, after checking that its hunk's
+    // header counts the lines under it and starts where they do.
+    let lines = |call: &Call| -> Vec<String> {
+        let mut all = Vec::new();
+        for hunk in call.read().split("\n@@ ").skip(1) {
+            let (header, rest) = hunk.split_once('\n').expect("a header's line");
+            let lines: Vec<(&str, &str)> = (rest.lines())
+                .take_while(|l| !l.starts_with('['))
+                .filter_map(|l| l.trim_start().split_once(' '))
+                .collect();
+            let mut ranges = header.split(' ');
+            for (sign, other) in [('-', '+'), ('+', '-')] {
+                let range = ranges.next().and_then(|r| r.strip_prefix(sign));
+                let (start, count) = range.and_then(|r| r.split_once(',')).expect("a range");
+                let held = lines.iter().filter(|(_, l)| !l.starts_with(other)).count();
+                assert_eq!(count, held.to_string(), "{hunk}");
+                // An unchanged line's number is the new side's alone.
+                let numbered = |l: &str| l.starts_with(sign) || (sign == '+' && l.starts_with(' '));
+                let first = lines.iter().find(|(_, l)| !l.starts_with(other));
+                if let Some((number, _)) = first.filter(|(_, l)| numbered(l)) {
+                    assert_eq!(*number, start, "{hunk}");
                 }
-                lines.to_vec()
-            })
-            .collect()
+            }
+            all.extend(
+                lines
+                    .iter()
+                    .map(|(number, line)| format!("{number} {line}")),
+            );
+        }
+        all
     };
-    assert_eq!(
-        whole.structured().get("truncated"),
-        Some(&Value::Bool(false))
-    );
+    assert_eq!(whole.cursor(), None);
     let mut parts = Vec::new();
     let mut joined = Vec::new();
     let mut cursor = None;
@@ -664,11 +879,7 @@ fn file_diff_continues_a_truncated_file_to_its_end() {
     assert_eq!(joined, lines(&whole));
     insta::assert_snapshot!(
         "mcp_file_diff",
-        snapshot(&[
-            parts[0].raw_structured(),
-            parts[0].text().to_owned(),
-            parts[1].text().to_owned(),
-        ])
+        snapshot(&[parts[0].text().to_owned(), parts[1].text().to_owned()])
     );
     // The cursor continues only its own request.
     let first = parts[0].cursor().expect("cut short");
@@ -691,40 +902,18 @@ fn diff_classifies_files_by_syntax() {
         "diff",
         r#"{"range":"main~1 main","paths":["math.c","spacing.c"],"syntax":true}"#,
     );
-    let classes: Vec<_> = call
-        .structured()
-        .get("files")
-        .and_then(Value::as_array)
-        .expect("files")
-        .iter()
-        .map(|f| f.get("classification").and_then(Value::as_str))
-        .collect();
-    assert_eq!(classes, [Some("moved_only"), Some("formatting_only")]);
-    insta::assert_snapshot!(
-        "mcp_diff_syntax",
-        snapshot(&[call.raw_structured(), call.text().to_owned()])
-    );
+    insta::assert_snapshot!("mcp_diff_syntax", call.read());
     let cut = server.call(
         "diff",
         r#"{"range":"main~1 main","paths":"long.txt","max_lines_per_file":3}"#,
     );
-    let truncated = cut
-        .structured()
-        .get("truncated_files")
-        .and_then(Value::as_array)
-        .expect("truncated_files");
-    let cursor = truncated[0]
-        .get("cursor")
-        .and_then(Value::as_str)
-        .expect("cursor");
+    let (_, cursor) = (cut.read().split_once(r#"path "long.txt", cursor "#)).expect("cut short");
+    let cursor = cursor.split(']').next().unwrap_or_default();
     let rest = server.call(
         "file_diff",
         &format!(r#"{{"path":"long.txt","range":"main~1 main","cursor":"{cursor}"}}"#),
     );
-    assert_eq!(
-        rest.structured().get("truncated"),
-        Some(&Value::Bool(false))
-    );
+    assert_eq!(rest.cursor(), None);
 }
 
 /// A commit that adds an enum with a method, changes a function's return
@@ -764,13 +953,11 @@ fn outline_repo() -> tempfile::TempDir {
 }
 
 /// `outline` lists the definitions each file changes, of every group unless
-/// `groups` narrows them, as `dffy --json --outline` does, and counts the
-/// files of the groups it leaves out.
+/// `groups` narrows them, and counts the files of the groups it leaves out.
 #[test]
 fn outline_lists_the_definitions_each_file_changes() {
     let repo = outline_repo();
-    let d = repo.path();
-    let mut server = Server::start(d);
+    let mut server = Server::start(repo.path());
     initialize(&mut server);
     let code = server.call("outline", r#"{"range":"main~1 main"}"#);
     assert!(
@@ -785,26 +972,8 @@ fn outline_lists_the_definitions_each_file_changes() {
     );
     insta::assert_snapshot!(
         "mcp_outline",
-        snapshot(&[
-            code.raw_structured(),
-            code.text().to_owned(),
-            rest.text().to_owned(),
-        ])
+        snapshot(&[code.text().to_owned(), rest.text().to_owned()])
     );
-    let cli = common::dffy()
-        .current_dir(d)
-        .args(["--json", "--outline", "--stat", "main~1", "main"])
-        .env("XDG_CONFIG_HOME", d.join(".no-config"))
-        .env("XDG_CACHE_HOME", d.join(".git/dffy-test-cache"))
-        .output()
-        .expect("dffy --json");
-    let cli = String::from_utf8(cli.stdout).expect("utf-8");
-    for path in ["src/cli.rs", "src/plugin.rs"] {
-        let object = (cli.lines())
-            .find(|l| l.contains(&format!(r#""path":"{path}""#)))
-            .expect("a file object");
-        assert!(code.raw_structured().contains(object), "{object}");
-    }
 }
 
 /// Pages of files: each file once, in the list's order, the last page
@@ -823,17 +992,10 @@ fn outline_pages_through_the_files() {
                 r#"{{"range":"main~1 main","groups":"code tests docs other","paths":["src","tests"],"limit":2{cursor}}}"#
             ),
         );
-        let files = (page.structured().get("files").and_then(Value::as_array)).expect("files");
+        let files = page.paths();
         assert!((1..=2).contains(&files.len()), "{}", page.line);
-        assert_eq!(
-            page.structured()
-                .get("total_files")
-                .and_then(Value::as_usize),
-            Some(3)
-        );
-        paths.extend(
-            (files.iter()).filter_map(|f| f.get("path").and_then(Value::as_str).map(str::to_owned)),
-        );
+        assert!(page.read().starts_with("3 files "), "{}", page.read());
+        paths.extend(files.into_iter().map(str::to_owned));
         match page.cursor() {
             Some(next) => cursor = format!(r#","cursor":"{next}""#),
             None => break,
@@ -862,19 +1024,14 @@ fn outline_pages_through_a_file_with_many_items() {
             .map(|c| format!(r#","cursor":"{c}""#))
             .unwrap_or_default();
         let page = server.call("outline", &format!(r#"{{"paths":"many.rs"{cursor}}}"#));
-        let size = page.raw_structured().len();
-        assert!(size < 64 << 10, "{size} bytes");
-        let files = (page.structured().get("files").and_then(Value::as_array)).expect("files");
-        let items = (files[0].get("outline").and_then(|o| o.get("items")))
-            .and_then(Value::as_array)
-            .expect("items");
         names.extend(
-            (items.iter()).filter_map(|i| i.get("name").and_then(Value::as_str).map(str::to_owned)),
+            (page.read().lines())
+                .filter_map(|l| l.trim_start().strip_prefix("new function:"))
+                .filter_map(|l| l.split(' ').next().map(str::to_owned)),
         );
-        assert_eq!(
-            page.structured().get("remaining").and_then(Value::as_usize),
-            Some(900 - names.len())
-        );
+        let left = 900 - names.len();
+        let says = format!("[{left} more in this file on the next page]");
+        assert_eq!(page.read().contains(&says), left > 0, "{}", page.read());
         match page.cursor() {
             Some(next) => cursors.push(next.to_owned()),
             None => break,
@@ -938,7 +1095,7 @@ fn outline_since_a_checkpoint_says_why_a_file_has_no_items() {
     );
     insta::assert_snapshot!(call.text(), @r"
     2 files (code, other) changed in the changes since the latest checkpoint
-    M lib.rs +50000 -3
+    M lib.rs +50000 -3 (rust)
       unlisted: too_large
     M long.txt +1 -40
       unlisted: unsupported_language
@@ -1024,13 +1181,7 @@ fn modern_requests_carry_their_version() {
         result.get("resultType").and_then(Value::as_str),
         Some("complete")
     );
-    assert_eq!(
-        result
-            .get("structuredContent")
-            .and_then(|s| s.get("total_files"))
-            .and_then(Value::as_usize),
-        Some(6)
-    );
+    assert!(line.contains("6 files changed in main~1 main"), "{line}");
 
     let error = |value: &Value| value.get("error").and_then(|e| e.get("code")).cloned();
     let (line, bare) = server.request("tools/list", "");
@@ -1049,9 +1200,8 @@ fn modern_requests_carry_their_version() {
 }
 
 /// `list_comments` reads the repository's comments file on each call:
-/// threads in path order, each comment's object as the file has it, a page
-/// at a time; `path` keeps one file's, by its old path too, and a cursor
-/// from before the file changed is refused.
+/// threads in path order, a page at a time; `path` keeps one file's, by its
+/// old path too, and a cursor from before the file changed is refused.
 #[test]
 fn list_comments_pages_through_threads() {
     let repo = repo();
@@ -1069,36 +1219,23 @@ fn list_comments_pages_through_threads() {
     write(d, ".git/dffy/comments.json", &comments(""));
     let mut server = Server::start(d);
     initialize(&mut server);
-    let ids = |call: &Call| -> Vec<String> {
-        call.structured()
-            .get("comments")
-            .and_then(Value::as_array)
-            .expect("comments")
-            .iter()
-            .filter_map(|c| c.get("id").and_then(Value::as_str).map(str::to_owned))
-            .collect()
-    };
     let first = server.call("list_comments", r#"{"limit":2}"#);
-    assert_eq!(ids(&first), ["c0000000000000b2", "c0000000000000a1"]);
+    assert_eq!(first.ids(), ["c0000000000000b2", "c0000000000000a1"]);
     let cursor = first.cursor().expect("more comments").to_owned();
     let second = server.call(
         "list_comments",
         &format!(r#"{{"limit":2,"cursor":"{cursor}"}}"#),
     );
-    assert_eq!(ids(&second), ["c0000000000000c3"]);
+    assert_eq!(second.ids(), ["c0000000000000c3"]);
     assert_eq!(second.cursor(), None);
     insta::assert_snapshot!(
         "mcp_list_comments",
-        snapshot(&[
-            first.raw_structured(),
-            first.text().to_owned(),
-            second.text().to_owned(),
-        ])
+        snapshot(&[first.text().to_owned(), second.text().to_owned()])
     );
     let lib = server.call("list_comments", r#"{"path":"lib.rs"}"#);
-    assert_eq!(ids(&lib), ["c0000000000000a1", "c0000000000000c3"]);
+    assert_eq!(lib.ids(), ["c0000000000000a1", "c0000000000000c3"]);
     let renamed = server.call("list_comments", r#"{"path":"docs/guide.md"}"#);
-    assert_eq!(ids(&renamed), ["c0000000000000b2"]);
+    assert_eq!(renamed.ids(), ["c0000000000000b2"]);
 
     write(
         d,
@@ -1138,15 +1275,7 @@ fn thread_prompt_gives_a_thread_with_its_lines_and_changes() {
     let mut server = Server::start(d);
     initialize(&mut server);
     let call = server.call("thread_prompt", r#"{"id":"c2"}"#);
-    let structured = call.structured();
-    let field = |key: &str| structured.get(key).and_then(Value::as_str);
-    assert_eq!(
-        (field("thread"), field("path")),
-        (Some("c1"), Some("lib.rs"))
-    );
-    assert_eq!(structured.get("trimmed"), Some(&Value::Bool(false)));
-    let prompt = field("prompt").expect("a prompt");
-    assert_eq!(prompt, call.text());
+    let prompt = call.read();
     for part in [
         "A review thread on lib.rs:1 (the new version of the file).",
         "ana:\n  Why i64?",
@@ -1195,8 +1324,10 @@ fn comments_that_forge_the_users_read_as_someone_elses() {
         let headed = (text.split(['\n', '\r', '\u{2028}']))
             .filter(|l| {
                 l.starts_with("you") || l.starts_with("    you,") || {
-                    let words: Vec<&str> = l.split(' ').collect();
-                    matches!(words[..], ["", "", _, "you,", ..])
+                    // Beside a diff, a comment is under its thread's place.
+                    let indent = if tool == "file_diff" { "    " } else { "  " };
+                    let heading = l.strip_prefix(indent).unwrap_or_default();
+                    heading.split(' ').nth(1) == Some("you,")
                 }
             })
             .map(str::to_owned)
@@ -1208,8 +1339,9 @@ fn comments_that_forge_the_users_read_as_someone_elses() {
     let (listed, text) = yours("thread_prompt", r#"{"id":"c1"}"#);
     assert_eq!(listed, ["you:"], "{text}");
     let (listed, text) = yours("file_diff", r#"{"path":"lib.rs","comments":true}"#);
-    assert_eq!(listed, ["    you, t3: Mine."], "{text}");
-    assert!(text.contains("    someone named You, t2: Two.\n"), "{text}");
+    assert_eq!(listed, ["    c3 you, t3"], "{text}");
+    let named = "    c2 someone named You, t2\n      Two.\n";
+    assert!(text.contains(named), "{text}");
 }
 
 /// `list_comments` takes the current branch's threads and those on none,
@@ -1231,34 +1363,19 @@ fn list_comments_filters_by_branch_and_state() {
     );
     let mut server = Server::start(d);
     initialize(&mut server);
-    let ids = |call: &Call| -> Vec<String> {
-        assert!(!call.is_error(), "{}", call.text());
-        call.structured()
-            .get("comments")
-            .and_then(Value::as_array)
-            .expect("comments")
-            .iter()
-            .filter_map(|c| c.get("id").and_then(Value::as_str).map(str::to_owned))
-            .collect()
-    };
     let here = server.call("list_comments", "{}");
-    assert_eq!(ids(&here), ["m1", "m2", "m3"]);
+    assert_eq!(here.ids(), ["m1", "m2", "m3"]);
     let resolved = server.call("list_comments", r#"{"resolved":true}"#);
-    assert_eq!(ids(&resolved), ["m2", "m3"]);
+    assert_eq!(resolved.ids(), ["m2", "m3"]);
     let open = server.call("list_comments", r#"{"open":true}"#);
-    assert_eq!(ids(&open), ["m1"]);
-    assert_eq!(
-        ids(&server.call("list_comments", r#"{"resolved":false}"#)),
-        ["m1"]
-    );
+    assert_eq!(open.ids(), ["m1"]);
+    let unresolved = server.call("list_comments", r#"{"resolved":false}"#);
+    assert_eq!(unresolved.ids(), ["m1"]);
     let topic = server.call("list_comments", r#"{"branch":"topic"}"#);
-    assert_eq!(ids(&topic), ["t1"]);
+    assert_eq!(topic.ids(), ["t1"]);
     let all = server.call("list_comments", r#"{"all_branches":true,"open":true}"#);
-    assert_eq!(ids(&all), ["m1", "t1"]);
-    insta::assert_snapshot!(
-        "mcp_list_comments_filtered",
-        snapshot(&[all.raw_structured(), all.text().to_owned()])
-    );
+    assert_eq!(all.ids(), ["m1", "t1"]);
+    insta::assert_snapshot!("mcp_list_comments_filtered", all.read());
     for bad in [
         r#"{"open":true,"resolved":true}"#,
         r#"{"branch":"topic","all_branches":true}"#,
@@ -1285,23 +1402,19 @@ fn list_comments_filters_by_branch_and_state() {
         ),
     );
     let session = server.call("list_comments", r#"{"session":true}"#);
-    assert_eq!(ids(&session), ["p1", "p2", "p3"]);
-    let standing = |call: &Call, id: &str| {
-        (call.structured().get("standing"))
-            .and_then(|s| s.get(id))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
+    let said: Vec<&str> = (session.read().lines())
+        .filter(|l| l.starts_with("  p"))
+        .collect();
     assert_eq!(
-        ["p1", "p2", "p3"].map(|id| standing(&session, id)),
+        said,
         [
-            Some("posted".to_owned()),
-            Some("draft".to_owned()),
-            Some("local".to_owned())
+            "  p1 octocat, t1, posted",
+            "  p2 you, t2, draft",
+            "  p3 claude, t3, private"
         ],
         "where each lives in a review session"
     );
-    assert_eq!(standing(&here, "m1"), None, "nothing is posted from here");
+    assert!(here.read().contains("  m1 you, t1\n"), "{}", here.read());
 }
 
 /// The local review's file of the fixture: a thread with a reply on an
@@ -1320,11 +1433,10 @@ fn placed_comments(d: &Path) {
     );
 }
 
-/// With `comments: true`, `file_diff` and `diff` give each file object its
-/// threads' annotations, as `dffy --json --show-comments` does, and say
-/// them in the text; without it the objects have none.
+/// With `comments: true`, `file_diff` and `diff` end each file with its
+/// threads, those on the whole file too; without it they leave them out.
 #[test]
-fn diff_tools_add_annotations_with_comments() {
+fn diff_tools_add_threads_with_comments() {
     let repo = repo();
     let d = repo.path();
     placed_comments(d);
@@ -1334,54 +1446,245 @@ fn diff_tools_add_annotations_with_comments() {
         "file_diff",
         r#"{"path":"lib.rs","range":"main~1 main","comments":true}"#,
     );
-    insta::assert_snapshot!(
-        "mcp_file_diff_comments",
-        snapshot(&[file.raw_structured(), file.text().to_owned()])
-    );
-    let annotated = |call: &Call| -> Vec<Option<usize>> {
-        call.structured()
-            .get("files")
-            .and_then(Value::as_array)
-            .expect("files")
-            .iter()
-            .map(|f| {
-                f.get("annotations")
-                    .and_then(Value::as_array)
-                    .map(<[Value]>::len)
-            })
-            .collect()
-    };
+    insta::assert_snapshot!("mcp_file_diff_comments", file.read());
     let both = server.call(
         "diff",
         r#"{"range":"main~1 main","paths":["lib.rs","long.txt","math.c"],"comments":true}"#,
     );
-    assert_eq!(annotated(&both), [Some(1), Some(1), Some(0)]);
+    for (says, times) in [
+        ("comments:\n", 3),
+        ("  a1 on ", 1),
+        ("  l1 on ", 1),
+        ("  m1 on the file:\n    m1 you, ", 1),
+    ] {
+        assert_eq!(both.read().matches(says).count(), times, "{}", both.read());
+    }
     assert!(both.text().contains("lines not found"), "{}", both.text());
     let plain = server.call(
         "diff",
         r#"{"range":"main~1 main","paths":["lib.rs","long.txt","math.c"]}"#,
     );
-    assert_eq!(annotated(&plain), [None, None, None]);
+    assert!(!plain.read().contains("comments:"), "{}", plain.read());
 
     // A file cut short has them in its first part only.
     let args = r#""path":"long.txt","range":"main~1 main","comments":true,"max_lines":1"#;
-    let annotations = |call: &Call| {
-        (call.structured().get("file"))
-            .and_then(|f| f.get("annotations"))
-            .and_then(Value::as_array)
-            .map(<[Value]>::len)
-    };
     let first = server.call("file_diff", &format!("{{{args}}}"));
-    assert_eq!(annotations(&first), Some(1));
+    assert!(first.read().contains("  l1 on "), "{}", first.read());
     let cursor = first.cursor().expect("cut short").to_owned();
     let next = server.call("file_diff", &format!(r#"{{{args},"cursor":"{cursor}"}}"#));
-    assert!(!next.is_error(), "{}", next.text());
-    assert_eq!(annotations(&next), None);
+    assert!(!next.read().contains("comments:"), "{}", next.read());
 }
 
-/// `list_comments` gives each line thread's place on the range's diff,
-/// by its first comment's id, when its file is in it: with `range`, or
-/// on the uncommitted changes with `placed`. Otherwise nothing is diffed.
+/// A page of comments ends before `limit` when they're long, or many, so
+/// that a client shows it whole with its cursor. Read to the end, every
+/// comment is there once, in order.
+#[test]
+fn pages_of_comments_stay_within_what_clients_show() {
+    let repo = repo();
+    let d = repo.path();
+    let words = "words ".repeat(500);
+    let comment = |id: &str, text: &str, reply: &str| {
+        format!(
+            r#"{{"id":"{id}","path":"lib.rs","text":"{text}","author":"ana","created":"t1"{reply},"resolved":false}}"#
+        )
+    };
+    let ids: Vec<String> = (0..40)
+        .map(|i| format!("long{i}"))
+        .chain((0..900).map(|i| format!("short{i}")))
+        .collect();
+    let comments: Vec<String> = (ids.iter())
+        .map(|id| match id.as_str() {
+            "long0" => comment(id, &words, ""),
+            id if id.starts_with("long") => comment(id, &words, r#","in_reply_to":"long0""#),
+            id => comment(id, "Hm.", ""),
+        })
+        .collect();
+    write(
+        d,
+        ".git/dffy/comments.json",
+        &format!(r#"{{"version":1,"comments":[{}]}}"#, comments.join(",")),
+    );
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let (mut seen, mut cursor) = (Vec::new(), String::new());
+    loop {
+        let page = server.call("list_comments", &format!(r#"{{"limit":1000{cursor}}}"#));
+        assert!(page.read().len() <= 41 << 10, "{}", page.read().len());
+        seen.extend(page.ids().into_iter().map(str::to_owned));
+        match page.cursor() {
+            Some(next) => cursor = format!(r#","cursor":"{next}""#),
+            None => break,
+        }
+    }
+    assert_eq!(seen, ids);
+}
+
+/// A thread on the old side names lines by their old numbers, and the diff
+/// above it numbers the unchanged ones by their new: it says those too, or
+/// that the diff has none of its lines.
+#[test]
+fn threads_on_old_lines_say_what_the_diff_numbers_them() {
+    let repo = repo();
+    let d = repo.path();
+    let old = ["pub fn add(a: i64, b: i64) -> i64 {", "    a + b", "}"];
+    write(
+        d,
+        "lib.rs",
+        &format!("// one\n// two\n{}\n    b + a\n{}\n", old[0], old[2]),
+    );
+    let thread = |id: &str, first: usize, last: usize| {
+        format!(
+            r#"{{"id":"{id}","path":"lib.rs","side":"old","start":{{"old":{first},"new":null}},"end":{{"old":{last},"new":null}},"text":"Hm.","author":"ana","created":"t1","resolved":false,"anchor":{{"before":[],"lines":["{}"],"after":[]}}}}"#,
+            old[first - 1..last].join(r#"",""#)
+        )
+    };
+    let threads = [
+        thread("all", 1, 3),
+        thread("gone", 2, 2),
+        thread("kept", 3, 3),
+    ];
+    write(
+        d,
+        ".git/dffy/comments.json",
+        &format!(r#"{{"version":1,"comments":[{}]}}"#, threads.join(",")),
+    );
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    for (context, places) in [
+        (
+            3,
+            [
+                "  all on old lines 1-3, its unchanged lines numbered 3, 5 here:\n",
+                "  gone on old line 2:\n",
+                "  kept on old line 3, its unchanged lines numbered 5 here:\n",
+            ],
+        ),
+        (
+            0,
+            [
+                "  all on old lines 1-3:\n",
+                "  gone on old line 2:\n",
+                "  kept on old line 3, not shown here:\n",
+            ],
+        ),
+    ] {
+        let args = format!(r#"{{"path":"lib.rs","comments":true,"context":{context}}}"#);
+        let call = server.call("file_diff", &args);
+        for says in places {
+            assert!(call.read().contains(says), "{says}: {}", call.read());
+        }
+    }
+}
+
+/// A list of files, or of the lines using a name, ends before `limit` when
+/// it's long, so that a client shows it whole with its cursor. Read to the
+/// end, each is there once.
+#[test]
+fn pages_of_lists_stay_within_what_clients_show() {
+    const MOST: usize = 41 << 10;
+    let repo = repo();
+    let d = repo.path();
+    let long = "n".repeat(60);
+    let names: Vec<String> = (0..900).map(|i| format!("many/{i:03}{long}.txt")).collect();
+    for name in &names {
+        write(d, name, "x\n");
+    }
+    let uses = format!("    frobnicate(\"{long}\");\n").repeat(900);
+    write(
+        d,
+        "uses.rs",
+        &format!("fn frobnicate(_: &str) {{}}\nfn run() {{\n{uses}}}\n"),
+    );
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let (mut paths, mut cursor) = (Vec::new(), String::new());
+    loop {
+        let args = format!(r#"{{"paths":"many","limit":5000{cursor}}}"#);
+        let page = server.call("changed_files", &args);
+        assert!(page.read().len() <= MOST, "{}", page.read().len());
+        paths.extend(page.paths().into_iter().map(str::to_owned));
+        match page.cursor() {
+            Some(next) => cursor = format!(r#","cursor":"{next}""#),
+            None => break,
+        }
+    }
+    assert_eq!(paths, names);
+
+    let ask = |cursor: &str| {
+        format!(
+            r#"{{"name":"frobnicate","path":"uses.rs","references":true,"limit":1000{cursor}}}"#
+        )
+    };
+    indexed(&mut server, &ask(""));
+    let (mut places, mut cursor) = (Vec::new(), String::new());
+    loop {
+        let page = server.call("definitions", &ask(&cursor));
+        assert!(page.read().len() <= MOST, "{}", page.read().len());
+        places.extend(page.uses().1);
+        match page.cursor() {
+            Some(next) => cursor = format!(r#","cursor":"{next}""#),
+            None => break,
+        }
+    }
+    let all: Vec<String> = (3..903).map(|line| format!("uses.rs:{line}")).collect();
+    assert_eq!(places, all);
+}
+
+/// A thread beside a diff says what `list_comments` says of it: that it's
+/// resolved, a comment's suggestion and whether it's applied, and in a
+/// review session what's posted, a draft or private.
+#[test]
+fn threads_beside_a_diff_say_where_they_stand() {
+    let repo = repo();
+    let d = repo.path();
+    let pr = d.join(".git/review/7.json");
+    write(
+        d,
+        ".git/review/7.json",
+        r#"{"version":1,"comments":[
+{"id":"s1","path":"lib.rs","side":"new","start":{"old":null,"new":1},"end":{"old":null,"new":1},"text":"Use i128.","author":"octocat","created":"t1","resolved":true,"ref":"github:1","suggestion":"pub fn add(a: i128, b: i128) -> i128 {","applied":"t9","anchor":{"before":[],"lines":["pub fn add(a: i64, b: i64) -> i64 {"],"after":[]}},
+{"id":"s2","path":"lib.rs","text":"Done.","author":"","created":"t2","in_reply_to":"s1","resolved":false},
+{"id":"s3","path":"lib.rs","text":"Or not.","author":"claude","created":"t3","in_reply_to":"s1","resolved":false}]}"#,
+    );
+    write(
+        d,
+        ".git/dffy/session",
+        &format!(
+            r#"{{"version":1,"comments":"{}","review":"7","branch":"main","head":"abc1234"}}"#,
+            pr.display()
+        ),
+    );
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let says = "comments:
+  s1 on new line 1, resolved:
+    s1 octocat, t1, posted
+      Use i128.
+      suggestion, applied:
+        pub fn add(a: i128, b: i128) -> i128 {
+    s2 you, t2, draft
+      Done.
+    s3 claude, t3, private
+      Or not.
+";
+    for (tool, args) in [
+        (
+            "file_diff",
+            r#"{"path":"lib.rs","range":"main~1 main","comments":true,"session":true}"#,
+        ),
+        (
+            "diff",
+            r#"{"range":"main~1 main","paths":["lib.rs"],"comments":true,"session":true}"#,
+        ),
+    ] {
+        let call = server.call(tool, args);
+        assert!(call.read().contains(says), "{tool}: {}", call.read());
+    }
+}
+
+/// `list_comments` gives each line thread's place on the range's diff, when
+/// its file is in it: with `range`, or on the uncommitted changes with
+/// `placed`. Otherwise nothing is diffed.
 #[test]
 fn list_comments_places_threads_on_the_range() {
     let repo = repo();
@@ -1389,31 +1692,25 @@ fn list_comments_places_threads_on_the_range() {
     placed_comments(d);
     let mut server = Server::start(d);
     initialize(&mut server);
-    // The `placed` member, as sent.
-    let placed = |call: &Call| {
-        let raw = call.raw_structured();
-        let start = raw.find(r#""placed":"#).expect("placed") + 9;
-        let end = raw.find(r#","standing""#).expect("standing");
-        raw[start..end].to_owned()
-    };
     let uncommitted = server.call("list_comments", r#"{"placed":true}"#);
-    assert_eq!(placed(&uncommitted), "{}", "nothing uncommitted");
-    let range = server.call("list_comments", r#"{"range":"main~1 main"}"#);
-    insta::assert_snapshot!(
-        "mcp_list_comments_placed",
-        snapshot(&[range.raw_structured(), range.text().to_owned()])
+    assert!(
+        !uncommitted.read().contains(", now "),
+        "nothing uncommitted"
     );
+    let range = server.call("list_comments", r#"{"range":"main~1 main"}"#);
+    insta::assert_snapshot!("mcp_list_comments_placed", range.read());
     write(
         d,
         "lib.rs",
         "// moved down\npub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n",
     );
     let unasked = server.call("list_comments", r#"{"path":"lib.rs"}"#);
-    assert_eq!(placed(&unasked), "{}", "not asked for");
+    assert!(!unasked.read().contains(", now "), "not asked for");
     let moved = server.call("list_comments", r#"{"path":"lib.rs","placed":true}"#);
-    assert_eq!(
-        placed(&moved),
-        r#"{"a1":{"side":"new","start":2,"end":2,"lost":false,"changed":null}}"#
+    assert!(
+        moved.read().contains("lib.rs:1, now :2\n"),
+        "{}",
+        moved.read()
     );
 }
 
@@ -1433,10 +1730,9 @@ fn a_thread_whose_lines_changed_says_so() {
     );
     let mut server = Server::start(d);
     initialize(&mut server);
-    for (now, place, says, asks) in [
+    for (now, says, asks) in [
         (
             "#[must_use]\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
-            r#""c1":{"side":"new","start":1,"end":2,"lost":false,"changed":"edited"}"#,
             [
                 "lib.rs:1, now :1-2, changed since then",
                 "c1 on new lines 1-2, which changed since then:",
@@ -1445,7 +1741,6 @@ fn a_thread_whose_lines_changed_says_so() {
         ),
         (
             "    a + b\n}\n",
-            r#""c1":{"side":"new","start":1,"end":1,"lost":false,"changed":"removed"}"#,
             [
                 "lib.rs:1, removed since then",
                 "c1 on new line 1, its own lines removed since then:",
@@ -1455,11 +1750,6 @@ fn a_thread_whose_lines_changed_says_so() {
     ] {
         write(d, "lib.rs", now);
         let listed = server.call("list_comments", r#"{"placed":true}"#);
-        assert!(
-            listed.raw_structured().contains(place),
-            "{}",
-            listed.raw_structured()
-        );
         let diff = server.call("file_diff", r#"{"path":"lib.rs","comments":true}"#);
         let prompt = server.call("thread_prompt", r#"{"id":"c1"}"#);
         let texts = [listed, diff, prompt].map(|call| call.text().to_owned());
@@ -1478,20 +1768,14 @@ fn each_call_sees_the_repository_as_it_is_now() {
     let d = repo.path();
     let mut server = Server::start(d);
     initialize(&mut server);
-    let total = |server: &mut Server, args: &str| {
-        server
-            .call("changed_files", args)
-            .structured()
-            .get("total_files")
-            .and_then(Value::as_usize)
-    };
-    assert_eq!(total(&mut server, "{}"), Some(0));
+    let total = |server: &mut Server, args: &str| server.call("changed_files", args).paths().len();
+    assert_eq!(total(&mut server, "{}"), 0);
     write(d, "later.txt", "written after startup\n");
-    assert_eq!(total(&mut server, "{}"), Some(1));
+    assert_eq!(total(&mut server, "{}"), 1);
     git(d, &["add", "-A"]);
     git(d, &["commit", "-q", "-m", "later"]);
-    assert_eq!(total(&mut server, "{}"), Some(0));
-    assert_eq!(total(&mut server, r#"{"range":"HEAD~1"}"#), Some(1));
+    assert_eq!(total(&mut server, "{}"), 0);
+    assert_eq!(total(&mut server, r#"{"range":"HEAD~1"}"#), 1);
 }
 
 /// A viewer in a pseudo-terminal, its output drained so it never blocks;
@@ -1765,24 +2049,11 @@ fn apply_suggestion_writes_the_working_tree_through_the_viewer() {
         long_file(|i| i == 3).replace("line 10\n", "line ten\n")
     );
     let listed = server.call("list_comments", r#"{"placed":true}"#);
-    let listed = listed.structured();
-    let s1 = (listed.get("comments").and_then(Value::as_array))
-        .and_then(|c| c.first())
-        .expect("s1");
-    assert!(s1.get("applied").and_then(Value::as_str).is_some());
-    assert_eq!(
-        (s1.get("anchor").and_then(|a| a.get("lines")))
-            .and_then(Value::as_array)
-            .and_then(|l| l.first())
-            .and_then(Value::as_str),
-        Some("line ten")
-    );
-    let placed = (listed.get("placed").and_then(|p| p.get("s1"))).expect("placed");
-    let number = |key: &str| placed.get(key).and_then(Value::as_usize);
-    assert_eq!(
-        (number("start"), number("end"), placed.get("lost")),
-        (Some(10), Some(10), Some(&Value::Bool(false)))
-    );
+    for says in ["long.txt:10, now :10\n", "    suggestion, applied:\n"] {
+        assert!(listed.read().contains(says), "{says}: {}", listed.read());
+    }
+    let file = std::fs::read_to_string(d.join(".git/dffy/comments.json")).expect("read");
+    assert!(file.contains(r#""lines":["line ten"]"#), "{file}");
     let again = server.call("apply_suggestion", r#"{"id":"s1"}"#);
     assert!(again.is_error(), "{}", again.line);
     assert!(again.text().contains("applied already"), "{}", again.text());
@@ -1876,60 +2147,33 @@ fn definitions_look_names_up_without_a_viewer() {
     let mut server = Server::start(d);
     initialize(&mut server);
     let ask = r#"{"name":"kmalloc_array","path":"mm/use.c","range":"HEAD~1..HEAD"}"#;
-    let mut call = server.call("definitions", ask);
-    for _ in 0..200 {
-        if call.structured().get("partial") == Some(&Value::Bool(false)) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        call = server.call("definitions", ask);
-    }
-    let found = call.structured();
-    assert_eq!(
-        found.get("partial"),
-        Some(&Value::Bool(false)),
+    let call = indexed(&mut server, ask);
+    assert!(
+        (call.read()).starts_with("2 definitions of kmalloc_array in the new version:\n"),
         "{}",
-        call.line
+        call.read()
     );
-    assert_eq!(found.get("total").and_then(Value::as_usize), Some(2));
-    let first = &found
-        .get("candidates")
-        .and_then(Value::as_array)
-        .expect("candidates")[0];
-    let field = |v: &Value, k: &str| v.get(k).cloned().unwrap_or(Value::Null);
-    assert_eq!(field(first, "path").as_str(), Some("include/slab.h"));
-    assert_eq!(field(first, "start").as_usize(), Some(4));
-    assert_eq!(field(first, "kind").as_str(), Some("function"));
-    assert_eq!(field(first, "changed"), Value::Bool(true));
-    assert_eq!(field(first, "in_hunk"), Value::Bool(true));
-    assert_eq!(field(first, "text_match"), Value::Bool(false));
-    assert!(call.text().contains("include/slab.h:4"), "{}", call.text());
+    assert_eq!(
+        call.first_found(),
+        "include/slab.h:4-7 function, changed in this diff: \
+         static inline void *kmalloc_array(unsigned long n, unsigned long size)"
+    );
 
     let old = server.call(
         "definitions",
         r#"{"name":"kmalloc_array","path":"mm/use.c","range":"HEAD~1..HEAD","side":"old"}"#,
     );
-    assert_eq!(
-        old.structured().get("side").and_then(Value::as_str),
-        Some("old")
-    );
+    assert!(old.read().contains("in the old version"), "{}", old.read());
 
     let text = server.call(
         "definitions",
         r#"{"name":"alloc_checked","path":"mm/use.c","range":"HEAD~1..HEAD"}"#,
     );
-    let first = &text
-        .structured()
-        .get("candidates")
-        .and_then(Value::as_array)
-        .expect("candidates")[0];
-    assert_eq!(
-        field(first, "text_match"),
-        Value::Bool(true),
+    assert!(
+        (text.first_found()).starts_with("include/slab.h:6 text match"),
         "{}",
-        text.line
+        text.read()
     );
-    assert_eq!(field(first, "path").as_str(), Some("include/slab.h"));
 
     let page = |cursor: Option<&str>| {
         let cursor = cursor.map_or(String::new(), |c| format!(r#","cursor":"{c}""#));
@@ -1938,37 +2182,34 @@ fn definitions_look_names_up_without_a_viewer() {
         )
     };
     let refs = server.call("definitions", &page(None));
-    let uses = |call: &Call| -> Vec<String> {
-        let refs = call.structured().get("references").expect("references");
-        (refs.get("matches").and_then(Value::as_array))
-            .expect("matches")
-            .iter()
-            .map(|m| {
-                format!(
-                    "{}:{}",
-                    field(m, "path").as_str().unwrap_or(""),
-                    field(m, "line").as_usize().unwrap_or(0)
-                )
-            })
-            .collect()
-    };
-    assert_eq!(uses(&refs), ["mm/use.c:5"]);
-    let refs_of =
-        |call: &Call, k: &str| field(call.structured().get("references").expect("references"), k);
-    let counts = |call: &Call| ["files", "total", "complete"].map(|k| refs_of(call, k));
-    let [one, two] = [1.0, 2.0].map(Value::Number);
     // The search stops once the page is full.
-    assert_eq!(
-        counts(&refs),
-        [one.clone(), two.clone(), Value::Bool(false)]
-    );
+    let so_far = "2 lines use it in 1 files so far:";
+    assert_eq!(refs.uses(), (so_far, vec!["mm/use.c:5".to_owned()]));
     let next = refs.cursor().expect("a next page").to_owned();
     let rest = server.call("definitions", &page(Some(&next)));
+    let whole = "2 lines use it in 1 files:";
+    assert_eq!(rest.uses(), (whole, vec!["mm/use.c:6".to_owned()]));
+    assert_eq!(rest.cursor(), None);
+}
+
+/// A member says the type it's in, and one the diff leaves alone, in a file
+/// it changes, that its file does.
+#[test]
+fn definitions_say_their_type_and_that_their_file_changes() {
+    let repo = repo();
+    let d = repo.path();
+    let door = "struct Door;\n\nimpl Door {\n    fn open(&self) {}\n}\n";
+    write(d, "door.rs", door);
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-q", "-m", "door"]);
+    write(d, "door.rs", &format!("{door}\n\n\n\n\n\n// closed\n"));
+    let mut server = Server::start(d);
+    initialize(&mut server);
+    let call = indexed(&mut server, r#"{"name":"open","path":"door.rs"}"#);
     assert_eq!(
-        (uses(&rest), rest.cursor()),
-        (vec!["mm/use.c:6".to_owned()], None)
+        call.first_found(),
+        "door.rs:4 method in Door, its file changed in this diff: fn open(&self) {}"
     );
-    assert_eq!(counts(&rest), [one, two, Value::Bool(true)]);
 }
 
 /// Asked from a file of a language without definitions, `definitions`
@@ -1998,28 +2239,17 @@ fn definitions_read_a_file_edited_again_between_calls() {
     let mut server = Server::start(d);
     initialize(&mut server);
     let ask = r#"{"name":"kmalloc_array","path":"mm/use.c"}"#;
-    let start = |server: &mut Server| {
+    let mut starts_with = |found: &str| {
         let call = server.call("definitions", ask);
-        let found = call.structured();
-        let first = &found
-            .get("candidates")
-            .and_then(Value::as_array)
-            .expect("candidates")[0];
-        assert_eq!(
-            first.get("path").and_then(Value::as_str),
-            Some("include/slab.h"),
-            "{}",
-            call.line
-        );
-        first.get("start").and_then(Value::as_usize)
+        assert!(call.first_found().starts_with(found), "{}", call.read());
     };
-    assert_eq!(start(&mut server), Some(2));
+    starts_with("include/slab.h:2-5 function");
     write(
         d,
         "include/slab.h",
         &format!("/* one */\n/* two */\n/* three */\n{defines}"),
     );
-    assert_eq!(start(&mut server), Some(4), "the file's lines as edited");
+    starts_with("include/slab.h:4-7 function");
 }
 
 /// A repository where `count` is a parameter in `a.c` and a function in
@@ -2055,50 +2285,24 @@ fn definitions_at_a_use_find_its_parameter_and_aliased_import() {
     let repo = places_repo();
     let mut server = Server::start(repo.path());
     initialize(&mut server);
-    let first = |server: &mut Server, ask: &str| {
-        let mut call = server.call("definitions", ask);
-        for _ in 0..200 {
-            if call.structured().get("partial") == Some(&Value::Bool(false)) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            call = server.call("definitions", ask);
-        }
-        let found = call.structured();
-        let first = &found
-            .get("candidates")
-            .and_then(Value::as_array)
-            .expect("candidates")[0];
-        let field = |k: &str| first.get(k).cloned().unwrap_or(Value::Null);
+    for (ask, found) in [
         (
-            format!(
-                "{}:{} {}",
-                field("path").as_str().unwrap_or_default(),
-                field("start").as_usize().unwrap_or_default(),
-                field("kind").as_str().unwrap_or_default()
-            ),
-            call.text().to_owned(),
-        )
-    };
-    let (found, text) = first(
-        &mut server,
-        r#"{"name":"count","path":"a.c","line":3,"column":9,"range":"HEAD~1..HEAD"}"#,
-    );
-    assert_eq!(found, "a.c:1 parameter");
-    assert!(text.contains("a.c:1 parameter"), "{text}");
-    let (found, _) = first(
-        &mut server,
-        r#"{"name":"count","path":"a.c","range":"HEAD~1..HEAD"}"#,
-    );
-    assert_eq!(
-        found, "b.c:1 function",
-        "without the place, the index alone"
-    );
-    let (found, _) = first(
-        &mut server,
-        r#"{"name":"p","path":"app/main.ts","line":2,"column":1,"range":"HEAD~1..HEAD"}"#,
-    );
-    assert_eq!(found, "z/util.ts:1 function");
+            r#"{"name":"count","path":"a.c","line":3,"column":9,"range":"HEAD~1..HEAD"}"#,
+            "a.c:1 parameter",
+        ),
+        // Without the place, the index alone.
+        (
+            r#"{"name":"count","path":"a.c","range":"HEAD~1..HEAD"}"#,
+            "b.c:1-4 function",
+        ),
+        (
+            r#"{"name":"p","path":"app/main.ts","line":2,"column":1,"range":"HEAD~1..HEAD"}"#,
+            "z/util.ts:1-3 function",
+        ),
+    ] {
+        let call = indexed(&mut server, ask);
+        assert!(call.first_found().starts_with(found), "{}", call.read());
+    }
 }
 
 /// A commit whose new function another file calls and a test too, whose
@@ -2153,27 +2357,17 @@ fn outline_says_who_uses_what_it_lists() {
     );
     insta::assert_snapshot!(call.text(), @r"
     3 files (code) changed in main~1 main; in other groups: tests 1
-    M src/a.rs +4 -9
+    M src/a.rs +4 -9 (rust)
       body_only function:read_all 1-3
       new function:pick_one 5-7; used in src/b.rs function:run, src/b.rs; by name in tests/t.rs function:it_picks
       removed function:gone_now old 5-7; still used in src/b.rs function:run, src/b.rs
       removed function:trim_end old 9-12; moved to src/c.rs 1-4
-    M src/b.rs +4 -1
+    M src/b.rs +4 -1 (rust)
       body_only function:run 3-6
       outside, new lines: 1
-    A src/c.rs +4 -0
+    A src/c.rs +4 -0 (rust)
       new function:trim_end 1-4; moved from src/a.rs old 9-12
     ");
-    for says in [
-        r#""id":"function:pick_one","mark":"new","kind":"function","name":"pick_one","container":null,"side":"new","start":5,"end":7,"parent":null,"test":false,"uses":{"by_name":["src/b.rs function:run","src/b.rs","tests/t.rs function:it_picks"],"exact":[true,true,false],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":null}}"#,
-        r#""uses":{"by_name":[],"exact":[],"more":false,"ambiguous":false,"shared":0,"still_used":false,"moved":{"path":"src/c.rs","id":"function:trim_end","side":"new","start":1,"end":4}}"#,
-    ] {
-        assert!(
-            call.raw_structured().contains(says),
-            "{}",
-            call.raw_structured()
-        );
-    }
     let one = server.call(
         "outline",
         r#"{"range":"main~1 main","uses":true,"paths":"src/a.rs"}"#,
@@ -2184,7 +2378,7 @@ fn outline_says_who_uses_what_it_lists() {
         one.text()
     );
     let without = server.call("outline", r#"{"range":"main~1 main"}"#);
-    assert!(!without.raw_structured().contains("uses"));
+    assert!(!without.read().contains("used"), "{}", without.read());
     // What it keeps is of the files as they are.
     let used = |server: &mut Server| {
         let call = server.call("outline", r#"{"uses":true,"paths":"src/c.rs"}"#);
@@ -2239,24 +2433,17 @@ impl {name} {{
     let call = server.call("outline", r#"{"uses":true,"groups":"code"}"#);
     insta::assert_snapshot!(call.text(), @r"
     3 files (code) changed in the uncommitted changes
-    M src/text.rs +0 -6
+    M src/text.rs +0 -6 (rust)
       removed struct:Text old 1
         removed method:Text:is_empty old 4-6; still used by name in src/user.rs function:run
       outside, old lines: 3, 7
-    M src/user.rs +1 -1
+    M src/user.rs +1 -1 (rust)
       body_only function:run 3-6
-    ? src/zed.rs +7 -0
+    ? src/zed.rs +7 -0 (rust)
       new struct:Zed 1
         new method:Zed:is_empty 4-6
       outside, new lines: 3, 7
     ");
-    // The call the change keeps can't be to the new one.
-    let says = r#""uses":{"by_name":["src/user.rs function:run"],"exact":[false],"more":false,"ambiguous":false,"shared":0,"still_used":true,"moved":null}}"#;
-    assert!(
-        call.raw_structured().contains(says),
-        "{}",
-        call.raw_structured()
-    );
 }
 
 /// Who uses a name that the whole change has isn't read, and is said to be
@@ -2277,12 +2464,6 @@ fn outline_says_when_a_name_is_too_common_to_read_its_uses() {
     let call = server.call("outline", r#"{"uses":true,"paths":"src/types.rs"}"#);
     let line = "new method:T0:new 3; its name is too common to say who uses it\n";
     assert!(call.text().contains(line), "{}", call.text());
-    let says = r#""uses":{"by_name":[],"exact":[],"more":true,"ambiguous":true,"#;
-    assert!(
-        call.raw_structured().contains(says),
-        "{}",
-        call.raw_structured()
-    );
 }
 
 /// A cancelled request isn't answered: the next line answers the next one.

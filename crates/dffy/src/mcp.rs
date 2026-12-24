@@ -1,9 +1,8 @@
 //! `dffy mcp`: a Model Context Protocol server on stdin and stdout, for
-//! coding agents. Its tools return the header and file objects of `--json`
-//! (docs/json.md), or the review comments (docs/comments.md), a page at a
-//! time, each result also rendered as plain text
-//! for clients that show the model only text. docs/mcp.md is the user's
-//! side of it.
+//! coding agents. The tools that read a change or its comments answer in
+//! text, a page at a time: a client given a result's objects too shows the
+//! model those, at several times the length. The tools that act answer with
+//! a small object and its text. docs/mcp.md is the user's side of it.
 //!
 //! Two eras of the protocol are served: 2026-07-28, where every request
 //! carries its version and the client's capabilities in `_meta`, and the
@@ -35,8 +34,8 @@ use dffy_core::navigate::{self, Origin};
 use dffy_core::outline::{Group, Mentions, Outline};
 use dffy_core::view::Side;
 
-use crate::config::{Context, DefaultDiff};
-use crate::encode::{self, Compared, Detail, Files, Outlines, Window};
+use crate::config::DefaultDiff;
+use crate::encode::{self, Detail, Files, Outlines, Window};
 use crate::navigator::client::{Helper, Helpers, Opened};
 use crate::plugin::json::{Value, parse, string, write};
 use crate::print::{Plan, Summary, Target};
@@ -50,7 +49,7 @@ use crate::review::groups::walkthrough::{
 };
 use crate::review::model::At;
 use crate::review::model::snapshot::Snapshot;
-use crate::review::model::text::{lines, one_line};
+use crate::review::model::text::one_line;
 use crate::{Ctx, Error, control, review};
 
 /// The revision with per-request metadata.
@@ -66,13 +65,24 @@ const INVALID_PARAMS: i32 = -32602;
 const INTERNAL_ERROR: i32 = -32603;
 const UNSUPPORTED_VERSION: i32 = -32022;
 
-/// Bytes of line text a `file_diff` result, or each file of a `diff`
-/// result, holds at most past its first line: a minified file is one long
-/// line, so a line count alone doesn't bound a result.
-const FILE_BYTES: usize = 64 << 10;
-/// Bytes of line text a `diff` result holds before it leaves the files
-/// after it to the next page.
-const PAGE_BYTES: usize = 64 << 10;
+/// Bytes of text a page takes at most past its first entry, a line of
+/// `file_diff`'s hunks or a file, comment or use another tool lists: a
+/// minified file is one long line, so a count alone doesn't bound a result. Claude
+/// Code shows the model only the start of a result over 50,000 characters.
+const PAGE_BYTES: usize = 40 << 10;
+/// Bytes a line of a hunk takes in the text besides its own: its number,
+/// sign and mark.
+const LINE_EXTRA: usize = 10;
+/// Bytes a hunk's header takes: its numbers, and a heading of at most 80.
+const HUNK_EXTRA: usize = 120;
+/// Bytes a thread's heading takes in `list_comments` besides its path: its
+/// lines, where they are now, and its state.
+const THREAD_EXTRA: usize = 80;
+/// Bytes past [`PAGE_BYTES`] a file's text may grow to with its threads.
+/// Those with no room are only named, up to [`MAX_NAMED`], which leaves the
+/// result short enough that its cursor, on the last line, still shows.
+const THREAD_BYTES: usize = 6 << 10;
+const MAX_NAMED: usize = 50;
 /// Bytes of items, as JSON, an `outline` result holds before it leaves the
 /// rest to the next page.
 const OUTLINE_BYTES: usize = 32 << 10;
@@ -112,7 +122,7 @@ const TOOLS: &str = r#"[
 {
   "name": "changed_files",
   "title": "Changed files",
-  "description": "List the files a diff changes, without their content: path, status (added, deleted, modified, renamed, type_changed, unmerged, untracked), lines added and removed, language. Start here: it's cheap even for thousands of files. Then call file_diff for the files that matter. Without range it lists uncommitted changes: HEAD against the working tree, staged and unstaged, untracked files included. Set syntax: true to classify each file as formatting_only (only whitespace or line breaks changed) or moved_only (code moved, not edited), so you can skip files without real edits; it diffs every file of the page. Paged: when next_cursor isn't null, call again with it as cursor and the same arguments. For very large ranges, counts: false lists files without reading them.",
+  "description": "List the files a diff changes, without their content: path, status (added, deleted, modified, renamed, type_changed, unmerged, untracked), lines added and removed, language. Start here: it's cheap even for thousands of files. Then call file_diff for the files that matter. Without range it lists uncommitted changes: HEAD against the working tree, staged and unstaged, untracked files included. Set syntax: true to classify each file as formatting_only (only whitespace or line breaks changed) or moved_only (code moved, not edited), so you can skip files without real edits; it diffs every file of the page. Paged: when the result ends with a next_cursor, call again with it as cursor and the same arguments. For very large ranges, counts: false lists files without reading them.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -120,29 +130,18 @@ const TOOLS: &str = r#"[
       "since_checkpoint": {"type": ["string", "integer"], "description": "Instead of range: \"latest\" for what changed since the user's latest dffy checkpoint, or a checkpoint's number. A checkpoint is taken as the user hands their review to an agent, so this is the agent's own turn."},
       "paths": {"type": ["string", "array"], "items": {"type": "string"}, "description": "Only files under these paths, relative to the repository root. No globs."},
       "syntax": {"type": "boolean", "default": false, "description": "Diff by syntax to fill in each file's classification (formatting_only, moved_only) and syntax outcome."},
-      "counts": {"type": "boolean", "default": true, "description": "Count added and removed lines. false reads no file content: added and removed are null and binary is false."},
+      "counts": {"type": "boolean", "default": true, "description": "Count added and removed lines. false reads no file content, so it doesn't say which files are binary either."},
       "limit": {"type": "integer", "minimum": 1, "maximum": 5000, "default": 200, "description": "Files per page."},
       "cursor": {"type": "string", "description": "next_cursor from the previous page."}
     },
     "additionalProperties": false
-  },
-  "outputSchema": {
-    "type": "object",
-    "properties": {
-      "header": {"type": "object", "description": "What was compared, as in dffy --json (docs/json.md)."},
-      "files": {"type": "array", "items": {"type": "object"}, "description": "File objects of dffy --json, hunks null."},
-      "total_files": {"type": "integer"},
-      "counts": {"type": "boolean"},
-      "next_cursor": {"type": ["string", "null"]}
-    },
-    "required": ["header", "files", "total_files", "counts", "next_cursor"]
   },
   "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}
 },
 {
   "name": "outline",
   "title": "Outline of a change",
-  "description": "List what a diff does to the code's definitions, file by file: the functions, methods, types, fields and constants that are new, removed or changed, without their code. Use it instead of file_diff to see what a large change touches before reading any of it, then file_diff for the files that matter. Each item has an id (kind:name, or kind:container:name for a member), the lines it's on (1-based, on the new side, or for a removed one the old) and a mark: new, removed, declaration_changed (its signature or type: callers may be affected), body_only (the inside of a function, nothing else), changed (it did, or it moved within its file, and no more is known), or null for a type listed only to hold the members under it. outside is the changed lines in no item, each on its side: imports, but also any change there's no item for, such as a top-level statement or a macro call, so read them before saying what a file changes. Every file is listed unless groups narrows them, and groups in the result counts the files of each. unlisted says why a file has no items. parse_errors names the sides whose code didn't parse whole, where a definition may be missing. With uses: true, each item's uses says by_name who in the changed code uses it (path item-id, or the path for lines outside every item; none, and more: true, when its name is too common to say), whether that's ambiguous (another changed item has the name), whether what's removed is still_used, and where it moved from or to: names are matched, not resolved, so check a use in the code before relying on it. Paged: when next_cursor isn't null, call again with it as cursor and the same arguments; a file with remaining items goes on there.",
+  "description": "List what a diff does to the code's definitions, file by file: the functions, methods, types, fields and constants that are new, removed or changed, without their code. Use it instead of file_diff to see what a large change touches before reading any of it, then file_diff for the files that matter. Each item is a line, under its type's when it's a member: a mark, its id (kind:name, or kind:container:name for a member) and the lines it's on (1-based, on the new side, or for a removed one the old). The marks are new, removed, declaration_changed (its signature or type: callers may be affected), body_only (the inside of a function, nothing else) and changed (it did, or it moved within its file, and no more is known); a type listed only to hold the members under it has none. outside is the changed lines in no item, each on its side: imports, but also any change there's no item for, such as a top-level statement or a macro call, so read them before saying what a file changes. Every file is listed unless groups narrows them, and then the first line counts those of the other groups. unlisted says why a file has no items. parse errors names the sides whose code didn't parse whole, where a definition may be missing. With uses: true, each item says who in the changed code uses it (path item-id, or the path for lines outside every item), or that its name is too common to say, whether another changed item has the name, whether what's removed is still used, and where it moved from or to. Uses said to be by name are matched, not resolved, so check one in the code before relying on it. Paged: when the result ends with a next_cursor, call again with it as cursor and the same arguments; a file with more items goes on there.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -156,24 +155,12 @@ const TOOLS: &str = r#"[
     },
     "additionalProperties": false
   },
-  "outputSchema": {
-    "type": "object",
-    "properties": {
-      "header": {"type": "object", "description": "What was compared, as in dffy --json (docs/json.md)."},
-      "files": {"type": "array", "items": {"type": "object"}, "description": "File objects of dffy --json --outline, hunks null."},
-      "total_files": {"type": "integer", "description": "Files in the groups asked for, on every page."},
-      "groups": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "How many files the diff changes in each group."},
-      "remaining": {"type": "integer", "description": "Items and outside lines of the last file left to the next page."},
-      "next_cursor": {"type": ["string", "null"]}
-    },
-    "required": ["header", "files", "total_files", "groups", "remaining", "next_cursor"]
-  },
   "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}
 },
 {
   "name": "file_diff",
   "title": "Diff of one file",
-  "description": "Show one file's changes: hunks of removed, added and context lines, with line numbers. Use it after changed_files, for the files you need. A long diff is cut at a hunk or line boundary: when truncated is true, call again with next_cursor as cursor and the same arguments for the rest. With syntax: true, lines whose code wasn't edited are marked moved or reformatted, and the file gets a classification when that's all it has.",
+  "description": "Show one file's changes as a unified diff whose lines are numbered: each has its number, then - for removed, + for added or a space for unchanged, a column for syntax's marks, and its text. The number is the line's in the new version, or for a removed line in the old one. Use it after changed_files, for the files you need. A long diff is cut at a hunk or line boundary: when the result ends with a next_cursor, call again with it as cursor and the same arguments for the rest. With syntax: true, lines whose code wasn't edited are marked moved or reformatted, and the file gets a classification when that's all it has.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -183,30 +170,19 @@ const TOOLS: &str = r#"[
       "syntax": {"type": "boolean", "default": false, "description": "Diff by syntax: marks moved and reformatted lines."},
       "context": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 3, "description": "Unchanged lines around each change."},
       "max_lines": {"type": "integer", "minimum": 1, "maximum": 20000, "default": 400, "description": "Lines per result, across hunks."},
-      "comments": {"type": "boolean", "default": false, "description": "Add the file's review comment threads, as list_comments lists them by default, as annotations: each thread with the lines it's on in this diff, changed when those aren't the ones it was written on any more, or lost when they're gone."},
+      "comments": {"type": "boolean", "default": false, "description": "Add the file's review comment threads, as list_comments lists them by default, after its hunks: each thread with the lines it's on in this diff, whether those changed since it was written, or weren't found, whether it's resolved, and its comments as list_comments shows them. Threads there's no room for are only named: read those with thread_prompt."},
       "session": {"type": "boolean", "default": false, "description": "With comments: true, the threads of the review session the user has open in the viewer, instead of the local ones."},
       "cursor": {"type": "string", "description": "next_cursor from the previous result."}
     },
     "required": ["path"],
     "additionalProperties": false
   },
-  "outputSchema": {
-    "type": "object",
-    "properties": {
-      "header": {"type": "object", "description": "What was compared, as in dffy --json (docs/json.md)."},
-      "file": {"type": "object", "description": "A file object of dffy --json, with the hunks of this part."},
-      "truncated": {"type": "boolean"},
-      "remaining_lines": {"type": "integer"},
-      "next_cursor": {"type": ["string", "null"]}
-    },
-    "required": ["header", "file", "truncated", "remaining_lines", "next_cursor"]
-  },
   "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}
 },
 {
   "name": "diff",
   "title": "Diff of several files",
-  "description": "Show the changes of several files at once, with hunks, in path order. For a large change prefer changed_files, then file_diff for the files that matter; diff suits a small change, or everything under a few paths. Each file holds at most max_lines_per_file lines: truncated_files lists the files cut short, each with a cursor for file_diff. When next_cursor isn't null, call again with it as cursor and the same arguments for the next files.",
+  "description": "Show the changes of several files at once, in path order, each as file_diff shows it. For a large change prefer changed_files, then file_diff for the files that matter; diff suits a small change, or everything under a few paths. Each file holds at most max_lines_per_file lines: one cut short ends with a cursor for file_diff. When the result ends with a next_cursor, call again with it as cursor and the same arguments for the next files.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -216,33 +192,22 @@ const TOOLS: &str = r#"[
       "context": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 3, "description": "Unchanged lines around each change."},
       "max_files": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20, "description": "Files per page."},
       "max_lines_per_file": {"type": "integer", "minimum": 1, "maximum": 20000, "default": 100, "description": "Lines per file, across its hunks."},
-      "comments": {"type": "boolean", "default": false, "description": "Add each file's review comment threads as annotations, as for file_diff."},
+      "comments": {"type": "boolean", "default": false, "description": "Add each file's review comment threads, as for file_diff."},
       "session": {"type": "boolean", "default": false, "description": "With comments: true, the review session's threads, as for file_diff."},
       "cursor": {"type": "string", "description": "next_cursor from the previous page."}
     },
     "additionalProperties": false
-  },
-  "outputSchema": {
-    "type": "object",
-    "properties": {
-      "header": {"type": "object", "description": "What was compared, as in dffy --json (docs/json.md)."},
-      "files": {"type": "array", "items": {"type": "object"}, "description": "File objects of dffy --json."},
-      "truncated_files": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "remaining_lines": {"type": "integer"}, "cursor": {"type": "string"}}}},
-      "total_files": {"type": "integer"},
-      "next_cursor": {"type": ["string", "null"]}
-    },
-    "required": ["header", "files", "truncated_files", "total_files", "next_cursor"]
   },
   "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}
 },
 {
   "name": "list_comments",
   "title": "Review comments",
-  "description": "List the review comments on the code: comments people left on lines or files of the diff, with their replies and whether each thread is resolved. By default the user's local comments on the current branch, and those on no branch; session: true lists the code review the user has open in the viewer instead. Comments come in threads, each thread's first comment then its replies, threads in path and line order. Each comment has id, path, the side (old or new) and start and end lines it was written on (1-based; none for a comment on a whole file or a reply), text, author (empty means the user), created, in_reply_to for a reply, resolved, and anchor, the commented lines' text. placed has, by the id of a thread's first comment, the lines it's on now in range's diff, for threads whose file that diff changes; lost when its lines are gone, and changed when the lines there aren't the ones it was written on, which it may not hold for: edited since, or removed, and then it's on the line that was next to them. It's filled with range, or with placed: true on the uncommitted changes; otherwise it's empty and nothing is diffed. Read-only. Paged: when next_cursor isn't null, call again with it as cursor and the same arguments.",
+  "description": "List the review comments on the code: comments people left on lines or files of the diff, with their replies and whether each thread is resolved. By default the user's local comments on the current branch, and those on no branch; session: true lists the code review the user has open in the viewer instead. Comments come in threads, in path and line order, each headed by its file and the lines it was written on (1-based, on the new side unless it says old; none for a comment on a whole file), and whether it's resolved. Under that is each comment's id, author (you means the user) and time, then its text and any suggested change. In a review session, one that isn't posted says draft, when posting sends it, or private, when it's kept here. With range, or with placed: true on the uncommitted changes, a thread whose file that diff changes says where it is now, that its lines weren't found, or that they changed since or were removed, when it may not hold any more; otherwise nothing is diffed. thread_prompt gives a thread with its lines. Read-only. Paged: when the result ends with a next_cursor, call again with it as cursor and the same arguments.",
   "inputSchema": {
     "type": "object",
     "properties": {
-      "range": {"type": ["string", "array"], "items": {"type": "string"}, "description": "The diff to place threads on, as for changed_files; placed is filled when it's given."},
+      "range": {"type": ["string", "array"], "items": {"type": "string"}, "description": "The diff to place threads on, as for changed_files."},
       "placed": {"type": "boolean", "default": false, "description": "Place the threads on the uncommitted changes when range is left out."},
       "path": {"type": "string", "description": "Only the comments on this file, relative to the repository root. A renamed file's old path works too."},
       "open": {"type": "boolean", "description": "true for open threads only, false for resolved ones."},
@@ -254,18 +219,6 @@ const TOOLS: &str = r#"[
       "cursor": {"type": "string", "description": "next_cursor from the previous page."}
     },
     "additionalProperties": false
-  },
-  "outputSchema": {
-    "type": "object",
-    "properties": {
-      "notice": {"type": ["string", "null"], "description": "A note from the integration that keeps the comments, such as that they're stale."},
-      "comments": {"type": "array", "items": {"type": "object"}, "description": "Comments as the comments file holds them (docs/comments.md)."},
-      "placed": {"type": "object", "additionalProperties": {"type": "object", "properties": {"side": {"type": "string"}, "start": {"type": ["integer", "null"]}, "end": {"type": ["integer", "null"]}, "lost": {"type": "boolean"}, "changed": {"type": ["string", "null"], "enum": ["edited", "removed", null]}}}, "description": "Where the line threads starting on this page are in range's diff, by first comment id; empty without range or placed."},
-      "standing": {"type": "object", "additionalProperties": {"type": "string", "enum": ["posted", "draft", "local"]}, "description": "With session, where each comment on this page lives, by id: posted on the host, a draft of yours that posting sends, or local, kept here; empty without session."},
-      "total_comments": {"type": "integer"},
-      "next_cursor": {"type": ["string", "null"]}
-    },
-    "required": ["notice", "comments", "placed", "standing", "total_comments", "next_cursor"]
   },
   "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}
 },
@@ -281,16 +234,6 @@ const TOOLS: &str = r#"[
     },
     "required": ["id"],
     "additionalProperties": false
-  },
-  "outputSchema": {
-    "type": "object",
-    "properties": {
-      "thread": {"type": "string", "description": "The id of the thread's first comment."},
-      "path": {"type": ["string", "null"], "description": "Its file; null for a comment on the review as a whole."},
-      "prompt": {"type": "string"},
-      "trimmed": {"type": "boolean", "description": "Something was cut to fit 32 KiB; the prompt marks where."}
-    },
-    "required": ["thread", "path", "prompt", "trimmed"]
   },
   "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}
 },
@@ -416,7 +359,7 @@ const TOOLS: &str = r#"[
 {
   "name": "definitions",
   "title": "Where a name is defined",
-  "description": "Find where a name (a function, macro, type, class, struct, enum, constant, method, field...) is defined, in Bash, C, C++, C#, Elixir, Go, Java, JavaScript, Kotlin, Lua, PHP, Python, Ruby, Rust, Scala, Swift, TypeScript or Zig code, at either version of a diff, without a language server: names are matched, not resolved, so a common name may have several candidates, nearest first (the same file, then the files it includes or imports, then the same folder or crate, then the rest). Each candidate says whether this diff changes its file (changed) and its lines (in_hunk). With path, the asking file and what it includes or imports rank first; without it, every definition of the name counts. With line and column of the use in path as well, the answer is much better: a local variable, a parameter or an import the use refers to comes first, and an imported name under another name finds what it names. The index of the version's definitions builds in the background from the first call: until it's done, partial is true and a definition may be missing; ask again for the full answer. A name with no definition found returns the lines using it, text_match true. references: true adds the lines using the name, past its definitions, comments and strings, in the first 200 files with one, paged: when next_cursor isn't null, call again with it as cursor and the same arguments. Read-only.",
+  "description": "Find where a name (a function, macro, type, class, struct, enum, constant, method, field...) is defined, in Bash, C, C++, C#, Elixir, Go, Java, JavaScript, Kotlin, Lua, PHP, Python, Ruby, Rust, Scala, Swift, TypeScript or Zig code, at either version of a diff, without a language server: names are matched, not resolved, so a common name may have several candidates, nearest first (the same file, then the files it includes or imports, then the same folder or crate, then the rest). Each says the type it's in, if any, and whether this diff changes it, or only its file. With path, the asking file and what it includes or imports rank first; without it, every definition of the name counts. With line and column of the use in path as well, the answer is much better: a local variable, a parameter or an import the use refers to comes first, and an imported name under another name finds what it names. The index of the version's definitions builds in the background from the first call: until it's done, the result says the index is partial and a definition may be missing; ask again for the full answer. A name with no definition found returns the lines using it, as text matches. references: true adds the lines using the name, past its definitions, comments and strings, in the first 200 files with one, paged: when the result ends with a next_cursor, call again with it as cursor and the same arguments. Read-only.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -435,21 +378,6 @@ const TOOLS: &str = r#"[
     },
     "required": ["name"],
     "additionalProperties": false
-  },
-  "outputSchema": {
-    "type": "object",
-    "properties": {
-      "name": {"type": "string"},
-      "side": {"type": "string"},
-      "candidates": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "kind": {"type": ["string", "null"]}, "container": {"type": ["string", "null"]}, "changed": {"type": "boolean"}, "in_hunk": {"type": ["boolean", "null"]}, "text_match": {"type": "boolean"}, "text": {"type": ["string", "null"]}}}},
-      "total": {"type": "integer", "description": "Definitions found, beyond the 200 listed."},
-      "progress": {"type": "object", "properties": {"indexed": {"type": "integer"}, "files": {"type": "integer"}}},
-      "partial": {"type": "boolean", "description": "The index isn't complete: a definition may be missing."},
-      "references": {"type": ["object", "null"], "properties": {"matches": {"type": "array", "items": {"type": "object", "properties": {"path": {"type": "string"}, "line": {"type": "integer"}, "text": {"type": "string"}, "changed": {"type": "boolean"}}}}, "total": {"type": "integer"}, "files": {"type": "integer"}, "complete": {"type": "boolean"}}},
-      "next_cursor": {"type": ["string", "null"]},
-      "note": {"type": "string", "description": "Why the index is kept in memory rather than in the disk cache, when it is."}
-    },
-    "required": ["name", "side", "candidates", "total", "progress", "partial", "references", "next_cursor"]
   },
   "annotations": {"readOnlyHint": true, "idempotentHint": false, "openWorldHint": false}
 },
@@ -904,8 +832,11 @@ impl Server<'_> {
         match result {
             Ok(Output { structured, text }) => {
                 string(&mut s, &text);
-                s.push_str(r#"}],"structuredContent":"#);
-                s.push_str(&structured);
+                s.push_str("}]");
+                if let Some(structured) = structured {
+                    s.push_str(r#","structuredContent":"#);
+                    s.push_str(&structured);
+                }
                 s.push_str(r#","isError":false"#);
             }
             Err(message) => {
@@ -1006,10 +937,20 @@ fn compact(value: &Value) -> String {
     s
 }
 
-/// A tool's result: the objects, and their text rendering.
+/// A tool's result: its text, and the object of a tool whose definition has
+/// an `outputSchema`, which must send one.
 struct Output {
-    structured: String,
+    structured: Option<String>,
     text: String,
+}
+
+impl Output {
+    fn text(text: String) -> Self {
+        Self {
+            structured: None,
+            text,
+        }
+    }
 }
 
 /// A tool call's arguments.
@@ -1306,18 +1247,18 @@ impl Server<'_> {
         Files::new(options, syntax, detail, self.ctx.cache.as_ref())
     }
 
-    fn header(&self, range: &Range, context: usize, files: &Files) -> String {
-        let compared = Compared {
-            revisions: &range.revisions,
-            operands: None,
-        };
-        encode::header(
-            &range.plan,
-            &compared,
-            Context::Lines(context),
-            self.ctx.config.renames,
-            files,
-        )
+    /// The line that says which whitespace the config leaves out of a diff:
+    /// without it, an edit of a line's indentation reads as no change.
+    fn ignored(&self) -> &'static str {
+        match self.ctx.config.whitespace {
+            Whitespace::Exact => "",
+            Whitespace::IgnoreAll => {
+                "whitespace is ignored: a line with no other change shows as unchanged\n"
+            }
+            Whitespace::IgnoreChange => {
+                "the amount of whitespace is ignored: a line with no other change shows as unchanged\n"
+            }
+        }
     }
 
     fn changed_files(&mut self, args: &Args) -> Result<Output, String> {
@@ -1347,8 +1288,8 @@ impl Server<'_> {
         list_hash(&changes, &mut h);
         let fingerprint = h.finish();
         let start = cursor.map_or(Ok((0, 0)), |c| c.check(fingerprint))?.0;
-        let end = start.saturating_add(limit).min(changes.len());
-        let page = changes.get(start..end).ok_or(STALE)?;
+        let most = start.saturating_add(limit).min(changes.len());
+        let page = changes.get(start..most).ok_or(STALE)?;
         let files = self.files(3, syntax, Detail::Summary);
         let objects = if counts {
             each(&range.plan.repo, page, |repo, change| {
@@ -1358,6 +1299,16 @@ impl Server<'_> {
         } else {
             page.iter().map(|c| files.listed(c.clone())).collect()
         };
+        let (mut end, mut lines) = (start, String::new());
+        for object in &objects {
+            let before = lines.len();
+            summary_line(&parse(object.as_bytes()).unwrap_or(Value::Null), &mut lines);
+            if end > start && lines.len() > PAGE_BYTES {
+                lines.truncate(before);
+                break;
+            }
+            end += 1;
+        }
         let next = (end < changes.len()).then(|| {
             Cursor {
                 fingerprint,
@@ -1365,16 +1316,6 @@ impl Server<'_> {
             }
             .encode()
         });
-        let header = self.header(&range, 3, &files);
-        let mut structured = format!(r#"{{"header":{header},"files":["#);
-        structured.push_str(&objects.join(","));
-        let _ = write!(
-            structured,
-            r#"],"total_files":{},"counts":{counts},"next_cursor":"#,
-            changes.len()
-        );
-        optional_string(&mut structured, next.as_deref());
-        structured.push('}');
         let mut text = format!(
             "{} files changed in {}",
             changes.len(),
@@ -1384,11 +1325,10 @@ impl Server<'_> {
             let _ = write!(text, ", showing {}-{end}", start + 1);
         }
         text.push('\n');
-        for object in &objects {
-            summary_line(&parse(object.as_bytes()).unwrap_or(Value::Null), &mut text);
-        }
+        text.push_str(self.ignored());
+        text.push_str(&lines);
         next_line(next.as_deref(), "files", &mut text);
-        Ok(Output { structured, text })
+        Ok(Output::text(text))
     }
 
     #[expect(
@@ -1456,7 +1396,7 @@ impl Server<'_> {
         {
             cursor.check(fingerprint)?;
         }
-        let (mut shown, mut text) = (Vec::new(), String::new());
+        let (mut shown, mut text) = (0, String::new());
         let (mut bytes, mut next, mut remaining) = (0, None, 0);
         // A file per core at a time, as the page may be full before `limit`.
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
@@ -1466,7 +1406,7 @@ impl Server<'_> {
             })
             .map_err(message)?;
             for (change, object) in batch.iter().zip(&objects) {
-                let i = shown.len();
+                let i = shown;
                 let first = if i == 0 { row } else { 0 };
                 if let Some(cursor) = cursor
                     && first > 0
@@ -1494,8 +1434,7 @@ impl Server<'_> {
                     break 'page;
                 }
                 outline_text(&value, &(first..end), &mut text);
-                cut_outline(&mut value, &(first..end));
-                shown.push(compact(&value));
+                shown += 1;
                 if end < sizes.len() {
                     remaining = sizes.len() - end;
                     next = Some((start + i, end, within(object)));
@@ -1503,7 +1442,7 @@ impl Server<'_> {
                 }
             }
         }
-        let end = start + shown.len();
+        let end = start + shown;
         if next.is_none() && end < changes.len() {
             next = Some((end, 0, fingerprint));
         }
@@ -1514,22 +1453,6 @@ impl Server<'_> {
             }
             .encode()
         });
-        let header = self.header(&range, 3, &files);
-        let mut structured = format!(r#"{{"header":{header},"files":["#);
-        structured.push_str(&shown.join(","));
-        let _ = write!(
-            structured,
-            r#"],"total_files":{},"groups":{{"#,
-            changes.len()
-        );
-        for (i, group) in GROUPS.into_iter().enumerate() {
-            let comma = if i > 0 { "," } else { "" };
-            let (name, n) = (encode::group(group), count(group));
-            let _ = write!(structured, r#"{comma}"{name}":{n}"#);
-        }
-        let _ = write!(structured, r#"}},"remaining":{remaining},"next_cursor":"#);
-        optional_string(&mut structured, next.as_deref());
-        structured.push('}');
         let named: Vec<&str> = groups.iter().map(|&g| encode::group(g)).collect();
         let mut head = format!(
             "{} files ({}) changed in {}",
@@ -1548,12 +1471,13 @@ impl Server<'_> {
             let _ = write!(head, "; in other groups: {}", rest.join(", "));
         }
         head.push('\n');
+        head.push_str(self.ignored());
         text.insert_str(0, &head);
         if remaining > 0 {
             let _ = writeln!(text, "  [{remaining} more in this file on the next page]");
         }
         next_line(next.as_deref(), "files", &mut text);
-        Ok(Output { structured, text })
+        Ok(Output::text(text))
     }
 
     /// What each of `changes`, `plan`'s, is for, as its outline's `group`
@@ -1702,7 +1626,9 @@ impl Server<'_> {
             hunk: at.0,
             line: at.1,
             max_lines,
-            max_bytes: FILE_BYTES,
+            max_bytes: PAGE_BYTES,
+            line_extra: LINE_EXTRA,
+            hunk_extra: HUNK_EXTRA,
         };
         let snapshot = comments.map(|session| self.snapshot(session)).transpose()?;
         let mut files = self.files(context, syntax, Detail::Hunks);
@@ -1734,31 +1660,24 @@ impl Server<'_> {
             ),
             None => (None, 0),
         };
-        let header = self.header(&range, context, &files);
-        let mut structured = format!(
-            r#"{{"header":{header},"file":{object},"truncated":{},"remaining_lines":{remaining},"next_cursor":"#,
-            next.is_some()
-        );
-        optional_string(&mut structured, next.as_deref());
-        structured.push('}');
-        let mut text = String::new();
+        let mut text = self.ignored().to_owned();
         if syntax {
             text.push_str(MARKS);
         }
-        file_text(&parse(object.as_bytes()).unwrap_or(Value::Null), &mut text);
+        let object = parse(object.as_bytes()).unwrap_or(Value::Null);
+        file_text(&object, &mut text);
+        if let Some(threads) = snapshot.as_ref().zip(comments) {
+            threads_text(&object, &change, threads, &mut text)?;
+        }
         if let Some(next) = &next {
             let _ = writeln!(
                 text,
-                "[truncated: {remaining} more lines; next_cursor: {next} (pass it as cursor, with the same arguments)]"
+                "[truncated: {remaining} more lines; next_cursor {next} (pass it as cursor, with the same arguments)]"
             );
         }
-        Ok(Output { structured, text })
+        Ok(Output::text(text))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the tool in order: arguments, the page of files, then its result and text"
-    )]
     fn diff(&mut self, args: &Args) -> Result<Output, String> {
         args.only(&[
             "range",
@@ -1796,7 +1715,9 @@ impl Server<'_> {
             hunk: 0,
             line: 0,
             max_lines,
-            max_bytes: FILE_BYTES,
+            max_bytes: PAGE_BYTES,
+            line_extra: LINE_EXTRA,
+            hunk_extra: HUNK_EXTRA,
         };
         let objects = each(&range.plan.repo, page, |repo, change| {
             files.file_object(repo, change, Some(window))
@@ -1806,14 +1727,14 @@ impl Server<'_> {
         if syntax {
             text.push_str(MARKS);
         }
-        let (mut shown, mut bytes, mut truncated) = (Vec::new(), 0, Vec::new());
+        let mut shown = 0;
         for (change, (object, windowed)) in page.iter().zip(objects) {
-            if !shown.is_empty() && bytes >= PAGE_BYTES {
-                break;
+            let mut file = String::new();
+            let object = parse(object.as_bytes()).unwrap_or(Value::Null);
+            file_text(&object, &mut file);
+            if let Some(threads) = snapshot.as_ref().zip(comments) {
+                threads_text(&object, change, threads, &mut file)?;
             }
-            let value = parse(object.as_bytes()).unwrap_or(Value::Null);
-            bytes += text_bytes(&value);
-            file_text(&value, &mut text);
             if let Some(windowed) = windowed
                 && let Some(cut) = windowed.cut
             {
@@ -1826,21 +1747,19 @@ impl Server<'_> {
                 .encode();
                 let path = String::from_utf8_lossy(&change.path).into_owned();
                 let _ = writeln!(
-                    text,
+                    file,
                     "[truncated: {} more lines; continue with file_diff, path {path:?}, cursor {cursor}]",
                     cut.remaining
                 );
-                let mut entry = String::from(r#"{"path":"#);
-                string(&mut entry, &path);
-                let _ = write!(entry, r#","remaining_lines":{},"cursor":"#, cut.remaining);
-                string(&mut entry, &cursor);
-                entry.push('}');
-                truncated.push(entry);
             }
+            if shown > 0 && text.len() + file.len() > PAGE_BYTES {
+                break;
+            }
+            text.push_str(&file);
             text.push('\n');
-            shown.push(object);
+            shown += 1;
         }
-        let end = start + shown.len();
+        let end = start + shown;
         let next = (end < changes.len()).then(|| {
             Cursor {
                 fingerprint,
@@ -1848,23 +1767,15 @@ impl Server<'_> {
             }
             .encode()
         });
-        let header = self.header(&range, context, &files);
-        let mut structured = format!(r#"{{"header":{header},"files":["#);
-        structured.push_str(&shown.join(","));
-        structured.push_str(r#"],"truncated_files":["#);
-        structured.push_str(&truncated.join(","));
         let total = changes.len();
-        let _ = write!(structured, r#"],"total_files":{total},"next_cursor":"#);
-        optional_string(&mut structured, next.as_deref());
-        structured.push('}');
         let from = (start + 1).min(end);
-        let compared = self.compared(&range);
+        let (compared, ignored) = (self.compared(&range), self.ignored());
         text.insert_str(
             0,
-            &format!("{total} files changed in {compared}, showing {from}-{end}\n"),
+            &format!("{total} files changed in {compared}, showing {from}-{end}\n{ignored}"),
         );
         next_line(next.as_deref(), "files", &mut text);
-        Ok(Output { structured, text })
+        Ok(Output::text(text))
     }
 
     /// The comments file `list_comments` reads: the review session's with
@@ -2018,8 +1929,8 @@ impl Server<'_> {
         }
         let fingerprint = h.finish();
         let start = cursor.map_or(Ok((0, 0)), |c| c.check(fingerprint))?.0;
-        let end = start.saturating_add(limit).min(listed.len());
-        let page = listed.get(start..end).ok_or(STALE)?;
+        let page = comments_page(listed.get(start..).ok_or(STALE)?, limit)?;
+        let end = start + page.len();
         let next = (end < listed.len()).then(|| {
             Cursor {
                 fingerprint,
@@ -2032,40 +1943,16 @@ impl Server<'_> {
         } else {
             Vec::new()
         };
-        let mut structured = String::from(r#"{"notice":"#);
-        optional_string(&mut structured, file.notice.as_deref());
-        structured.push_str(r#","comments":["#);
-        for (i, comment) in page.iter().enumerate() {
-            if i > 0 {
-                structured.push(',');
-            }
-            write(&mut structured, &Value::Object(comment.to_fields()));
-        }
-        structured.push_str(r#"],"placed":"#);
-        placed_object(&placed, page, &mut structured);
-        structured.push_str(r#","standing":{"#);
+        let mut standing = HashMap::new();
         if session {
             let by_id: HashMap<&str, &review::Comment> =
                 (file.comments.iter()).map(|c| (c.id.as_str(), c)).collect();
-            for (i, comment) in page.iter().enumerate() {
+            for comment in page {
                 let root = (comment.in_reply_to.as_deref()).and_then(|r| by_id.get(r).copied());
-                let standing = review::model::standing(comment, root, true);
-                if i > 0 {
-                    structured.push(',');
-                }
-                string(&mut structured, &comment.id);
-                structured.push(':');
-                string(&mut structured, standing.name().unwrap_or_default());
+                let stands = review::model::standing(comment, root, true);
+                standing.insert(comment.id.as_str(), stands);
             }
         }
-        structured.push('}');
-        let _ = write!(
-            structured,
-            r#","total_comments":{},"next_cursor":"#,
-            listed.len()
-        );
-        optional_string(&mut structured, next.as_deref());
-        structured.push('}');
         let mut text = format!("{} comments", listed.len());
         if let Some(path) = path {
             let _ = write!(text, " on {path}");
@@ -2078,7 +1965,7 @@ impl Server<'_> {
             let _ = writeln!(text, "notice: {}", one_line(notice));
         }
         let mut canvas = Canvas::default();
-        crate::print::comments(page, here, &placed, &mut canvas);
+        crate::print::comments(page, here, &placed, &standing, &mut canvas);
         let mut bytes = Vec::new();
         canvas
             .write_to(&mut bytes, None)
@@ -2088,7 +1975,7 @@ impl Server<'_> {
             text.push_str(&String::from_utf8_lossy(&bytes));
         }
         next_line(next.as_deref(), "comments", &mut text);
-        Ok(Output { structured, text })
+        Ok(Output::text(text))
     }
 
     fn thread_prompt(&mut self, args: &Args) -> Result<Output, String> {
@@ -2113,21 +2000,7 @@ impl Server<'_> {
                 };
                 format!("No comment has the id {id}: list_comments lists them{elsewhere}.")
             })?;
-        let root = file.thread(id).and_then(|t| t.first().copied());
-        let mut structured = String::from(r#"{"thread":"#);
-        string(&mut structured, root.map_or(id, |c| c.id.as_str()));
-        structured.push_str(r#","path":"#);
-        optional_string(
-            &mut structured,
-            root.map(|c| c.path.as_str()).filter(|p| !p.is_empty()),
-        );
-        structured.push_str(r#","prompt":"#);
-        string(&mut structured, &prompt.text);
-        let _ = write!(structured, r#","trimmed":{}}}"#, prompt.trimmed);
-        Ok(Output {
-            structured,
-            text: prompt.text,
-        })
+        Ok(Output::text(prompt.text))
     }
 
     /// Writes a reply by the client, through the comments file's one write,
@@ -2177,7 +2050,7 @@ impl Server<'_> {
         string(&mut structured, &author);
         structured.push('}');
         Ok(Output {
-            structured,
+            structured: Some(structured),
             text: format!("Replied in thread {thread} as {author}: comment {reply}."),
         })
     }
@@ -2209,7 +2082,7 @@ impl Server<'_> {
         let Some((kept, gone)) = kept else {
             let none = r#"{"walkthrough":null,"author":null,"gone":null,"not_covered":null}"#;
             return Ok(Output {
-                structured: none.to_owned(),
+                structured: Some(none.to_owned()),
                 text: format!("There's no walkthrough of {}.", self.compared(&range)),
             });
         };
@@ -2229,7 +2102,10 @@ impl Server<'_> {
             let _ = writeln!(text, "{gone}");
         }
         text.push_str(&plain(|c| left.print(c))?);
-        Ok(Output { structured, text })
+        Ok(Output {
+            structured: Some(structured),
+            text,
+        })
     }
 
     /// Writes one as `dffy walkthrough apply` does. That the client wrote
@@ -2259,7 +2135,7 @@ impl Server<'_> {
         let left = plain(|c| left.print(c))?;
         let said = one_line(&walkthrough::said(&kept));
         Ok(Output {
-            structured,
+            structured: Some(structured),
             text: format!("{said}\n{left}"),
         })
     }
@@ -2309,7 +2185,7 @@ impl Server<'_> {
             added.new, added.again, added.done
         );
         Ok(Output {
-            structured,
+            structured: Some(structured),
             text: format!("{}\n", added.words()),
         })
     }
@@ -2381,7 +2257,7 @@ impl Server<'_> {
             None => format!("The viewer shows {path}.{unlisted}"),
         };
         Ok(Output {
-            structured: compact(&result),
+            structured: Some(compact(&result)),
             text,
         })
     }
@@ -2402,7 +2278,7 @@ impl Server<'_> {
             )
         };
         Ok(Output {
-            structured: compact(&result),
+            structured: Some(compact(&result)),
             text,
         })
     }
@@ -2427,7 +2303,7 @@ impl Server<'_> {
             ),
         };
         Ok(Output {
-            structured: compact(&result),
+            structured: Some(compact(&result)),
             text,
         })
     }
@@ -2453,30 +2329,10 @@ impl Server<'_> {
             }
         };
         Ok(Output {
-            structured: compact(&result),
+            structured: Some(compact(&result)),
             text,
         })
     }
-}
-
-/// `list_comments`' `placed`: each of `placed`'s threads, starting on
-/// `page`, by its first comment's id, as an annotation of `--json` says
-/// where it is.
-fn placed_object(placed: &[(String, At)], page: &[&review::Comment], s: &mut String) {
-    s.push('{');
-    let roots = placed
-        .iter()
-        .filter_map(|(id, at)| Some((id, at, page.iter().find(|c| c.id == *id)?)));
-    for (i, (id, at, root)) in roots.enumerate() {
-        if i > 0 {
-            s.push(',');
-        }
-        string(s, id);
-        s.push_str(":{");
-        encode::placement(at, root, false, s);
-        s.push('}');
-    }
-    s.push('}');
 }
 
 /// `definitions`' state across calls: the navigator helper of the
@@ -2743,7 +2599,6 @@ impl Server<'_> {
         } else {
             None
         };
-        let page = search.map(|search| Page::of(search, start..wanted, fingerprint));
         let note = helper
             .progress(opened.navigator)
             .ok()
@@ -2754,22 +2609,37 @@ impl Server<'_> {
             found: &found,
             lines: &lines,
             progress,
-            page,
             note: note.as_deref(),
         };
-        Ok(Output {
-            structured: answer.object(),
-            text: answer.text(),
-        })
+        let mut text = answer.text();
+        if let Some(search) = search {
+            let room = PAGE_BYTES.saturating_sub(text.len());
+            Page::of(search, start..wanted, room, fingerprint).text(&mut text);
+        }
+        Ok(Output::text(text))
     }
 }
 
 impl<'a> Page<'a> {
-    /// The lines of `search` at `wanted`, so far, with the cursor to the
-    /// next page of request `fingerprint` while more may come.
-    fn of(search: &'a Search, wanted: std::ops::Range<usize>, fingerprint: u64) -> Self {
-        let end = wanted.end.min(search.hits.len());
-        let rows = wanted.start.min(end)..end;
+    /// The lines of `search` at `wanted`, so far, those past the first
+    /// within `room` bytes, with the cursor to the next page of request
+    /// `fingerprint` while more may come.
+    fn of(
+        search: &'a Search,
+        wanted: std::ops::Range<usize>,
+        room: usize,
+        fingerprint: u64,
+    ) -> Self {
+        let start = wanted.start.min(search.hits.len());
+        let (mut end, mut bytes) = (start, 0);
+        for hit in &search.hits[start..wanted.end.min(search.hits.len())] {
+            bytes += use_line(hit).len();
+            if end > start && bytes > room {
+                break;
+            }
+            end += 1;
+        }
+        let rows = start..end;
         let capped = search.files >= navigate::MAX_REFERENCE_FILES;
         let more = rows.end < search.hits.len() || (!search.done && !capped);
         let next = more.then(|| {
@@ -2800,77 +2670,57 @@ struct Page<'a> {
     next: Option<String>,
 }
 
-/// What `definitions` found, to write as its result.
+impl Page<'_> {
+    fn text(&self, text: &mut String) {
+        let capped = self.files >= navigate::MAX_REFERENCE_FILES;
+        let so_far = if self.complete { "" } else { " so far" };
+        let listed = if capped {
+            format!(", the first {} listed", navigate::MAX_REFERENCE_FILES)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            text,
+            "{} lines use it in {} files{so_far}{listed}:",
+            self.hits.len(),
+            self.files,
+        );
+        for hit in &self.hits[self.rows.clone()] {
+            text.push_str(&use_line(hit));
+        }
+        if !self.complete && self.next.is_none() {
+            text.push_str(if capped {
+                "The files past those listed weren't searched.\n"
+            } else {
+                "The index was partial: some of these lines may be definitions.\n"
+            });
+        }
+        next_line(self.next.as_deref(), "references", text);
+    }
+}
+
+/// A line using a name, as `definitions` lists it.
+fn use_line(hit: &navigate::Reference) -> String {
+    let more = match hit.more {
+        0 => String::new(),
+        more => format!(" (+{more} more in this file)"),
+    };
+    let line = hit.candidate.start + 1;
+    format!("{}:{line}: {}{more}\n", hit.candidate.path, hit.text)
+}
+
+/// What `definitions` found, to write as its result, before the uses.
 struct Answer<'a> {
     name: &'a str,
     side: &'static str,
     found: &'a FoundDefinitions,
     lines: &'a [Option<String>],
     progress: navigate::Progress,
-    /// The page of uses, when they were asked for.
-    page: Option<Page<'a>>,
     /// Why the helper keeps the index in memory, when it does.
     note: Option<&'a str>,
 }
 
 impl Answer<'_> {
-    fn object(&self) -> String {
-        let Self {
-            name,
-            side,
-            found,
-            lines,
-            progress,
-            page,
-            note,
-        } = self;
-        let mut s = String::from(r#"{"name":"#);
-        string(&mut s, name);
-        s.push_str(r#","side":"#);
-        string(&mut s, side);
-        s.push_str(r#","candidates":["#);
-        for (i, c) in found.candidates.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            encode::candidate(c, lines.get(i).and_then(Option::as_deref), &mut s);
-        }
-        let partial = !progress.complete();
-        let complete = !partial && found.complete;
-        let _ = write!(
-            s,
-            r#"],"total":{},"progress":{{"indexed":{},"files":{}}},"partial":{partial},"complete":{complete},"references":"#,
-            found.total, progress.done, progress.total
-        );
-        match page {
-            Some(page) => {
-                s.push_str(r#"{"matches":["#);
-                for (i, hit) in page.hits[page.rows.clone()].iter().enumerate() {
-                    if i > 0 {
-                        s.push(',');
-                    }
-                    encode::reference(hit, &mut s);
-                }
-                let _ = write!(
-                    s,
-                    r#"],"total":{},"files":{},"complete":{}}}"#,
-                    page.hits.len(),
-                    page.files,
-                    page.complete
-                );
-            }
-            None => s.push_str("null"),
-        }
-        s.push_str(r#","next_cursor":"#);
-        optional_string(&mut s, page.as_ref().and_then(|p| p.next.as_deref()));
-        if let Some(note) = note {
-            s.push_str(r#","note":"#);
-            string(&mut s, note);
-        }
-        s.push('}');
-        s
-    }
-
     fn text(&self) -> String {
         let Self {
             name,
@@ -2878,7 +2728,6 @@ impl Answer<'_> {
             found,
             lines,
             progress,
-            page,
             note,
         } = self;
         let FoundDefinitions {
@@ -2921,54 +2770,19 @@ impl Answer<'_> {
                 let _ = write!(text, "-{}", c.end + 1);
             }
             let _ = write!(text, " {what}");
+            if let Some(container) = &c.container {
+                let _ = write!(text, " in {}", one_line(container));
+            }
             if c.in_hunk == Some(true) {
                 text.push_str(", changed in this diff");
+            } else if c.changed {
+                text.push_str(", its file changed in this diff");
             }
             if let Some(line) = lines.get(i).and_then(Option::as_deref) {
                 let _ = write!(text, ": {line}");
             }
             text.push('\n');
         }
-        if let Some(page) = page {
-            let capped = page.files >= navigate::MAX_REFERENCE_FILES;
-            let so_far = if page.complete { "" } else { " so far" };
-            let listed = if capped {
-                format!(", the first {} listed", navigate::MAX_REFERENCE_FILES)
-            } else {
-                String::new()
-            };
-            let _ = writeln!(
-                text,
-                "{} lines use it in {} files{so_far}{listed}:",
-                page.hits.len(),
-                page.files,
-            );
-            for hit in &page.hits[page.rows.clone()] {
-                let _ = write!(
-                    text,
-                    "{}:{}: {}",
-                    hit.candidate.path,
-                    hit.candidate.start + 1,
-                    hit.text
-                );
-                if hit.more > 0 {
-                    let _ = write!(text, " (+{} more in this file)", hit.more);
-                }
-                text.push('\n');
-            }
-            if !page.complete && page.next.is_none() {
-                text.push_str(if capped {
-                    "The files past those listed weren't searched.\n"
-                } else {
-                    "The index was partial: some of these lines may be definitions.\n"
-                });
-            }
-        }
-        next_line(
-            page.as_ref().and_then(|p| p.next.as_deref()),
-            "references",
-            &mut text,
-        );
         text
     }
 }
@@ -3269,6 +3083,26 @@ fn each<T: Send>(
     done.into_iter().map(|(_, r)| r).collect()
 }
 
+/// The first of `comments`, at most `limit` and, past the first,
+/// [`PAGE_BYTES`] of their text.
+fn comments_page<'a, 'c>(
+    comments: &'a [&'c review::Comment],
+    limit: usize,
+) -> Result<&'a [&'c review::Comment], String> {
+    let (mut end, mut bytes) = (0, 0);
+    for comment in comments.iter().take(limit) {
+        bytes += plain(|c| crate::print::comment(comment, None, 2, c))?.len();
+        if comment.in_reply_to.is_none() {
+            bytes += comment.path.len() + THREAD_EXTRA;
+        }
+        if end > 0 && bytes > PAGE_BYTES {
+            break;
+        }
+        end += 1;
+    }
+    Ok(&comments[..end])
+}
+
 /// What `print` writes, without colors.
 fn plain(print: impl FnOnce(&mut Canvas)) -> Result<String, String> {
     let mut canvas = Canvas::default();
@@ -3345,6 +3179,18 @@ fn summary_line(file: &Value, text: &mut String) {
     if let (Some(added), Some(removed)) = counts {
         let _ = write!(text, " +{added} -{removed}");
     }
+    if let Some(language) = field(file, "language").as_str() {
+        let _ = write!(text, " ({language})");
+    }
+    let modes = (
+        field(file, "old_mode").as_str(),
+        field(file, "new_mode").as_str(),
+    );
+    if let (Some(old), Some(new)) = modes
+        && old != new
+    {
+        let _ = write!(text, " (mode {old} -> {new})");
+    }
     if field(file, "binary") == &Value::Bool(true) {
         text.push_str(" binary");
     }
@@ -3392,22 +3238,6 @@ fn add_uses(file: &mut Value, first: usize, uses: &[String]) {
                 let its = parse(its.as_bytes()).unwrap_or(Value::Null);
                 fields.push(("uses".to_owned(), its));
             }
-        }
-    }
-}
-
-/// Leaves `file` only these `rows` of its outline.
-fn cut_outline(file: &mut Value, rows: &std::ops::Range<usize>) {
-    let Some(outline) = field_mut(file, "outline") else {
-        return;
-    };
-    let mut at = 0;
-    for key in OUTLINE_ROWS {
-        if let Some(Value::Array(list)) = field_mut(outline, key) {
-            list.retain(|_| {
-                at += 1;
-                rows.contains(&(at - 1))
-            });
         }
     }
 }
@@ -3531,8 +3361,9 @@ fn uses_text(item: &Value, lines: &impl Fn(&Value) -> String, text: &mut String)
     }
 }
 
-/// A file object with hunks as unified-diff text: a sign, a mark, then
-/// the line; then its annotations' threads, when it has any.
+/// A file object with hunks as unified-diff text: a line's number, a sign,
+/// a mark, then the line. The number is the line's on the new side, or a removed one's on the old,
+/// so a comment on it needs no counting from the hunk's header.
 fn file_text(file: &Value, text: &mut String) {
     summary_line(file, text);
     for hunk in field(file, "hunks").as_array().unwrap_or_default() {
@@ -3550,7 +3381,13 @@ fn file_text(file: &Value, text: &mut String) {
             text.push_str(&one_line(heading));
         }
         text.push('\n');
+        let last = (n("old_start") + n("old_lines")).max(n("new_start") + n("new_lines"));
+        let width = last.saturating_sub(1).to_string().len();
         for line in field(hunk, "lines").as_array().unwrap_or_default() {
+            let number = (field(line, "new").as_usize())
+                .or_else(|| field(line, "old").as_usize())
+                .unwrap_or_default();
+            let _ = write!(text, "{number:width$} ");
             text.push(match field(line, "kind").as_str() {
                 Some("removed") => '-',
                 Some("added") => '+',
@@ -3569,55 +3406,124 @@ fn file_text(file: &Value, text: &mut String) {
             }
         }
     }
-    let annotations = field(file, "annotations").as_array().unwrap_or_default();
-    if !annotations.is_empty() {
-        text.push_str("comments:\n");
+}
+
+/// What an old side's `lines` (1-based), which a thread names, are in the
+/// hunks of `file` as [`file_text`] numbers them: an unchanged line has its
+/// new number there, which may be another line's old one.
+fn old_lines_here(file: &Value, lines: &std::ops::RangeInclusive<usize>) -> String {
+    let (mut shown, mut moved) = (false, false);
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for line in (field(file, "hunks").as_array().unwrap_or_default().iter())
+        .flat_map(|hunk| field(hunk, "lines").as_array().unwrap_or_default())
+    {
+        let Some(old) = (field(line, "old").as_usize()).filter(|old| lines.contains(old)) else {
+            continue;
+        };
+        shown = true;
+        let Some(new) = field(line, "new").as_usize() else {
+            continue;
+        };
+        moved |= new != old;
+        match runs.last_mut() {
+            Some((_, last)) if *last + 1 == new => *last = new,
+            _ => runs.push((new, new)),
+        }
     }
+    if !shown {
+        return ", not shown here".to_owned();
+    }
+    if !moved {
+        return String::new();
+    }
+    let runs: Vec<String> = (runs.into_iter())
+        .map(|(first, last)| match last - first {
+            0 => first.to_string(),
+            _ => format!("{first}-{last}"),
+        })
+        .collect();
+    format!(", its unchanged lines numbered {} here", runs.join(", "))
+}
+
+/// The threads on `change`'s file, after the hunks of its object `file` in
+/// `text`: those on the whole of it, then its annotations', each with where
+/// it is in this diff and its comments as `list_comments` has them, from the
+/// `snapshot` they were placed from, a review `session`'s or not. A part of
+/// the file past the first has no annotations, and gets no threads.
+fn threads_text(
+    file: &Value,
+    change: &FileChange,
+    (snapshot, session): (&Snapshot, bool),
+    text: &mut String,
+) -> Result<(), String> {
+    let Some(annotations) = field(file, "annotations").as_array() else {
+        return Ok(());
+    };
+    let mut threads: Vec<(String, Vec<&review::Comment>)> = (snapshot.on_file(change).into_iter())
+        .map(|thread| ("the file".to_owned(), thread))
+        .collect();
     for annotation in annotations {
-        let id = one_line(field(annotation, "id").as_str().unwrap_or_default());
+        let root = field(annotation, "id").as_str().unwrap_or_default();
         let side = field(annotation, "side").as_str().unwrap_or_default();
         let since = match field(annotation, "changed").as_str() {
             Some("removed") => ", its own lines removed since then",
             Some(_) => ", which changed since then",
             None => "",
         };
-        let _ = match (
+        let place = match (
             field(annotation, "start").as_usize(),
             field(annotation, "end").as_usize(),
         ) {
-            (Some(first), Some(last)) if first == last => {
-                writeln!(text, "  {id} on {side} line {first}{since}:")
-            }
             (Some(first), Some(last)) => {
-                writeln!(text, "  {id} on {side} lines {first}-{last}{since}:")
+                let here = if side == "old" {
+                    old_lines_here(file, &(first..=last))
+                } else {
+                    String::new()
+                };
+                if first == last {
+                    format!("{side} line {first}{since}{here}")
+                } else {
+                    format!("{side} lines {first}-{last}{since}{here}")
+                }
             }
-            _ => writeln!(text, "  {id} on the {side} side, lines not found:"),
+            _ => format!("the {side} side, lines not found"),
         };
-        for comment in field(annotation, "thread").as_array().unwrap_or_default() {
-            let said = |key| field(comment, key).as_str().unwrap_or_default();
-            let (author, created) = (review::who(said("author")), one_line(said("created")));
-            let mut lines = lines(said("text").trim_end());
-            let _ = writeln!(
-                text,
-                "    {author}, {created}: {}",
-                lines.next().unwrap_or_default()
-            );
-            for line in lines {
-                let _ = writeln!(text, "      {line}");
+        threads.push((place, snapshot.thread(root)));
+    }
+    if !threads.is_empty() {
+        text.push_str("comments:\n");
+    }
+    let mut left = Vec::new();
+    for (place, thread) in &threads {
+        let Some(root) = thread.first() else {
+            continue;
+        };
+        let id = one_line(&root.id);
+        let resolved = if root.resolved { ", resolved" } else { "" };
+        let said = plain(|c| {
+            for comment in thread {
+                let root = Some(*root).filter(|r| r.id != comment.id);
+                let standing = review::model::standing(comment, root, session);
+                crate::print::comment(comment, Some(standing), 4, c);
             }
+        })?;
+        let said = format!("  {id} on {place}{resolved}:\n{said}");
+        if text.len() + said.len() > PAGE_BYTES + THREAD_BYTES {
+            left.push(id);
+        } else {
+            text.push_str(&said);
         }
     }
-}
-
-/// Bytes of line text in a file object's hunks.
-fn text_bytes(file: &Value) -> usize {
-    field(file, "hunks")
-        .as_array()
-        .unwrap_or_default()
-        .iter()
-        .flat_map(|h| field(h, "lines").as_array().unwrap_or_default())
-        .map(|l| field(l, "text").as_str().map_or(0, str::len))
-        .sum()
+    if !left.is_empty() {
+        let named = left.len().min(MAX_NAMED);
+        let _ = write!(text, "  no room for {}", left[..named].join(", "));
+        if left.len() > named {
+            let more = left.len() - named;
+            let _ = write!(text, " and {more} more; list_comments lists them");
+        }
+        text.push_str(" (read each with thread_prompt)\n");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3737,8 +3643,8 @@ mod tests {
         }
     }
 
-    /// `tool`'s structured result for `args`, which must not fail.
-    fn tool(server: &mut Server, tool: &str, args: &str) -> Value {
+    /// `tool`'s text for `args`, which must not fail.
+    fn tool(server: &mut Server, tool: &str, args: &str) -> String {
         let call = format!(r#"{{"name":"{tool}","arguments":{args}}}"#);
         let params = parse(call.as_bytes()).expect("json");
         let members = server.call(Some(&params)).expect("a tool result");
@@ -3748,17 +3654,40 @@ mod tests {
             Some(&Value::Bool(false)),
             "{members}"
         );
-        result
-            .get("structuredContent")
-            .cloned()
-            .expect("structured")
+        (result.get("content").and_then(Value::as_array))
+            .and_then(|content| content[0].get("text"))
+            .and_then(Value::as_str)
+            .expect("text")
+            .to_owned()
     }
 
+    /// The files of the uses a `definitions` result lists, a line each, and
+    /// whether they're all there are.
+    fn uses(found: &str) -> (Vec<&str>, bool) {
+        let mut lines = found
+            .lines()
+            .skip_while(|l| !l.contains(" lines use it in "));
+        let whole = lines.next().is_some_and(|l| !l.contains(" so far"));
+        let paths = lines
+            .take_while(|l| !l.starts_with("More "))
+            .filter_map(|l| l.split(':').next())
+            .collect();
+        (paths, whole)
+    }
+
+    fn next_cursor(found: &str) -> Option<&str> {
+        let (_, rest) = found.split_once("next_cursor ")?;
+        rest.split(' ').next()
+    }
+
+    /// How `definitions` starts when it found the one there is of `frob`.
+    const ONE: &str = "1 definition of frob in the ";
+
     /// `definitions` once the index is whole.
-    fn indexed(server: &mut Server, args: &str) -> Value {
+    fn indexed(server: &mut Server, args: &str) -> String {
         for _ in 0..400 {
             let found = tool(server, "definitions", args);
-            if found.get("partial") == Some(&Value::Bool(false)) {
+            if !found.contains("the index is partial") {
                 return found;
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -3767,8 +3696,8 @@ mod tests {
     }
 
     /// A call searches for uses for its budget, at least a file, and
-    /// answers with what it found: `complete` false and a cursor that
-    /// continues the same search on the next call, until every file is.
+    /// answers with what it found so far and a cursor that continues the
+    /// same search on the next call, until every file is searched.
     /// `in_diff` keeps the uses in the files the diff changes, and
     /// `calls_only` those calling the name: each a search of its own.
     #[test]
@@ -3784,14 +3713,8 @@ mod tests {
             let ask = format!(r#"{{"name":"frob","path":"b.c","references":true{filters}}}"#);
             loop {
                 let found = tool(server, "definitions", &ask);
-                let refs = found.get("references").cloned().unwrap_or(Value::Null);
-                if refs.get("complete") == Some(&Value::Bool(true)) {
-                    let paths: Vec<String> = (refs.get("matches").and_then(Value::as_array))
-                        .expect("matches")
-                        .iter()
-                        .filter_map(|m| m.get("path").and_then(Value::as_str).map(str::to_owned))
-                        .collect();
-                    return paths;
+                if let (paths, true) = uses(&found) {
+                    return paths.into_iter().map(str::to_owned).collect::<Vec<_>>();
                 }
             }
         };
@@ -3812,19 +3735,14 @@ mod tests {
         let ctx = navigating(dir.path(), blocked.path());
         let mut server = server(dir.path(), &ctx);
         indexed(&mut server, r#"{"name":"frob","path":"b.c"}"#);
-        let call = r#"{"name":"definitions","arguments":{"name":"frob","path":"b.c"}}"#;
-        let members =
-            (server.call(Some(&parse(call.as_bytes()).expect("json")))).expect("a tool result");
-        assert!(
-            members.contains("the definitions index is kept in memory"),
-            "{members}"
+        let found = tool(
+            &mut server,
+            "definitions",
+            r#"{"name":"frob","path":"b.c"}"#,
         );
-        let result = parse(format!("{{{members}}}").as_bytes()).expect("json");
-        let note = (result.get("structuredContent")).and_then(|c| c.get("note"));
         assert!(
-            note.and_then(Value::as_str)
-                .is_some_and(|n| n.contains("kept in memory")),
-            "{members}"
+            found.contains("the definitions index is kept in memory"),
+            "{found}"
         );
     }
 
@@ -3889,32 +3807,20 @@ mod tests {
             let cursor = cursor.map_or(String::new(), |c| format!(r#","cursor":"{c}""#));
             format!(r#"{{"name":"frob","path":"b.c","references":true{cursor}}}"#)
         };
-        let refs = |found: &Value, key: &str| {
-            (found.get("references").and_then(|r| r.get(key)).cloned()).unwrap_or(Value::Null)
-        };
         let first = tool(&mut server, "definitions", &ask(None));
-        assert_eq!(
-            refs(&first, "complete"),
-            Value::Bool(false),
-            "one file a call"
-        );
-        let mut lines = refs(&first, "matches").as_array().map_or(0, <[Value]>::len);
-        let mut cursor = first
-            .get("next_cursor")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let (paths, whole) = uses(&first);
+        assert!(!whole, "one file a call: {first}");
+        let mut lines = paths.len();
+        let mut cursor = next_cursor(&first).map(str::to_owned);
         let mut calls = 1;
         while let Some(at) = cursor {
             let next = tool(&mut server, "definitions", &ask(Some(&at)));
-            lines += refs(&next, "matches").as_array().map_or(0, <[Value]>::len);
-            cursor = next
-                .get("next_cursor")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let (paths, whole) = uses(&next);
+            lines += paths.len();
+            cursor = next_cursor(&next).map(str::to_owned);
             calls += 1;
             if cursor.is_none() {
-                assert_eq!(refs(&next, "complete"), Value::Bool(true));
-                assert_eq!(refs(&next, "files").as_usize(), Some(4));
+                assert!(whole && next.contains(" in 4 files:"), "{next}");
             }
         }
         assert!(calls > 4, "{calls} calls");
@@ -3922,9 +3828,9 @@ mod tests {
     }
 
     /// A name nothing defines gets its text matches from the files searched
-    /// in the call's budget, at least one, `complete` false; the next call
-    /// with the same arguments goes on with the same search until every
-    /// file is.
+    /// in the call's budget, at least one, and says so; the next call with
+    /// the same arguments goes on with the same search until every file is
+    /// searched.
     #[test]
     fn a_text_search_answers_within_its_budget_and_goes_on_next_call() {
         let (dir, cache) = (
@@ -3941,19 +3847,15 @@ mod tests {
         indexed(&mut server, r#"{"name":"frob","path":"b.c"}"#);
         server.navigation.budget = Duration::ZERO;
         let first = tool(&mut server, "definitions", ask);
-        assert_eq!(first.get("complete"), Some(&Value::Bool(false)));
-        let count = |found: &Value| {
-            found
-                .get("candidates")
-                .and_then(Value::as_array)
-                .map_or(0, <[Value]>::len)
-        };
+        let unfinished = "from the files searched in the time a call has";
+        assert!(first.contains(unfinished), "{first}");
+        let count = |found: &str| found.matches(" text match").count();
         assert!(count(&first) <= 1, "one file a call");
         let mut calls = 1;
         loop {
             let next = tool(&mut server, "definitions", ask);
             calls += 1;
-            if next.get("complete") == Some(&Value::Bool(true)) {
+            if !next.contains(unfinished) {
                 assert_eq!(count(&next), 4, "every file's line, once");
                 break;
             }
@@ -3982,11 +3884,7 @@ mod tests {
             // From the whole index: on a loaded machine a header's parse on
             // the spot may run out of the time it gets.
             let found = indexed(&mut server, args);
-            assert_eq!(
-                found.get("total").and_then(Value::as_usize),
-                Some(1),
-                "{args}"
-            );
+            assert!(found.starts_with(ONE), "{args}: {found}");
         }
         assert!(server.navigation.helper.current().is_some());
         assert_eq!(server.navigation.searches.len(), 1);
@@ -4000,7 +3898,7 @@ mod tests {
         );
         assert!(server.navigation.searches.is_empty());
         let found = indexed(&mut server, r#"{"name":"frob","path":"b.c"}"#);
-        assert_eq!(found.get("total").and_then(Value::as_usize), Some(1));
+        assert!(found.starts_with(ONE), "{found}");
     }
 
     /// A helper killed is started again on the next call, a search of the
@@ -4074,7 +3972,7 @@ mod tests {
             "{members}"
         );
         let found = indexed(&mut server, r#"{"name":"frob","path":"b.c"}"#);
-        assert_eq!(found.get("total").and_then(Value::as_usize), Some(1));
+        assert!(found.starts_with(ONE), "{found}");
     }
 
     /// The list's fingerprint changes when a file appears, goes away or

@@ -831,7 +831,8 @@ fn listing_heads_general_comments_as_the_conversation() {
     )
     .expect("parses");
     let mut c = crate::render::Canvas::default();
-    crate::print::comments(&threads(&review.comments), None, &[], &mut c);
+    let standing = HashMap::new();
+    crate::print::comments(&threads(&review.comments), None, &[], &standing, &mut c);
     let mut out = Vec::new();
     c.write_to(&mut out, None).expect("writes");
     insta::assert_snapshot!(String::from_utf8(out).expect("utf-8"), @r"
@@ -1449,7 +1450,8 @@ fn listing_heads_every_thread() {
     )
     .expect("parses");
     let mut c = crate::render::Canvas::default();
-    crate::print::comments(&threads(&review.comments), Some("main"), &[], &mut c);
+    let (listed, standing) = (threads(&review.comments), HashMap::new());
+    crate::print::comments(&listed, Some("main"), &[], &standing, &mut c);
     let mut out = Vec::new();
     c.write_to(&mut out, None).expect("writes");
     insta::assert_snapshot!(String::from_utf8(out).expect("utf-8"), @r"

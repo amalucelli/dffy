@@ -53,7 +53,7 @@ A locked GitLab discussion takes no reply, so the plugin's plan skips it and say
 - Both sides ignore unknown fields, so an optional field needs no new version.
 - A session protocol negotiates capabilities at connect. Each peer states once what it can do, and the other never asks for more.
 - An experimental protocol has one version and changes in place, together with its single implementer in this repository, with no compatibility layer.
-- The model has one JSON encoding. `--json`, MCP and the control API share the encoder's objects and add only their envelopes. A change that breaks a consumer bumps the schema's version.
+- The model has one JSON encoding. `--json` and the control API share the encoder's objects and add only their envelopes. MCP's read tools answer in text, the diff tools' written from those objects, and return no object beside it: a client given both shows the model the longer one. A change that breaks a consumer bumps the schema's version.
 - Each protocol and format has one contract page in `docs/` ([plugin-protocols.md](plugin-protocols.md), [control.md](control.md), [json.md](json.md), [mcp.md](mcp.md), [comments.md](comments.md), [navigate.md](navigate.md)), and tests hold the code to it.
 
 ## Performance

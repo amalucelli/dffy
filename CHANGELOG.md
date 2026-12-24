@@ -2,6 +2,18 @@
 
 Plugins and features marked experimental can still change between releases.
 
+## Unreleased
+
+### Changed
+
+- The MCP tools that read a change, its comments and definitions answer in text alone, with no `structuredContent` or `outputSchema`. For JSON, use `dffy --json`. See [mcp.md](docs/mcp.md#results).
+- The lines in MCP's `file_diff` and `diff` start with their numbers.
+- MCP's `file_diff` and `diff` results hold up to 40KB of text, down from 64KB, before the rest moves to the next page.
+- MCP's `changed_files`, `definitions` and `list_comments` results hold up to 40KB of text before the rest moves to the next page.
+- MCP results say when a file's mode changed, when whitespace is ignored, which type a definition is in, and which of a review session's comments are drafts or private.
+- With `comments: true`, MCP's `file_diff` and `diff` show threads as `list_comments` does, those on the whole file too, and name those there's no room for.
+- `dffy comments` and MCP's `list_comments` say when a suggestion is applied.
+
 ## 0.11.1 (2026-12-23)
 
 ### Changed

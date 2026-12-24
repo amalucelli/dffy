@@ -33,7 +33,7 @@ use crate::render::stat::{self, StatEntry};
 use crate::render::{Canvas, escape, plain};
 use crate::review::model::snapshot::{Hung, Snapshot};
 use crate::review::model::text::{age, lines, one_line};
-use crate::review::model::{self, At};
+use crate::review::model::{self, At, Standing};
 use crate::review::{self, prompt, who};
 use crate::theme::{Ink, Role};
 use crate::{Ctx, Error};
@@ -1520,23 +1520,15 @@ const AUTHOR: Ink = Ink {
 /// and its branch when it isn't `here`, then each comment's id, author and
 /// time over its text. A reply not under its thread's first comment, as on
 /// a page that starts mid-thread, is headed by its thread's id. A thread
-/// `placed` has, by its first comment's id, says where its lines are now.
+/// `placed` has, by its first comment's id, says where its lines are now,
+/// and a comment `standing` has, by its id, whether it's a draft or private.
 pub(crate) fn comments(
     comments: &[&review::Comment],
     here: Option<&str>,
     placed: &[(String, At)],
+    standing: &HashMap<&str, Standing>,
     c: &mut Canvas,
 ) {
-    let text = |c: &mut Canvas, indent: usize, text: &str| {
-        let text = text.strip_suffix('\n').unwrap_or(text);
-        if text.is_empty() {
-            return;
-        }
-        for line in lines(text) {
-            c.spaces(Role::Plain, indent);
-            c.line(Role::Plain, &line);
-        }
-    };
     let placed: HashMap<&str, &At> = placed.iter().map(|(id, at)| (id.as_str(), at)).collect();
     let mut thread = None;
     for (i, comment) in comments.iter().enumerate() {
@@ -1584,28 +1576,57 @@ pub(crate) fn comments(
             }
             c.end_line();
         }
-        c.spaces(Role::Plain, 2);
-        c.push(Role::Dim, &one_line(&comment.id));
-        c.push(Role::Plain, " ");
-        c.push(Role::Plain, &who(&comment.author));
-        c.push(Role::Dim, &format!(", {}", one_line(&comment.created)));
-        if comment.reference.is_some() {
-            c.push(Role::Dim, ", posted");
+        self::comment(comment, standing.get(comment.id.as_str()).copied(), 2, c);
+    }
+}
+
+/// Writes one of [`comments`] at `indent`: its id, author, time and state
+/// over its text, then its suggestion and why it wasn't posted.
+pub(crate) fn comment(
+    comment: &review::Comment,
+    standing: Option<Standing>,
+    indent: usize,
+    c: &mut Canvas,
+) {
+    let text = |c: &mut Canvas, indent: usize, text: &str| {
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        if text.is_empty() {
+            return;
         }
-        if comment.pending {
-            c.push(Role::Dim, ", pending");
+        for line in lines(text) {
+            c.spaces(Role::Plain, indent);
+            c.line(Role::Plain, &line);
         }
-        c.end_line();
-        text(c, 4, &comment.text);
-        if let Some(suggestion) = &comment.suggestion {
-            c.spaces(Role::Plain, 4);
-            c.line(Role::Dim, "suggestion:");
-            text(c, 6, suggestion);
-        }
-        if let Some(error) = &comment.post_error {
-            c.spaces(Role::Plain, 4);
-            c.line(Role::Warn, &format!("not posted: {}", one_line(error)));
-        }
+    };
+    c.spaces(Role::Plain, indent);
+    c.push(Role::Dim, &one_line(&comment.id));
+    c.push(Role::Plain, " ");
+    c.push(Role::Plain, &who(&comment.author));
+    c.push(Role::Dim, &format!(", {}", one_line(&comment.created)));
+    if comment.reference.is_some() {
+        c.push(Role::Dim, ", posted");
+    }
+    if let Some(word) = standing.and_then(Standing::word) {
+        c.push(Role::Dim, &format!(", {word}"));
+    }
+    if comment.pending {
+        c.push(Role::Dim, ", pending");
+    }
+    c.end_line();
+    text(c, indent + 2, &comment.text);
+    if let Some(suggestion) = &comment.suggestion {
+        c.spaces(Role::Plain, indent + 2);
+        let applied = if comment.applied.is_some() {
+            ", applied"
+        } else {
+            ""
+        };
+        c.line(Role::Dim, &format!("suggestion{applied}:"));
+        text(c, indent + 4, suggestion);
+    }
+    if let Some(error) = &comment.post_error {
+        c.spaces(Role::Plain, indent + 2);
+        c.line(Role::Warn, &format!("not posted: {}", one_line(error)));
     }
 }
 

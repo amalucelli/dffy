@@ -127,15 +127,35 @@ impl Snapshot {
             .into_iter()
             .map(|root| {
                 let at = placed.get(&root.id).map_or(At::File, At::of);
-                let replies = self.replies.get(&root.id).into_iter().flatten();
                 Hung {
-                    thread: std::iter::once(root)
-                        .chain(replies.map(|&i| &self.comments[i]))
-                        .collect(),
+                    thread: self.with_replies(root),
                     at,
                 }
             })
             .collect()
+    }
+
+    /// The threads on the whole of `change`'s file, those [`Self::on`] places
+    /// at [`At::File`], in thread order.
+    pub(crate) fn on_file(&self, change: &FileChange) -> Vec<Vec<&Comment>> {
+        let roots = self.roots.get(Self::key(change, false).0);
+        (roots.into_iter().flatten().map(|&i| &self.comments[i]))
+            .filter(|root| annotation(root).is_none())
+            .map(|root| self.with_replies(root))
+            .collect()
+    }
+
+    fn with_replies<'a>(&'a self, root: &'a Comment) -> Vec<&'a Comment> {
+        let replies = self.replies.get(&root.id).into_iter().flatten();
+        std::iter::once(root)
+            .chain(replies.map(|&i| &self.comments[i]))
+            .collect()
+    }
+
+    /// The thread whose first comment is `root`, as [`Hung::thread`] has it.
+    pub(crate) fn thread(&self, root: &str) -> Vec<&Comment> {
+        (self.comments.iter().find(|c| c.id == root))
+            .map_or_else(Vec::new, |root| self.with_replies(root))
     }
 }
 

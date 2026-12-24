@@ -115,18 +115,6 @@ pub(crate) enum Standing {
 }
 
 impl Standing {
-    /// Where it lives, in a review session: `posted` on the host, `draft`
-    /// until `P` posts it, `local` when it stays here. `None` outside one,
-    /// where nothing is posted.
-    pub(crate) fn name(self) -> Option<&'static str> {
-        match self {
-            Self::Posted => Some("posted"),
-            Self::Draft => Some("draft"),
-            Self::Unposted => Some("local"),
-            Self::Kept => None,
-        }
-    }
-
     /// The word a comment's heading says of where it lives, when that's
     /// news: a posted comment is the usual case, so only the others say.
     /// One kept here is `private`, as nobody else sees it until it's made

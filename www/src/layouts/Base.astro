@@ -1,6 +1,7 @@
 ---
 import '../styles/global.css';
 import inter from '../assets/fonts/inter.woff2?url';
+import interTight from '../assets/fonts/inter-tight.woff2?url';
 import mono from '../assets/fonts/jetbrains-mono.woff2?url';
 import Icon from '../components/Icon.astro';
 import { latest } from '../lib/changelog';
@@ -40,6 +41,7 @@ const nav = [
     <link rel="canonical" href={canonical} />
     <link rel="preload" href={inter} as="font" type="font/woff2" crossorigin />
     <link rel="preload" href={mono} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={interTight} as="font" type="font/woff2" crossorigin />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="sitemap" href="/sitemap-index.xml" />

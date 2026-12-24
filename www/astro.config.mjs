@@ -12,6 +12,8 @@ export default defineConfig({
   site: 'https://dffy.dev',
   // Pages are small, so inlining their CSS beats a render-blocking request.
   build: { inlineStylesheets: 'always' },
+  // The default drops a line break next to a tag, and with it the space between a word and a key.
+  compressHTML: true,
   prefetch: { prefetchAll: true, defaultStrategy: 'hover' },
   devToolbar: { enabled: false },
   integrations: [mdx(), sitemap()],

@@ -1,9 +1,12 @@
 #!/bin/sh
-# Writes the site's two fonts, subset to what the pages draw, into
+# Writes the site's three fonts, subset to what the pages draw, into
 # src/assets/fonts. JetBrains Mono keeps ASCII and every character in the
 # captured mocks: a glyph missing from the subset falls back to another font
-# with another width, and the mock's cell grid breaks. Inter keeps Latin and
-# punctuation, at weights 400 to 700.
+# with another width, and the mock's cell grid breaks. Inter keeps ASCII and
+# punctuation, at weights 400 to 700; an accented letter falls back to the
+# system's font. Inter Tight, which draws the page titles and large headings,
+# keeps letters, digits and the punctuation of prose, at their one weight;
+# anything else in a heading falls back to Inter.
 #
 # Needs curl, unzip, python3 and fonttools (pyftsubset) with brotli.
 set -eu
@@ -49,7 +52,13 @@ pyftsubset "$work/JetBrainsMono[wght].ttf" --unicodes-file="$work/mono.txt" \
 fonttools varLib.instancer -q -o "$work/inter.ttf" \
 	"$site/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" wght=400:700
 pyftsubset "$work/inter.ttf" \
-	--unicodes='U+0020-007E,U+00A0-00FF,U+2010-2027,U+2032-2033,U+2190-2193,U+2212,U+00D7' \
+	--unicodes='U+0020-007E,U+00A0,U+00AB,U+00B1,U+00B7,U+00BB,U+00D7,U+2010-2027,U+2032-2033,U+2190-2193,U+2212' \
 	--layout-features='kern,liga,calt,tnum,ss01,cv11' --flavor=woff2 --output-file="$out/inter.woff2"
+
+fonttools varLib.instancer -q -o "$work/inter-tight.ttf" \
+	"$site/node_modules/@fontsource-variable/inter-tight/files/inter-tight-latin-wght-normal.woff2" wght=450
+pyftsubset "$work/inter-tight.ttf" \
+	--unicodes='U+0020-0022,U+0026-0029,U+002B-003B,U+003F,U+0041-005A,U+0061-007A,U+2013,U+2014,U+2018,U+2019,U+201C,U+201D' \
+	--layout-features='kern' --flavor=woff2 --output-file="$out/inter-tight.woff2"
 
 ls -l "$out"

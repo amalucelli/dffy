@@ -8,6 +8,13 @@
 }
 
 @font-face {
+  font-family: 'Inter Tight';
+  src: url('../assets/fonts/inter-tight.woff2') format('woff2');
+  font-weight: 450;
+  font-display: swap;
+}
+
+@font-face {
   font-family: 'JetBrains Mono';
   src: url('../assets/fonts/jetbrains-mono.woff2') format('woff2');
   font-weight: 100 800;
@@ -36,6 +43,7 @@
   --opposite: dark;
 
   --sans: 'Inter', 'Inter Fallback', system-ui, sans-serif;
+  --display: 'Inter Tight', var(--sans);
   --mono: 'JetBrains Mono', 'Mono Fallback', ui-monospace, monospace;
 
   --radius: 14px;
@@ -115,11 +123,29 @@ a:hover {
   border-radius: 6px;
 }
 
+h1 {
+  font-family: var(--display);
+  font-weight: 450;
+}
+
+h1,
+h2 {
+  text-wrap: balance;
+}
+
 code,
 kbd,
 pre {
   font-family: var(--mono);
   font-size: 0.875em;
+}
+
+/* The product's name in text (middleware.ts), in the logo's font. Mono letters
+   look larger than Inter's at the same size. */
+.dffy {
+  font-family: var(--mono);
+  font-size: 0.94em;
+  white-space: nowrap;
 }
 
 :not(pre) > code {
@@ -130,7 +156,11 @@ pre {
   white-space: nowrap;
 }
 
-kbd {
+/* The product's name is drawn as a key in running text. Headings, labels and links
+   keep it plain, and so does .prose, where it would sit beside the command dffy in
+   its own code style. */
+kbd,
+.dffy:not(:is(h1, h2, h3, h4, dt, strong, summary, a, .prose) *) {
   display: inline-block;
   min-width: 1.7em;
   padding: 0.05em 0.45em;

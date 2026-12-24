@@ -31,8 +31,16 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     <div class="page hero-inner">
       <div class="hero-text">
         <span class="logo" aria-hidden="true" set:html={badger} />
-        <h1>Read diffs fast.<br /><span>Review your agent's work.</span></h1>
-        <p class="lede">dffy is a fast git diff viewer for the terminal, built for reviewing the code your agent writes.</p>
+        <div class="headline">
+          <h1>Agents write fast.<br /><span>Review faster.</span></h1>
+          <div class="thread" aria-hidden="true">
+            <p class="who">▾ <b>you</b> · line 2</p>
+            <p>How fast?</p>
+            <p><b class="agent">claude</b> Huge diffs open in milliseconds.</p>
+            <p class="state">✓ resolved</p>
+          </div>
+        </div>
+        <p class="lede">dffy is a fast git diff viewer for the terminal. Your agent walks you through what it changed, part by part, and fixes what you flag.</p>
         <Install />
       </div>
     </div>
@@ -337,13 +345,76 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
       transform: scaleY(0.1);
     }
   }
+  .headline {
+    --size: clamp(40px, 7vw, 76px);
+    position: relative;
+    margin-bottom: 20px;
+  }
   h1 {
-    margin: 0 0 20px;
-    font-size: clamp(40px, 7vw, 76px);
-    font-weight: 680;
+    margin: 0;
+    font-size: var(--size);
     line-height: 1;
-    letter-spacing: -0.04em;
+    letter-spacing: -0.03em;
     animation: arrive 0.9s 0.08s var(--ease) both;
+  }
+  /* A review thread on the second line, drawn as the viewer draws one. It's placed in the
+     headline's own size, to stay clear of the longer first line. */
+  .thread {
+    position: absolute;
+    bottom: calc(var(--size) * 0.06);
+    left: calc(var(--size) * 7.6);
+    width: max-content;
+    padding: 13px 14px 11px;
+    border: 1.5px solid var(--line-strong);
+    border-radius: 3px;
+    background: var(--bg);
+    font: 13px/1.55 var(--mono);
+    animation: arrive 0.9s 0.5s var(--ease) both;
+  }
+  /* Ties the thread to its line. */
+  .thread::before {
+    content: '';
+    position: absolute;
+    right: 100%;
+    bottom: 22px;
+    width: calc(var(--size) * 1.6);
+    border-top: 1.5px solid var(--line-strong);
+  }
+  .thread p {
+    margin: 0;
+  }
+  .thread b {
+    font-weight: 600;
+  }
+  .thread .agent {
+    display: inline-block;
+    margin-top: 7px;
+    color: var(--link);
+  }
+  /* Set into the frame, whose line their background breaks. */
+  .thread .who,
+  .thread .state {
+    position: absolute;
+    padding: 0 5px;
+    background: var(--bg);
+  }
+  .thread .who {
+    top: -0.85em;
+    left: 9px;
+    color: var(--muted);
+  }
+  .thread .who b {
+    color: var(--text);
+  }
+  .thread .state {
+    right: 9px;
+    bottom: -0.8em;
+    color: var(--added);
+  }
+  @media (max-width: 1000px) {
+    .thread {
+      display: none;
+    }
   }
   /* Honey at display size, where 3:1 is enough; body text takes --link. */
   h1 span {
@@ -414,13 +485,13 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     }
   }
   .viewer h2,
-  .others h2,
   .cta h2 {
     margin: 0 0 14px;
+    font-family: var(--display);
     font-size: clamp(28px, 4vw, 40px);
-    font-weight: 650;
+    font-weight: 450;
     line-height: 1.1;
-    letter-spacing: -0.025em;
+    letter-spacing: -0.015em;
   }
   .viewer .sub {
     max-width: 760px;
@@ -452,8 +523,11 @@ const plugins: { name: string; kind: string; icon?: Vendor; glyph?: string; text
     padding-block: 56px;
   }
   .others h2 {
+    margin: 0 0 18px;
     font-size: 20px;
-    margin-bottom: 18px;
+    font-weight: 650;
+    line-height: 1.1;
+    letter-spacing: -0.025em;
   }
   .others ul,
   .cards {

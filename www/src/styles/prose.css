@@ -19,8 +19,9 @@
 .prose h1 {
   margin: 0 0 20px;
   font-size: clamp(28px, 4vw, 34px);
+  font-weight: 450;
   line-height: 1.15;
-  letter-spacing: -0.022em;
+  letter-spacing: -0.015em;
 }
 
 .prose h2 {

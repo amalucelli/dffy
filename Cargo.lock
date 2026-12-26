@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "dffy"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "dffy-agent"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "rustix",
  "serde_json",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "dffy-core"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "divan",
  "gix",
@@ -504,14 +504,14 @@ dependencies = [
 
 [[package]]
 name = "dffy-graph"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "unicode-width",
 ]
 
 [[package]]
 name = "dffy-render-markdown"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "dffy-render-mermaid",
  "pulldown-cmark",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "dffy-render-mermaid"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "dffy-graph",
  "insta",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "dffy-review-github"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "perf-event2",
  "portable-pty",

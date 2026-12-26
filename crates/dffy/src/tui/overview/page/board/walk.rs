@@ -555,7 +555,7 @@ impl Page {
     fn decisions_in(&self, item: Item, (room, most): (usize, usize), out: &mut Block) -> bool {
         let all = self.board.said.decisions.iter();
         let mut all: Vec<&Decision> = all.filter(|of| self.board.has(item, of)).collect();
-        all.sort_by_key(|of| of.made.is_some());
+        all.sort_by_key(|of| !of.is_open());
         if all.is_empty() {
             return false;
         }
@@ -570,11 +570,7 @@ impl Page {
                 None if of.lasts => ("!", Role::Warn),
                 None => ("•", Role::Warn),
             };
-            let says = if of.made.is_some() {
-                Role::Dim
-            } else {
-                Role::Plain
-            };
+            let says = if of.is_open() { Role::Plain } else { Role::Dim };
             let claim = claim(of);
             let line = fit_right(&claim, room.saturating_sub(2));
             let mut pieces = vec![piece(format!("{sign} "), role)];

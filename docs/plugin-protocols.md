@@ -150,7 +150,7 @@ The protocol is experimental. It changes in place, without a new version number,
 | `initialize {protocol, client}` | request | First. `client` is `{"name":"dffy","version":"…"}`. |
 | `list` | request | The review command without an id, and "Open review…" (`O`). |
 | `detect` | request | Plain `dffy` on a branch, without revisions or paths. The viewer doesn't wait for it. |
-| `prepare {id, known}` | request | The review command with an id, or a review picked from the list. |
+| `prepare {id, known}` | request | The review command with an id, a review picked from the list, or the first `comments/changed` after a `post`, for the comments of the review that's open. |
 | `pull {id, known}` | request | `p`. |
 | `dryRun {id, drafts, resolves}` | request | While there are drafts and no post runs: shortly after your drafts change, after a `prepare`, `pull` or `post` ends, and as the `P` dialog opens when the last answer is older than the drafts. |
 | `post {id, event, labels, summary, drafts, resolves}` | request | `enter` in the `P` dialog. dffy first moves the local review's drafts shown on the review into the review's comments file. |
@@ -165,7 +165,7 @@ The protocol is experimental. It changes in place, without a new version number,
 | `progress {request, progress}` | from the plugin | Done of all, such as `100/312`, for the status bar. |
 | `comments/apply {request, ops}` | from the plugin | Operations for the review's comments file ([Comments](#comments)). Applied until the plugin answers `request`, ignored after. |
 | `head/moved {id, head}` | from the plugin | The review's head on the host, when it isn't the session's, or no longer. dffy says there are new commits. |
-| `comments/changed {id}` | from the plugin | The review changed on the host since its comments were imported. dffy says there are new comments. |
+| `comments/changed {id}` | from the plugin | The review changed on the host since its comments were imported, by a `post` too. Once for each import. dffy says there are new comments, or after a `post` sends `prepare`. |
 | `checks/changed {id, head, checks, merge, error}` | from the plugin | How the review's [checks](#the-checks) stand: once after each `checks/watch` that names it, then as they change. |
 | `log {message}` | from the plugin | Words for the status bar, such as why watching failed. |
 

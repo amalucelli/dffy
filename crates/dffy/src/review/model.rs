@@ -635,6 +635,12 @@ impl Comments {
         firsts.filter(|c| self.located.contains_key(self.home(c).as_bytes()))
     }
 
+    /// The first comments of the threads on the review's host, on its files,
+    /// but for those of a review not submitted yet.
+    pub(super) fn hosted(&self) -> impl Iterator<Item = &Comment> {
+        self.review.comments.iter().filter(|c| c.starts_on_host())
+    }
+
     /// The comments file.
     pub(crate) fn file(&self) -> &Path {
         &self.path
@@ -747,6 +753,15 @@ impl Comments {
 
     pub(crate) fn file_of(&self, path: &[u8]) -> Option<usize> {
         self.located.get(path).copied()
+    }
+
+    /// Whether the comments on `path`, as they are now, were looked for in its
+    /// entry of `files` as that is now.
+    pub(crate) fn is_placed<B>(&self, path: &[u8], files: &[document::Entry<B>]) -> bool {
+        let entry = self.file_of(path).and_then(|file| files.get(file));
+        entry.zip(self.placed.get(path)).is_some_and(|(entry, of)| {
+            of.version == entry.version() && self.annotations.is_current(path, of.generation)
+        })
     }
 
     /// Notes whether `path`, a commented file not in the list, was found

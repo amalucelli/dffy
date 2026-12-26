@@ -204,6 +204,7 @@ impl AskedFor {
     /// lines aren't in the change isn't found, whatever is said of it, and
     /// what nobody asked for is left out without them.
     pub(super) fn of(answered: &[Answered], files: &Files, by: &str, from: From) -> Option<Self> {
+        let at = review::timestamp(SystemTime::now());
         let rows = answered.iter().filter_map(|of| {
             let pinned = of.place.as_ref().and_then(|place| files.pin(place));
             let answer = match (of.answer, &pinned) {
@@ -214,12 +215,16 @@ impl AskedFor {
             };
             let missing = of.missing.clone().filter(|_| answer != Answer::Done);
             let id = format!("asked {:016x}", hash(of.asked.to_lowercase().as_bytes()));
-            Some(Raised::other(
+            let raised = Raised::other(
                 Kind::Asked(answer),
                 (id, by.to_owned()),
                 (of.asked.clone(), missing),
                 pinned.into_iter().collect(),
-            ))
+            );
+            Some(Raised {
+                at: at.clone(),
+                ..raised
+            })
         });
         let rows: Vec<Raised> = rows.take(finding::MOST_ASKED).collect();
         (!rows.is_empty()).then(|| Self {
@@ -370,6 +375,7 @@ impl Kept for Checked {
                     ("id", kept::string(&of.id)),
                     ("asked", kept::string(&of.says)),
                     ("state", kept::string(answer)),
+                    ("at", kept::string(&of.at)),
                 ];
                 let missing = of.wrong.as_ref();
                 fields.extend(missing.map(|of| ("missing", kept::string(of))));
@@ -417,12 +423,16 @@ impl Kept for Checked {
                 rows: kept::list(asked, "rows", |row| {
                     let answer = Answer::named(&kept::text(row, "state")?)?;
                     let code = row.get("code").and_then(Pinned::decode);
-                    Some(Raised::other(
+                    let raised = Raised::other(
                         Kind::Asked(answer),
                         (kept::text(row, "id")?, by.clone()),
                         (kept::text(row, "asked")?, kept::text(row, "missing")),
                         code.into_iter().collect(),
-                    ))
+                    );
+                    Some(Raised {
+                        at: kept::text(row, "at").unwrap_or_default(),
+                        ..raised
+                    })
                 })?,
                 by,
             })

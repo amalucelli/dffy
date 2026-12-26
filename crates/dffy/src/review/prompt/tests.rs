@@ -122,6 +122,23 @@ fn a_findings_prompt_asks_for_proof_first() {
     assert!(open.contains(asks), "{open}");
 }
 
+/// The thread of any other fix ends with what its answer is to start with,
+/// which tells what came of it.
+#[test]
+fn a_fixs_prompt_says_how_to_answer() {
+    let fix = r#""resolved":false,"purpose":"fix""#;
+    let review = review(&THREAD.replacen(r#""resolved":false"#, fix, 1));
+    let thread: Vec<&Comment> = review.comments.iter().collect();
+    let says = Says {
+        prove: Some(true),
+        ..Says::default()
+    };
+    let parse = Definitions::Parse;
+    let text = thread_within(says, &thread, &At::Lost, None, parse, MAX_BYTES).text;
+    assert!(text.contains("\"Fixed, with a test\", \"Fixed\", \"Not so\""));
+    assert!(!text.contains("A reviewer says"), "{text}");
+}
+
 /// A selection says where it is, and has no thread to answer.
 #[test]
 fn a_selection_prompt_holds_its_lines_and_the_changes_near_them() {

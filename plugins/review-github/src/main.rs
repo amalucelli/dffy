@@ -813,7 +813,8 @@ fn look(pr: u64) -> Result<Looked, String> {
         moved: session["head"] != head,
         changed: session["updated_at"]
             .as_str()
-            .is_some_and(|u| now["updated_at"] != u),
+            .filter(|&imported| now["updated_at"] != imported)
+            .map(str::to_owned),
     })
 }
 

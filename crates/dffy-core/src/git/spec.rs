@@ -412,7 +412,13 @@ impl Repo {
         }
     }
 
-    fn merge_base(&self, a: ObjectId, b: ObjectId) -> Result<ObjectId> {
+    /// The commit that `a` and `b` both come from, the nearest.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoMergeBase`] when they share none; one that isn't a commit
+    /// in the repository; history that can't be read.
+    pub fn merge_base(&self, a: ObjectId, b: ObjectId) -> Result<ObjectId> {
         let a = self.git()?.find_object(a)?.peel_to_commit()?.id;
         let b = self.git()?.find_object(b)?.peel_to_commit()?.id;
         match self.git()?.merge_base(a, b)? {

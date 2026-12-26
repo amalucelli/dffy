@@ -3,7 +3,8 @@
 //! asked for, with whether the change does it.
 
 use super::{Decision, Sheet, State};
-use crate::review::finding::{Answer, Check, Finding, Outcome};
+use crate::review::finding::{self, Answer, Check, Finding, Outcome};
+use crate::review::model::Comments;
 use crate::review::session::plural;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,8 +23,6 @@ pub(crate) struct Found {
     pub by: Vec<String>,
     /// When, in RFC 3339.
     pub at: String,
-    /// What the agent that had it to fix said came of it.
-    pub came: Option<Outcome>,
 }
 
 impl Kind {
@@ -71,19 +70,60 @@ impl Decision {
     /// Whether it keeps the change from going in: nothing was done of it, or
     /// what was didn't settle it.
     pub(crate) fn is_left(&self) -> bool {
-        self.kind.holds() && (self.state == State::Open || self.came() == Some(Outcome::Unclear))
+        self.kind.holds() && (self.state == State::Open || self.is_answered_in_vain())
     }
 
-    /// What came of its fix, which was handed over.
-    pub(crate) fn came(&self) -> Option<Outcome> {
-        let fixing = matches!(self.state, State::Fixing(..));
-        self.kind.found()?.came.filter(|_| fixing)
+    /// Whether the agent that had it to fix answered and it's still the
+    /// user's to settle. `not so` settles a problem alone, which a reviewer
+    /// says there is and may be wrong about: whether a decision stays as it
+    /// is, or something asked for isn't to be done, is the user's to say.
+    pub(crate) fn is_answered_in_vain(&self) -> bool {
+        match self.came {
+            Some(Outcome::Unclear) => true,
+            Some(Outcome::NotSo) => self.kind.found().is_none(),
+            Some(Outcome::Tested | Outcome::Fixed) | None => false,
+        }
     }
 
     /// Whether its fix is still to come, where that keeps the change from
     /// going in.
     pub(super) fn awaits_fix(&self) -> bool {
-        self.kind.holds() && matches!(self.state, State::Fixing(..)) && self.came().is_none()
+        self.kind.holds() && matches!(self.state, State::Fixing(..)) && self.came.is_none()
+    }
+
+    /// Whether only the agent that fixed it says that it did: no agent read
+    /// the change since, the last time being when it was `read`. A check
+    /// answers what was asked for in place of what it said before, so one
+    /// that's fixed wasn't checked since. A problem is known to be fixed only
+    /// by its answer.
+    pub(super) fn is_fix_unread(&self, read: &str) -> bool {
+        let fixed = matches!(self.came, Some(Outcome::Tested | Outcome::Fixed));
+        let unread = match self.kind {
+            Kind::Decision => read <= self.answered.as_str(),
+            Kind::Asked(_) => true,
+            Kind::Found(_) => false,
+        };
+        self.kind.holds() && fixed && unread
+    }
+
+    /// Takes what came of its fix from the answer in the fix's thread among
+    /// `comments`. One raised again after an answer, whatever that starts
+    /// with, is open again.
+    pub(super) fn hear_of_fix(&mut self, comments: &Comments) {
+        let State::Fixing(root, _) = &self.state else {
+            return;
+        };
+        let thread = comments.thread(root);
+        let Some(answer) = finding::answer(&thread) else {
+            return;
+        };
+        // Both are in UTC, to the second, so they compare as text.
+        if self.at > answer.created {
+            (self.state, self.again) = (State::Open, true);
+        } else {
+            self.came = Outcome::of(&thread);
+            self.answered.clone_from(&answer.created);
+        }
     }
 }
 

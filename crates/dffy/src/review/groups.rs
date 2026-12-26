@@ -47,6 +47,7 @@ pub(crate) mod pieces;
 pub(crate) mod read;
 mod readers;
 pub(crate) mod request;
+pub(crate) mod rounds;
 pub(crate) mod sorted;
 pub(crate) mod summary;
 pub(crate) mod took;

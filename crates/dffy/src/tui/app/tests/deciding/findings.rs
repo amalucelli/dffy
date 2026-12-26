@@ -44,13 +44,30 @@ impl Fixture {
         self.settle();
     }
 
+    /// Has the first decision fixed, and hands its thread over, which is the
+    /// one with this first comment.
+    fn sends_the_first(&mut self) -> String {
+        self.keys("jf");
+        self.press(Key::Enter);
+        self.keys("S");
+        let roots = self.app.take_handoff().expect("handed over").what.roots();
+        self.reached(roots.clone());
+        roots.into_iter().next().expect("one")
+    }
+
     /// The agent that had the thread `root` to fix answers in it.
-    fn fixer_says(&mut self, root: &str, text: &str) {
+    pub(super) fn fixer_says(&mut self, root: &str, text: &str) {
+        self.fixer_said(root, text, "");
+    }
+
+    /// [`Self::fixer_says`], at the time `created`, or now without one.
+    fn fixer_said(&mut self, root: &str, text: &str, created: &str) {
         let comments = self.app.comments.as_ref().expect("there");
         let reply = Op::Add {
             comment: Box::new(review::Comment {
                 author: "claude".to_owned(),
                 text: text.to_owned(),
+                created: created.to_owned(),
                 ..review::Comment::default()
             }),
             reply_to: Some(Target::Id(root.to_owned())),
@@ -168,6 +185,120 @@ fn a_finding_is_fixed_in_its_thread() {
     assert_eq!(f.listed(), ["Wrong ✓ fixed, with a test"]);
     f.to("Wrong");
     f.lacks("Its code changed");
+}
+
+/// A decision's fix is settled by the agent's answer, as a finding's is, and
+/// the edit that fixes it doesn't open it again. Once the change is read
+/// again without it, it stays listed as fixed, so that the user sees what
+/// became of it.
+#[test]
+fn a_decisions_fix_is_settled_by_its_answer() {
+    let mut f = Fixture::judged();
+    let root = f.sends_the_first();
+    f.edit(
+        "src/fresh/mod.rs",
+        "mod more;\n\npub fn start() {\n    more::off();\n}\n",
+    );
+    assert!(f.listed()[2].starts_with("Customer data ● sent to claude"));
+    f.has("2 decisions before this can go in");
+    f.fixer_says(&root, "Couldn't tell. Nothing calls it.");
+    assert!(
+        f.listed()
+            .contains(&"Customer data ? couldn't tell".to_owned())
+    );
+    f.has("3 decisions before this can go in");
+    f.fixer_says(&root, "Fixed, with a test. It keeps them.");
+    assert_eq!(
+        f.listed(),
+        [
+            "Existing users",
+            "API",
+            "Customer data ✓ fixed, with a test"
+        ]
+    );
+    f.has("2 decisions before this can go in");
+
+    let id = f.ask();
+    let left = DECISIONS.lines().filter(|line| !line.contains("customer"));
+    f.answered(id, &left.collect::<Vec<_>>().join("\n"));
+    assert_eq!(
+        f.listed(),
+        [
+            "Existing users",
+            "API",
+            "Customer data ✓ fixed, with a test"
+        ]
+    );
+    f.has("2 decisions before this can go in");
+    f.to("Customer data");
+    f.has("read it again, and didn't raise this.");
+}
+
+/// An agent that says `not so` of a decision changed nothing, so it's left
+/// for the user, who may accept it.
+#[test]
+fn a_decision_said_not_so_is_the_users_to_accept() {
+    let mut f = Fixture::judged();
+    let root = f.sends_the_first();
+    f.fixer_says(&root, "Not so: nothing is kept there.");
+    assert!(f.listed().contains(&"Customer data ? not so".to_owned()));
+    f.has("3 decisions before this can go in");
+    f.to("Customer data");
+    f.has(" a  accept");
+    f.keys("a");
+    f.has("2 decisions before this can go in");
+    assert_eq!(
+        f.listed(),
+        ["Existing users", "API", "Customer data ✓ accepted"]
+    );
+}
+
+/// One that's raised again after its fix was answered is open again, whatever
+/// the answer starts with.
+#[test]
+fn a_decision_raised_again_after_its_fix_is_open() {
+    for answer in ["Fixed.", "Done."] {
+        let mut f = Fixture::judged();
+        let root = f.sends_the_first();
+        // The change was read after that.
+        f.fixer_said(&root, answer, "2020-01-01T00:00:00Z");
+        assert_eq!(f.listed(), ["Customer data", "Existing users", "API"]);
+        f.has("3 decisions before this can go in");
+        f.to("Customer data");
+        f.has("the agent raised it again after its fix.");
+    }
+}
+
+/// That it's fixed is the agent's word until the change is read again, which
+/// keeps it from being ready.
+#[test]
+fn a_fix_isnt_ready_before_its_read_again() {
+    let mut f = Fixture::judged();
+    let root = f.sends_the_first();
+    f.fixer_says(&root, "Fixed.");
+    f.keys("gjaa");
+    f.has("Nothing left to decide");
+    // On two rows.
+    f.has("1 fix isn't ");
+    f.has("read again yet.");
+    let id = f.ask();
+    let left = DECISIONS.lines().filter(|line| !line.contains("customer"));
+    f.answered(id, &left.collect::<Vec<_>>().join("\n"));
+    f.has("Nothing left to decide");
+    f.lacks("read again yet");
+}
+
+/// One that was sent and isn't answered, or not in words that tell what came
+/// of it, can be accepted.
+#[test]
+fn a_decision_sent_can_be_accepted() {
+    let mut f = Fixture::judged();
+    let root = f.sends_the_first();
+    f.fixer_says(&root, "Done.");
+    f.to("Customer data");
+    f.has(" a  accept");
+    f.keys("a");
+    assert!(f.listed().contains(&"Customer data ✓ accepted".to_owned()));
 }
 
 /// After an edit a finding shows its own code: what's in its lines' place,

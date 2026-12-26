@@ -211,6 +211,16 @@ pub(crate) fn is_member(tree: &Tree, at: Range<usize>) -> bool {
     locals::is_member(tree, at)
 }
 
+/// How far a parse may go before it's given up.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ParseLimit {
+    /// For so long.
+    Time(Duration),
+    /// For so many times that the parser reports back, which it does every
+    /// so many steps: the same source gets as far on any machine.
+    Steps(u32),
+}
+
 /// The syntax tree of `source`, or `None` when parsing takes longer than
 /// `budget`. With `old`, a tree of an earlier text edited into `source`'s
 /// shape by [`edit`], whose untouched subtrees are reused.
@@ -220,11 +230,27 @@ pub(crate) fn parse_tree(
     budget: Duration,
     old: Option<&Tree>,
 ) -> Option<Tree> {
+    parse_within(lang, source, ParseLimit::Time(budget), old)
+}
+
+/// [`parse_tree`] up to `limit`.
+pub(crate) fn parse_within(
+    lang: &Language,
+    source: &[u8],
+    limit: ParseLimit,
+    old: Option<&Tree>,
+) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(lang.grammar()).ok()?;
     let started = Instant::now();
+    let mut steps = 0;
     let mut over_budget = |_: &tree_sitter::ParseState| {
-        if started.elapsed() > budget {
+        steps += 1;
+        let over = match limit {
+            ParseLimit::Time(budget) => started.elapsed() > budget,
+            ParseLimit::Steps(most) => steps > most,
+        };
+        if over {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())

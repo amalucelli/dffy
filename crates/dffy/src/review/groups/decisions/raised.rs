@@ -35,6 +35,8 @@ pub(in crate::review::groups) struct Raised {
     /// Whose it is, and how that agent ran.
     pub agent: String,
     pub mark: Option<String>,
+    /// When it was last raised, in RFC 3339; empty where that isn't known.
+    pub at: String,
     pub stake: String,
     pub says: String,
     pub wrong: Option<String>,
@@ -209,6 +211,7 @@ pub(in crate::review::groups) fn read(
         id: String::new(),
         agent: String::new(),
         mark: None,
+        at: String::new(),
         stake: short(&stake),
         says,
         wrong: line(value, "wrong", MAX_WRONG),
@@ -328,6 +331,7 @@ impl Raised {
             id,
             agent,
             mark: None,
+            at: String::new(),
             says,
             wrong,
             question: None,
@@ -430,6 +434,7 @@ impl Raised {
         let mut fields = vec![
             ("id", kept::string(&self.id)),
             ("agent", kept::string(&self.agent)),
+            ("at", kept::string(&self.at)),
             ("stake", kept::string(&self.stake)),
             ("says", kept::string(&self.says)),
             ("fix", Value::Bool(self.needs == Needs::Fix)),
@@ -490,6 +495,7 @@ impl Raised {
             id: kept::text(value, "id")?,
             agent: kept::text(value, "agent")?,
             mark: kept::text(value, "mark"),
+            at: kept::text(value, "at").unwrap_or_default(),
             stake: kept::text(value, "stake")?,
             says: kept::text(value, "says")?,
             wrong: kept::text(value, "wrong"),

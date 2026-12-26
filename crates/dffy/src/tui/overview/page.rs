@@ -88,6 +88,10 @@ pub(in crate::tui) enum Goes {
         side: Side,
         line: usize,
     },
+    /// The thread with this first comment.
+    Thread(String),
+    /// What changed since the user last reviewed it.
+    Since,
     /// The walkthrough's page at this place, at the change it names there,
     /// or what none of them names.
     Page(Option<usize>, Option<usize>),

@@ -231,6 +231,19 @@ pub(crate) enum Event {
         of: [String; 2],
         count: Option<usize>,
     },
+    /// What came to the review since the user last reviewed it, `of` these
+    /// as [`Errand::Since`] has them, or why that can't be told.
+    SinceCounted {
+        of: [String; 3],
+        since: Result<app::Since, String>,
+    },
+    /// How many of the user's comments in the file `comments` were open
+    /// after each review they posted, the first of them first, or why that
+    /// can't be read or kept.
+    RoundsRead {
+        comments: PathBuf,
+        open: Result<Vec<usize>, String>,
+    },
     /// What the diff shown as [`App::diffs`] was `diff` was asked for, or
     /// why that can't be read.
     Asked {
@@ -2476,6 +2489,10 @@ impl Session<'_> {
                     Some(Event::NewerCounted { of, count })
                 }))
             }
+            errand @ (Errand::Since { .. } | Errand::Rounds { .. }) => {
+                let repo = repo.without_object_cache();
+                spawn(Box::new(move || stands(&repo, errand)))
+            }
             Errand::Asked { diff, wrote } => {
                 let (repo, prompts) = (repo.without_object_cache(), self.keep_prompts);
                 spawn(Box::new(move || {
@@ -2786,6 +2803,24 @@ impl Session<'_> {
     }
 }
 
+/// What `errand` counts for where a review stands.
+fn stands(repo: &Repo, errand: Errand) -> Option<Event> {
+    match errand {
+        Errand::Since { of, wanted } => {
+            let since = app::since(repo, &of, &wanted).transpose()?;
+            Some(Event::SinceCounted { of, since })
+        }
+        Errand::Rounds {
+            comments,
+            submitted,
+        } => {
+            let open = app::rounds(repo, &comments, submitted);
+            Some(Event::RoundsRead { comments, open })
+        }
+        _ => None,
+    }
+}
+
 /// Keeps what's left to of the user's marks and words as the viewer ends,
 /// `events` being those that came since it did. What isn't kept, and why.
 fn keep_left(
@@ -2816,10 +2851,18 @@ fn keep_left(
         }
     }
     for errand in app.take_errands() {
-        if let (Errand::Asked { diff, wrote }, Some(repo)) = (errand, repo)
-            && wrote.is_some()
-        {
-            unkept.extend(diff.read(repo, wrote.as_ref(), prompts).err());
+        match (errand, repo) {
+            (Errand::Asked { diff, wrote }, Some(repo)) if wrote.is_some() => {
+                unkept.extend(diff.read(repo, wrote.as_ref(), prompts).err());
+            }
+            (
+                Errand::Rounds {
+                    comments,
+                    submitted: true,
+                },
+                Some(repo),
+            ) => unkept.extend(app::rounds(repo, &comments, true).err()),
+            _ => {}
         }
     }
     if let Some(repo) = repo {
@@ -2842,7 +2885,13 @@ fn keep_left(
 fn keeps(errand: &Errand) -> bool {
     matches!(
         errand,
-        Errand::Mark(_) | Errand::Decide(..) | Errand::Asked { wrote: Some(_), .. }
+        Errand::Mark(_)
+            | Errand::Decide(..)
+            | Errand::Asked { wrote: Some(_), .. }
+            | Errand::Rounds {
+                submitted: true,
+                ..
+            }
     )
 }
 

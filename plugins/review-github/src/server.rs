@@ -171,8 +171,9 @@ struct Watch {
     due: Option<Instant>,
     /// The head it last said the review is on, when not the session's.
     moved: Option<String>,
-    /// It said the review changed since its comments were imported.
-    changed: bool,
+    /// The import it last said the review changed since, as in
+    /// [`Looked::changed`].
+    changed: Option<String>,
     /// Why it last failed, said once until that changes.
     failed: Option<String>,
     checks: WatchChecks,
@@ -207,12 +208,14 @@ pub(crate) fn moved(pr: u64, head: &str) {
 }
 
 /// What the watcher finds when it asks about `pr`: its head on GitHub,
-/// whether that isn't the session's, and whether the review changed since
-/// its comments were imported.
+/// and whether that isn't the session's.
 pub(crate) struct Looked {
     pub head: String,
     pub moved: bool,
-    pub changed: bool,
+    /// Once the review changed since its comments were imported, when GitHub
+    /// had it last changed at that import: another import may come between two
+    /// looks, and a change since that one is to be said too.
+    pub changed: Option<String>,
 }
 
 /// Asks about the review dffy shows every [`CHECK_EVERY`], and as soon as
@@ -244,7 +247,7 @@ fn watcher(look: fn(u64) -> Result<Looked, String>) {
                         &json!({"id": pr.to_string(), "head": looked.head}),
                     );
                 }
-                if looked.changed && !watch.changed {
+                if looked.changed.is_some() && looked.changed != watch.changed {
                     notify("comments/changed", &json!({"id": pr.to_string()}));
                 }
                 watch.changed = looked.changed;

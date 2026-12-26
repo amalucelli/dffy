@@ -2,6 +2,20 @@
 
 Plugins and features marked experimental can still change between releases.
 
+## Unreleased
+
+### Added
+
+- The overview says where a review stands: what came since your last review, what became of each comment you posted, and how many were open after each round. See [viewer.md](docs/viewer.md#where-a-review-stands).
+
+### Changed
+
+- On the overview, a review is `YOUR CALL` and not `READY` while a comment you posted on it isn't resolved, or not all of its comments were fetched.
+- After you post a review, dffy fetches its comments again once the host says that it changed, and the code shown stays.
+- On the overview, your agent's reply that it fixed a decision or something you asked for settles it, as it does a problem, and the code that the fix changes doesn't open the decision again. When it replies `Not so` to one of those, it's yours to accept.
+- A change with such a fix is `YOUR CALL` and not `READY` until an agent reads it again.
+- `a` accepts a decision that was sent to your agent and that no reply settled.
+
 ## 0.12.0 (2026-12-24)
 
 ### Changed

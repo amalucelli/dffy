@@ -42,7 +42,7 @@ use crate::diff::{
     Hunk, Line, LineKind, MAX_INTRALINE_LINE_BYTES, Text, Unchanged, common, paired_emphasis,
 };
 use crate::git::ObjectId;
-use crate::highlight::{Registry, SNIFF_BYTES, parse_tree};
+use crate::highlight::{Registry, SNIFF_BYTES, parse_within};
 use matcher::{LeafMatch, Mark, Matching, NONE};
 use tree::Tree;
 
@@ -192,7 +192,7 @@ pub(crate) fn diff_with(
         });
     }
     let side = |text: &Text| {
-        let parsed = parse_tree(lang, text.bytes(), PARSE_BUDGET, None)?;
+        let parsed = parse_within(lang, text.bytes(), budget.parse, None)?;
         Some(Tree::build(&parsed, text.bytes()))
     };
     let (old_tree, new_tree, lines) = std::thread::scope(|s| {

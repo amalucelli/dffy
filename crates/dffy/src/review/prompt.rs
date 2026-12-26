@@ -22,7 +22,7 @@ use dffy_core::highlight::{self, Scopes};
 
 use super::model::At;
 use super::model::text::{lines, one_line};
-use super::{Comment, fence, finding, who};
+use super::{Comment, Purpose, fence, finding, who};
 
 /// A ceiling on a prompt's size, in bytes. Over it, a prompt is trimmed,
 /// first to last: the file's other hunks, farthest from the lines first;
@@ -66,8 +66,8 @@ pub(crate) struct Says {
     /// disk aren't the version the thread is about, for an agent that reads
     /// them.
     pub elsewhere: bool,
-    /// Of a finding's thread, that it's to be fixed, and with `true` proved
-    /// before that.
+    /// That what a finding's thread says is to be fixed, and with `true`
+    /// proved before that. A decision's fix is asked for with either.
     pub prove: Option<bool>,
 }
 
@@ -217,9 +217,13 @@ pub(crate) fn open_threads(threads: &[Open], others: usize, says: Says) -> Promp
     Prompt { text, trimmed }
 }
 
-/// What's asked of a finding with first comment `root`.
+/// What's asked of a finding, or of another fix, with first comment `root`.
 fn asks_of(root: &Comment, says: Says) -> Option<String> {
-    Some(finding::asks(root.finding.as_ref()?, says.prove?))
+    let prove = says.prove?;
+    match &root.finding {
+        Some(finding) => Some(finding::asks(finding, prove)),
+        None => (root.purpose == Some(Purpose::Fix)).then(finding::asks_fix),
+    }
 }
 
 fn thread_within(

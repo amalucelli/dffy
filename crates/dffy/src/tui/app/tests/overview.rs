@@ -270,6 +270,17 @@ impl Fixture {
                 count: new_commits(self.dir.path(), &of),
                 of,
             }),
+            Errand::Since { of, wanted } => {
+                let since = since(&self.repo, &of, &wanted).transpose();
+                since.map(|since| Event::SinceCounted { of, since })
+            }
+            Errand::Rounds {
+                comments,
+                submitted,
+            } => Some(Event::RoundsRead {
+                open: rounds(&self.repo, &comments, submitted),
+                comments,
+            }),
             Errand::Asked { diff, wrote } => Some(Event::Asked {
                 diff: diff.diff,
                 wrote: wrote.is_some(),

@@ -491,6 +491,77 @@ fn a_post_sends_changed_votes_and_takes_what_it_left() {
     );
 }
 
+/// What you post changes the review on its host too: the change its plugin
+/// tells of next has the comments fetched again, with the code shown and the
+/// head known to be newer left as they are. Any later one is somebody else's.
+#[test]
+fn a_change_after_your_own_post_fetches_the_comments() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("7.json");
+    let mut r = plugged();
+    let now = Instant::now();
+    r.start(("test".to_owned(), session(&file, HEAD)), None, now);
+    r.job = None;
+    let mode = r.mode.as_mut().expect("the review");
+    mode.fetched = Fetched::All;
+    mode.moved = Some("cccc333".to_owned());
+    let changed = || Push::CommentsChanged { id: "7".to_owned() };
+    let post = |r: &mut Reviewing| {
+        let (form, _) = r.open_post(None);
+        let form = form.expect("the dialog");
+        let post = Post {
+            event: form.events[form.event].clone(),
+            labels: &form.labels,
+            summary: "Ship it",
+            local: false,
+        };
+        let sent = r.send(None, post).expect("posted");
+        r.said((asked(&sent).0, Said::Done(Ok(()))), None, &shown(), now);
+    };
+    post(&mut r);
+    assert_eq!(r.comments_missing(), None);
+    let fetches = r.pushed(changed());
+    let (id, request) = asked(&fetches);
+    assert_eq!(*request, Request::Prepare { id: "7".to_owned() });
+    let still = "review 7's comments are still being fetched";
+    assert_eq!(r.comments_missing().as_deref(), Some(still));
+    let same = Said::Session(session(&file, HEAD));
+    assert_eq!(r.said((id, same), None, &shown(), now), [Effect::Redraw]);
+    let done = r.said((id, Said::Done(Ok(()))), None, &shown(), now);
+    assert_eq!(done, [Effect::Redraw], "how the post went stays said");
+    assert_eq!(r.comments_missing(), None);
+    let mode = r.mode.as_ref().expect("the review");
+    assert_eq!(mode.moved.as_deref(), Some("cccc333"));
+
+    let moved = "review 7 changed on its host since its comments were fetched";
+    assert_eq!(r.pushed(changed()), [Effect::Redraw]);
+    assert_eq!(r.comments_missing().as_deref(), Some(moved));
+
+    r.mode.as_mut().expect("the review").comments_moved = false;
+    post(&mut r);
+    let id = asked(&r.pushed(changed())).0;
+    let failed = Said::Done(Err("no network".to_owned()));
+    let failed = r.said((id, failed), None, &shown(), now);
+    let why = "fetching review 7's comments failed: no network";
+    assert_eq!(failed.last(), Some(&Effect::Fail(why.to_owned())));
+    assert_eq!(r.comments_missing().as_deref(), Some(moved));
+
+    // The plugin tells of a change once, so one that it told of before the
+    // post ended is all there is to go by.
+    let (form, _) = r.open_post(None);
+    let form = form.expect("the dialog");
+    let post = Post {
+        event: form.events[form.event].clone(),
+        labels: &form.labels,
+        summary: "Again",
+        local: false,
+    };
+    let sent = r.send(None, post).expect("posted");
+    assert_eq!(r.pushed(changed()), [Effect::Redraw]);
+    let done = r.said((asked(&sent).0, Said::Done(Ok(()))), None, &shown(), now);
+    assert_eq!(*asked(&done).1, Request::Prepare { id: "7".to_owned() });
+}
+
 /// A failed run says why, and the terminal hears of it, in the plugin's
 /// words: they're escaped where they're drawn.
 #[test]
@@ -549,11 +620,13 @@ fn checked() -> Reviewing {
     let described = r#"{"command":"pr","noun":"pull request","nouns":"pull requests","capabilities":{"checks":true}}"#;
     let described = crate::plugin::json::parse(described.as_bytes()).expect("JSON");
     r.set_naming(Some(Naming::decode(&described).expect("a naming")));
-    r.start(
+    let now = Instant::now();
+    let (prepare, _) = r.start(
         ("test".to_owned(), session(Path::new("/none/7.json"), HEAD)),
         None,
-        Instant::now(),
+        now,
     );
+    r.said((prepare, Said::Done(Ok(()))), None, &shown(), now);
     r
 }
 

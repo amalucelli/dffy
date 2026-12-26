@@ -1530,6 +1530,26 @@ fn watching_asks_github_by_etag_and_never_git() {
     assert_eq!(ssh.lines().count(), 1, "prepare's fetch alone: {ssh}");
 }
 
+/// A change after an import between two looks is said, though one before that
+/// import was.
+#[test]
+fn a_change_after_another_import_is_said_again() {
+    let f = Fixture::new();
+    f.prepare();
+    let (posted, theirs) = ("2026-11-17T08:00:00Z", "2026-11-17T08:00:30Z");
+    f.pull_answer(Some(1), "\"one\"", &f.head, posted);
+    f.pull_answer(Some(2), "\"two\"", &f.head, theirs);
+    let mut watching = f.watch();
+    watching.look();
+    // What an import keeps of it.
+    let mut session = f.saved_session();
+    session["updated_at"] = json!(posted);
+    f.save_session(&session);
+    watching.look();
+    let changed = json!({"method": "comments/changed", "params": {"id": PR}});
+    assert_eq!(watching.settled(), [changed.clone(), changed]);
+}
+
 /// A session asked for the PR's checks.
 struct Checks<'a> {
     session: Session,

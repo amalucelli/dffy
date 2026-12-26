@@ -184,6 +184,7 @@ fn what_one_read_raises_goes_after_only_what_is_as_bad() {
         id: stake.to_owned(),
         agent: "claude".to_owned(),
         mark: None,
+        at: String::new(),
         stake: stake.to_owned(),
         says: format!("Of {stake}."),
         wrong: None,

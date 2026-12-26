@@ -747,4 +747,9 @@ fn what_was_asked_for_is_answered() {
     let comments = f.comments_of("✗ not found");
     assert_eq!(comments[0].1, "This was asked for: Start with them");
     f.lacks("before this can go in");
+    let root = f.root_of("✗ not found");
+    f.fixer_says(&root, "Not so: it does.");
+    f.has("1 thing asked for before this can go in");
+    f.fixer_says(&root, "Fixed. It starts with them.");
+    assert!(f.listed().contains(&"✗ not found ✓ fixed".to_owned()));
 }

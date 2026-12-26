@@ -1,0 +1,26 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(&mut page, size).join(\"\\n\")"
+---
+  HOLD    4 decisions before this can go in    f  fixes all        CI ✓ passed
+
+  WHAT'S THIS
+  Sends the shop's parcels with another company: customers pick a delivery
+  day, and get a message when the parcel is near.
+
+  ! Customer data   Cancelling one order deletes all of that customer's
+                    parcels
+    Existing users  Everyone with a saved address has to enter it again
+    Database        Nobody can order while the migration runs
+    Cost            Every look at the basket asks the parcel company for a
+                    price, which costs a cent each time
+
+  SINCE YOUR LAST REVIEW
+  3 commits · 84 lines to read
+
+  YOUR 2 COMMENTS                                         open comments: 5 → 2
+▸ 2 replied, code unchanged
+
+  ▸ what dffy is sure of: 3 facts
+
+   l  its code

@@ -37,12 +37,15 @@ pub(in crate::tui) struct Ran {
 )]
 pub(in crate::tui::overview::page) struct Fact {
     pub what: String,
-    says: Vec<Piece>,
+    pub says: Vec<Piece>,
     /// The one file it's of, escaped.
-    path: Option<String>,
+    pub path: Option<String>,
     /// All it counts, and what there's to say of each, escaped.
     pub places: Vec<Place>,
     pub about: Vec<String>,
+    /// The thread that each of the places is of, by its first comment: that's
+    /// where `enter` goes.
+    pub threads: Vec<String>,
     /// Where `enter` goes, when that isn't one of the places.
     pub goes: Option<Goes>,
     /// It's plain from the change's lines.
@@ -82,7 +85,7 @@ impl Under {
 
 impl Page {
     pub(super) fn find_facts(&mut self) {
-        let mut facts = Vec::new();
+        let mut facts: Vec<Fact> = self.stands().collect();
         let told = self.model.told.as_ref();
         let unread = told.map_or(0, |told| told.unread.max(told.sure.unread.len()));
         let sure = told.map(|told| &told.sure);

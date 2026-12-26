@@ -2,7 +2,8 @@
 //! [`MOST`], each with the code that proves it. Only an agent that read the
 //! change raises one ([`raised`]): what dffy can tell from the code by itself
 //! doesn't say what's at stake. What the user did about each is kept
-//! ([`marks`]), and holds while the code it's of is as it was ([`settle`]).
+//! ([`marks`]), and holds while the code it's of is as it was ([`settle`]),
+//! but for a fix that was handed over, which is to change that.
 //! Whether the change can go in is dffy's to say, from what's left and the
 //! checks, and never the agent's ([`Headline`]).
 //!
@@ -62,6 +63,7 @@ pub(crate) use self::kind::{Found, Kind, LeftOf, listed};
 pub(crate) use self::marks::{Deciding, Done, Marks};
 pub(crate) use self::settle::{Basis, Settled};
 use super::findings::Others;
+use super::rounds::unresolved;
 use super::summary::{Summary, split};
 use super::took::Took;
 use super::{Grouping, Subject};
@@ -98,7 +100,15 @@ pub(crate) struct Decision {
     pub changed: bool,
     /// The agent read its code again and didn't raise it.
     pub unsaid: bool,
+    /// When it was last raised, in RFC 3339; empty where that isn't known.
+    at: String,
     pub state: State,
+    /// What the agent that had it to fix said came of it.
+    pub came: Option<Outcome>,
+    /// When that agent answered, in RFC 3339; empty while it didn't.
+    answered: String,
+    /// It was raised again after that, and is open again.
+    pub again: bool,
     /// What it said when the user decided it, if that was something else:
     /// it's open again.
     pub before: Option<String>,
@@ -425,6 +435,10 @@ pub(crate) struct Around<'a> {
     pub comments: Option<&'a Comments>,
     /// What else there is to settle.
     pub others: Option<&'a Others>,
+    /// The user's comments on the review's host that aren't resolved, by
+    /// their threads' first comments. They keep it from being ready, and
+    /// don't hold it: only the user knows which of them it has to wait for.
+    pub open: &'a [String],
     /// The change isn't committed yet.
     pub uncommitted: bool,
 }
@@ -576,20 +590,17 @@ pub(super) fn sheet(
     decisions.extend(others.filter_map(|of| settle::other(of, around.settled)));
     for decision in &mut decisions {
         (decision.state, decision.before) = marks.state(decision, around.comments);
+        if let Some(comments) = around.comments {
+            decision.hear_of_fix(comments);
+        }
         decision.yours = marks.yours(decision, around.comments);
         decision.to_agent = marks.question(decision, around.comments);
-        if let (Kind::Found(found), Some(comments)) = (&mut decision.kind, around.comments) {
-            found.came = Outcome::of(&comments.thread(&decision.id));
-        }
     }
-    // What was accepted, and isn't raised any more, is done with.
+    // What was accepted, and isn't raised any more, is done with. What an agent
+    // says it fixed stays: it's for the user to see.
     decisions.retain(|of| !(of.unsaid && of.state == State::Accepted));
     kind::sort(&mut decisions);
-    let count = |is: &dyn Fn(&Decision) -> bool| decisions.iter().filter(|of| is(of)).count();
-    let left = count(&Decision::is_left);
-    let fixes = count(&Decision::awaits_fix);
-    let asked =
-        count(&|of| matches!(&of.state, State::Asked(root) if !is_answered(root, around.comments)));
+    let left = decisions.iter().filter(|of| of.is_left()).count();
     let to_send = unsent(&decisions, around.comments);
     let since = raised.and(settled).map(|settled| settled.files);
     let earlier = summary.map_or(&[][..], Summary::gone).iter();
@@ -605,15 +616,12 @@ pub(super) fn sheet(
         why.extend(summary.held_back(since));
     }
     why.extend(around.held.iter().cloned());
-    // However its thread stands: a decision whose code changed is open.
-    if fixes > 0 {
-        let s = if fixes == 1 { " isn't" } else { "es aren't" };
-        why.push(format!("{fixes} fix{s} in yet"));
-    }
-    if asked > 0 {
-        let s = if asked == 1 { " isn't" } else { "s aren't" };
-        why.push(format!("{asked} question{s} answered yet"));
-    }
+    let read_at = summary.map_or("", |summary| &summary.at);
+    why.extend(under_way(&decisions, around.comments, read_at));
+    let listed = threads(&decisions, around.comments);
+    let open = around.open.iter();
+    let open = open.filter(|root| !listed.contains(*root)).count();
+    why.extend((open > 0).then(|| unresolved(open, "of yours")));
     let notes: Vec<String> = (summary.iter())
         .flat_map(|summary| summary.gaps().iter().chain(&summary.dropped).cloned())
         .collect();
@@ -666,6 +674,30 @@ pub(super) fn sheet(
     }
 }
 
+/// What the user did about `decisions` that others are still to act on, or
+/// that no agent read since it was done, the last time being at `read`:
+/// `1 fix isn't in yet`.
+fn under_way(decisions: &[Decision], comments: Option<&Comments>, read: &str) -> Vec<String> {
+    let count = |is: &dyn Fn(&Decision) -> bool| decisions.iter().filter(|of| is(of)).count();
+    let asked =
+        count(&|of| matches!(&of.state, State::Asked(root) if !is_answered(root, comments)));
+    let mut out = Vec::new();
+    for (n, ending) in [
+        (count(&Decision::awaits_fix), "in yet"),
+        (count(&|of| of.is_fix_unread(read)), "read again yet"),
+    ] {
+        if n > 0 {
+            let s = if n == 1 { " isn't" } else { "es aren't" };
+            out.push(format!("{n} fix{s} {ending}"));
+        }
+    }
+    if asked > 0 {
+        let s = if asked == 1 { " isn't" } else { "s aren't" };
+        out.push(format!("{asked} question{s} answered yet"));
+    }
+    out
+}
+
 /// Of `gone`, the newest first, each but those with the title of one kept
 /// before them, whatever its case and spaces, or at all of its places: the
 /// runs that raised it before its code changed would list it as often.
@@ -689,6 +721,25 @@ fn once(gone: impl Iterator<Item = Decision>) -> Vec<Decision> {
         new
     })
     .collect()
+}
+
+/// The threads that `decisions` stand for, by their first comments: those of
+/// what keeps the change from being ready itself, so that a thread and what
+/// it's about count once. One of anything else is a thread as any.
+pub(crate) fn threads(decisions: &[Decision], comments: Option<&Comments>) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for of in decisions {
+        let own = match &of.state {
+            State::Asked(root) if !is_answered(root, comments) => Some(root),
+            State::Fixing(root, _) if of.is_left() || of.awaits_fix() => Some(root),
+            State::Open if of.is_left() => None,
+            _ => continue,
+        };
+        out.extend(of.kind.found().map(|_| of.id.clone()));
+        let yours = [&of.yours, &of.to_agent].into_iter().flatten();
+        out.extend(yours.map(|yours| &yours.root).chain(own).cloned());
+    }
+    out
 }
 
 /// Whether somebody answered the question that `root` is on the review's

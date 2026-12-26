@@ -1,0 +1,26 @@
+---
+source: crates/dffy/src/tui/overview/page/board/tests.rs
+expression: "shown(&mut page, size).join(\"\\n\")"
+---
+  HOLD    4 decisions before this can go in    f  has claude fix them all        CI ✓ passed · claude read all of it
+
+  WHAT'S THIS
+  Sends the shop's parcels with another company: customers pick a delivery day, and get a message when the
+  parcel is near.
+
+  ! Customer data: Cancelling one order       │ ▸ orders/cancel.go:12  Why all of them?
+    deletes all of that customer's parcels    │   orders/cancel.go:5  Why all of them?
+    Existing users: Everyone with a saved     │
+    address has to enter it again             │   orders/cancel.go:14  func (s *Store) Cancel
+    Database: Nobody can order while the      │    9  9  │         return err
+    migration runs                            │   10 10  │     }
+    Cost: Every look at the basket asks the   │   11 11  │     if order.Shipped {
+    parcel company for a price, which costs … │   12 12  │         return ErrShipped
+                                              │   13 13  │     }
+  SINCE YOUR LAST REVIEW                      │ ▌    14 +│     if err := s.parcels.DeleteAll(ctx, order.Customer);
+  3 commits · 84 lines to read                │ ▌        │ err != nil {
+                                              │      15 +│         return err
+  YOUR 2 COMMENTS        open comments: 5 → 2 │      16 +│     }
+▸ 2 replied, code unchanged                   │   14 17  │     return s.db.Update(ctx, order.ID, Cancelled)
+                                              │
+  ▸ what dffy is sure of: 3 facts             │

@@ -35,6 +35,7 @@ mod overview;
 mod peek;
 mod press;
 mod review;
+mod rounds;
 mod search;
 mod skim;
 mod staging;
@@ -66,6 +67,7 @@ pub(crate) use listeners::{HandTo, Listening};
 pub(crate) use marks::{Done as MarkKept, Known};
 pub(crate) use opening::Found;
 use press::{Again, Pressed, Presses};
+pub(crate) use rounds::{Since, rounds, since};
 
 use super::chrome::{self};
 use super::commands::Commands;
@@ -861,6 +863,12 @@ pub(crate) struct App {
     /// head shown, of those two; `None` while that's counted, or when git
     /// can't tell.
     newer: Option<([String; 2], Option<usize>)>,
+    /// What came to the review since the user last reviewed it, of these as
+    /// [`Errand::Since`] has them; `None` while that's counted.
+    since: Option<rounds::Counting>,
+    /// How many of the user's comments in this file were open after each
+    /// review they posted.
+    rounds: Option<(PathBuf, Vec<usize>)>,
     /// The text box opened again after its save failed: `esc` now
     /// discards it.
     save_failed: bool,
@@ -1158,6 +1166,8 @@ impl App {
             head_tree: None,
             relation: None,
             newer: None,
+            since: None,
+            rounds: None,
             save_failed: false,
             switcher: None,
             tree_button: None,
@@ -1955,6 +1965,8 @@ impl App {
             }
             Event::Related { of, relation } => self.related(&of, relation),
             Event::NewerCounted { of, count } => self.newer_counted(&of, count),
+            Event::SinceCounted { of, since } => self.since_counted(&of, since),
+            Event::RoundsRead { comments, open } => self.rounds_read(comments, open),
             Event::Checkpoint(latest) => self.checkpoint_read(latest),
             Event::Checkpointed { taken, handoff } => return self.checkpointed(taken, handoff),
             Event::Tick => return self.tick(),

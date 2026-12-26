@@ -386,6 +386,20 @@ fn idle_is_told_once_and_a_key_ends_it() {
     assert!(app.deadline().is_some());
 }
 
+/// Whether `app` has the comments open after a review kept.
+fn keeps_a_round(app: &mut App) -> bool {
+    let mut errands = app.take_errands().into_iter();
+    errands.any(|of| {
+        matches!(
+            of,
+            Errand::Rounds {
+                submitted: true,
+                ..
+            }
+        )
+    })
+}
+
 /// `P` shows what goes, from the plan the dialog asks for, what waits
 /// on the host, a warning when the PR moved, and the plugin's events,
 /// starting on the first that submits; a letter picks one, `s` writes
@@ -468,6 +482,7 @@ fn the_post_dialog_sends_the_event_and_summary_picked() {
     let mode = app.reviewing.mode.as_ref().expect("a PR");
     assert_eq!(mode.session.last_reviewed_head.as_deref(), Some(HEAD));
     assert_eq!(read_comments(&path).summary, None, "sent");
+    assert!(keeps_a_round(&mut app), "how many were open is kept");
     // The next opening starts on the first event that submits again;
     // a plan that fails says so where the counts' check would.
     app.reviewing.job = None;
@@ -588,6 +603,7 @@ fn the_summary_is_kept_until_a_review_sends_it() {
     );
     said(&mut app, post, Said::Done(Ok(())));
     assert_eq!(read_comments(&path).summary.as_deref(), Some("Two nits"));
+    assert!(!keeps_a_round(&mut app), "nothing was submitted");
     let mode = app.reviewing.mode.as_ref().expect("a PR");
     assert_eq!(
         mode.session.last_reviewed_head, None,

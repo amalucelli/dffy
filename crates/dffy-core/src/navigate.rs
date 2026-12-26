@@ -60,7 +60,7 @@ pub(crate) use references::calls;
 pub use references::{
     Filter, MAX_REFERENCE_FILES, MAX_REFERENCE_LINES, Reference, References, release_search_buffers,
 };
-pub(crate) use resolve::{is_lock, is_test, is_vendored, kept_out, says_generated};
+pub(crate) use resolve::{is_generated, is_lock, is_test, is_vendored, kept_out, says_generated};
 use store::{Locator, Postings, Store};
 
 /// How many of the asking file's included files, directly or through

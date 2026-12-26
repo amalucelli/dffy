@@ -4,6 +4,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::diff::{Options, hunks};
+use crate::highlight::ParseLimit;
 
 static GRAMMARS: LazyLock<Registry> = LazyLock::new(Registry::builtin);
 
@@ -596,6 +597,42 @@ fn a_region_over_budget_falls_back_alone() {
     let s = diff_with(&GRAMMARS, b"a.c", &old, &new, &line_hunks(&old, &new), none).expect("diff");
     assert_eq!(s.regions.fell_back, 2);
     assert_eq!(s.hunks, line);
+
+    // And past its work, which its regions share.
+    let little = Budget {
+        file_work: 150,
+        ..Budget::COUNTED
+    };
+    let s = diff_with(
+        &GRAMMARS,
+        b"a.c",
+        &old,
+        &new,
+        &line_hunks(&old, &new),
+        little,
+    )
+    .expect("diff");
+    assert!(s.regions.fell_back > 0);
+}
+
+/// What's counted has no clock to run out of: a machine that's too slow for
+/// what's drawn gets the same.
+#[test]
+fn whats_counted_has_no_clock() {
+    let counted = Budget::COUNTED;
+    let year = Duration::from_secs(365 * 24 * 60 * 60);
+    assert!(counted.region_time >= year && counted.file_time >= year);
+    assert!(matches!(counted.parse, ParseLimit::Steps(_)));
+    let nest = |inner: &str| format!("int x = {inner};\n{}", "int y = f(1, 2);\n".repeat(20_000));
+    let (old, new) = texts(&nest("1"), &nest("2"));
+    let lines = line_hunks(&old, &new);
+    let steps = |n| Budget {
+        parse: ParseLimit::Steps(n),
+        ..counted
+    };
+    let diff = |budget| diff_with(&GRAMMARS, b"a.c", &old, &new, &lines, budget);
+    assert!(diff(counted).is_ok());
+    assert!(matches!(diff(steps(1)), Err(Unavailable::Parse)));
 }
 
 /// C-ish lines, some differing only in whitespace, for random edits.

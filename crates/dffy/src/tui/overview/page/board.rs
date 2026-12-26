@@ -1,13 +1,15 @@
 //! What the page opens on: what the change is and the parts to read it by
 //! ([`walk`]), then what there's to decide before it can go in, as a list,
 //! and beside it the one selected: of a decision the proof, its code and
-//! what goes wrong if it's wrong. Under the decisions is what dffy is sure
-//! of ([`facts`]), folded into a line where the list has no room for it.
+//! what goes wrong if it's wrong. Under the decisions is where the review
+//! stands ([`stands`]), then what dffy is sure of ([`facts`]), folded into a
+//! line where the list has no room for it.
 //! With nothing of those selected the map is where the proof would be. The
 //! page's other sections are the details, which this turns to and back.
 
 pub(super) mod facts;
 mod pieces;
+mod stands;
 pub(in crate::tui) mod walk;
 
 use std::borrow::Cow;
@@ -25,6 +27,7 @@ use dffy_graph::Drawing;
 use self::facts::Fact;
 pub(in crate::tui) use self::facts::Ran;
 pub(in crate::tui) use self::pieces::{Listed, Listing};
+pub(in crate::tui) use self::stands::{Counted, Leads, Stand};
 use self::walk::{Asks, Walk};
 use super::decide::{cut_lines, paragraph_rows};
 use super::{Block, Entry, Goes, Laid, Page, Piece, Row, Spot, Way, bold, piece, row, strong};
@@ -127,6 +130,8 @@ pub(in crate::tui) struct Said {
     pub found: String,
     /// Having the change checked.
     pub check: Option<CheckRow>,
+    /// Where the review stands, under all of those.
+    pub stands: Vec<Stand>,
     /// What the fold of those of `decisions` that are [`Decision::folded`]
     /// says.
     pub more: String,
@@ -178,10 +183,15 @@ impl Decision {
     /// Counts it in what's left to settle, while it's open.
     fn count_in(&self, left: &mut ToSettle) {
         match self.group {
-            _ if self.made.is_some() => {}
+            _ if !self.is_open() => {}
             Group::Found => left.problems += 1,
             Group::Decides | Group::Asked => left.decide += 1,
         }
+    }
+
+    /// Whether the user is still to settle it.
+    fn is_open(&self) -> bool {
+        self.made.is_none() || self.unsettled
     }
 }
 
@@ -302,6 +312,8 @@ pub(in crate::tui) struct Decision {
     /// What was decided: `✓`, in its color, and `accepted`, which the pane
     /// says dimmed, apart from the keys.
     pub made: Option<(&'static str, Role, String)>,
+    /// That didn't settle it, so it's the user's to settle still.
+    pub unsettled: bool,
     /// What its sign doesn't tell of that, after what it says in the list:
     /// `sent 09:41`; of one that's open, what the user did about it.
     pub short: String,
@@ -515,7 +527,8 @@ pub(super) struct Board {
 /// found.
 type FactsOf = (usize, bool, bool, bool, bool);
 
-/// The list's rows of the facts, and how many the decisions over them take.
+/// The list's rows of the facts, and how many the decisions over them take,
+/// with where the review stands under those.
 #[derive(Debug)]
 struct FactRows {
     /// With every decision open and a row after each, so that deciding one
@@ -857,7 +870,7 @@ impl Page {
         let Some(at) = board.decision() else { return };
         let decisions = &board.said.decisions;
         let shown = |i: usize| board.more_open || !decisions[i].folded;
-        let open = |range: Range<usize>| range.filter(|&i| decisions[i].made.is_none() && shown(i));
+        let open = |range: Range<usize>| range.filter(|&i| decisions[i].is_open() && shown(i));
         let next = open(at + 1..decisions.len()).next();
         let next = next.or_else(|| open(0..at).next_back());
         board.select(next.map(Item::Decision));
@@ -909,6 +922,7 @@ impl Page {
                 board.more_open = false;
                 Item::More
             }
+            Some(Item::Fact(at)) if at < board.standing() => return false,
             Some(Item::Sure | Item::Fact(_)) if board.folds && board.sure_open => {
                 board.sure_open = false;
                 Item::Sure
@@ -1070,7 +1084,10 @@ impl Page {
             (Item::Part(at), _) => return Some(Goes::Page(Some(at), None)),
             (Item::Left, _) => return Some(Goes::Page(None, None)),
             (Item::Fact(at), None) => return board.facts[at].goes.clone(),
-            (Item::Fact(_), Some(places)) => places.get(board.place)?,
+            (Item::Fact(at), Some(places)) => match board.facts[at].threads.get(board.place) {
+                Some(root) => return Some(Goes::Thread(root.clone())),
+                None => places.get(board.place)?,
+            },
             (Item::Decision(at), _) => {
                 let decision = &board.said.decisions[at];
                 if let Some(clicked) = &board.line {
@@ -1831,7 +1848,7 @@ impl Page {
         if folds == board.folds {
             return;
         }
-        if matches!(board.item(), Some(Item::Fact(_))) {
+        if matches!(board.item(), Some(Item::Fact(at)) if at >= board.standing()) {
             board.sure_open = true;
         }
         board.folds = folds;
@@ -1864,6 +1881,7 @@ impl Page {
             ..Shape::of(decisions.iter().chain(gone), end - x)
         };
         let mut blocks = board.decided_blocks(&shape, end - x);
+        blocks.extend(board.stand_rows(end - x));
         let above = blocks.len();
         if board.folds {
             blocks.push((Some(Item::Sure), Cow::Borrowed(&made.fold)));
@@ -2369,9 +2387,11 @@ impl Board {
     /// What can be selected, down the list.
     fn items(&self) -> impl Iterator<Item = Item> {
         let listed = !self.folds || self.sure_open;
-        let facts = (self.facts.iter().enumerate())
-            .filter(move |(_, fact)| listed && (fact.goes.is_some() || !fact.places.is_empty()))
-            .map(|(i, _)| Item::Fact(i));
+        let goes = |fact: &Fact| fact.goes.is_some() || !fact.places.is_empty();
+        let all = move || (self.facts.iter().enumerate()).filter(move |(_, fact)| goes(fact));
+        let standing = self.standing();
+        let stands = all().take_while(move |(i, _)| *i < standing);
+        let facts = all().filter(move |(i, _)| listed && *i >= standing);
         let more = self.folded().next().map(|_| Item::More);
         let folded = self.folded().filter(|_| self.more_open);
         let decisions = (self.plainly().map(Item::Decision))
@@ -2393,8 +2413,9 @@ impl Board {
             .chain(decisions)
             .chain(fold)
             .chain(gone.map(Item::Gone))
+            .chain(stands.map(|(i, _)| Item::Fact(i)))
             .chain(self.folds.then_some(Item::Sure))
-            .chain(facts)
+            .chain(facts.map(|(i, _)| Item::Fact(i)))
     }
 
     /// The decisions listed whatever is open, and those in the fold under
@@ -2460,8 +2481,10 @@ impl Board {
             .as_ref()
             .map_or(0, |row| row.rows(width).len() + 1);
         let facts = facts::rows(self.listed_facts(), said, width);
+        let stands: usize = self.stand_rows(width).iter().map(|of| of.1.len()).sum();
+        let stands = stands + usize::from(stands > 0);
         let made = Rc::new(FactRows {
-            decisions: decisions + folds + self.headings().count() + check,
+            decisions: decisions + folds + self.headings().count() + check + stands,
             rows: facts.iter().map(|(_, rows)| rows.len()).sum(),
             facts,
             fold: self.sure_fold(width),
@@ -2478,7 +2501,7 @@ impl Board {
     /// with what the review's CI says left out where the headline says it,
     /// and how many files couldn't be read for them.
     fn listed_facts(&self) -> (impl Iterator<Item = (usize, &Fact)> + Clone, usize) {
-        let facts = self.facts.iter().enumerate();
+        let facts = self.facts.iter().enumerate().skip(self.standing());
         let listed = facts.filter(|(_, fact)| !(fact.ran && self.ran_above));
         (listed, self.unread)
     }
@@ -2589,6 +2612,8 @@ impl Board {
             (Some(Item::Decision(_) | Item::More | Item::Check), next) => {
                 !matches!(next, Some(Item::Decision(_)))
             }
+            // Where the review stands has a heading over it.
+            (Some(Item::Fold | Item::Gone(_)), None) => true,
             _ => false,
         }
     }
@@ -2982,7 +3007,7 @@ impl Shape {
             *at += self.signs;
         }
         if let Some(first) = rows.first_mut().filter(|_| of.lasts) {
-            let role = if gone || of.made.is_some() {
+            let role = if gone || !of.is_open() {
                 Role::Dim
             } else {
                 Role::Warn
@@ -2998,17 +3023,16 @@ impl Shape {
             let at = self.stakes.max(of.stake.width()) + 2;
             let room = self.room.saturating_sub(at + 2);
             let (lines, after) = self.ended(&of.says, room, &of.short);
-            let lines = coded(&lines, &of.says, &piece("", Role::Dim)).into_iter();
+            let (stake, says) = if of.unsettled && !gone {
+                (bold(&*of.stake), Role::Plain)
+            } else {
+                (piece(&*of.stake, Role::Dim), Role::Dim)
+            };
+            let lines = coded(&lines, &of.says, &piece("", says)).into_iter();
             let mut out: Vec<Row> = lines.map(|line| row(MARKED + at + 2, line)).collect();
             finish(&mut out, after, MARKED + at + 2);
             if let Some(first) = out.first_mut() {
-                first.splice(
-                    0..0,
-                    [
-                        (MARKED, piece(&*of.stake, Role::Dim)),
-                        (MARKED + at, piece(*sign, *role)),
-                    ],
-                );
+                first.splice(0..0, [(MARKED, stake), (MARKED + at, piece(*sign, *role))]);
             }
             return out;
         }

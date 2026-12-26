@@ -125,6 +125,7 @@ pub(super) fn other(raised: &Raised, settled: Option<&Settled>) -> Option<Decisi
         (_, now) => now.map(|now| Decision {
             kind: raised.kind.clone(),
             agent: raised.agent.clone(),
+            at: raised.at.clone(),
             ..now
         }),
     }
@@ -168,7 +169,11 @@ fn decision(raised: &Raised, proof: Vec<Proof>, digest: u64) -> Decision {
         agent: raised.agent.clone(),
         mark: raised.mark.clone(),
         changed: digest != raised.digest(),
+        at: raised.at.clone(),
         state: State::Open,
+        came: None,
+        answered: String::new(),
+        again: false,
         before: None,
         yours: None,
         to_agent: None,

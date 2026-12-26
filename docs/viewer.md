@@ -267,19 +267,22 @@ At the top is whether it can go in, in a word:
 
 | It says | When |
 |---|---|
-| `NOT READ YET` | No agent read the change. `R` has one read it |
+| `NOT READ YET` | No agent read the change, whether its comments are resolved or not. `R` has one read it |
 | `NOT REVIEWED YET` | It has a walkthrough, but no agent said what there's to decide. `R` has one do that |
 | `READING` | [An agent reads it](#decisions-by-an-agent) |
-| `HOLD` | Something is left to decide |
+| `HOLD` | Something is left to decide. A question you asked the author on a decision doesn't hold it while it waits, but it isn't `READY` then |
 | `FAILING` | A check of the review's CI fails |
 | `READY` | All of the conditions below hold |
-| `YOUR CALL` | Nothing is left to decide, but dffy can't say it's ready, such as when no CI ran on it |
+| `YOUR CALL` | Nothing is left to decide, but dffy can't say it's ready, such as when no CI ran on it, or when [a comment you posted isn't resolved](#your-open-comments) |
 | `OUT OF DATE` | The review has newer commits on its host than the code shown. `p` updates it |
 
 `READY` needs all of these:
 
 - An agent had in its prompt or opened every file but docs, lock files and binary ones.
 - Nothing is left to decide, to fix or to be answered.
+- What your agent says it fixed was read again since: by `R` for a decision, by `C` for something you asked for.
+- [Every comment you posted is resolved](#your-open-comments).
+- All of the review's comments were fetched, and the review plugin hasn't said since that the review changed. `p` fetches them again, and dffy does by itself when the change comes after you posted.
 - No problem that's `wrong` or `unsafe` is open, and nothing you asked for is missing. [Other problems](#checking-a-change) don't hold it.
 - The review's CI passes.
 - Its host doesn't say it can't be merged, unless all it waits for is your approval.
@@ -303,6 +306,63 @@ Each fact comes from what the files say, their syntax and the rules of the langu
 - A map of the parts that change. `y` copies the [walkthrough](#a-walkthrough) as Markdown for a pull request's description, or without one the map.
 
 `j` and `k` go through the list, and `n` and `N` through the places of the fact or decision selected, or on a part to the next one and the one before. `enter` opens the code of what's selected in the diff, where `esc` goes back to the overview. `R` has an agent read the change. [keys.md](keys.md#on-the-overview) has the rest of the overview's keys. A piped diff has no overview and no outline.
+
+### Where a review stands
+
+After you posted a review, the overview says what came of it:
+
+```
+SINCE YOUR LAST REVIEW
+3 commits · 84 lines to read
+
+CODE YOU MARKED READ
+changed since in 2 files
+
+YOUR 9 COMMENTS         open comments: 9 → 3
+6 resolved
+1 code changed, check it
+1 replied, code unchanged
+1 no answer
+
+OTHERS' COMMENTS
+1 open
+```
+
+Each row is a count of what git, the comments and your marks say. No agent is asked. `n` and `N` go through the comments of a row, with their code beside it, and `enter` opens the one shown. On the commits it shows [what changed since your last review](#reviews), and on the files you marked read, those alone. In plain `dffy`, on your own changes, none of this shows.
+
+**`SINCE YOUR LAST REVIEW`** counts what's between the commit you last reviewed and the review's head. That commit is the one the review plugin keeps: with GitHub, the head of what you last posted from dffy, a pending review too, or without any, of your last review there.
+
+- Lines added and removed are to read, but for those in generated files and lock files, and those only reformatted. The row says how many those are. Moved lines are to read, since their order can matter, and the row says how many of the lines they are. Vendored code is to read, since somebody may have edited the copy. Code in a language dffy has no grammar for, or in a file over 256KB, counts whole.
+- Over 1,000 files, it says how many files there are and no lines.
+- `commits rewritten` stands in place of their number after a rebase or an amend.
+- `the base's changes included` says that the review is from another commit of its base since, as after a rebase or a merge. What changed between those is in the count too.
+- `files without lines to count` are binary or too large to diff.
+- A last reviewed commit that isn't in the clone is said to be missing.
+
+**`CODE YOU MARKED READ`** counts the files with code that isn't as it was when you [marked it read](#marking-what-you-read), whenever that was.
+
+**`YOUR … COMMENTS`** has each comment you started a thread with on a file once:
+
+| It says | When |
+|---|---|
+| `resolved` | The thread is resolved |
+| `code changed, check it` | Its lines aren't what they were when you wrote it, whether anyone replied or not |
+| `not found in the code, check it` | dffy doesn't find its lines, or finds them more than once, so it can't say whether they changed |
+| `replied, code unchanged` | Somebody else wrote last, and its lines are as they were |
+| `replied, no lines to compare` | Somebody else wrote last, on a whole file or on lines the host couldn't give |
+| `no answer` | Nobody wrote after you |
+| `on code not shown here` | Its file isn't in the diff shown, or it's on removed code while you see only what's new since your last review |
+| `not looked up yet` | Its lines are still being found, which dffy does for every file with comments, on screen or not |
+
+A comment on a [decision](#decisions-by-an-agent) or a [problem](#checking-a-change) that keeps the change from being `READY` is listed there and not here. Drafts, and comments of a review you didn't submit yet, aren't counted.
+
+`open comments: 9 → 3` is how many of yours were open right after each time you posted from dffy, the last three that differ, and now, those listed with a decision too. The counts are kept in the repository's git directory, in `dffy/rounds.json`, for the last 20 reviews you posted on.
+
+#### Your open comments
+
+While a comment of yours isn't resolved, the change is `YOUR CALL` and not `READY`, and the page says how many there are. A reply or a change to the code doesn't settle one, since neither says that what you asked for was done. You can still approve. No comment makes it `HOLD`, and those of others don't count.
+
+A piece of a change that's read in pieces counts the comments on its own files. While one of yours outside it isn't resolved, it's `YOUR CALL` too.
 
 ### A walkthrough
 
@@ -396,7 +456,16 @@ You decide each one:
 | `A` | Asks your agent about it, in a thread on its code. It answers there and edits nothing. The start of the answer shows with the decision, with the key that opens the thread |
 | `u` | Undoes what you decided about it. Of several comments, it takes back the last. A comment from before a fix stays when the fix is taken back |
 
-What you decided has a mark: `○` when it waits for you to send or post it, `●` once it's sent.
+What you decided has a mark:
+
+| Mark | Means |
+|---|---|
+| `○` | It waits for you to send or post it |
+| `●` | It's sent, and your agent didn't answer yet or its reply doesn't start as below. `a` accepts it as it is |
+| `✓` | It's settled: `accepted`, or as your agent answered, `fixed, with a test` or `fixed`. A problem is settled by `not so` too |
+| `?` | Your agent changed nothing, and it's left for you: it `couldn't tell`, or it says `not so` of a decision or of something you asked for. It isn't dimmed as what's settled is. `a` accepts it as it is |
+
+dffy tells what came of a fix by how your agent's reply in its thread starts, whether it's for a decision, something you asked for or a problem. It asks your agent to start it with one of those. The code that the fix changes doesn't open a decision again. A decision, or something you asked for, is open again when an agent reads or checks the change after a reply, however that starts, and raises it again. Once `R` reads its code again and doesn't raise it, a decision you accepted isn't listed any more, and one that was fixed stays with its mark.
 
 With no decision selected, as at the top of the page, `f` has all that's left fixed. It asks once, as `have claude fix all 5? enter sends · esc: no`, and they go to your agent together, with the fixes that wait. What you accepted, commented on or asked about stays as it is. `u` right after takes back the ones that weren't handed over yet. On a review that isn't checked out, `f` says why it can't.
 

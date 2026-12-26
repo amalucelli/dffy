@@ -397,7 +397,6 @@ fn raised(comment: &Comment) -> Option<Raised> {
         finding: found.clone(),
         by,
         at: comment.created.clone(),
-        came: None,
     });
     let because = (!because.is_empty()).then(|| because.to_owned());
     Some(Raised::other(

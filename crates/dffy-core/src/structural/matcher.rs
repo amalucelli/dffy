@@ -25,8 +25,8 @@
 //!
 //! Each region has a work and a time budget. One that runs over is undone
 //! and left to the line-level token diff; the rest of the file still gets
-//! its structural result. The file as a whole has a deadline too, after
-//! which every remaining region takes the token diff.
+//! its structural result. The file as a whole has both too, after which
+//! every remaining region takes the token diff.
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -34,8 +34,9 @@ use std::time::{Duration, Instant};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::tree::{Leaf, Tree};
-use super::{LineMap, index};
+use super::{LineMap, PARSE_BUDGET, index};
 use crate::diff::{common, tokenize};
+use crate::highlight::ParseLimit;
 
 pub(super) const NONE: u32 = u32::MAX;
 
@@ -78,16 +79,36 @@ pub(crate) struct Budget {
     /// Nodes and tokens one region may visit.
     pub region_work: u64,
     pub region_time: Duration,
+    /// Those that the whole file may, its regions' too.
+    pub file_work: u64,
     pub file_time: Duration,
+    /// For each side.
+    pub parse: ParseLimit,
 }
 
 impl Budget {
+    /// For what's drawn while someone waits.
     pub(crate) const DEFAULT: Self = Self {
         region_work: 1_000_000,
         region_time: Duration::from_millis(50),
+        file_work: u64::MAX,
         file_time: Duration::from_millis(250),
+        parse: ParseLimit::Time(PARSE_BUDGET),
+    };
+
+    /// Without a clock, for what's to come out the same on any machine,
+    /// however busy: only the work is limited.
+    pub(crate) const COUNTED: Self = Self {
+        region_time: NO_LIMIT,
+        file_work: 20_000_000,
+        file_time: NO_LIMIT,
+        parse: ParseLimit::Steps(50_000),
+        ..Self::DEFAULT
     };
 }
+
+/// Longer than anything runs, and still a time that a clock can reach.
+const NO_LIMIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// How many changed regions there were and how they went.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -169,14 +190,14 @@ pub(super) fn run(
             cut_short: false,
         },
         budget,
-        work_left: u64::MAX,
-        next_clock: u64::MAX - CLOCK_EVERY,
+        work_left: budget.file_work,
+        next_clock: budget.file_work.saturating_sub(CLOCK_EVERY),
         deadline: file_deadline,
         file_deadline,
         depth: 0,
     };
     m.anchor(&old.top, &new.top);
-    // Past the file deadline this stops early; the matches made stand.
+    // Past the file's budget this stops early; the matches made stand.
     let _ = m.across_file();
     m.m
 }
@@ -305,7 +326,9 @@ impl Matcher<'_> {
             return 0;
         }
         let now = Instant::now();
-        self.work_left = self.budget.region_work;
+        let file_left = self.work_left;
+        let region_work = self.budget.region_work.min(file_left);
+        self.work_left = region_work;
         self.next_clock = self.work_left.saturating_sub(CLOCK_EVERY);
         self.deadline = (now + self.budget.region_time).min(self.file_deadline);
         let result = if now >= self.file_deadline {
@@ -314,8 +337,8 @@ impl Matcher<'_> {
         } else {
             self.match_region(pairs, unpaired_old, unpaired_new)
         };
-        self.work_left = u64::MAX;
-        self.next_clock = u64::MAX - CLOCK_EVERY;
+        self.work_left = file_left - (region_work - self.work_left);
+        self.next_clock = self.work_left.saturating_sub(CLOCK_EVERY);
         self.deadline = self.file_deadline;
         if let Ok(m) = result {
             self.m.regions.matched += 1;

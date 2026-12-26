@@ -75,6 +75,8 @@ pub(crate) enum Effect {
     /// Threads an import brought, by root, in list order: the next thread
     /// is the first of them.
     NewThreads(Vec<String>),
+    /// A review was submitted, its comments in this file.
+    Submitted(PathBuf),
     /// Offer these reviews to open one.
     Pick(Offer),
     /// What's drawn changed.
@@ -143,6 +145,18 @@ pub(crate) struct Shown<'a> {
     pub description: &'a str,
 }
 
+/// How much of a review's comments on its host is here, since they were last
+/// asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fetched {
+    /// None or some of them.
+    Partly,
+    All,
+    /// All, but you posted since, which changes the review on the host too:
+    /// the next change its plugin tells of may be that alone.
+    ThenPosted,
+}
+
 /// The review shown.
 pub(crate) struct Mode {
     pub session: Session,
@@ -166,6 +180,7 @@ pub(crate) struct Mode {
     /// The plugin said the review changed on the host since its comments
     /// were imported: new comments, most likely.
     pub comments_moved: bool,
+    fetched: Fetched,
     /// When the session started, seconds since 1970: local drafts written
     /// since are this review's, and the dialog sends them unasked.
     pub started: u64,
@@ -186,6 +201,7 @@ impl Mode {
             outcome: None,
             moved: None,
             comments_moved: false,
+            fetched: Fetched::Partly,
             started: model::text::now(),
             plans: Plans::default(),
             checks: (None, None),
@@ -371,6 +387,9 @@ struct Answer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Job {
     Prepare,
+    /// A `prepare` of the review that's open, for its comments: the code
+    /// shown stays, which a `pull` could change.
+    Refresh,
     Pull,
     Post,
 }
@@ -378,7 +397,7 @@ pub(crate) enum Job {
 impl Job {
     fn doing(self) -> &'static str {
         match self {
-            Self::Prepare => "fetching threads",
+            Self::Prepare | Self::Refresh => "fetching threads",
             Self::Pull => "updating",
             Self::Post => "posting",
         }
@@ -835,6 +854,9 @@ impl Reviewing {
                 "the review is still being posted; wait for it to finish".to_owned(),
             )];
         }
+        if let Some(mode) = self.mode.as_mut().filter(|_| job == Job::Pull) {
+            mode.fetched = Fetched::Partly;
+        }
         let id = self.next_run();
         self.job = Some(Running::new(id, job, label));
         vec![Effect::Ask { id, request }]
@@ -1276,6 +1298,14 @@ impl Reviewing {
         ))
     }
 
+    /// The head of your last review, the head and the base, while the review
+    /// shows and has commits that review didn't.
+    pub(crate) fn since_last(&self) -> Option<[&str; 3]> {
+        let session = &self.mode.as_ref().filter(|_| !self.shows_plain())?.session;
+        let last = session.last_reviewed_head.as_deref()?;
+        (last != session.head).then_some([last, &session.head, &session.base])
+    }
+
     /// The head of your last review isn't in the clone, so the range from
     /// it can't be listed: back to the whole review, with what to say.
     pub(crate) fn head_missing(&mut self) -> Option<(String, Range)> {
@@ -1355,7 +1385,21 @@ impl Reviewing {
         self.idle_changed.take()
     }
 
-    /// What the plugin pushed, about the review shown or not at all.
+    /// Fetches the review's comments again, and leaves the code shown.
+    fn refresh(&mut self) -> Vec<Effect> {
+        let Some(mode) = &mut self.mode else {
+            return Vec::new();
+        };
+        if mode.fetched == Fetched::ThenPosted {
+            mode.fetched = Fetched::All;
+        }
+        let (id, label) = (mode.session.id.clone(), mode.label.clone());
+        self.run((Job::Refresh, label), Request::Prepare { id })
+    }
+
+    /// What the plugin pushed, about the review shown or not at all. A change
+    /// told of after you posted has the comments fetched again: it may be
+    /// what you posted alone, or somebody else's comments besides.
     pub(crate) fn pushed(&mut self, push: Push) -> Vec<Effect> {
         let mode = self.mode.as_mut();
         match push {
@@ -1368,7 +1412,12 @@ impl Reviewing {
             Push::CommentsChanged { id } => {
                 if let Some(mode) = mode.filter(|m| m.session.id == id) {
                     mode.comments_moved = true;
-                    return vec![Effect::Redraw];
+                    let posted = mode.fetched == Fetched::ThenPosted;
+                    let mut out = vec![Effect::Redraw];
+                    if posted && self.job.is_none() {
+                        out.extend(self.refresh());
+                    }
+                    return out;
                 }
             }
             Push::Checks { id, said } => {
@@ -1474,7 +1523,25 @@ impl Reviewing {
         let checked = mode.checks.0.as_ref().map(|checks| &checks.head);
         let newer = mode.moved.is_some() || checked.is_some_and(|head| *head != mode.session.head);
         let newer = newer.then(|| format!("{} has newer commits than these", mode.label));
-        merge.into_iter().chain(newer).collect()
+        let missing = self.comments_missing();
+        merge.into_iter().chain(newer).chain(missing).collect()
+    }
+
+    /// That some of the comments on the host of the review shown may not be
+    /// here: they come in parts, any part may fail, and more may be written
+    /// after them.
+    pub(crate) fn comments_missing(&self) -> Option<String> {
+        let mode = self.mode.as_ref().filter(|_| !self.shows_plain())?;
+        let label = &mode.label;
+        let fetching = (self.job.as_ref()).is_some_and(|running| running.job != Job::Post);
+        match mode.fetched {
+            _ if fetching && (mode.fetched == Fetched::Partly || mode.comments_moved) => {
+                Some(format!("{label}'s comments are still being fetched"))
+            }
+            Fetched::Partly => Some(format!("not all of {label}'s comments were fetched")),
+            Fetched::All | Fetched::ThenPosted => (mode.comments_moved)
+                .then(|| format!("{label} changed on its host since its comments were fetched")),
+        }
     }
 
     /// The review open's head on its host, when the plugin pushed that it
@@ -1616,14 +1683,20 @@ impl Reviewing {
                                 mode.label
                             )))
                         }));
+                        // A plugin tells of a change once for each import, so
+                        // it won't again of one it told of before now.
+                        if self.mode.as_ref().is_some_and(|m| m.comments_moved) {
+                            out.extend(self.refresh());
+                        }
                     }
-                    (Job::Prepare | Job::Pull, Ok(())) => {
+                    (Job::Prepare | Job::Refresh | Job::Pull, Ok(())) => {
                         out.extend(self.imported(&running, comments.as_deref()));
                     }
                     (job, Err(e)) => {
                         let label = &running.label;
                         out.push(Effect::Fail(match job {
                             Job::Prepare => format!("{label}: {e}"),
+                            Job::Refresh => format!("fetching {label}'s comments failed: {e}"),
                             Job::Pull => format!("updating {label} failed: {e}"),
                             Job::Post => format!("posting failed: {e}"),
                         }));
@@ -1640,6 +1713,7 @@ impl Reviewing {
     fn imported(&mut self, running: &Running, comments: Option<&Comments>) -> Vec<Effect> {
         if let Some(mode) = &mut self.mode {
             mode.comments_moved = false;
+            mode.fetched = Fetched::All;
         }
         let new: HashSet<String> = match (&running.before, comments) {
             (Some(before), Some(comments)) => comments
@@ -1652,7 +1726,7 @@ impl Reviewing {
         };
         if let Some(comments) = comments.filter(|_| !new.is_empty()) {
             vec![Effect::NewThreads(comments.in_order(&new))]
-        } else if running.same {
+        } else if running.same && running.job == Job::Pull {
             vec![Effect::Say(format!("{} is up to date", running.label))]
         } else {
             Vec::new()
@@ -1672,6 +1746,9 @@ impl Reviewing {
         let Some(mode) = &mut self.mode else {
             return Vec::new();
         };
+        if mode.fetched == Fetched::All {
+            mode.fetched = Fetched::ThenPosted;
+        }
         let Some(event) = mode.event.clone() else {
             return Vec::new();
         };
@@ -1683,6 +1760,7 @@ impl Reviewing {
         if event.submits
             && let Some(comments) = comments
         {
+            out.push(Effect::Submitted(comments.file().to_owned()));
             match comments.keep_summary("") {
                 Ok(written) => out.extend(read_back(written)),
                 Err(e) => {
@@ -1763,11 +1841,14 @@ impl Reviewing {
                 out.extend(self.retarget(Some(comments), None));
                 out
             }
-            Job::Pull => {
+            Job::Pull | Job::Refresh => {
                 let Some(mode) = self.mode.as_mut() else {
                     return Vec::new();
                 };
-                mode.moved = None;
+                // A refresh gives the head shown, whatever the host's is.
+                if job == Job::Pull || session.head != mode.session.head {
+                    mode.moved = None;
+                }
                 let old = std::mem::replace(&mut mode.session, session);
                 mode.label.clone_from(&label);
                 let s = &mode.session;
@@ -1844,7 +1925,7 @@ impl Reviewing {
     pub(crate) fn work(&self) -> Option<Work<'_>> {
         let running = self.job.as_ref()?;
         let doing = match running.job {
-            Job::Prepare => "Fetching threads",
+            Job::Prepare | Job::Refresh => "Fetching threads",
             Job::Pull => "Fetching updates",
             Job::Post => "Posting review",
         };

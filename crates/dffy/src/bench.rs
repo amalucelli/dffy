@@ -229,6 +229,8 @@ impl Frame {
                 }),
                 Errand::Relate(_)
                 | Errand::Count(_)
+                | Errand::Since { .. }
+                | Errand::Rounds { .. }
                 | Errand::Walk(_)
                 | Errand::Mark(_)
                 | Errand::Changes(_)

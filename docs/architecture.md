@@ -184,6 +184,7 @@ Layer 1 is the exception: `highlight` and `structural` store results through `ca
   - `sorted::Sorted` puts every change of a diff on its pages or in what's not covered. It's the only way to read a walkthrough's pages.
   - `owners` is the one rule for which change each changed line is, for a lens.
   - `read` is what the user read of a change, in `dffy/read.json` there, by the walkthrough's key. A mark is on a change or on lines of one, with a hash of its code, never on a page or a file. Whether those are read follows from it.
+  - `rounds` is what became of the comments on a review: which thread is in which group, and in `dffy/rounds.json` there how many of the user's were open after each review posted.
   - `request` reads a diff for a run, and `answer` finds the JSON in what comes back. `kept` stores results.
   - `summary` is what agents that read a diff say of it, split among readers (`readers`, `took`) and merged. A change is read twice by agents that know nothing of each other. `summary::pages` has the pages that the first read writes.
   - `pieces` reviews a change too large for one run in pieces. A piece whose files didn't change keeps what was decided.
@@ -216,6 +217,7 @@ The `app` submodules:
 | `control` | The control API's commands, which arrive as `Event::Control`. |
 | `outline`, `overview` | The change outline and the overview, which share each file's read. |
 | `deciding`, `groups` | What the overview has one decide by, and the run that has an agent read the change. |
+| `rounds` | Where a review stands, for the overview: counting what came since the user's last review off the UI thread, and the rows of comments. |
 | `walk` | The walkthrough: reading it once a frame is out and when its file changes, and what the overview says of it. |
 | `explain` | Asking the session that made the change for a walkthrough, and what the overview says until there's one. |
 | `lens` | A page's changes shown alone: which lines they are, kept so over edits and refreshes, and where the view is among them. |

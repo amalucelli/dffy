@@ -1,5 +1,6 @@
 //! What the user did about a diff's decisions: each kept with the digest
-//! its code had, and no longer so once that's another. It says what can go
+//! its code had, and no longer so once that's another, unless it's a fix that
+//! was handed over. It says what can go
 //! in, so only what this user's dffy kept counts ([`crate::ours`]).
 
 use std::fmt::Write as _;
@@ -75,8 +76,11 @@ impl Which {
         }
     }
 
+    /// A fix that was handed over is to change the code, so it's of the same
+    /// one after that.
     fn is(&self, mark: &Mark) -> bool {
-        mark.id == self.id && (self.lasts || mark.digest == self.digest)
+        let lasts = self.lasts || mark.sent.is_some();
+        mark.id == self.id && (lasts || mark.digest == self.digest)
     }
 }
 

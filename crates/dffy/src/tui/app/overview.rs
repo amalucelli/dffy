@@ -867,6 +867,7 @@ impl App {
     pub(super) fn sync_deciding(&mut self) {
         self.relate_checkout();
         self.count_newer();
+        self.count_since();
         let asked = self.page_asked();
         let (sheet, said) = self.page_says();
         let summed = self.page_summed(&sheet);
@@ -1308,21 +1309,26 @@ impl App {
             overview.output = Some(Output::of(title.to_owned(), lines));
             return None;
         }
-        self.leave_overview();
-        if let Some(overview) = &mut self.overview {
-            overview.opened = !matches!(goes, Goes::Outline);
+        if let Goes::Thread(root) = &goes {
+            self.open_told(root);
+            return None;
         }
-        // The entries are of files, not of a walkthrough's pages.
-        if !matches!(goes, Goes::Outline) {
-            self.by_page = false;
-            self.show_pages();
+        if matches!(goes, Goes::Outline) {
+            self.leave_overview();
+            if let Some(overview) = &mut self.overview {
+                overview.opened = false;
+            }
+            self.tree.set_commented(None);
+            self.tree.set_filter("");
+            self.show_outline();
+            self.say_outline();
+            return None;
         }
-        self.tree.set_commented(None);
-        self.tree.set_filter("");
+        self.leave_to_code();
         match goes {
-            Goes::Outline => {
+            Goes::Since => {
                 self.show_outline();
-                self.say_outline();
+                return self.toggle_since_review();
             }
             Goes::Part { name, paths } => {
                 let said = format!("only {name} · esc shows the rest");
@@ -1343,7 +1349,13 @@ impl App {
                     self.land_at(side, line..line + 1, None);
                 }
             }
-            Goes::Words | Goes::Page(..) | Goes::Decision(_) | Goes::Explain | Goes::Check => {}
+            Goes::Words
+            | Goes::Page(..)
+            | Goes::Decision(_)
+            | Goes::Thread(_)
+            | Goes::Outline
+            | Goes::Explain
+            | Goes::Check => {}
             Goes::Change { path, id, place } => {
                 let file = self.listed_entry(path.as_ref());
                 if self.land_in_outline(file, Some(&id)) {
@@ -1354,10 +1366,24 @@ impl App {
         None
     }
 
+    /// The page makes way for code that something on it opens, which `esc`
+    /// comes back from.
+    pub(super) fn leave_to_code(&mut self) {
+        self.leave_overview();
+        if let Some(overview) = &mut self.overview {
+            overview.opened = true;
+        }
+        // The entries are of files, not of a walkthrough's pages.
+        self.by_page = false;
+        self.show_pages();
+        self.tree.set_commented(None);
+        self.tree.set_filter("");
+    }
+
     /// Shows `file` in the diff and in the outline, on its change called `id`.
     /// The outline has the keys where it's beside the diff. False when the
     /// file isn't in the diff any more.
-    fn land_in_outline(
+    pub(super) fn land_in_outline(
         &mut self,
         file: Option<usize>,
         id: Option<&dffy_core::outline::Id>,

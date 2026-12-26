@@ -8,7 +8,7 @@ use std::time::Instant;
 use dffy_core::git::Revisions;
 use dffy_core::view::Attributes;
 
-use super::{Action, App, escape};
+use super::{Action, App, Errand, escape};
 use crate::columns::Columns as _;
 use crate::keys::{Action as Act, Keys, Table};
 use crate::plugin::agent::{Cwd, Request as AgentRequest};
@@ -142,6 +142,12 @@ impl App {
                     self.follow_thread(&root);
                     self.leave_panel();
                     self.message(self.say(&note));
+                }
+                Effect::Submitted(comments) => {
+                    self.errands.push(Errand::Rounds {
+                        comments,
+                        submitted: true,
+                    });
                 }
                 Effect::NewThreads(roots) => {
                     let next = self

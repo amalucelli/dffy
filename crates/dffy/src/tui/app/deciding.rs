@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use dffy_core::bstr::{BStr, BString, ByteSlice as _};
@@ -33,6 +33,7 @@ use crate::review::groups::findings::Others;
 use crate::review::groups::findings::checks::From;
 use crate::review::groups::pieces::{self, Strong};
 use crate::review::groups::request::Diff;
+use crate::review::groups::rounds::unresolved;
 use crate::review::groups::summary::MAX_ASKED;
 use crate::review::groups::took::{Cost, Takes, Took};
 use crate::review::model::{Comments, text};
@@ -94,6 +95,8 @@ struct Sum {
     /// What's left that holds it, and the pieces that's in.
     held: LeftOf,
     holding: usize,
+    /// The user's comments that aren't resolved and are in no piece.
+    open: usize,
 }
 
 /// The decisions that the user had fixed all at once, by id, and the threads
@@ -139,6 +142,15 @@ pub(crate) enum Errand {
     /// its host, these two, on another thread, for [`App::newer_counted`]:
     /// [`new_commits`].
     Count([String; 2]),
+    /// Count what came to the review since the user last reviewed it, `of` the
+    /// head of that, its head and its base, on another thread, for
+    /// [`App::since_counted`]: [`super::rounds::since`].
+    Since { of: [String; 3], wanted: Weak<()> },
+    /// Read how many of the user's comments were open after each review they
+    /// posted, whose comments are in this file, and keep how many are now
+    /// when one was `submitted`, on another thread, for
+    /// [`App::rounds_read`].
+    Rounds { comments: PathBuf, submitted: bool },
     /// Read what `diff` was asked for, on another thread, for
     /// [`App::asked_read`], once what the user `wrote` of it is kept.
     Asked { diff: Asking, wrote: Option<Wrote> },
@@ -256,8 +268,14 @@ pub(crate) fn relation(repo: &Repo, [head, review]: &[String; 2]) -> Option<Rela
 /// `None` when git can't tell, as of a commit not fetched yet. It runs git,
 /// so it's work for another thread than one that draws.
 pub(crate) fn new_commits(root: &Path, [old, new]: &[String; 2]) -> Option<usize> {
+    count_commits(root, &[new, &format!("^{old}")])
+}
+
+/// How many commits git lists for `revs`.
+pub(super) fn count_commits(root: &Path, revs: &[&str]) -> Option<usize> {
     let out = std::process::Command::new("git")
-        .args(["rev-list", "--count", &format!("{old}..{new}")])
+        .args(["rev-list", "--count"])
+        .args(revs)
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -534,14 +552,19 @@ impl App {
         let overview = self.overview.as_ref();
         let checks = self.all_checks();
         let uncommitted = self.uncommitted_shown().is_some();
+        let open = self.open_of_yours(self.piece_files().as_ref());
+        let mut held = self.reviewing.held_back();
+        held.extend(self.open_elsewhere(&open));
         let mut sheet = self.grouping.sheet(&Around {
             settled: overview.and_then(|overview| overview.settled.as_ref()),
             checks: &checks,
-            held: &self.reviewing.held_back(),
+            held: &held,
             comments: self.comments.as_ref(),
             others: overview.map(|overview| &*overview.others),
+            open: &open,
             uncommitted,
         });
+        let listed = decisions::threads(&sheet.decisions, self.comments.as_ref());
         let deciding = overview.map_or_else(Vec::new, |overview| overview.deciding.clone());
         decide_in(&mut sheet, &deciding);
         self.in_order(&mut sheet);
@@ -559,6 +582,7 @@ impl App {
             found: found_by(&sheet),
             asked: self.asked_heading(),
             check: self.check_row(),
+            stands: self.stands(&listed),
             failed: self.run_failed(&sheet),
             read: is_read(&sheet) && !self.is_reading(),
             reading: self.several_read(),
@@ -776,6 +800,7 @@ impl App {
             held: &of.held,
             comments: self.comments.as_ref(),
             others: self.overview.as_ref().map(|overview| &*overview.others),
+            open: &[],
             uncommitted: of.uncommitted,
         };
         let files = self.doc.document.files().iter();
@@ -783,9 +808,17 @@ impl App {
             .map(|entry| entry.change().path.as_ref())
             .collect();
         let mut sum = Sum::default();
+        let mut outside = self.open_of_yours(None);
         let (mut ready, mut changed) = (Vec::new(), Vec::new());
         let run = of.reading.iter().zip(&of.checking);
         let pieces = made.iter().zip(run).map(|(made, (&reading, checking))| {
+            let files = made.piece.files.iter().cloned().collect();
+            let here = self.open_of_yours(Some(&files));
+            outside.retain(|root| !here.contains(root));
+            let around = Around {
+                open: &here,
+                ..around
+            };
             let sheet = made.sheet(&around, reading);
             let since = made.changed_since(&sheet);
             changed.push(since);
@@ -828,21 +861,18 @@ impl App {
             }
         });
         let pieces: Vec<said::Listing> = pieces.collect();
+        // Counted now that each piece took out its own.
+        sum.open = outside.len();
         let size = self.overview.as_ref().map(|o| o.size).unwrap_or_default();
-        let lines = |of: &dffy_core::overview::Lines| of.added + of.removed;
-        let all = lines(&size.code) + lines(&size.tests) + lines(&size.docs) + lines(&size.other);
-        let n = pieces.len();
-        let all_ready = ready.iter().all(|&ready| ready);
-        let headline = self.pieces_headline(&sum, all_ready, (n, all));
-        let rest: Vec<String> = [
+        let beside = [
             ("tests", &size.tests),
             ("docs", &size.docs),
             ("other files", &size.other),
-        ]
-        .into_iter()
-        .filter(|(_, of)| lines(of) > 0)
-        .map(|(what, of)| format!("{what} {}", thousands(lines(of))))
-        .collect();
+        ];
+        let beside = beside.map(|(what, of)| (what, of.added + of.removed));
+        let all = size.code.added + size.code.removed + beside.iter().map(|of| of.1).sum::<usize>();
+        let all_ready = ready.iter().all(|&ready| ready);
+        let headline = self.pieces_headline(&sum, all_ready, (pieces.len(), all));
         let step = |action: Act, says: &str| {
             let key = self.keys.overview_chords(action).next()?;
             Some(Step {
@@ -856,8 +886,7 @@ impl App {
         let listed = Listed {
             headline,
             pieces,
-            rest: (!rest.is_empty())
-                .then(|| format!("{} — each read with the code it's by", rest.join(" · "))),
+            rest: read_beside(&beside),
             next: next.into_iter().flatten().collect(),
         };
         PiecesSaid {
@@ -904,6 +933,10 @@ impl App {
                 thousands(lines)
             );
             headline(&format!("{n} PIECES"), Role::Hint, says)
+        } else if all_ready && sum.open > 0 {
+            let why = unresolved(sum.open, "of yours outside them");
+            let says = format!("all {n} pieces are ready, but {why}");
+            headline("YOUR CALL", Role::Hint, says)
         } else if all_ready {
             headline("READY", Role::Ok, format!("all {n} pieces are ready"))
         } else {
@@ -940,14 +973,19 @@ impl App {
             format!("Nothing left to decide{next}")
         };
         let (mut key, mut notes) = (None, self.headline_notes(sheet));
+        // What an agent made of it is known only once what's kept was read.
+        let kept = self.overview.as_ref().is_some_and(|o| o.kept);
+        let holds = matches!(sheet.headline, Headline::Hold(_));
         let (word, loud, says) = match &sheet.headline {
             _ if self.is_reading() => ("READING", Some(Role::Hint), self.reading_says(sheet)),
             _ if let Some(says) = self.out_of_date() => ("OUT OF DATE", Some(Role::Warn), says),
             // What was found holds it, whether anyone read it or not.
-            _ if !is_read(sheet) && !matches!(sheet.headline, Headline::Hold(_)) => {
+            _ if !is_read(sheet) && !holds => {
                 notes.clear();
-                // It's known only once what's kept was read.
-                let kept = self.overview.as_ref().is_some_and(|o| o.kept);
+                if kept && self.all_resolved() {
+                    let says = "every posted comment is resolved";
+                    notes.push((says.to_owned(), Role::Hint));
+                }
                 match self.invite().filter(|_| kept) {
                     Some((with, says)) => {
                         key = with;
@@ -979,8 +1017,8 @@ impl App {
             let fixes = fixes_words(sheet.to_send.len());
             notes.insert(0, (format!("{fixes} to send{sends}"), Role::Hint));
         }
-        let holds = matches!(sheet.headline, Headline::Hold(_) | Headline::Failing(_));
-        let all = (holds && !self.is_reading())
+        let stops = holds || matches!(sheet.headline, Headline::Failing(_));
+        let all = (stops && !self.is_reading())
             .then(|| self.fixes_all(sheet))
             .flatten();
         said::Headline {
@@ -1427,7 +1465,6 @@ impl App {
         let suggested = yours.is_some_and(|yours| yours.kind == Written::Suggest);
         let posted = yours.is_some_and(|yours| yours.posted);
         let waits = yours.is_some_and(|yours| !yours.waiting.is_empty());
-        let came = decision.came();
         let made = made_of(decision);
         let after = match &decision.state {
             Decided::Fixing(_, None) => {
@@ -1442,8 +1479,8 @@ impl App {
         };
         let who = escape(decision.agent.as_bytes());
         let before = decision.before.as_deref().map(text);
-        // A fix of what was found changes its code, as it was to. Each place
-        // whose lines are gone says so.
+        // A fix changes its code, as it was to. Each place whose lines are
+        // gone says so.
         let changed = decision.changed
             && !matches!(decision.state, Decided::Fixing(..))
             && !decision.proof.iter().all(|proof| proof.gone);
@@ -1451,6 +1488,7 @@ impl App {
             changed.then(|| format!("Its code changed since {who} read it.")),
             (decision.unsaid).then(|| format!("{who} read it again, and didn't raise this.")),
             before.map(|was| format!("You decided it when it said something else: {was}")),
+            (decision.again).then(|| format!("{who} raised it again after its fix.")),
         ];
         let doubts: Vec<String> = doubts.into_iter().flatten().collect();
         let asks = self.ask_key().filter(|_| decision.state == Decided::Open);
@@ -1492,7 +1530,7 @@ impl App {
             reads,
             short: match &decision.state {
                 Decided::Fixing(_, None) if waits => "follow-up to send".to_owned(),
-                Decided::Fixing(..) if let Some(came) = came => came.words().to_owned(),
+                Decided::Fixing(..) if let Some(came) = decision.came => came.words().to_owned(),
                 Decided::Fixing(_, Some(Sent { at, .. })) => {
                     format!("sent {}", at.get(11..16).unwrap_or_default())
                 }
@@ -1504,6 +1542,7 @@ impl App {
             },
             asks: asks.map(|key| format!("{key} asks: {}", text(&decision.asks()))),
             keys: self.decision_keys(decision),
+            unsettled: decision.is_answered_in_vain(),
             made,
             after,
             places: (decision.proof.iter())
@@ -1691,8 +1730,11 @@ impl App {
             Decided::Fixing(_, Some(sent)) => match action {
                 Act::FixWithAgent if self.comments.is_some() => Ok(Does::FollowUp),
                 Act::EditDraft => Err(String::new()),
-                // The agent that had it changed nothing.
-                Act::AcceptDecision if decision.came() == Some(Outcome::Unclear) => {
+                // The agent that had it changed nothing, or doesn't say what
+                // came of it, which it may never.
+                Act::AcceptDecision
+                    if decision.came.is_none() || decision.is_answered_in_vain() =>
+                {
                     Ok(Does::Accept)
                 }
                 _ => Err(format!(
@@ -2860,11 +2902,11 @@ fn made_of(decision: &Decision) -> Option<(&'static str, Role, String)> {
         Decided::Open => return None,
         Decided::Accepted => ("✓", Role::Ok, "accepted"),
         Decided::Done => ("✓", Role::Ok, "done"),
-        Decided::Fixing(..) if let Some(came) = decision.came() => {
+        Decided::Fixing(..) if let Some(came) = decision.came => {
             let (sign, role) = match came {
-                Outcome::Tested | Outcome::Fixed => ("✓", Role::Ok),
+                _ if decision.is_answered_in_vain() => ("?", Role::Warn),
                 Outcome::NotSo => ("✓", Role::Hint),
-                Outcome::Unclear => ("?", Role::Warn),
+                _ => ("✓", Role::Ok),
             };
             (sign, role, came.words())
         }
@@ -3056,6 +3098,16 @@ fn summed_by(by: &By, hidden: &[String]) -> Vec<(String, Role)> {
         out.push(format!("not shown: {hidden}"));
     }
     out.into_iter().map(|words| (words, Role::Dim)).collect()
+}
+
+/// What's said under the pieces of what's `beside` their code, by what it is
+/// and how many lines: `tests 120 · docs 8 — each read with the code it's by`.
+fn read_beside(beside: &[(&str, usize)]) -> Option<String> {
+    let some = beside.iter().filter(|(_, lines)| *lines > 0);
+    let some: Vec<String> = some
+        .map(|(what, lines)| format!("{what} {}", thousands(*lines)))
+        .collect();
+    (!some.is_empty()).then(|| format!("{} — each read with the code it's by", some.join(" · ")))
 }
 
 /// What's said under a piece in the list: `you read 3 of 12 files · 2 new

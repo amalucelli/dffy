@@ -1340,6 +1340,13 @@ impl Select<'_> {
 }
 
 impl Comment {
+    /// Whether it starts a thread on a file that everyone sees on the
+    /// review's host: one of a review not submitted yet isn't.
+    fn starts_on_host(&self) -> bool {
+        let starts = self.in_reply_to.is_none() && !self.path.is_empty();
+        starts && self.reference.is_some() && !self.pending
+    }
+
     /// The lines it's on, 0-based on `side`. A range that starts on the
     /// other side covers `side`'s lines from `start`'s number there, when it
     /// has one, else just `end`. `None` for a file comment or a reply.

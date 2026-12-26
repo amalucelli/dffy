@@ -855,11 +855,16 @@ impl Pull {
     }
 
     fn spawn(&self, args: &[&str]) -> Term {
+        self.spawn_high(args, 16)
+    }
+
+    /// In a terminal `rows` high.
+    fn spawn_high(&self, args: &[&str], rows: u16) -> Term {
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_dffy"));
         cmd.args(["--review", "test"]);
         cmd.args(args);
         let search = format!("{}:{TOOLS}", self.stub.path().display());
-        Term::spawn_command(cmd, self.repo.path(), 120, 16, &[("PATH", &search)])
+        Term::spawn_command(cmd, self.repo.path(), 120, rows, &[("PATH", &search)])
     }
 }
 
@@ -987,6 +992,98 @@ fn a_pushed_head_puts_the_overview_out_of_date() {
     term.wait_for("the headline", |t| {
         t.contains("OUT OF DATE") && t.contains("PR #7 has new commits · p updates")
     });
+    term.send("q");
+    term.send("q");
+    assert!(term.wait_exit().success());
+}
+
+/// Without an agent, the overview says where a review stands on its second
+/// round: what came since the last one, what became of each comment posted
+/// then, and how many were open.
+#[test]
+fn the_overview_says_where_a_review_stands() {
+    let mut pull = Pull::new();
+    let d = pull.repo.path();
+    let code = "# demo\n\nFrom the PR.\nIt says more now.\nThis is the end.\n";
+    std::fs::write(d.join("README.md"), code).expect("write");
+    git(d, &["commit", "-q", "--amend", "-am", "head"]);
+    pull.head = rev_parse(d, "HEAD");
+    let comment = |id: usize, code: &str, more: &str| {
+        let at = r#"{"old":null,"new":3}"#;
+        format!(
+            r#"{{"id":"c{id}","path":"README.md","side":"new","start":{at},"end":{at},"text":"About {id}","author":"","created":"2026-11-17T10:00:00Z","ref":"test:{id}","anchor":{{"before":[],"lines":["{code}"],"after":[]}}{more}}}"#
+        )
+    };
+    let write = |comments: &[String]| {
+        let all = format!(r#"{{"version":1,"comments":[{}]}}"#, comments.join(","));
+        std::fs::write(pull.comments(), all).expect("write");
+    };
+    let code = "From the PR.";
+    let first: Vec<String> = (1..=9).map(|id| comment(id, code, "")).collect();
+    write(&first);
+    let session = pull.session(7, &pull.head);
+    pull.verb("prepare", &[&session_note(&session), DONE]);
+    pull.verb("dryRun", &[DONE]);
+    pull.verb(
+        "post",
+        &[r#"{"jsonrpc":"2.0","id":@ID@,"result":{"posted":0,"failed":0}}"#],
+    );
+    let mut term = pull.spawn(&["pr", "7"]);
+    term.wait_for("the PR's diff", |t| t.contains("From the PR."));
+    term.send("P");
+    term.wait_for("the dialog", |t| t.contains("post · PR #7"));
+    term.send("c");
+    term.send("s");
+    term.send("Please look at these");
+    term.send("\x1b");
+    term.send("\r");
+    term.wait_for("the post", |t| t.status().contains("review sent"));
+    term.send("q");
+    assert!(term.wait_exit().success());
+
+    let mut second: Vec<String> = (1..=6)
+        .map(|id| comment(id, code, r#","resolved":true"#))
+        .collect();
+    second.extend([
+        r#"{"id":"c7","path":"README.md","side":"new","start":{"old":null,"new":4},"end":{"old":null,"new":4},"text":"About 7","author":"","created":"2026-11-17T10:00:00Z","ref":"test:7","anchor":{"before":["","From the PR."],"lines":["It said less then."],"after":["This is the end."]}}"#.to_owned(),
+        comment(8, code, ""),
+        r#"{"id":"r8","path":"README.md","text":"Done","author":"ana","created":"2026-11-17T11:00:00Z","in_reply_to":"c8","ref":"test:r8"}"#.to_owned(),
+        comment(9, code, ""),
+    ]);
+    write(&second);
+    let last = format!(r#""last_reviewed_head":"{}""#, pull.base);
+    let session = session.replace(r#""last_reviewed_head":null"#, &last);
+    pull.verb("prepare", &[&session_note(&session), DONE]);
+    let mut term = pull.spawn_high(&["pr", "7"], 40);
+    term.wait_for("the PR's diff", |t| t.contains("From the PR."));
+    term.send(":");
+    for says in [
+        "SINCE YOUR LAST REVIEW",
+        "1 commit · 4 lines to read",
+        "YOUR 9 COMMENTS",
+        "open comments: 9 → 3",
+        "6 resolved",
+        "1 code changed, check it",
+        "1 replied, code unchanged",
+        "1 no answer",
+    ] {
+        term.wait_for(says, |t| t.contains(says));
+    }
+    // What came since opens in the diff, and `esc` is the way back.
+    for _ in 0..40 {
+        if term.contains("▸ 1 commit") {
+            break;
+        }
+        term.send("j");
+        term.settle();
+    }
+    term.send("\r");
+    term.wait_for("the diff since then", |t| {
+        !t.contains("YOUR 9 COMMENTS") && t.contains("From the PR.")
+    });
+    term.settle();
+    term.send("\x1b");
+    term.wait_for("the overview", |t| t.contains("YOUR 9 COMMENTS"));
     term.send("q");
     term.send("q");
     assert!(term.wait_exit().success());

@@ -24,6 +24,7 @@ use crate::outline::{Declaration, Group, Id, Uses};
 
 mod arrows;
 mod breaks;
+mod edited;
 mod means;
 mod parts;
 mod places;
@@ -35,6 +36,7 @@ mod weigh;
 pub use arrows::{Arrow, Imports, Link};
 use arrows::{Arrows, Map};
 pub use breaks::{Also, Break, Breaks, Broken, Caught, Reading, Why};
+pub use edited::Edited;
 pub use means::Means;
 pub use parts::Part;
 use parts::Parts;

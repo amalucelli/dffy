@@ -39,7 +39,10 @@ impl Summary {
         }
         let dropped = (counted.into_iter()).fold(Dropped::default(), Dropped::most);
 
-        let decisions = raised(readers, (agent, mark));
+        let mut decisions = raised(readers, (agent, mark));
+        for of in &mut decisions {
+            of.at.clone_from(&at);
+        }
         let withdrawn = withdrawn(readers, &decisions);
         // One that raised none yet may still.
         let going = readers.iter().any(|reader| reader.end.is_none());

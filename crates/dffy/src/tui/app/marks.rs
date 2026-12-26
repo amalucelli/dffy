@@ -42,6 +42,9 @@ pub(super) struct Marks {
     asked: HashMap<BString, u64>,
     /// Why what's kept can't be read, once that was said.
     failed: Option<String>,
+    /// The files with code that was read and is other code now; `None` until
+    /// what changes in every file with marks is known.
+    pub(super) reread: Option<Vec<BString>>,
     /// How often a file came to be read, or not to be.
     pub(super) viewed: u64,
     /// How many marks the user made.
@@ -269,6 +272,7 @@ impl App {
         let kept = self.walking().is_some();
         let files = self.doc.document.files();
         let (mut viewed, mut unknown) = (Vec::new(), Vec::new());
+        let mut reread = Vec::new();
         let marking = self.marking_files();
         for (i, entry) in files.iter().enumerate() {
             if !matches!(entry.source(), Source::Repo) {
@@ -281,6 +285,10 @@ impl App {
             } else if !marked {
                 entry.viewed() && !kept
             } else if let Some(changes) = self.changes_of(i) {
+                let states = changes.iter().map(|of| self.marks.read.state(of, None));
+                if State::all(states) == State::Changed {
+                    reread.push(path.clone());
+                }
                 self.marks.read.all(&changes)
             } else {
                 unknown.push(i);
@@ -292,6 +300,11 @@ impl App {
         }
         for (file, read) in viewed {
             self.view(file, read);
+        }
+        let reread = unknown.is_empty().then_some(reread);
+        if self.marks.reread != reread {
+            self.marks.reread = reread;
+            self.dirty = true;
         }
         // The outline's own pass reads them.
         let passes = self.tree.left_of().is_none_or(|(left, _)| left > 0);

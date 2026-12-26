@@ -718,9 +718,14 @@ impl Navigator {
 /// Whether `path` is vendored or generated, by the names that the tools that
 /// write such files give them.
 pub(crate) fn kept_out(path: &BStr) -> bool {
-    let dir = super::folder(path);
-    let name = &path[dir.len()..];
-    is_generated_name(name) || is_lock_name(name) || is_vendored_folder(dir)
+    is_generated(path) || is_vendored(path)
+}
+
+/// Whether `path` is named as a program that writes it names its output, a
+/// lock file's among them.
+pub(crate) fn is_generated(path: &BStr) -> bool {
+    let name = &path[super::folder(path).len()..];
+    is_generated_name(name) || is_lock_name(name)
 }
 
 /// Whether the file `name` is named as the generator that writes it names

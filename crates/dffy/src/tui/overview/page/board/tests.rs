@@ -161,6 +161,7 @@ fn decision(stake: &str, says: &str, wrong: &str, (path, lines): (&str, Range<us
         wrong: Some(wrong.to_owned()),
         asks: None,
         made: None,
+        unsettled: false,
         short: String::new(),
         after: Vec::new(),
         doubt: None,
@@ -400,6 +401,67 @@ fn the_page_opens_on_the_parts() {
         WIDE,
         "NOT COVERED  still reading 212 of 388 files"
     ));
+}
+
+/// Where the review stands is listed under the decisions, before the facts,
+/// each row leading to what it counts, and stays there as the facts fold.
+#[test]
+fn where_a_review_stands_is_under_the_decisions() {
+    let place = |lines: Range<usize>| Place {
+        path: "orders/cancel.go".into(),
+        side: Side::New,
+        lines: Some(lines),
+        note: None,
+        was: None,
+        gone: None,
+    };
+    let row = |what, says: &str, places: Vec<Place>| Counted {
+        what,
+        says: says.to_owned(),
+        role: Role::Plain,
+        about: vec!["Why all of them?".to_owned(); places.len()],
+        threads: (0..places.len()).map(|n| format!("{what} {n}")).collect(),
+        leads: places.is_empty().then_some(Leads::Since),
+        places,
+    };
+    let stand = |heading: &str, note: &str, rows| Stand {
+        heading: heading.to_owned(),
+        note: note.to_owned(),
+        rows,
+    };
+    let stands = vec![
+        stand(
+            "SINCE YOUR LAST REVIEW",
+            "",
+            vec![row("since", "3 commits · 84 lines to read", Vec::new())],
+        ),
+        stand(
+            "YOUR 2 COMMENTS",
+            "open comments: 5 → 2",
+            vec![row(
+                "replied",
+                "2 replied, code unchanged",
+                vec![place(11..14), place(4..5)],
+            )],
+        ),
+    ];
+    for size in [NARROW, WIDE, SHORT] {
+        let mut page = page(Said {
+            stands: stands.clone(),
+            ..said(decisions())
+        });
+        while !matches!(page.goes(), Some(Goes::Since)) {
+            page.step(1);
+        }
+        page.step(1);
+        let name = format!("stands_{}x{}", size.0, size.1);
+        insta::assert_snapshot!(name, shown(&mut page, size).join("\n"));
+        let thread = |page: &Page| match page.goes() {
+            Some(Goes::Thread(root)) => root,
+            goes => panic!("{goes:?}"),
+        };
+        assert_eq!(thread(&page), "replied 0");
+    }
 }
 
 /// A part with something to decide says how much after its title, or a mark
@@ -1707,6 +1769,29 @@ fn whats_done_of_a_decision_is_at_its_end() {
     assert!(has(&mut page, NARROW, "… · sent 00:43"));
     page.step(2);
     assert!(has(&mut page, LARGE, "sent to claude · 00:43"), "in full");
+}
+
+/// One whose fix settled nothing stands out as an open one does, and isn't
+/// dimmed as what's settled is: it's the next to settle.
+#[test]
+fn one_left_unsettled_stands_out() {
+    let mut all = decisions();
+    for of in &mut all {
+        of.made = Some(("✓", Role::Ok, "accepted".to_owned()));
+    }
+    all[2].made = Some(("?", Role::Warn, "not so".to_owned()));
+    all[2].unsettled = true;
+    let shape = Shape::of(all.iter(), 80);
+    let roles = |of: &Decision| -> Vec<Role> {
+        let first = shape.entry(of, false).remove(0);
+        first.iter().map(|(_, piece)| piece.role).collect()
+    };
+    assert_eq!(roles(&all[1]), [Role::Dim, Role::Ok, Role::Dim]);
+    assert_eq!(roles(&all[2]), [Role::Plain, Role::Warn, Role::Plain]);
+    let mut page = page(said(all));
+    page.step(1);
+    page.next_open();
+    assert_eq!(page.decision().map(|of| &*of.stake), Some("Database"));
 }
 
 /// What's between backticks is drawn as code wherever a decision says it,

@@ -4,7 +4,6 @@
 //! happens because of it in the rest. Reviewers give findings as JSON, which
 //! [`read`] checks; docs/findings.md is the contract.
 
-use std::fmt::Write as _;
 use std::ops::Range;
 
 use dffy_core::document::Side;
@@ -182,7 +181,7 @@ pub(crate) fn words(comment: &Comment) -> (&str, &str) {
     (says.trim(), because.trim())
 }
 
-/// What came of a finding's fix, as the agent that had it to fix says.
+/// What came of a fix, as the agent that had it to make says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Tested,
@@ -202,13 +201,10 @@ impl Outcome {
         }
     }
 
-    /// What the last answer in `thread`, a finding's to fix, starts with;
-    /// `None` while there's none to what the user said last.
+    /// What the [`answer`] in `thread` starts with; `None` without one, or
+    /// where it starts with none of these.
     pub(crate) fn of(thread: &[&Comment]) -> Option<Self> {
-        let (first, replies) = thread.split_first()?;
-        (first.purpose == Some(Purpose::Fix)).then_some(())?;
-        let asked = replies.iter().rposition(|of| of.author.is_empty())?;
-        let answer = replies[asked + 1..].last()?;
+        let answer = answer(thread)?;
         let words = answer.text.trim_start_matches(|c: char| !c.is_alphabetic());
         let words = words.replace('\u{2019}', "'").to_lowercase();
         let all = [Self::Tested, Self::Fixed, Self::NotSo, Self::Unclear];
@@ -218,6 +214,14 @@ impl Outcome {
         };
         all.into_iter().find(is)
     }
+}
+
+/// The last answer in `thread`, one of a fix; `None` while there's none to
+/// what the user said last, who may have started the thread.
+pub(crate) fn answer<'a>(thread: &[&'a Comment]) -> Option<&'a Comment> {
+    (thread.first()?.purpose == Some(Purpose::Fix)).then_some(())?;
+    let asked = thread.iter().rposition(|of| of.author.is_empty())?;
+    thread[asked + 1..].last().copied()
 }
 
 /// What an agent is asked for at the end of a finding's thread, after the
@@ -234,14 +238,30 @@ pub(super) fn asks(finding: &Finding, prove: bool) -> String {
     } else {
         out.push_str("If it isn't so, change nothing. ");
     }
-    out.push_str("Start your reply in the thread with one of these, as it is: ");
-    let tested = (finding.check != Check::Simpler).then_some("\"Fixed, with a test\", ");
-    let _ = writeln!(
-        out,
-        "{}\"Fixed\", \"Not so\" or \"Couldn't tell\". Then say what you changed, or why not.",
-        tested.unwrap_or_default()
-    );
+    out.push_str(&answers(finding.check != Check::Simpler));
     out
+}
+
+/// What an agent is asked for at the end of the thread of any other fix.
+pub(super) fn asks_fix() -> String {
+    format!(
+        "Change only what the thread's last comment asks. {}",
+        answers(true)
+    )
+}
+
+/// What a fix's answer is to start with, for [`Outcome::of`] to tell what
+/// came of it.
+fn answers(tested: bool) -> String {
+    let tested = if tested {
+        "\"Fixed, with a test\", "
+    } else {
+        ""
+    };
+    format!(
+        "Start your reply in the thread with one of these, as it is: {tested}\"Fixed\", \
+         \"Not so\" or \"Couldn't tell\". Then say what you changed, or why not.\n"
+    )
 }
 
 /// A finding as a reviewer gives it, checked but for its place.

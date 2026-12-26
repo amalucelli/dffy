@@ -281,6 +281,9 @@ fn a_fix_isnt_ready_before_its_read_again() {
     // On two rows.
     f.has("1 fix isn't ");
     f.has("read again yet.");
+    // Times are kept to the second, and one that's read in the second of its
+    // answer may have been read before it.
+    std::thread::sleep(Duration::from_secs(1));
     let id = f.ask();
     let left = DECISIONS.lines().filter(|line| !line.contains("customer"));
     f.answered(id, &left.collect::<Vec<_>>().join("\n"));
